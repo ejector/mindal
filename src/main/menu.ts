@@ -7,7 +7,8 @@
 // On Windows and Linux no item may take Ctrl+<letter> from the programs in the terminal, Electron's
 // role defaults included: no `windowMenu` (Ctrl+M, Ctrl+W), no `selectAll` (Ctrl+A), and roles
 // with such a default get an explicit accelerator.
-// The quit confirmation comes with the tray (Task 10).
+// Quit (the `appMenu` role on macOS, File → Quit elsewhere) goes through `app.quit()`, which asks
+// for a confirmation while sessions are running (`index.ts`).
 import type { MenuItemConstructorOptions } from 'electron';
 import {
   acceleratorFor,

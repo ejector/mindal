@@ -33,8 +33,9 @@ export interface SnapshotResult {
   rows: number;
 }
 
-/** `app.state`: everything the sidebar shows, in order. */
+/** `app.state`: everything the sidebar shows, in order, and the app's notice to show (or null). */
 export interface WindowState {
   workspaces: Workspace[];
   sessions: Session[];
+  notice: string | null;
 }

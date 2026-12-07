@@ -84,7 +84,8 @@ src/
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
                         bridge.ts (the window's side of the core, no Electron imports),
-                        tray.ts, menu.ts (app menu template, no Electron values),
+                        tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
+                        values), menu.ts (app menu template, no Electron values),
                         cli-shim.ts (the app's shim: Electron as Node)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
                         messages.ts the IPC channels and payloads, commands.ts the menu
@@ -95,8 +96,8 @@ src/
                         shortcuts.ts (key matching, no DOM), sidebar.ts, terminal-view.ts,
                         lock-line.ts, styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, setup-claude.ts, skill.md
-resources/              tray and app icons
-scripts/                build-cli.mjs (esbuild), postinstall.mjs
+resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
+scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
@@ -138,8 +139,9 @@ Many modules are still placeholders; the plan says which task implements each on
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`); the menu template (`src/main/menu.ts`)
-  without Electron. Renderer modules imported by tests must not use DOM types; the renderer
-  imports model types from `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
+  without Electron, and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
+  imported by tests must not use DOM types; the renderer imports model types from
+  `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
 - E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
   `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
@@ -147,6 +149,11 @@ Many modules are still placeholders; the plan says which task implements each on
   the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
   `attaches(session)` counts a view's snapshots).
+- Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): native dialogs are replaced in main through
+  `app.evaluate` (e.g. `dialog.showMessageBox`) to test the quit question without
+  `MINDAL_TEST_AUTO_CONFIRM`; after `forcefullyCrashRenderer()` Playwright's page stays
+  "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
+  `sendInputEvent`, `capturePage`).
 
 ## How to verify a change
 

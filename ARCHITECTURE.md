@@ -6,15 +6,16 @@ implementation plan, task status and decisions are in
 [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
 
 This document describes the target architecture of the first version and marks what is
-implemented. **Status:** Tasks 1–8 — the build, the test setup, a node-pty smoke test, the
+implemented. **Status:** Tasks 1–10 — the build, the test setup, a node-pty smoke test, the
 core IDs, Model and Protocol, the PTY backend, shell selection, session environments, the
 SessionHost, the shell-integration scripts, readiness, `write` and `press`, persistence and
 restore, the headless core (`startCore`, its dispatch), the `run-core` runner, the API server,
 the CLI shim writer, the `mindal` CLI (its `skill show` text and `setup claude` are placeholders
 until Task 11), and the Electron app: main runs the core with the API and the shim, the IPC
 bridge, and the window with its sidebar and one xterm.js per opened session, the input lock and
-its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts. Tray, quit
-confirmation, crash reload and the corrupted-state message come in Task 10.
+its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts, and the
+lifecycle: the tray, closing the window without quitting, the quit confirmation, crash reload
+and the corrupted-state message.
 The components not marked implemented in the table below are placeholder modules until their
 task lands; each task updates this file.
 
@@ -65,10 +66,10 @@ task lands; each task updates this file.
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
-| Main | `src/main/index.ts`, `src/main/window.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window, shutdown on quit | **implemented** (tray and quit confirmation: Task 10) |
+| Main | `src/main/index.ts`, `src/main/window.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it), the quit confirmation and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts` | renderer ⇄ core: the core's dispatch plus the window's methods, Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators; the shortcut table shared by main and the window | **implemented** |
-| Lifecycle | `src/main/tray.ts` | tray, quit confirmation | placeholder (Task 10) |
+| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `resources/` | the tray icon and its menu; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
 | Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), lock line (`lock-line.ts`), shortcut matching (`shortcuts.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes; `setup claude` and the skill text are placeholders (Task 11) |
 
@@ -250,12 +251,33 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the core with the API (`MINDAL_TEST_SHELL` as the shell override, like run-core) and writes
   the Electron shim in `beforeStart`, then registers the IPC handlers and opens the window. A
   failed start (any of these steps) shows an error box, stops what already started and exits 1.
-  Quitting removes the IPC handlers and stops the window bridges, then runs `core.shutdown()`
-  (snapshots, state, sessions killed) before the app exits; a quit during startup waits for it.
   `MINDAL_TEST_MAX_PENDING_CHARS` and `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output
   flow-control limits (E2E tests force a resync with them). It installs the app menu
-  (`menu.ts`) whose items send `mindal:command` to the focused window. Closing the window quits
-  until Task 10 adds the tray.
+  (`menu.ts`) whose items send `mindal:command` to the focused window, and the tray icon.
+- **Lifecycle** (`src/main/index.ts`, `window.ts`, `tray.ts`, rules in `lifecycle.ts`):
+  - Closing the window never quits: macOS and Windows hide it, Linux minimizes it (a tray icon
+    is not available on every Linux desktop). `window-all-closed` has an empty listener.
+  - The tray icon (`resources/trayTemplate.png` on macOS, a template image the menu bar tints;
+    `resources/tray.png` elsewhere; `@2x` variants) has the menu `Show Mindal` / `Quit Mindal`;
+    a click on it shows the window on Windows and Linux (on macOS it opens the menu). Where no
+    tray can be created the error is logged and the app goes on. The dock icon (`activate`) and
+    a second launch (`second-instance`) show the window too. The unpackaged app sets the dock
+    icon and the window icon from `resources/icon.png`.
+  - Quitting (tray, app menu, dock, `app.quit()`) goes through `before-quit`: it waits for the
+    core's start, then, while sessions are running, asks `N sessions are running. Quit?`
+    (`1 session is running. Quit?`; Quit / Cancel; a sheet on the visible window, else an app
+    dialog) unless `MINDAL_TEST_AUTO_CONFIRM=1`; Cancel keeps everything running. Confirmed,
+    it removes the IPC handlers and stops the window bridges, runs `core.shutdown()`
+    (snapshots, state, sessions killed), removes the tray and exits. A second quit while the
+    question is open is ignored.
+  - A crashed renderer (`render-process-gone`) reloads the window: the IPC bridge forgets what
+    it had attached, and the new renderer reads `app.state` and re-attaches the sessions it
+    shows with snapshots; the sessions never stop. At most 3 reloads a minute
+    (`CrashReloads`); after that the window stays blank until View → Reload.
+  - A corrupted `state.json` (the core's `corruptStateCopy`) gives the windows the notice `The
+    saved state was corrupted and has been reset. A copy was kept at <path>.` in `app.state`;
+    the renderer shows it at the top with a Dismiss button (`app.dismissNotice`, which clears
+    it in main, so a reload does not show it again).
 - **IPC** (`src/main/ipc.ts`, channels in `src/preload/messages.ts`): `mindal:invoke`
   `(method, params)` → `{result}` or `{error: {code, message}}` (errors travel as data so the
   code survives IPC; the preload turns them back into an `Error` with `code`); `mindal:event`
@@ -265,7 +287,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `src/preload/commands.ts`). One `WindowBridge` per window contents; a reload
   (`did-start-loading`) or a crashed renderer resets it, its destruction disposes it.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
-  (`{workspaces, sessions}`), `session.snapshot {session}` → `{data, seq, cols, rows}`,
+  (`{workspaces, sessions, notice}`), `app.dismissNotice` → `{ok}`, `session.snapshot {session}` → `{data, seq, cols, rows}`,
   `session.resize {session, cols, rows}`, `session.input {session, data}` → `{ok}` (a
   locked session drops the input; Enter unlocks it, unsent), `workspace.new`
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the
@@ -475,9 +497,9 @@ they differ), `mindal.sock`, `socket-path`.
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
+| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included), the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
 | Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery) |
-| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar |
+| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 
 E2E screenshots go to `test-results/screenshots/`.

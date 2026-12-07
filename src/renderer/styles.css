@@ -336,3 +336,40 @@ body {
 .error-bar[hidden] {
   display: none;
 }
+
+/* The app's notice (a corrupted state was reset), at the top of the window until dismissed. */
+.notice-bar {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 70%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: #4a3a14;
+  border: 1px solid var(--blocked);
+  color: #fff;
+  z-index: 10;
+}
+
+.notice-text {
+  overflow-wrap: anywhere;
+}
+
+.notice-dismiss {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--blocked);
+  border-radius: 3px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notice-dismiss:hover {
+  background: rgba(233, 162, 59, 0.2);
+}

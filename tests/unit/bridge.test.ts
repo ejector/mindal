@@ -96,11 +96,22 @@ async function setup(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' |
 const dataMessages = (output: OutputMessage[]) => output.filter((m): m is Extract<OutputMessage, { kind: 'data' }> => m.kind === 'data');
 
 describe('WindowBridge', () => {
+  it('shows the app notice in the window state until it is dismissed', async () => {
+    let notice: string | null = 'The saved state was corrupted and has been reset. A copy was kept at /x.';
+    const { bridge } = await setup({ notice: { text: () => notice, dismiss: () => (notice = null) } });
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).notice).toBe(notice);
+    // A reload (or another window) still gets it.
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).notice).toMatch(/corrupted/);
+    expect(await bridge.invoke('app.dismissNotice', undefined)).toEqual({ ok: true });
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).notice).toBeNull();
+  });
+
   it('serves the core methods and the window state, and forwards Model events', async () => {
     const { bridge, events, session } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
     expect(state.workspaces.map((ws) => ws.name)).toEqual(['default']);
     expect(state.sessions.map((s) => s.id)).toEqual([session.id]);
+    expect(state.notice).toBeNull();
 
     const created = (await bridge.invoke('session.create', { workspace: 'default', name: 'two' })) as Session;
     expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);

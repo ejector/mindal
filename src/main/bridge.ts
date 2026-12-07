@@ -2,9 +2,10 @@
 // renderer's requests and acks and sends its messages to the window. One bridge per window.
 //
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
-//   methods `app.state`, `session.snapshot`, `session.resize`, `session.input` and
-//   `workspace.new` (folder picker). `session.input` honours the agent lock: a locked session
-//   drops the user's input, and Enter unlocks it.
+//   methods `app.state`, `app.dismissNotice`, `session.snapshot`, `session.resize`,
+//   `session.input` and `workspace.new` (folder picker). `session.input` honours the agent lock:
+//   a locked session drops the user's input, and Enter unlocks it. `app.state` carries the app's
+//   notice (a corrupted state was reset) until the user dismisses it in any window.
 // - Events: every Model event is forwarded as it happens.
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -35,6 +36,8 @@ export interface BridgeOptions {
   sendOutput: (message: OutputMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
   pickFolder: () => Promise<string | null>;
+  /** The app's notice for the window (shared by every window), if any. */
+  notice?: AppNotice;
   flushMs?: number;
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -58,6 +61,12 @@ interface Attachment {
   resyncing: boolean;
   /** Rejects the snapshots still being taken (the session closed or the window reloaded). */
   cancels: Set<() => void>;
+}
+
+/** A message the window shows until the user dismisses it (e.g. a corrupted state was reset). */
+export interface AppNotice {
+  text(): string | null;
+  dismiss(): void;
 }
 
 function requiredNumber(params: Params, key: string): number {
@@ -114,6 +123,9 @@ export class WindowBridge {
     switch (method) {
       case 'app.state':
         return this.state();
+      case 'app.dismissNotice':
+        this.options.notice?.dismiss();
+        return { ok: true };
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -159,7 +171,11 @@ export class WindowBridge {
   }
 
   private state(): WindowState {
-    return { workspaces: this.core.model.listWorkspaces(), sessions: this.core.model.listSessions() };
+    return {
+      workspaces: this.core.model.listWorkspaces(),
+      sessions: this.core.model.listSessions(),
+      notice: this.options.notice?.text() ?? null,
+    };
   }
 
   private hostedSession(session: Session): HostedSession {
