@@ -263,7 +263,7 @@ test('a file dropped on the terminal types its quoted path; the window never lea
   expect(await window.evaluate(() => [location.href, document.getElementById('sidebar') !== null])).toEqual([appUrl, true]);
 });
 
-test('the wheel over a program that tracks the mouse sends one wheel report per row scrolled', async () => {
+test('the wheel over a program that tracks the mouse sends one wheel report per two rows scrolled', async () => {
   test.skip(process.platform === 'win32', 'cat -v and stty');
   launched = await launchApp();
   const { window } = launched;
@@ -280,13 +280,13 @@ test('the wheel over a program that tracks the mouse sends one wheel report per 
   const rowHeight = box!.height / rows;
   const reports = async (button: number) => (await terminalText(window, id)).replace(/\n/g, '').split(`^[[<${button};`).length - 1;
 
-  // A mouse notch (one large event): several rows, where xterm.js alone sends one report.
-  await window.mouse.wheel(0, rowHeight * 6);
+  // One large event: several reports, where xterm.js alone sends one.
+  await window.mouse.wheel(0, rowHeight * 12);
   await expect.poll(() => reports(65)).toBe(6);
-  // A trackpad (small steps): they add up, nothing slowed down.
-  for (let i = 0; i < 8; i++) await window.mouse.wheel(0, rowHeight / 2);
+  // A trackpad (small steps): they add up, nothing slowed down further.
+  for (let i = 0; i < 16; i++) await window.mouse.wheel(0, rowHeight / 2);
   await expect.poll(() => reports(65)).toBe(10);
-  await window.mouse.wheel(0, -rowHeight * 3);
+  await window.mouse.wheel(0, -rowHeight * 6);
   await expect.poll(() => reports(64)).toBe(3);
   await window.keyboard.press('Control+c');
 });

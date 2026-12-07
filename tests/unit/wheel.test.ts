@@ -17,6 +17,12 @@ describe('WheelRows', () => {
     expect(wheel.add(1, DELTA_PAGE, 16, 30)).toBe(30);
   });
 
+  it('sends one step per 1 / scale rows', () => {
+    const wheel = new WheelRows(0.5);
+    expect([16, 16, 16, 80].map((delta) => wheel.add(delta, DELTA_PIXEL, 16, 30))).toEqual([0, 1, 0, 3]);
+    expect(wheel.add(-3, DELTA_LINE, 16, 30)).toBe(-1);
+  });
+
   it('drops what is left of one direction when the wheel turns back', () => {
     const wheel = new WheelRows();
     expect(wheel.add(15, DELTA_PIXEL, 16, 30)).toBe(0);

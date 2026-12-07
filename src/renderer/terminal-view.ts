@@ -6,7 +6,7 @@
 // area type their quoted paths into the shown session, like typed input; a file dropped elsewhere
 // in the window does nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a
 // terminal hyperlink (OSC 8) opens it through main. The wheel over a program that tracks the
-// mouse sends one wheel report per row scrolled (`WheelRows`).
+// mouse sends one wheel report per two rows scrolled (`WheelRows`).
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -17,7 +17,7 @@ import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
 import { flashesLockLine, isAppShortcut } from './shortcuts';
-import { WheelRows } from './wheel';
+import { WHEEL_SCALE, WheelRows } from './wheel';
 
 export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
@@ -71,7 +71,7 @@ export class TerminalView {
   readonly terminal: Terminal;
   private readonly fitAddon = new FitAddon();
   private readonly gate = new OutputGate();
-  private readonly wheelRows = new WheelRows();
+  private readonly wheelRows = new WheelRows(WHEEL_SCALE);
   private readonly lockLine: LockLine;
   private disposed = false;
   /** Bumped by every attach: a late snapshot of an earlier attach is ignored. */
@@ -145,8 +145,8 @@ export class TerminalView {
   }
 
   /**
-   * The wheel over a program that tracks the mouse: one wheel report per row the movement adds up
-   * to, as Ghostty and iTerm2 send (xterm.js sends at most one per event, and a trackpad's at 30%).
+   * The wheel over a program that tracks the mouse: one wheel report per two rows the movement
+   * adds up to (`WHEEL_SCALE`; xterm.js sends at most one per event, and a trackpad's at 30%).
    * Returns whether xterm.js handles the event itself: always when the program does not track the
    * mouse (it scrolls the scrollback, or sends arrow keys in the alternate screen).
    */
