@@ -1,13 +1,20 @@
 // Electron main: data folder, single-instance lock, the core (Model, sessions, agent API), the
-// CLI shim, the window, the app menu and the IPC bridge.
+// CLI shim, the window, the tray, the app menu, the IPC bridge and quitting.
+//
+// Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
+// app menu or the dock, after a confirmation when sessions are running. Quitting saves the
+// history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu } from 'electron';
+import { app, BrowserWindow, dialog, Menu, type Tray } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
+import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
+import { corruptStateNotice, quitConfirmMessage } from './lifecycle';
 import { menuTemplate } from './menu';
+import { createTray } from './tray';
 import { createMainWindow } from './window';
 
 // `MINDAL_DATA_DIR` overrides the data folder (tests, several isolated instances).
@@ -25,13 +32,23 @@ let coreStarted: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
 /** Removes the IPC handlers and stops the window bridges (before the core shuts down). */
 let stopIpc: (() => void) | null = null;
+/** Kept referenced: a collected Tray disappears from the menu bar. */
+let tray: Tray | null = null;
 /** Set once the core has shut down: the next quit goes through. */
 let shutDown = false;
+/** A quit was asked for and is waiting for the confirmation. */
+let confirmingQuit = false;
+/** The quit was confirmed: the window may close, the core is shutting down. */
 let quitting = false;
 
+function openWindow(): BrowserWindow {
+  return createMainWindow({ quitting: () => quitting });
+}
+
 function showWindow(): void {
+  if (quitting) return;
   if (!mainWindow || mainWindow.isDestroyed()) {
-    if (core) mainWindow = createMainWindow();
+    if (core) mainWindow = openWindow();
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -93,22 +110,53 @@ async function start(): Promise<void> {
         writeElectronCliShim(join(dataDir, 'bin'), dataDir);
       },
     });
+    // A corrupted state file was reset: the window says so until the user dismisses it.
+    let noticeText = core.corruptStateCopy ? corruptStateNotice(core.corruptStateCopy) : null;
+    const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };
     stopIpc = setupIpc({
       core,
       pickFolder,
+      notice,
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand })));
-    mainWindow = createMainWindow();
+    // The unpackaged app has Electron's dock icon otherwise.
+    if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'resources', 'icon.png'));
+    mainWindow = openWindow();
+    tray = createTray({ show: showWindow, quit: () => app.quit() });
   } catch (error) {
     await failStart(error);
     return;
   }
 
+  // The dock icon (macOS) shows the hidden window.
   app.on('activate', () => showWindow());
+}
+
+/**
+ * Asks before quitting while sessions are running (their programs are stopped). Skipped with
+ * `MINDAL_TEST_AUTO_CONFIRM=1` (tests).
+ */
+async function confirmQuit(): Promise<boolean> {
+  const running = core?.model.listSessions().filter((s) => s.state === 'running').length ?? 0;
+  const message = quitConfirmMessage(running);
+  if (message === null || process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return true;
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    buttons: ['Quit', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message,
+    detail: 'Their programs will be stopped. The sessions come back with their output and a new shell when Mindal starts again.',
+  };
+  const parent = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null;
+  // Quitting from the tray or the dock: bring the app forward so the question is seen.
+  if (!parent && process.platform === 'darwin') app.focus({ steal: true });
+  const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  return response === 0;
 }
 
 // One Mindal per data folder: a second launch focuses the first one's window and exits.
@@ -120,29 +168,38 @@ if (!app.requestSingleInstanceLock()) {
   coreStarted = app.whenReady().then(start, failStart);
 }
 
-// Quitting saves the history and the state and stops every session first.
+// Quitting (tray, app menu, dock, `app.quit()`): confirm, then save the history and the state and
+// stop every session before exiting.
 app.on('before-quit', (event) => {
   if (shutDown) return;
   event.preventDefault();
-  if (quitting) return;
-  quitting = true;
+  if (quitting || confirmingQuit) return;
+  confirmingQuit = true;
   const done = (): void => {
     shutDown = true;
+    tray?.destroy();
+    tray = null;
     app.exit(0);
   };
   void coreStarted
-    .then(() => {
+    .then(() => confirmQuit())
+    .catch((error: unknown) => {
+      console.error('Mindal: the quit confirmation failed:', error);
+      return false;
+    })
+    .then((confirmed) => {
+      confirmingQuit = false;
+      if (!confirmed) return;
+      quitting = true;
       stopIpc?.();
       stopIpc = null;
-      return core?.shutdown();
-    })
-    .then(done, (error: unknown) => {
-      console.error('Mindal: shutting down failed:', error);
-      done();
+      return Promise.resolve(core?.shutdown()).then(done, (error: unknown) => {
+        console.error('Mindal: shutting down failed:', error);
+        done();
+      });
     });
 });
 
-app.on('window-all-closed', () => {
-  // Tray and hide-on-close come in Task 10; for now closing the window quits.
-  app.quit();
-});
+// The window never really closes before quitting (it hides), but Electron would quit on this
+// event without a listener.
+app.on('window-all-closed', () => {});

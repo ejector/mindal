@@ -5,7 +5,7 @@ import type { Core } from '../core/core';
 import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
 import { ACK_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, OUTPUT_CHANNEL, type InvokeReply } from '../preload/messages';
-import { WindowBridge } from './bridge';
+import { WindowBridge, type AppNotice } from './bridge';
 
 export interface IpcOptions {
   core: Core;
@@ -13,6 +13,8 @@ export interface IpcOptions {
   pickFolder: (window: BrowserWindow | null) => Promise<string | null>;
   /** The window a request came from. */
   windowOf: (contents: WebContents) => BrowserWindow | null;
+  /** The app's notice for the windows (a corrupted state was reset). */
+  notice?: AppNotice;
   /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -33,6 +35,7 @@ export function setupIpc(options: IpcOptions): () => void {
       sendEvent: (message) => send(EVENT_CHANNEL, message),
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
+      notice: options.notice,
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,
     });

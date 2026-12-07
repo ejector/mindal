@@ -36,7 +36,7 @@ export class AppState {
   }
 
   /** Replaces everything with `state` (startup, reload); keeps the selection if it still exists. */
-  load(state: WindowState): void {
+  load(state: Pick<WindowState, 'workspaces' | 'sessions'>): void {
     this.workspaces = new Map(state.workspaces.map((ws) => [ws.id, ws]));
     this.workspaceOrder = state.workspaces.map((ws) => ws.id);
     this.sessions = new Map(state.sessions.map((s) => [s.id, s]));

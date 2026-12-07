@@ -36,6 +36,30 @@ function showError(error: unknown): void {
   errorTimer = window.setTimeout(() => (errorBar.hidden = true), 5000);
 }
 
+/**
+ * The app's notice at the top of the window (a corrupted state was reset), with a button that
+ * dismisses it in main too, so a reload does not show it again.
+ */
+function showNotice(text: string): void {
+  const bar = document.createElement('div');
+  bar.className = 'notice-bar';
+  bar.setAttribute('role', 'status');
+  const message = document.createElement('span');
+  message.className = 'notice-text';
+  message.textContent = text;
+  const dismiss = document.createElement('button');
+  dismiss.className = 'notice-dismiss';
+  dismiss.type = 'button';
+  dismiss.textContent = 'Dismiss';
+  dismiss.addEventListener('click', () => {
+    bar.remove();
+    void run('app.dismissNotice');
+    terminals.focus();
+  });
+  bar.append(message, dismiss);
+  document.body.appendChild(bar);
+}
+
 async function run<T>(method: string, params?: Record<string, unknown>): Promise<T | undefined> {
   try {
     return await api.invoke<T>(method, params);
@@ -195,4 +219,5 @@ Object.defineProperty(window, 'mindalDebug', {
 void (async () => {
   const initial = await run<WindowState>('app.state');
   state.load(initial ?? { workspaces: [], sessions: [] });
+  if (initial?.notice) showNotice(initial.notice);
 })();
