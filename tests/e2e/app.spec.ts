@@ -1,6 +1,6 @@
-// The window with its sidebar and terminals: first launch, typing, sessions created by the CLI
-// from inside a session, rename and close, new sessions and workspaces, one instance per data
-// folder.
+// The window with its sidebar and terminals: first launch, typing, heavy output and resync,
+// sessions created by the CLI from inside a session, rename and close, new sessions and
+// workspaces, one instance per data folder.
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,6 +32,14 @@ test.afterEach(async () => {
 async function typeCommand(launch: LaunchedApp, command: string): Promise<void> {
   await launch.window.keyboard.type(command);
   await launch.window.keyboard.press('Enter');
+}
+
+/** Checks that the numbers the session's terminal shows are consecutive: nothing lost or doubled. */
+async function expectConsecutiveNumbers(launch: LaunchedApp, session: string): Promise<void> {
+  const lines = (await launch.window.evaluate((s) => (window as unknown as { mindalDebug: { terminalText(s: string): string[] } }).mindalDebug.terminalText(s), session)) ?? [];
+  const numbers = lines.filter((l) => /^\d+$/.test(l)).map(Number);
+  expect(numbers.length).toBeGreaterThan(1000);
+  for (let i = 1; i < numbers.length; i++) expect(numbers[i]).toBe(numbers[i - 1]! + 1);
 }
 
 /** The selected session's ID once its terminal shows the shell prompt. */
@@ -67,11 +75,21 @@ test('heavy output reaches the window complete and in order', async () => {
   await expectTerminalText(window, id, /^299999\n300000\nend-of-output\n\$ $/m, 30_000);
   const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', id, '--lines', '4']);
   expect(text).toBe('299999\n300000\nend-of-output\n$');
-  const lines = (await window.evaluate((s) => (window as unknown as { mindalDebug: { terminalText(s: string): string[] } }).mindalDebug.terminalText(s), id)) ?? [];
-  // Consecutive numbers: nothing lost or doubled between the snapshot, the batches and any resync.
-  const numbers = lines.filter((l) => /^\d+$/.test(l)).map(Number);
-  expect(numbers.length).toBeGreaterThan(1000);
-  for (let i = 1; i < numbers.length; i++) expect(numbers[i]).toBe(numbers[i - 1]! + 1);
+  // Nothing lost or doubled between the snapshot and the batches (this much output stays under
+  // the resync limit: the next test forces a resync).
+  await expectConsecutiveNumbers(launched, id);
+});
+
+test('output the window cannot keep up with is resynced from a snapshot, complete and in order', async () => {
+  // Low flow-control limits: output piles up past the limit while the window parses a batch.
+  launched = await launchApp({ env: { MINDAL_TEST_MAX_PENDING_CHARS: '16384', MINDAL_TEST_MAX_UNACKED_CHARS: '1024' } });
+  const { window } = launched;
+  const id = await readySelectedSession(launched);
+  await typeCommand(launched, 'seq 1 200000; echo end-of-output');
+  await expectTerminalText(window, id, /^199999\n200000\nend-of-output\n\$ $/m, 30_000);
+  const attaches = await window.evaluate((s) => (window as unknown as { mindalDebug: { attaches(s: string): number | null } }).mindalDebug.attaches(s), id);
+  expect(attaches).toBeGreaterThan(1);
+  await expectConsecutiveNumbers(launched, id);
 });
 
 test('a session created by the CLI from inside a session appears in the sidebar', async () => {
@@ -100,7 +118,7 @@ test('a session created by the CLI from inside a session appears in the sidebar'
 test('sessions and workspaces are renamed and closed from the sidebar', async () => {
   launched = await launchApp();
   const { window, dataDir } = launched;
-  await readySelectedSession(launched);
+  const shell = await readySelectedSession(launched);
   await mindalJson(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'worker']);
   await expect(sessionRow(window, 'worker')).toBeVisible();
 
@@ -130,14 +148,19 @@ test('sessions and workspaces are renamed and closed from the sidebar', async ()
   expect(workspaces.map((ws) => ws.name)).toEqual(['main']);
   await screenshot(window, 'app-renamed');
 
-  // Close a session with its close button.
-  await sessionRow(window, 'builder').hover();
-  await sessionRow(window, 'builder').locator('.close').click();
-  await expect(sessionRow(window, 'builder')).toHaveCount(0);
+  // Close the selected session with its close button: the session that takes its place is selected.
+  await sessionRow(window, 'shell').click(); // the renames' double-clicks selected `builder`
+  await expect(sessionRow(window, 'shell')).toHaveClass(/selected/);
+  expect(await selectedSession(window)).toBe(shell);
+  await sessionRow(window, 'shell').hover();
+  await sessionRow(window, 'shell').locator('.close').click();
+  await expect(sessionRow(window, 'shell')).toHaveCount(0);
+  await expect(sessionRow(window, 'builder')).toHaveClass(/selected/);
   sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
-  expect(sessions.map((s) => s.name)).toEqual(['shell']);
+  expect(sessions.map((s) => s.name)).toEqual(['builder']);
+  expect(await selectedSession(window)).toBe(sessions[0]!.id);
 
-  // Closing the selected session selects the next one; closing the last workspace empties the window.
+  // Closing the last workspace empties the window.
   await workspaceGroup(window, 'main').locator('.workspace-row').hover();
   await workspaceGroup(window, 'main').locator('.workspace-row .close').click();
   await expect(window.locator('.workspace')).toHaveCount(0);
@@ -173,13 +196,22 @@ test('new sessions and workspaces from the sidebar', async () => {
   await screenshot(window, 'app-new-workspace');
 });
 
-test('a second launch on the same data folder exits and leaves the first one running', async () => {
+test('a second launch on the same data folder shows the first one\'s window and exits', async () => {
   launched = await launchApp();
   await readySelectedSession(launched);
+  const windowState = () =>
+    launched!.app.evaluate(({ BrowserWindow }) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      return w ? { minimized: w.isMinimized(), visible: w.isVisible() } : null;
+    });
+  await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.minimize());
+  await expect.poll(windowState).toMatchObject({ minimized: true });
   const electronPath = require('electron') as unknown as string;
   const second = spawn(electronPath, [join(__dirname, '..', '..')], { env: isolatedEnv(launched.dataDir), stdio: 'ignore' });
   const code = await new Promise<number | null>((resolve) => second.on('exit', (c) => resolve(c)));
   expect(code).toBe(0);
+  // The first instance brought its window back.
+  await expect.poll(windowState).toEqual({ minimized: false, visible: true });
   // The first instance still serves its sessions.
   const sessions = await mindalJson<Session[]>(launched.dataDir, ['session', 'list']);
   expect(sessions).toHaveLength(1);

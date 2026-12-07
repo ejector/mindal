@@ -96,6 +96,7 @@ Object.defineProperty(window, 'mindalDebug', {
   value: {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
     selected: (): SessionId | null => state.selected,
+    attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
   },
 });
 

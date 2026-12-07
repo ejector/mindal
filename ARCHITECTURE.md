@@ -248,8 +248,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   second launch focuses the first window and exits 0), creates the data folder (`0700`), starts
   the core with the API (`MINDAL_TEST_SHELL` as the shell override, like run-core) and writes
   the Electron shim in `beforeStart`, then registers the IPC handlers and opens the window. A
-  failed start shows an error box and exits 1. Quitting runs `core.shutdown()` (snapshots,
-  state, sessions killed) before the app exits; a quit during startup waits for it. Closing the
+  failed start (any of these steps) shows an error box, stops what already started and exits 1.
+  Quitting removes the IPC handlers and stops the window bridges, then runs `core.shutdown()`
+  (snapshots, state, sessions killed) before the app exits; a quit during startup waits for it.
+  `MINDAL_TEST_MAX_PENDING_CHARS` and `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output
+  flow-control limits (E2E tests force a resync with them). Closing the
   window quits until Task 10 adds the tray.
 - **IPC** (`src/main/ipc.ts`, channels in `src/preload/messages.ts`): `mindal:invoke`
   `(method, params)` → `{result}` or `{error: {code, message}}` (errors travel as data so the
@@ -271,10 +274,16 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the marker's write callback, which runs right after the chunks before it are parsed and before
   any later one: `seq` is exactly the last chunk in the snapshot. Batches never straddle a
   snapshot, so the renderer's `OutputGate` holds batches back while a snapshot is on its way,
-  then drops those with `lastSeq <= seq` and writes the rest in order.
+  then drops those with `lastSeq <= seq` and writes the rest in order. The renderer resets its
+  xterm.js, takes the snapshot's size and writes the snapshot in order with xterm's write queue
+  (in an empty write's callback, so batches of an earlier attach still queued are parsed first),
+  and fits the window's size once the snapshot is parsed. A snapshot still being taken when its
+  session closes or the window reloads fails with `not_found`.
 - **Batching and flow control:** chunks are collected per attached session and flushed every
   16 ms as one batch, but only while the window's unacknowledged output is under 1 MiB; the
-  renderer acknowledges each batch once xterm.js has parsed it. Output the window cannot keep
+  renderer acknowledges each batch once xterm.js has parsed it, but not a batch written before
+  its latest snapshot request (a snapshot restarts main's count at 0, and IPC delivers an ack
+  sent before the request ahead of it). Output the window cannot keep
   up with piles up; past 4 MiB (counted in string characters) it is dropped and the window gets
   `resync`; later chunks are dropped too until the window takes a new snapshot. A closed session
   is detached.
@@ -287,14 +296,16 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `Sidebar` (`sidebar.ts`) renders workspaces (name, `+` new session, `×` close) and sessions
   (name, title as secondary text, `×` close; exited sessions dimmed); click selects, double-click
   renames inline (Enter or leaving the field saves, Esc cancels; renders wait while a name is
-  edited); the header's `+` opens the folder picker. `TerminalArea` (`terminal-view.ts`) keeps
+  edited); the header's `+` opens the folder picker. Its elements are kept per workspace and
+  session ID across renders, which only change their text, classes and order, so a click is
+  never lost to a row rebuilt by a title change. `TerminalArea` (`terminal-view.ts`) keeps
   one `TerminalView` per opened session (xterm.js with the fit addon and the WebGL renderer,
   falling back to the DOM renderer when WebGL fails or its context is lost), shown when
   selected, hidden otherwise, and an empty-state text without a session. A view is fitted before
   its first snapshot (so main's terminal already has the window's size), sends size changes
   (`session.resize`) and keystrokes (`session.input`), refits on window resizes, and re-attaches
   on `resync`. Failed actions show a message at the bottom of the window for 5 s.
-  `window.mindalDebug` (`terminalText(session)`, `selected()`) exposes what the window shows,
+  `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`) exposes what the window shows,
   for diagnostics and E2E tests.
 
 ## Agent API and protocol

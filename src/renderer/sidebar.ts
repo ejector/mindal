@@ -34,11 +34,38 @@ function button(className: string, label: string, title: string, onClick: () => 
   return b;
 }
 
+interface WorkspaceItem {
+  group: HTMLDivElement;
+  row: HTMLDivElement;
+  name: HTMLSpanElement;
+}
+
+interface SessionItem {
+  row: HTMLDivElement;
+  name: HTMLSpanElement;
+  title: HTMLSpanElement;
+}
+
+/** Puts `children` into `parent` in this order, moving only what is out of place. */
+function arrange(parent: HTMLElement, children: HTMLElement[]): void {
+  children.forEach((child, index) => {
+    if (parent.children[index] !== child) parent.insertBefore(child, parent.children[index] ?? null);
+  });
+  while (parent.children.length > children.length) parent.lastElementChild!.remove();
+}
+
 export class Sidebar {
   private editing: Editing | null = null;
   /** A render requested while a name was being edited (the field must survive it). */
   private deferred = false;
   private readonly list: HTMLDivElement;
+  /**
+   * The elements of every item, kept across renders: a render only changes their text, classes
+   * and order, so a click is never lost to a row replaced between mousedown and mouseup (titles
+   * change several times a second while a program animates its title).
+   */
+  private readonly workspaceItems = new Map<WorkspaceId, WorkspaceItem>();
+  private readonly sessionItems = new Map<SessionId, SessionItem>();
 
   constructor(
     private readonly root: HTMLElement,
@@ -62,70 +89,89 @@ export class Sidebar {
       return;
     }
     this.deferred = false;
-    const items = this.state.workspaceList().map((ws) => this.renderWorkspace(ws));
-    this.list.replaceChildren(...items);
+    const workspaces = this.state.workspaceList();
+    const liveWorkspaces = new Set<WorkspaceId>();
+    const liveSessions = new Set<SessionId>();
+    const groups = workspaces.map((ws) => {
+      liveWorkspaces.add(ws.id);
+      const item = this.renderWorkspace(ws);
+      const rows = this.state.sessionsOf(ws.id).map((session) => {
+        liveSessions.add(session.id);
+        return this.renderSession(session);
+      });
+      arrange(item.group, [item.row, ...rows]);
+      return item.group;
+    });
+    arrange(this.list, groups);
+    for (const id of this.workspaceItems.keys()) if (!liveWorkspaces.has(id)) this.workspaceItems.delete(id);
+    for (const id of this.sessionItems.keys()) if (!liveSessions.has(id)) this.sessionItems.delete(id);
   }
 
-  private renderWorkspace(ws: Workspace): HTMLElement {
-    const group = document.createElement('div');
-    group.className = 'workspace';
-    group.dataset.id = ws.id;
-    if (ws.id === this.state.selectedWorkspace) group.classList.add('selected-workspace');
-
-    const row = document.createElement('div');
-    row.className = 'workspace-row';
-    row.title = ws.cwd;
-    const name = document.createElement('span');
-    name.className = 'workspace-name';
-    name.textContent = ws.name;
-    row.append(
-      name,
-      button('add-session', '+', 'New session', () => this.actions.newSession(ws.id)),
-      button('close', '×', 'Close workspace', () => this.actions.closeWorkspace(ws.id)),
-    );
-    row.addEventListener('click', () => this.actions.selectWorkspace(ws.id));
-    row.addEventListener('dblclick', () => this.startRename('workspace', ws.id));
-    group.appendChild(row);
-
-    for (const session of this.state.sessionsOf(ws.id)) group.appendChild(this.renderSession(session));
-    return group;
+  private renderWorkspace(ws: Workspace): WorkspaceItem {
+    let item = this.workspaceItems.get(ws.id);
+    if (!item) {
+      const group = document.createElement('div');
+      group.className = 'workspace';
+      group.dataset.id = ws.id;
+      const row = document.createElement('div');
+      row.className = 'workspace-row';
+      const name = document.createElement('span');
+      name.className = 'workspace-name';
+      row.append(
+        name,
+        button('add-session', '+', 'New session', () => this.actions.newSession(ws.id)),
+        button('close', '×', 'Close workspace', () => this.actions.closeWorkspace(ws.id)),
+      );
+      row.addEventListener('click', () => this.actions.selectWorkspace(ws.id));
+      row.addEventListener('dblclick', () => this.startRename('workspace', ws.id));
+      item = { group, row, name };
+      this.workspaceItems.set(ws.id, item);
+    }
+    item.group.classList.toggle('selected-workspace', ws.id === this.state.selectedWorkspace);
+    if (item.row.title !== ws.cwd) item.row.title = ws.cwd;
+    if (item.name.textContent !== ws.name) item.name.textContent = ws.name;
+    return item;
   }
 
   private renderSession(session: Session): HTMLElement {
-    const row = document.createElement('div');
-    row.className = 'session';
-    row.dataset.id = session.id;
-    row.dataset.state = session.state;
-    if (session.state === 'exited') row.classList.add('exited');
-    if (session.id === this.state.selected) {
-      row.classList.add('selected');
-      row.setAttribute('aria-current', 'true');
+    let item = this.sessionItems.get(session.id);
+    if (!item) {
+      const row = document.createElement('div');
+      row.className = 'session';
+      row.dataset.id = session.id;
+      const text = document.createElement('div');
+      text.className = 'session-text';
+      const name = document.createElement('span');
+      name.className = 'session-name';
+      const title = document.createElement('span');
+      title.className = 'session-title';
+      text.append(name, title);
+      row.append(text, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
+      row.addEventListener('click', () => this.actions.selectSession(session.id));
+      row.addEventListener('dblclick', () => this.startRename('session', session.id));
+      item = { row, name, title };
+      this.sessionItems.set(session.id, item);
     }
-
-    const text = document.createElement('div');
-    text.className = 'session-text';
-    const name = document.createElement('span');
-    name.className = 'session-name';
-    name.textContent = session.name;
-    const title = document.createElement('span');
-    title.className = 'session-title';
-    title.textContent = session.title;
-    text.append(name, title);
-    row.title = session.title ? `${session.name} — ${session.title}` : session.name;
-
-    row.append(text, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
-    row.addEventListener('click', () => this.actions.selectSession(session.id));
-    row.addEventListener('dblclick', () => this.startRename('session', session.id));
+    const { row, name, title } = item;
+    if (row.dataset.state !== session.state) row.dataset.state = session.state;
+    row.classList.toggle('exited', session.state === 'exited');
+    const selected = session.id === this.state.selected;
+    row.classList.toggle('selected', selected);
+    if (selected) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
+    if (name.textContent !== session.name) name.textContent = session.name;
+    if (title.textContent !== session.title) title.textContent = session.title;
+    const tooltip = session.title ? `${session.name} — ${session.title}` : session.name;
+    if (row.title !== tooltip) row.title = tooltip;
     return row;
   }
 
-  /** Replaces the item's name with a text field (double-click; Tasks 9's Enter/F2 shortcut too). */
+  /** Replaces the item's name with a text field (double-click; Task 9's Enter/F2 shortcut too). */
   startRename(kind: Editing['kind'], id: string): void {
     if (this.editing) return;
     const current = kind === 'workspace' ? this.state.workspace(id)?.name : this.state.session(id)?.name;
-    const selector = kind === 'workspace' ? `.workspace[data-id="${id}"] .workspace-name` : `.session[data-id="${id}"] .session-name`;
-    const label = this.list.querySelector<HTMLElement>(selector);
-    if (current === undefined || !label) return;
+    const label = kind === 'workspace' ? this.workspaceItems.get(id)?.name : this.sessionItems.get(id)?.name;
+    if (current === undefined || !label || !label.isConnected) return;
 
     this.editing = { kind, id };
     const input = document.createElement('input');
@@ -144,6 +190,8 @@ export class Sidebar {
       if (save && name !== '' && name !== current) {
         await (kind === 'workspace' ? this.actions.renameWorkspace(id, name) : this.actions.renameSession(id, name));
       }
+      // The label is kept across renders: put it back, and the render brings its text up to date.
+      input.replaceWith(label);
       this.editing = null;
       this.render();
     };
@@ -160,10 +208,5 @@ export class Sidebar {
     input.addEventListener('blur', () => void finish(true));
     input.addEventListener('click', (event) => event.stopPropagation());
     input.addEventListener('dblclick', (event) => event.stopPropagation());
-  }
-
-  /** True while a name is being edited. */
-  get isEditing(): boolean {
-    return this.editing !== null;
   }
 }

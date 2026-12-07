@@ -138,9 +138,11 @@ Many modules are still placeholders; the plan says which task implements each on
   imports model types from `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
 - E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
-  `MINDAL_TEST_PICK_FOLDER`), `mindal()`/`mindalJson()` run the app's own shim
-  `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's xterm.js shows through
-  `window.mindalDebug` (the WebGL renderer draws no DOM text).
+  `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
+  to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
+  the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
+  xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
+  `attaches(session)` counts a view's snapshots).
 
 ## How to verify a change
 

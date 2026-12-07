@@ -118,7 +118,7 @@ describe('WindowBridge', () => {
     pty.output('before-1\r\n');
     pty.output('before-2\r\n');
     // Nothing is sent for a session the window has not attached; numbering starts at the attach.
-    await new Promise((r) => setTimeout(r, 20));
+    bridge.flush();
     expect(output).toEqual([]);
 
     const pending = bridge.invoke('session.snapshot', { session: session.id }) as Promise<SnapshotResult>;
@@ -159,7 +159,7 @@ describe('WindowBridge', () => {
     pty.output('0123456789AB'); // 12 chars: over the window once sent
     await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(1));
     pty.output('next');
-    await new Promise((r) => setTimeout(r, 30));
+    bridge.flush();
     expect(dataMessages(output)).toHaveLength(1);
     bridge.ack(session.id, 12);
     await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(2));
@@ -175,7 +175,7 @@ describe('WindowBridge', () => {
     for (let i = 0; i < 6; i++) pty.output('bbbb');
     expect(output.at(-1)).toEqual({ kind: 'resync', session: session.id });
     pty.output('cccc'); // dropped too: the next snapshot contains it
-    await new Promise((r) => setTimeout(r, 20));
+    bridge.flush();
     expect(output.filter((m) => m.kind === 'resync')).toHaveLength(1);
     expect(dataMessages(output)).toHaveLength(1);
 
@@ -208,8 +208,22 @@ describe('WindowBridge', () => {
     bridge.reset();
     expect(bridge.attachedSessions()).toEqual([]);
     pty.output('after reset');
-    await new Promise((r) => setTimeout(r, 20));
+    bridge.flush();
     expect(output).toEqual([]);
+  });
+
+  it('fails a snapshot still being taken when its session closes or the window reloads', async () => {
+    const { bridge, session } = await setup();
+    const other = (await bridge.invoke('session.create', { workspace: 'default' })) as Session;
+    const closing = bridge.invoke('session.snapshot', { session: other.id });
+    await bridge.invoke('session.close', { session: other.id });
+    await expect(closing).rejects.toMatchObject({ code: 'not_found' });
+
+    const reloading = bridge.invoke('session.snapshot', { session: session.id });
+    bridge.reset();
+    await expect(reloading).rejects.toMatchObject({ code: 'not_found' });
+    // A snapshot after the reload attaches again.
+    await expect(bridge.invoke('session.snapshot', { session: session.id })).resolves.toMatchObject({ seq: 0 });
   });
 
   it('creates a workspace named after the picked folder, with a shell session', async () => {
@@ -224,9 +238,11 @@ describe('WindowBridge', () => {
   });
 
   it('stops after dispose', async () => {
-    const { bridge, events } = await setup();
+    const { core, bridge, events } = await setup();
     bridge.dispose();
     await expect(bridge.invoke('app.state', undefined)).rejects.toMatchObject({ code: 'internal' });
+    // Model events no longer reach the window.
+    await core.dispatch('session.create', { workspace: 'default' });
     expect(events).toEqual([]);
   });
 });
@@ -237,5 +253,11 @@ describe('workspaceNameFor', () => {
     expect(workspaceNameFor('/Users/me/projects/app/')).toBe('app');
     expect(workspaceNameFor('/')).toBe('/');
     expect(workspaceNameFor('/tmp/s_ab12')).toBe('s_ab12 folder');
+  });
+
+  it('replaces line breaks and tabs with spaces and never returns a blank name', () => {
+    expect(workspaceNameFor('/tmp/two\nlines')).toBe('two lines');
+    expect(workspaceNameFor('/tmp/a\tb\r')).toBe('a b');
+    expect(workspaceNameFor('/tmp/\n\t')).toBe('folder');
   });
 });
