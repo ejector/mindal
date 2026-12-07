@@ -157,12 +157,6 @@ Tests use temporary data and config folders and never touch a running Mindal or 
 Ubuntu (E2E under `xvfb-run` with openbox) and Windows. The Windows job is informational: many tests use `/bin/bash`, so
 it is expected to fail, and it does not turn the workflow red (`continue-on-error`).
 
-## Releasing
-
-Push a tag `v<version>` that matches `package.json`: the `Release` workflow builds the
-installers on every OS, smoke-tests them and attaches them to a draft release. The steps,
-the versioning rules and the first release are in [`AGENTS.md`](AGENTS.md#releasing).
-
 ## Not verified yet
 
 Developed and tested on macOS with zsh and bash. The code also handles the following, but they
