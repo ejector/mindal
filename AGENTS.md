@@ -66,7 +66,9 @@ src/
   core/                 host-free: plain Node, no `electron` imports
     ids.ts              short prefixed IDs, never reused
     model.ts            workspaces, sessions, operations, events, name resolution
-    protocol.ts         NDJSON framing, request/response/event types, error codes
+    protocol.ts         NDJSON framing, request/response/event types; re-exports types.ts
+    types.ts            wire shapes, method/event names, error codes (no Node APIs: the
+                        renderer imports its types from here)
     pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
     shell.ts            default shell per OS, login args, integration injection
     shell-env.ts        login-shell environment capture, env sanitizing
@@ -80,11 +82,15 @@ src/
     local-time.ts       local date/time parts for the restart separator and file names
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
-  main/                 Electron main: index.ts, window.ts, ipc.ts, tray.ts, menu.ts,
-                        cli-shim.ts (the app's shim: Electron as Node)
-  preload/              contextBridge API (`window.mindal`); api.d.ts holds its type
-  renderer/             index.html, main.ts, sidebar.ts, terminal-view.ts, lock-line.ts,
-                        shortcuts.ts, styles.css (own tsconfig with DOM types)
+  main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
+                        bridge.ts (the window's side of the core, no Electron imports),
+                        tray.ts, menu.ts, cli-shim.ts (the app's shim: Electron as Node)
+  preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
+                        messages.ts the IPC channels and payloads
+  renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
+                        output-gate.ts (output order around snapshots, no DOM), sidebar.ts,
+                        terminal-view.ts, lock-line.ts, shortcuts.ts, styles.css (own
+                        tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, setup-claude.ts, skill.md
 resources/              tray and app icons
 scripts/                build-cli.mjs (esbuild), postinstall.mjs
@@ -126,6 +132,15 @@ Many modules are still placeholders; the plan says which task implements each on
   (`tests/integration/cli.test.ts`).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
+- Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
+  `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
+  `output-gate.ts`). Renderer modules imported by tests must not use DOM types; the renderer
+  imports model types from `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
+- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`,
+  `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
+  `MINDAL_TEST_PICK_FOLDER`), `mindal()`/`mindalJson()` run the app's own shim
+  `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's xterm.js shows through
+  `window.mindalDebug` (the WebGL renderer draws no DOM text).
 
 ## How to verify a change
 

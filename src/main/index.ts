@@ -1,24 +1,114 @@
-// Electron main: data folder, app start and the main window.
-import { resolve } from 'node:path';
-import { app, BrowserWindow } from 'electron';
+// Electron main: data folder, single-instance lock, the core (Model, sessions, agent API), the
+// CLI shim, the window and the IPC bridge.
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { app, BrowserWindow, dialog } from 'electron';
+import { startCore, type Core } from '../core/core';
+import { writeElectronCliShim } from './cli-shim';
+import { setupIpc } from './ipc';
 import { createMainWindow } from './window';
 
 // `MINDAL_DATA_DIR` overrides the data folder (tests, several isolated instances).
 // A relative value is resolved against the current folder (`app.setPath` needs an absolute path);
 // the CLI applies the same rule. It must be applied before `ready`, because Electron keys its
-// own files on `userData`.
+// own files (and the single-instance lock) on `userData`. Without it the data folder is Electron's
+// default `userData` for the app named `mindal` (no `productName`), which the CLI computes too.
 const dataDirOverride = process.env.MINDAL_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', resolve(dataDirOverride));
+const dataDir = app.getPath('userData');
 
-app.whenReady().then(() => {
-  createMainWindow();
+let core: Core | null = null;
+/** Settles once the core started (or failed to): a quit during startup waits for it. */
+let coreStarted: Promise<void> = Promise.resolve();
+let mainWindow: BrowserWindow | null = null;
+/** Set once the core has shut down: the next quit goes through. */
+let shutDown = false;
+let quitting = false;
 
-  app.on('activate', () => {
-    // Show the existing window (it may be hidden), or create one if there is none.
-    const [existing] = BrowserWindow.getAllWindows();
-    if (existing) existing.show();
-    else createMainWindow();
+function showWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (core) mainWindow = createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
+async function pickFolder(window: BrowserWindow | null): Promise<string | null> {
+  const stub = process.env.MINDAL_TEST_PICK_FOLDER;
+  if (stub) return resolve(stub);
+  const options: Electron.OpenDialogOptions = {
+    title: 'New workspace',
+    buttonLabel: 'Open as workspace',
+    properties: ['openDirectory', 'createDirectory'],
+  };
+  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
+async function start(): Promise<void> {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  try {
+    core = await startCore({
+      dataDir,
+      api: true,
+      // The tests' shell (a command line used as is); the user's login shell otherwise.
+      shellOverride: process.env.MINDAL_TEST_SHELL || undefined,
+      // Only once the socket is ours: a Mindal already serving this folder keeps its shim.
+      beforeStart: () => {
+        writeElectronCliShim(join(dataDir, 'bin'), dataDir);
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('Mindal could not start:', error);
+    dialog.showErrorBox('Mindal could not start', message);
+    shutDown = true;
+    app.exit(1);
+    return;
+  }
+
+  const startedCore = core;
+  setupIpc({
+    core: startedCore,
+    pickFolder,
+    windowOf: (contents) => BrowserWindow.fromWebContents(contents),
   });
+  mainWindow = createMainWindow();
+
+  app.on('activate', () => showWindow());
+}
+
+// One Mindal per data folder: a second launch focuses the first one's window and exits.
+if (!app.requestSingleInstanceLock()) {
+  shutDown = true;
+  app.quit();
+} else {
+  app.on('second-instance', () => showWindow());
+  coreStarted = app.whenReady().then(start, (error: unknown) => {
+    console.error('Mindal could not start:', error);
+    app.exit(1);
+  });
+}
+
+// Quitting saves the history and the state and stops every session first.
+app.on('before-quit', (event) => {
+  if (shutDown) return;
+  event.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  const done = (): void => {
+    shutDown = true;
+    app.exit(0);
+  };
+  void coreStarted
+    .then(() => core?.shutdown())
+    .then(done, (error: unknown) => {
+      console.error('Mindal: shutting down failed:', error);
+      done();
+    });
 });
 
 app.on('window-all-closed', () => {

@@ -1,10 +1,33 @@
-// Preload: the API the renderer sees as `window.mindal`.
-// `invoke`, `onEvent` and `onOutput` are added in Task 8.
-import { contextBridge } from 'electron';
+// Preload: the API the renderer sees as `window.mindal` (see `api.d.ts`).
+import { contextBridge, ipcRenderer } from 'electron';
+import type { EventMessage } from '../core/types';
 import type { MindalApi } from './api';
+import { ACK_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, OUTPUT_CHANNEL, type InvokeReply, type OutputMessage } from './messages';
+
+function listen<T>(channel: string, listener: (message: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, message: T) => listener(message);
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+}
 
 const api: MindalApi = {
   platform: process.platform,
+  async invoke<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+    const reply = (await ipcRenderer.invoke(INVOKE_CHANNEL, method, params)) as InvokeReply;
+    if ('error' in reply) {
+      const error = new Error(reply.error.message) as Error & { code: string };
+      error.code = reply.error.code;
+      throw error;
+    }
+    return reply.result as T;
+  },
+  onEvent: (listener) => listen<EventMessage>(EVENT_CHANNEL, listener),
+  onOutput: (listener) => listen<OutputMessage>(OUTPUT_CHANNEL, listener),
+  ack(session, chars) {
+    ipcRenderer.send(ACK_CHANNEL, session, chars);
+  },
 };
 
 contextBridge.exposeInMainWorld('mindal', api);

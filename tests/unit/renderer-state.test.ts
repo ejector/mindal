@@ -1,0 +1,167 @@
+// The renderer's DOM-free parts: the window's state and selection (`AppState`) and the ordering
+// of output around snapshots (`OutputGate`).
+import { describe, expect, it, vi } from 'vitest';
+import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { OutputGate, type OutputBatch } from '../../src/renderer/output-gate';
+import { AppState } from '../../src/renderer/state';
+
+const ws = (id: string, sessions: string[], name = id): Workspace => ({ id, name, cwd: '/tmp', sessions });
+const session = (id: string, workspace: string, extra: Partial<Session> = {}): Session => ({
+  id,
+  workspace,
+  name: id,
+  cwd: '/tmp',
+  mode: 'shell',
+  exec: null,
+  owner: 'user',
+  userInput: 'unlocked',
+  state: 'running',
+  exitCode: null,
+  title: '',
+  status: { state: 'idle', msg: null, at: 0 },
+  ...extra,
+});
+
+function loaded(): AppState {
+  const state = new AppState();
+  state.load({
+    workspaces: [ws('ws_a', ['s_1', 's_2']), ws('ws_b', ['s_3'])],
+    sessions: [session('s_1', 'ws_a'), session('s_2', 'ws_a'), session('s_3', 'ws_b')],
+  });
+  return state;
+}
+
+describe('AppState', () => {
+  it('selects the first session on load and lists sessions in sidebar order', () => {
+    const state = loaded();
+    expect(state.selected).toBe('s_1');
+    expect(state.selectedWorkspace).toBe('ws_a');
+    expect(state.workspaceList().map((w) => w.id)).toEqual(['ws_a', 'ws_b']);
+    expect(state.sessionsOf('ws_a').map((s) => s.id)).toEqual(['s_1', 's_2']);
+    expect(state.flat().map((s) => s.id)).toEqual(['s_1', 's_2', 's_3']);
+  });
+
+  it('applies events: created sessions appear once their workspace lists them, updates replace', () => {
+    const state = loaded();
+    const changed = vi.fn();
+    state.onChange(changed);
+    state.apply({ event: 'session.created', data: session('s_4', 'ws_b') });
+    expect(state.sessionsOf('ws_b').map((s) => s.id)).toEqual(['s_3']);
+    state.apply({ event: 'workspace.updated', data: ws('ws_b', ['s_3', 's_4']) });
+    expect(state.sessionsOf('ws_b').map((s) => s.id)).toEqual(['s_3', 's_4']);
+    state.apply({ event: 'session.updated', data: session('s_4', 'ws_b', { name: 'worker', title: 'vim' }) });
+    expect(state.session('s_4')).toMatchObject({ name: 'worker', title: 'vim' });
+    state.apply({ event: 'workspace.created', data: ws('ws_c', []) });
+    expect(state.workspaceList().map((w) => w.id)).toEqual(['ws_a', 'ws_b', 'ws_c']);
+    expect(changed).toHaveBeenCalledTimes(4);
+    // A session created elsewhere does not take the selection.
+    expect(state.selected).toBe('s_1');
+  });
+
+  it('passes the selection to the session that takes the closed one’s place', () => {
+    const state = loaded();
+    state.select('s_2');
+    state.apply({ event: 'session.closed', data: session('s_2', 'ws_a') });
+    expect(state.selected).toBe('s_3');
+    expect(state.selectedWorkspace).toBe('ws_b');
+    state.apply({ event: 'session.closed', data: session('s_3', 'ws_b') });
+    expect(state.selected).toBe('s_1');
+    state.apply({ event: 'session.closed', data: session('s_1', 'ws_a') });
+    expect(state.selected).toBeNull();
+  });
+
+  it('closing a workspace removes its sessions and moves the selected workspace', () => {
+    const state = loaded();
+    state.selectWorkspace('ws_b');
+    state.select('s_3');
+    state.apply({ event: 'session.closed', data: session('s_3', 'ws_b') });
+    state.apply({ event: 'workspace.closed', data: ws('ws_b', ['s_3']) });
+    expect(state.workspaceList().map((w) => w.id)).toEqual(['ws_a']);
+    expect(state.selected).toBe('s_2');
+    expect(state.selectedWorkspace).toBe('ws_a');
+    state.apply({ event: 'workspace.closed', data: ws('ws_a', ['s_1', 's_2']) });
+    expect(state.flat()).toEqual([]);
+    expect(state.selected).toBeNull();
+    expect(state.selectedWorkspace).toBeNull();
+  });
+
+  it('selects a session that appears in an empty window', () => {
+    const state = new AppState();
+    state.load({ workspaces: [ws('ws_a', [])], sessions: [] });
+    expect(state.selected).toBeNull();
+    expect(state.selectedWorkspace).toBe('ws_a');
+    state.apply({ event: 'session.created', data: session('s_1', 'ws_a') });
+    state.apply({ event: 'workspace.updated', data: ws('ws_a', ['s_1']) });
+    expect(state.selected).toBe('s_1');
+  });
+
+  it('select and selectWorkspace ignore unknown IDs and notify only on change', () => {
+    const state = loaded();
+    const changed = vi.fn();
+    state.onChange(changed);
+    state.select('s_none');
+    state.select('s_1');
+    state.selectWorkspace('ws_none');
+    expect(changed).not.toHaveBeenCalled();
+    state.selectWorkspace('ws_b');
+    expect(state.selectedWorkspace).toBe('ws_b');
+    expect(state.selected).toBe('s_1');
+    state.select('s_2');
+    expect(state.selectedWorkspace).toBe('ws_a');
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('applies events that arrived before the first load on top of it, in order', () => {
+    const state = new AppState();
+    const early: EventMessage[] = [
+      { event: 'session.created', data: session('s_2', 'ws_a') },
+      { event: 'workspace.updated', data: ws('ws_a', ['s_1', 's_2']) },
+      { event: 'session.closed', data: session('s_1', 'ws_a') },
+    ];
+    for (const message of early) state.apply(message);
+    state.load({ workspaces: [ws('ws_a', ['s_1'])], sessions: [session('s_1', 'ws_a')] });
+    expect(state.sessionIds()).toEqual(new Set(['s_2']));
+    expect(state.selected).toBe('s_2');
+  });
+
+  it('keeps the selection across a reload of the state when the session still exists', () => {
+    const state = loaded();
+    state.select('s_3');
+    state.load({ workspaces: [ws('ws_b', ['s_3'])], sessions: [session('s_3', 'ws_b')] });
+    expect(state.selected).toBe('s_3');
+  });
+});
+
+const batch = (firstSeq: number, lastSeq: number, data = `${firstSeq}-${lastSeq}`): OutputBatch => ({
+  kind: 'data',
+  session: 's_1',
+  data,
+  firstSeq,
+  lastSeq,
+});
+
+describe('OutputGate', () => {
+  it('holds output back until the snapshot and drops what the snapshot contains', () => {
+    const gate = new OutputGate();
+    expect(gate.attaching).toBe(true);
+    expect(gate.push(batch(1, 2))).toEqual([]);
+    expect(gate.push(batch(3, 3))).toEqual([]);
+    expect(gate.push(batch(4, 5))).toEqual([]);
+    // The snapshot contains chunks up to 3.
+    expect(gate.ready(3)).toEqual([batch(4, 5)]);
+    expect(gate.attaching).toBe(false);
+    expect(gate.push(batch(6, 6))).toEqual([batch(6, 6)]);
+    // A late batch the terminal already has is dropped.
+    expect(gate.push(batch(5, 6))).toEqual([]);
+  });
+
+  it('starts over on a new attach (resync)', () => {
+    const gate = new OutputGate();
+    gate.ready(0);
+    expect(gate.push(batch(1, 1))).toEqual([batch(1, 1)]);
+    gate.begin();
+    expect(gate.push(batch(2, 2))).toEqual([]);
+    expect(gate.ready(10)).toEqual([]);
+    expect(gate.push(batch(11, 12))).toEqual([batch(11, 12)]);
+  });
+});

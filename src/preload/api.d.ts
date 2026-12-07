@@ -1,6 +1,21 @@
 // Shape of `window.mindal`, shared by the preload and the renderer.
+import type { EventMessage, SessionId } from '../core/types';
+import type { OutputMessage } from './messages';
+
 export interface MindalApi {
   readonly platform: string;
+  /**
+   * Runs a method in main: the core's methods (as the agent API) and the window's own
+   * (`app.state`, `session.snapshot`, `session.resize`, `session.input`, `workspace.new`).
+   * Rejects with an `Error` whose `code` is the protocol error code.
+   */
+  invoke<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
+  /** Model events; returns the unsubscribe function. */
+  onEvent(listener: (message: EventMessage) => void): () => void;
+  /** Output of attached sessions; returns the unsubscribe function. */
+  onOutput(listener: (message: OutputMessage) => void): () => void;
+  /** Tells main the terminal has parsed `chars` characters of a session's output (flow control). */
+  ack(session: SessionId, chars: number): void;
 }
 
 declare global {

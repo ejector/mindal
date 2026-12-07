@@ -1,5 +1,5 @@
 // The app's `mindal` shims: Electron runs the bundled CLI as Node (`ELECTRON_RUN_AS_NODE=1`).
-// Main calls this at start (wired in Task 8); the writer itself is host-free (`src/core/cli-shim.ts`).
+// Main calls this at start, once the socket is taken; the writer itself is host-free (`src/core/cli-shim.ts`).
 import { join } from 'node:path';
 import { app } from 'electron';
 import { writeCliShim } from '../core/cli-shim';

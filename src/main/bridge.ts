@@ -1,0 +1,268 @@
+// The window's side of the core, without Electron: the IPC layer (`ipc.ts`) feeds it the
+// renderer's requests and acks and sends its messages to the window. One bridge per window.
+//
+// - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
+//   methods `app.state`, `session.snapshot`, `session.resize`, `session.input` and
+//   `workspace.new` (folder picker).
+// - Events: every Model event is forwarded as it happens.
+// - Output: a session's output is sent once the window has attached it (`session.snapshot`).
+//   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
+//   renderer drops what the snapshot already shows and never misses a chunk after it. Output is
+//   collected per session and flushed every ~16 ms while the window has acknowledged enough of
+//   what it was sent; output the window cannot keep up with piles up, and past 4 MiB it is
+//   dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never throttled.
+import { basename } from 'node:path';
+import type { Core } from '../core/core';
+import type { Params } from '../core/model';
+import { nameProblem } from '../core/model';
+import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
+import type { HostedSession } from '../core/session-host';
+import type { OutputMessage, SnapshotResult, WindowState } from '../preload/messages';
+
+/** Output is flushed to the window this often. */
+export const OUTPUT_FLUSH_MS = 16;
+/** A session's pending output above this many characters is dropped and the window resyncs. */
+export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
+/** Output sent but not yet acknowledged (parsed by the window's terminal) above which sending pauses. */
+export const MAX_UNACKED_CHARS = 1024 * 1024;
+
+export interface BridgeOptions {
+  core: Pick<Core, 'model' | 'host' | 'dispatch'>;
+  /** Model events to the window. */
+  sendEvent: (message: EventMessage) => void;
+  /** Output batches and resyncs to the window. */
+  sendOutput: (message: OutputMessage) => void;
+  /** The native folder picker: an absolute folder, or null when cancelled. */
+  pickFolder: () => Promise<string | null>;
+  flushMs?: number;
+  maxPendingChars?: number;
+  maxUnackedChars?: number;
+}
+
+interface Chunk {
+  seq: number;
+  data: string;
+}
+
+/** A session the window has attached: its output is numbered and sent. */
+interface Attachment {
+  hosted: HostedSession;
+  unsubscribe: () => void;
+  /** Number of the last chunk received. */
+  seq: number;
+  pending: Chunk[];
+  pendingChars: number;
+  unacked: number;
+  /** A resync was sent and no new snapshot was taken since. */
+  resyncing: boolean;
+}
+
+function requiredNumber(params: Params, key: string): number {
+  const value = params?.[key];
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+    throw new MindalError('invalid_params', `${key} must be a positive number`);
+  }
+  return value;
+}
+
+/** The name of a workspace made from a folder: its basename (the path itself for a root). */
+export function workspaceNameFor(folder: string): string {
+  const name = basename(folder) || folder;
+  // A folder named like an ID (`s_ab12`) would never resolve by name.
+  return nameProblem(name) ? `${name} folder` : name;
+}
+
+export class WindowBridge {
+  private readonly core: BridgeOptions['core'];
+  private readonly options: BridgeOptions;
+  private readonly attached = new Map<SessionId, Attachment>();
+  private readonly unsubscribeModel: () => void;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private disposed = false;
+  private readonly flushMs: number;
+  private readonly maxPendingChars: number;
+  private readonly maxUnackedChars: number;
+
+  constructor(options: BridgeOptions) {
+    this.options = options;
+    this.core = options.core;
+    this.flushMs = options.flushMs ?? OUTPUT_FLUSH_MS;
+    this.maxPendingChars = options.maxPendingChars ?? MAX_PENDING_CHARS;
+    this.maxUnackedChars = options.maxUnackedChars ?? MAX_UNACKED_CHARS;
+    this.unsubscribeModel = this.core.model.subscribe((message) => this.onModelEvent(message));
+  }
+
+  /** A request from the window. Rejects with a `MindalError`. */
+  async invoke(method: string, params: Params): Promise<unknown> {
+    if (this.disposed) throw new MindalError('internal', 'Mindal is shutting down');
+    switch (method) {
+      case 'app.state':
+        return this.state();
+      case 'session.snapshot':
+        return this.snapshot(params);
+      case 'session.resize':
+        return this.resize(params);
+      case 'session.input':
+        return this.input(params);
+      case 'workspace.new':
+        return this.newWorkspace();
+      default:
+        return this.core.dispatch(method, params);
+    }
+  }
+
+  /** The window parsed `chars` characters of a session's output. */
+  ack(session: SessionId, chars: number): void {
+    const a = this.attached.get(session);
+    if (!a || !Number.isFinite(chars) || chars <= 0) return;
+    a.unacked = Math.max(0, a.unacked - chars);
+    if (a.pending.length > 0) this.scheduleFlush();
+  }
+
+  /** The window (re)loaded: it has attached nothing. */
+  reset(): void {
+    for (const a of this.attached.values()) a.unsubscribe();
+    this.attached.clear();
+    this.clearFlushTimer();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.reset();
+    this.unsubscribeModel();
+  }
+
+  /** Attached sessions (tests). */
+  attachedSessions(): SessionId[] {
+    return [...this.attached.keys()];
+  }
+
+  private state(): WindowState {
+    return { workspaces: this.core.model.listWorkspaces(), sessions: this.core.model.listSessions() };
+  }
+
+  private hostedSession(session: Session): HostedSession {
+    const hosted = this.core.host.get(session.id);
+    if (!hosted) throw new MindalError('not_found', `Session ${session.id} has no terminal`);
+    return hosted;
+  }
+
+  /**
+   * The session's terminal serialized, with the number of the last output chunk it contains.
+   * Starts sending the session's output to the window.
+   */
+  private snapshot(params: Params): Promise<SnapshotResult> {
+    const session = this.core.model.resolveSession(params);
+    const hosted = this.hostedSession(session);
+    let a = this.attached.get(session.id);
+    if (!a || a.hosted !== hosted) {
+      a?.unsubscribe();
+      const attachment: Attachment = {
+        hosted,
+        unsubscribe: () => {},
+        seq: 0,
+        pending: [],
+        pendingChars: 0,
+        unacked: 0,
+        resyncing: false,
+      };
+      attachment.unsubscribe = hosted.onOutput((data) => this.onOutput(attachment, data));
+      this.attached.set(session.id, attachment);
+      a = attachment;
+    }
+    // Everything received so far is in the snapshot: drop it instead of sending it.
+    const seq = a.seq;
+    a.pending = [];
+    a.pendingChars = 0;
+    a.unacked = 0;
+    a.resyncing = false;
+    const attachment = a;
+    return new Promise((resolve) => {
+      // The write callback runs right after the headless terminal parsed every chunk written
+      // before it, and before it parses any later one: serializing here gives exactly `seq`.
+      hosted.terminal.write('', () => {
+        resolve({ data: hosted.serialize(), seq, cols: hosted.cols, rows: hosted.rows });
+        if (this.attached.get(session.id) === attachment && attachment.pending.length > 0) this.scheduleFlush();
+      });
+    });
+  }
+
+  private resize(params: Params): { ok: true } {
+    const session = this.core.model.resolveSession(params);
+    this.hostedSession(session).resize(requiredNumber(params, 'cols'), requiredNumber(params, 'rows'));
+    return { ok: true };
+  }
+
+  /** User keystrokes: straight to the program. */
+  private input(params: Params): { ok: true } {
+    const session = this.core.model.resolveSession(params);
+    const data = params?.data;
+    if (typeof data !== 'string') throw new MindalError('invalid_params', 'data must be a string');
+    this.hostedSession(session).input(data);
+    return { ok: true };
+  }
+
+  /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
+  private async newWorkspace(): Promise<{ workspace: Workspace; session: Session } | null> {
+    const folder = await this.options.pickFolder();
+    if (!folder) return null;
+    const workspace = this.core.model.createWorkspace({ name: workspaceNameFor(folder), cwd: folder });
+    const session = this.core.model.createSession({ workspace: workspace.id });
+    return { workspace: this.core.model.getWorkspace(workspace.id) ?? workspace, session };
+  }
+
+  private onModelEvent(message: EventMessage): void {
+    if (message.event === 'session.closed') {
+      const a = this.attached.get(message.data.id);
+      if (a) {
+        a.unsubscribe();
+        this.attached.delete(message.data.id);
+      }
+    }
+    this.options.sendEvent(message);
+  }
+
+  private onOutput(a: Attachment, data: string): void {
+    a.seq += 1;
+    if (a.resyncing) return; // the window fetches a new snapshot, which will contain this
+    a.pending.push({ seq: a.seq, data });
+    a.pendingChars += data.length;
+    if (a.pendingChars > this.maxPendingChars) {
+      a.pending = [];
+      a.pendingChars = 0;
+      a.resyncing = true;
+      const id = a.hosted.id;
+      this.options.sendOutput({ kind: 'resync', session: id });
+      return;
+    }
+    this.scheduleFlush();
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer || this.disposed) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush();
+    }, this.flushMs);
+  }
+
+  private clearFlushTimer(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+  }
+
+  /** Sends each attached session's pending output (as far as its unacknowledged window allows). */
+  flush(): void {
+    for (const [id, a] of this.attached) {
+      if (a.pending.length === 0 || a.unacked >= this.maxUnackedChars) continue;
+      const first = a.pending[0]!.seq;
+      const last = a.pending[a.pending.length - 1]!.seq;
+      const data = a.pending.length === 1 ? a.pending[0]!.data : a.pending.map((c) => c.data).join('');
+      a.pending = [];
+      a.pendingChars = 0;
+      a.unacked += data.length;
+      this.options.sendOutput({ kind: 'data', session: id, data, firstSeq: first, lastSeq: last });
+    }
+  }
+}

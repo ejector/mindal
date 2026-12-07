@@ -1,0 +1,37 @@
+// The messages between main and the window (IPC): channel names and payload shapes. Shared by
+// main (`src/main/ipc.ts`, `src/main/bridge.ts`), the preload and the renderer (types only).
+import type { ErrorPayload, Session, SessionId, Workspace } from '../core/types';
+
+/** Renderer → main request (`ipcRenderer.invoke`): `(method, params)` → `InvokeReply`. */
+export const INVOKE_CHANNEL = 'mindal:invoke';
+/** Main → renderer: one Model event (`EventMessage`). */
+export const EVENT_CHANNEL = 'mindal:event';
+/** Main → renderer: an `OutputMessage`. */
+export const OUTPUT_CHANNEL = 'mindal:output';
+/** Renderer → main (`ipcRenderer.send`): `(session, chars)` of output the terminal has parsed. */
+export const ACK_CHANNEL = 'mindal:ack';
+
+/** A reply to `invoke`: errors travel as data, so their code survives IPC. */
+export type InvokeReply = { result: unknown } | { error: ErrorPayload };
+
+/**
+ * Output of an attached session: chunks `firstSeq`..`lastSeq` joined, or `resync` (output was
+ * dropped: fetch a new snapshot).
+ */
+export type OutputMessage =
+  | { kind: 'data'; session: SessionId; data: string; firstSeq: number; lastSeq: number }
+  | { kind: 'resync'; session: SessionId };
+
+/** `session.snapshot`: the serialized terminal and the number of the last output chunk it contains. */
+export interface SnapshotResult {
+  data: string;
+  seq: number;
+  cols: number;
+  rows: number;
+}
+
+/** `app.state`: everything the sidebar shows, in order. */
+export interface WindowState {
+  workspaces: Workspace[];
+  sessions: Session[];
+}

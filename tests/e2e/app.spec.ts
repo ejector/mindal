@@ -1,0 +1,187 @@
+// The window with its sidebar and terminals: first launch, typing, sessions created by the CLI
+// from inside a session, rename and close, new sessions and workspaces, one instance per data
+// folder.
+import { spawn } from 'node:child_process';
+import { mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test } from '@playwright/test';
+import type { Session, Workspace } from '../../src/core/protocol';
+import {
+  expectTerminalText,
+  isolatedEnv,
+  launchApp,
+  mindalJson,
+  screenshot,
+  selectedSession,
+  sessionRow,
+  tempDir,
+  workspaceGroup,
+  type LaunchedApp,
+} from './helpers';
+
+let launched: LaunchedApp | null = null;
+const extraDirs: string[] = [];
+
+test.afterEach(async () => {
+  await launched?.close();
+  launched = null;
+  for (const dir of extraDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** Types a command line into the focused terminal and presses Enter. */
+async function typeCommand(launch: LaunchedApp, command: string): Promise<void> {
+  await launch.window.keyboard.type(command);
+  await launch.window.keyboard.press('Enter');
+}
+
+/** The selected session's ID once its terminal shows the shell prompt. */
+async function readySelectedSession(launch: LaunchedApp): Promise<string> {
+  await expect(launch.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
+  const id = await selectedSession(launch.window);
+  expect(id).toMatch(/^s_/);
+  await expectTerminalText(launch.window, id!, /\$ $/);
+  return id!;
+}
+
+test('first launch shows the default workspace with its shell selected; typing runs commands', async () => {
+  launched = await launchApp();
+  const { window } = launched;
+
+  await expect(workspaceGroup(window, 'default')).toBeVisible();
+  await expect(sessionRow(window, 'shell')).toHaveClass(/selected/);
+  const id = await readySelectedSession(launched);
+
+  await typeCommand(launched, 'echo hi');
+  await expectTerminalText(window, id, /^hi$/m);
+  // The same text is in main's terminal, which agents read.
+  const { text } = await mindalJson<{ text: string }>(launched.dataDir, ['session', 'read', id]);
+  expect(text).toMatch(/^hi$/m);
+  await screenshot(window, 'app-first-launch');
+});
+
+test('heavy output reaches the window complete and in order', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  await typeCommand(launched, 'seq 1 300000; echo end-of-output');
+  await expectTerminalText(window, id, /^299999\n300000\nend-of-output\n\$ $/m, 30_000);
+  const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', id, '--lines', '4']);
+  expect(text).toBe('299999\n300000\nend-of-output\n$');
+  const lines = (await window.evaluate((s) => (window as unknown as { mindalDebug: { terminalText(s: string): string[] } }).mindalDebug.terminalText(s), id)) ?? [];
+  // Consecutive numbers: nothing lost or doubled between the snapshot, the batches and any resync.
+  const numbers = lines.filter((l) => /^\d+$/.test(l)).map(Number);
+  expect(numbers.length).toBeGreaterThan(1000);
+  for (let i = 1; i < numbers.length; i++) expect(numbers[i]).toBe(numbers[i - 1]! + 1);
+});
+
+test('a session created by the CLI from inside a session appears in the sidebar', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+
+  await typeCommand(launched, 'mindal session new --workspace default --name worker');
+  await expect(sessionRow(window, 'worker')).toBeVisible({ timeout: 15_000 });
+  // `session new` printed the new ID in the shell; the selection stayed.
+  const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  const worker = sessions.find((s) => s.name === 'worker')!;
+  expect(worker.owner).toBe(shell);
+  await expectTerminalText(window, shell, new RegExp(`^${worker.id}$`, 'm'));
+  expect(await selectedSession(window)).toBe(shell);
+
+  // Opening it shows its own terminal.
+  await sessionRow(window, 'worker').click();
+  await expect(sessionRow(window, 'worker')).toHaveClass(/selected/);
+  await expectTerminalText(window, worker.id, /\$ $/);
+  await expect(window.locator(`.terminal-view[data-session="${shell}"]`)).toBeHidden();
+  await expect(window.locator(`.terminal-view[data-session="${worker.id}"]`)).toBeVisible();
+  await screenshot(window, 'app-cli-session');
+});
+
+test('sessions and workspaces are renamed and closed from the sidebar', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  await readySelectedSession(launched);
+  await mindalJson(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'worker']);
+  await expect(sessionRow(window, 'worker')).toBeVisible();
+
+  // Rename a session: double-click, type, Enter.
+  await sessionRow(window, 'worker').locator('.session-name').dblclick();
+  const input = window.locator('.session .rename-input');
+  await expect(input).toBeFocused();
+  await input.fill('builder');
+  await input.press('Enter');
+  await expect(sessionRow(window, 'builder')).toBeVisible();
+  await expect(sessionRow(window, 'worker')).toHaveCount(0);
+  let sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  expect(sessions.map((s) => s.name).sort()).toEqual(['builder', 'shell']);
+
+  // Esc cancels a rename.
+  await sessionRow(window, 'builder').locator('.session-name').dblclick();
+  await window.locator('.session .rename-input').fill('ignored');
+  await window.locator('.session .rename-input').press('Escape');
+  await expect(sessionRow(window, 'builder')).toBeVisible();
+
+  // Rename the workspace.
+  await workspaceGroup(window, 'default').locator('.workspace-name').dblclick();
+  await window.locator('.workspace-row .rename-input').fill('main');
+  await window.locator('.workspace-row .rename-input').press('Enter');
+  await expect(workspaceGroup(window, 'main')).toBeVisible();
+  const workspaces = await mindalJson<Workspace[]>(dataDir, ['workspace', 'list']);
+  expect(workspaces.map((ws) => ws.name)).toEqual(['main']);
+  await screenshot(window, 'app-renamed');
+
+  // Close a session with its close button.
+  await sessionRow(window, 'builder').hover();
+  await sessionRow(window, 'builder').locator('.close').click();
+  await expect(sessionRow(window, 'builder')).toHaveCount(0);
+  sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  expect(sessions.map((s) => s.name)).toEqual(['shell']);
+
+  // Closing the selected session selects the next one; closing the last workspace empties the window.
+  await workspaceGroup(window, 'main').locator('.workspace-row').hover();
+  await workspaceGroup(window, 'main').locator('.workspace-row .close').click();
+  await expect(window.locator('.workspace')).toHaveCount(0);
+  await expect(window.locator('.terminal-empty')).toBeVisible();
+  expect(await mindalJson<Workspace[]>(dataDir, ['workspace', 'list'])).toEqual([]);
+  await screenshot(window, 'app-closed');
+});
+
+test('new sessions and workspaces from the sidebar', async () => {
+  const projects = tempDir('mindal-e2e-pick-');
+  extraDirs.push(projects);
+  const folder = join(projects, 'project-x');
+  mkdirSync(folder);
+  launched = await launchApp({ env: { MINDAL_TEST_PICK_FOLDER: folder } });
+  const { window, dataDir } = launched;
+  const first = await readySelectedSession(launched);
+
+  // + on the workspace: a new shell there, selected.
+  await workspaceGroup(window, 'default').locator('.add-session').click();
+  await expect(sessionRow(window, 'shell-2')).toHaveClass(/selected/);
+  const second = await readySelectedSession(launched);
+  expect(second).not.toBe(first);
+
+  // + in the header: the folder picker, a workspace named after the folder with a shell in it.
+  await window.locator('.new-workspace').click();
+  await expect(workspaceGroup(window, 'project-x')).toBeVisible();
+  const third = await readySelectedSession(launched);
+  await expect(workspaceGroup(window, 'project-x').locator('.session.selected')).toBeVisible();
+  await typeCommand(launched, 'pwd');
+  await expectTerminalText(window, third, new RegExp(`^${folder}$`, 'm'));
+  const workspaces = await mindalJson<Workspace[]>(dataDir, ['workspace', 'list']);
+  expect(workspaces.find((ws) => ws.name === 'project-x')?.cwd).toBe(folder);
+  await screenshot(window, 'app-new-workspace');
+});
+
+test('a second launch on the same data folder exits and leaves the first one running', async () => {
+  launched = await launchApp();
+  await readySelectedSession(launched);
+  const electronPath = require('electron') as unknown as string;
+  const second = spawn(electronPath, [join(__dirname, '..', '..')], { env: isolatedEnv(launched.dataDir), stdio: 'ignore' });
+  const code = await new Promise<number | null>((resolve) => second.on('exit', (c) => resolve(c)));
+  expect(code).toBe(0);
+  // The first instance still serves its sessions.
+  const sessions = await mindalJson<Session[]>(launched.dataDir, ['session', 'list']);
+  expect(sessions).toHaveLength(1);
+  await expect(launched.window.locator('.session.selected')).toBeVisible();
+});

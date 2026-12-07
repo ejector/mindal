@@ -1,2 +1,207 @@
-// One xterm.js per opened session. Implemented in Task 8.
-export {};
+// One xterm.js per opened session (created when the session is first selected, hidden while
+// another one is shown). A view attaches with a snapshot of the session's headless terminal and
+// then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot.
+import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { Terminal } from '@xterm/xterm';
+import type { SessionId } from '../core/types';
+import type { OutputMessage, SnapshotResult } from '../preload/messages';
+import { OutputGate, type OutputBatch } from './output-gate';
+
+const THEME = {
+  background: '#1e1e1e',
+  foreground: '#cccccc',
+  cursor: '#cccccc',
+  selectionBackground: '#264f78',
+};
+
+export class TerminalView {
+  readonly element: HTMLDivElement;
+  readonly terminal: Terminal;
+  private readonly fitAddon = new FitAddon();
+  private readonly gate = new OutputGate();
+  private disposed = false;
+  /** Bumped by every attach: a late snapshot of an earlier attach is ignored. */
+  private attachRun = 0;
+
+  constructor(
+    readonly session: SessionId,
+    container: HTMLElement,
+  ) {
+    this.element = document.createElement('div');
+    this.element.className = 'terminal-view';
+    this.element.dataset.session = session;
+    container.appendChild(this.element);
+
+    this.terminal = new Terminal({
+      fontFamily: 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+      fontSize: 13,
+      scrollback: 10_000,
+      allowProposedApi: true,
+      theme: THEME,
+    });
+    this.terminal.loadAddon(this.fitAddon);
+    this.terminal.open(this.element);
+    this.loadWebgl();
+
+    this.terminal.onData((data) => {
+      void window.mindal.invoke('session.input', { session, data }).catch(() => {});
+    });
+    this.terminal.onResize(({ cols, rows }) => {
+      void window.mindal.invoke('session.resize', { session, cols, rows }).catch(() => {});
+    });
+  }
+
+  /** The WebGL renderer, or xterm's DOM renderer when WebGL is not available (or its context is lost). */
+  private loadWebgl(): void {
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      this.terminal.loadAddon(webgl);
+      this.element.dataset.renderer = 'webgl';
+    } catch {
+      this.element.dataset.renderer = 'dom';
+    }
+  }
+
+  /** Fetches a snapshot of the session and writes it into a clean terminal, then the output after it. */
+  async attach(): Promise<void> {
+    const run = ++this.attachRun;
+    this.gate.begin();
+    let snapshot: SnapshotResult;
+    try {
+      snapshot = await window.mindal.invoke<SnapshotResult>('session.snapshot', { session: this.session });
+    } catch {
+      return; // closed meanwhile: the view goes away with its session
+    }
+    if (this.disposed || run !== this.attachRun) return;
+    this.terminal.reset();
+    if (snapshot.cols !== this.terminal.cols || snapshot.rows !== this.terminal.rows) {
+      this.terminal.resize(snapshot.cols, snapshot.rows);
+    }
+    this.terminal.write(snapshot.data);
+    for (const batch of this.gate.ready(snapshot.seq)) this.writeBatch(batch);
+    // The window's size wins over the snapshot's once it is written.
+    this.fit();
+  }
+
+  /** Output for this session from main. */
+  receive(message: OutputMessage): void {
+    if (this.disposed) return;
+    if (message.kind === 'resync') {
+      void this.attach();
+      return;
+    }
+    for (const batch of this.gate.push(message)) this.writeBatch(batch);
+  }
+
+  private writeBatch(batch: OutputBatch): void {
+    const chars = batch.data.length;
+    // Acknowledged once parsed, so main never sends far ahead of what the terminal keeps up with.
+    this.terminal.write(batch.data, () => window.mindal.ack(this.session, chars));
+  }
+
+  get visible(): boolean {
+    return !this.element.hidden;
+  }
+
+  show(): void {
+    this.element.hidden = false;
+    this.fit();
+    this.terminal.focus();
+  }
+
+  hide(): void {
+    this.element.hidden = true;
+  }
+
+  /** Fits the terminal to its element (only while shown); a new size goes to main through `onResize`. */
+  fit(): void {
+    if (this.disposed || this.element.hidden) return;
+    const size = this.fitAddon.proposeDimensions();
+    if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return;
+    const cols = Math.max(2, size.cols);
+    const rows = Math.max(1, size.rows);
+    if (cols !== this.terminal.cols || rows !== this.terminal.rows) this.terminal.resize(cols, rows);
+  }
+
+  /** The terminal's text, one string per buffer line (diagnostics and E2E tests). */
+  text(): string[] {
+    const buffer = this.terminal.buffer.active;
+    const lines: string[] = [];
+    for (let y = 0; y < buffer.length; y++) lines.push(buffer.getLine(y)?.translateToString(true) ?? '');
+    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+    return lines;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.terminal.dispose();
+    this.element.remove();
+  }
+}
+
+/** The terminal area: one view per opened session, the selected one shown. */
+export class TerminalArea {
+  private readonly views = new Map<SessionId, TerminalView>();
+  private current: SessionId | null = null;
+  private readonly empty: HTMLDivElement;
+
+  constructor(private readonly container: HTMLElement) {
+    this.empty = document.createElement('div');
+    this.empty.className = 'terminal-empty';
+    this.empty.textContent = 'No session. Create one with + in the sidebar.';
+    container.appendChild(this.empty);
+    let frame = 0;
+    new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => this.currentView()?.fit());
+    }).observe(container);
+  }
+
+  private currentView(): TerminalView | undefined {
+    return this.current === null ? undefined : this.views.get(this.current);
+  }
+
+  /** Shows the session's terminal (created and attached the first time); null shows the empty state. */
+  show(session: SessionId | null): void {
+    this.empty.hidden = session !== null;
+    if (session === this.current) return;
+    this.currentView()?.hide();
+    this.current = session;
+    if (session === null) return;
+    let view = this.views.get(session);
+    if (!view) {
+      view = new TerminalView(session, this.container);
+      this.views.set(session, view);
+      view.show(); // sized before the snapshot, so main's terminal already has the window's size
+      void view.attach();
+    } else {
+      view.show();
+    }
+  }
+
+  /** Puts the keyboard focus into the shown terminal. */
+  focus(): void {
+    this.currentView()?.terminal.focus();
+  }
+
+  /** Removes the views of sessions that no longer exist. */
+  retain(sessions: Set<SessionId>): void {
+    for (const [id, view] of this.views) {
+      if (sessions.has(id)) continue;
+      view.dispose();
+      this.views.delete(id);
+      if (this.current === id) this.current = null;
+    }
+  }
+
+  receive(message: OutputMessage): void {
+    this.views.get(message.session)?.receive(message);
+  }
+
+  view(session: SessionId): TerminalView | undefined {
+    return this.views.get(session);
+  }
+}
