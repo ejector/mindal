@@ -39,11 +39,12 @@ export interface PtyProcess {
    * have their own groups). Processes seen by an earlier call are remembered, so a later SIGKILL
    * still reaches jobs left behind after the process itself exited; a group is signalled only
    * while the process table still shows one of those processes in it with the same group and start
-   * time (a PID or group ID reused after the tree is gone is never hit); once the PTY's process has
+   * time (a PID or group ID reused after the tree is gone is never hit), except when `ps` fails:
+   * then the groups seen so far are signalled unchecked; once the PTY's process has
    * exited, it is no longer signalled itself. The process table is read asynchronously, so the signals go out
    * when `ps` answers; calls are signalled in order. May return a promise that settles once this
    * call's signals are out.
-   * Windows: the process is killed and the signal is ignored.
+   * Windows: the process is killed and the signal is ignored; nothing is done once it has exited.
    */
   kill(signal?: NodeJS.Signals): void | Promise<void>;
 }
@@ -183,7 +184,13 @@ class NodePtyProcess implements PtyProcess {
 
   kill(signal: NodeJS.Signals = 'SIGHUP'): Promise<void> {
     if (isWindows) {
-      this.pty.kill();
+      // As on macOS/Linux, an exited PTY is not signalled again (the SIGKILL round runs after exit).
+      if (this.exited) return Promise.resolve();
+      try {
+        this.pty.kill();
+      } catch {
+        // Already gone.
+      }
       return Promise.resolve();
     }
     this.killRound = this.killRound.then(() => this.signalTree(signal));

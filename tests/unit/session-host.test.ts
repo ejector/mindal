@@ -11,6 +11,8 @@ class FakePty implements PtyProcess {
   readonly written: string[] = [];
   readonly signals: string[] = [];
   readonly sizes: Array<[number, number]> = [];
+  /** When set, `kill` records the signal and then throws it synchronously. */
+  killError: Error | null = null;
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(readonly options: PtySpawnOptions) {}
@@ -30,6 +32,7 @@ class FakePty implements PtyProcess {
   }
   kill(signal?: NodeJS.Signals): void {
     this.signals.push(signal ?? 'SIGHUP');
+    if (this.killError) throw this.killError;
   }
   output(data: string): void {
     for (const l of this.dataListeners) l(data);
@@ -337,6 +340,22 @@ describe('SessionHost (fake PTY)', () => {
     expect(p.signals).toEqual(['SIGHUP']);
     await host.dispose();
     expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
+  });
+
+  it('a kill that throws synchronously is logged and does not stop dispose from killing the other sessions', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { backend, host } = makeHost({ killGraceMs: 10_000 });
+    host.start(shellSpec('s_a001'));
+    host.start(shellSpec('s_a002'));
+    const [first, second] = backend.spawned as [FakePty, FakePty];
+    first.killError = new Error('pty gone');
+    const done = host.dispose();
+    expect(second.signals).toEqual(['SIGHUP']);
+    for (const p of backend.spawned) p.exit({ exitCode: 0, signal: 1 });
+    await done;
+    expect(first.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect(second.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect(error).toHaveBeenCalledTimes(2);
   });
 });
 

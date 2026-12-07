@@ -111,12 +111,6 @@ export function countClaudeRuns(chain: ProcessInfo[], column: 'comm' | 'args'): 
   return runs;
 }
 
-/** `sessionChain` then `countClaudeRuns`: the separate `claude` runs up to the session root. */
-export function claudeRunsInChain(table: Map<number, ProcessInfo>, startPid: number, column: 'comm' | 'args', appPid?: number): number | 'outside' | null {
-  const chain = sessionChain(table, startPid, appPid);
-  return Array.isArray(chain) ? countClaudeRuns(chain, column) : chain;
-}
-
 export interface HookGuardOptions {
   env?: Env;
   platform?: NodeJS.Platform;

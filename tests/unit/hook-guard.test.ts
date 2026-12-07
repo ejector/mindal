@@ -1,6 +1,6 @@
 // `status set --hook`: the nested-claude check over a process table.
 import { describe, expect, it } from 'vitest';
-import { claudeRunsInChain, hookShouldReport, isClaudeProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
+import { countClaudeRuns, hookShouldReport, isClaudeProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
 
 /** A `ps` table from `[pid, ppid, command]` rows. */
 function ps(rows: Array<[number, number, string]>): string {
@@ -46,7 +46,13 @@ describe('isClaudeProcess', () => {
   });
 });
 
-describe('claudeRunsInChain', () => {
+/** `sessionChain` then `countClaudeRuns`, as `hookShouldReport` uses them. */
+function runs(table: ReturnType<typeof parseProcessTable>, startPid: number, appPid?: number): number | 'outside' | null {
+  const chain = sessionChain(table, startPid, appPid);
+  return Array.isArray(chain) ? countClaudeRuns(chain, 'comm') : chain;
+}
+
+describe('sessionChain and countClaudeRuns', () => {
   // app 100 → session shell 200 → claude 300 (the agent, one process) → Bash tool zsh 400 →
   // claude 500 → its hook sh 600. The agent's own hook: sh 700. A `claude` started by a `claude`
   // directly (`claude rc` starts its sessions as `claude --print --sdk-url …`): 310 → hook sh 710.
@@ -74,22 +80,22 @@ describe('claudeRunsInChain', () => {
   );
 
   it('counts separate claude runs up to the session root', () => {
-    expect(claudeRunsInChain(table, 600, 'comm', 100)).toBe(2);
-    expect(claudeRunsInChain(table, 700, 'comm', 100)).toBe(1);
+    expect(runs(table, 600, 100)).toBe(2);
+    expect(runs(table, 700, 100)).toBe(1);
     // A claude started by a claude directly counts as the same run.
-    expect(claudeRunsInChain(table, 710, 'comm', 100)).toBe(1);
-    expect(claudeRunsInChain(table, 200, 'comm', 100)).toBe(0);
-    expect(claudeRunsInChain(table, 100, 'comm', 100)).toBe(0);
+    expect(runs(table, 710, 100)).toBe(1);
+    expect(runs(table, 200, 100)).toBe(0);
+    expect(runs(table, 100, 100)).toBe(0);
   });
 
   it('stops at the app: a claude above Mindal does not count', () => {
-    expect(claudeRunsInChain(table, 700, 'comm')).toBe(2); // without the app PID the walk goes to the top
+    expect(runs(table, 700)).toBe(2); // without the app PID the walk goes to the top
   });
 
   it('is outside Mindal when the walk ends without meeting the app', () => {
-    expect(claudeRunsInChain(table, 930, 'comm', 100)).toBe('outside');
-    expect(claudeRunsInChain(table, 6, 'comm', 100)).toBe('outside');
-    expect(claudeRunsInChain(table, 930, 'comm')).toBe(1); // without the app PID nothing tells
+    expect(runs(table, 930, 100)).toBe('outside');
+    expect(runs(table, 6, 100)).toBe('outside');
+    expect(runs(table, 930)).toBe(1); // without the app PID nothing tells
   });
 
   it('lists the chain from the start up to the session root', () => {
@@ -98,7 +104,7 @@ describe('claudeRunsInChain', () => {
   });
 
   it('returns null when the chain cannot be read', () => {
-    expect(claudeRunsInChain(table, 999, 'comm', 100)).toBeNull();
+    expect(runs(table, 999, 100)).toBeNull();
   });
 });
 

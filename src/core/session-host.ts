@@ -489,7 +489,9 @@ export class HostedSession {
     const target = this.pty;
     this.killTarget = target;
     this.killDone = new Promise((resolve) => (this.resolveKillDone = resolve));
-    void target.kill('SIGHUP');
+    void signalProcess(target, 'SIGHUP').catch((error: unknown) => {
+      console.error(`SessionHost: killing ${this.id} failed:`, error);
+    });
     this.killTimer = setTimeout(() => {
       this.killTimer = null;
       void this.sendSigkill();
@@ -513,7 +515,7 @@ export class HostedSession {
     if (this.killTimer) clearTimeout(this.killTimer);
     this.killTimer = null;
     const target = this.killTarget;
-    this.sigkillSent ??= Promise.resolve(target?.kill('SIGKILL')).catch((error: unknown) => {
+    this.sigkillSent ??= (target ? signalProcess(target, 'SIGKILL') : Promise.resolve()).catch((error: unknown) => {
       console.error(`SessionHost: killing ${this.id} failed:`, error);
     }).finally(() => this.resolveKillDone?.());
     return this.sigkillSent;
@@ -529,6 +531,15 @@ export class HostedSession {
     this.clearQuietTimer();
     this.listeners.clear();
     this.terminal.dispose();
+  }
+}
+
+/** Signals a PTY's process; a synchronous throw from `kill` becomes a rejected promise. */
+function signalProcess(target: PtyProcess, signal: NodeJS.Signals): Promise<void> {
+  try {
+    return Promise.resolve(target.kill(signal));
+  } catch (error) {
+    return Promise.reject(error);
   }
 }
 

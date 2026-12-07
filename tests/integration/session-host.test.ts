@@ -1,4 +1,5 @@
 // SessionHost against real node-pty with a clean bash (`--noprofile --norc`).
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,15 @@ const posix = process.platform !== 'win32';
 const root = mkdtempSync(join(tmpdir(), 'mindal-host-'));
 const binDir = join(root, 'bin');
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/** The first letter of a process's `ps` state (`Z` for a zombie), or `gone`. */
+function processState(pid: number): string {
+  try {
+    return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().charAt(0) || 'gone';
+  } catch {
+    return 'gone'; // `ps -p` exits 1 when the PID is not in the table.
+  }
+}
 
 const events = { cwd: [] as string[], titles: [] as string[], exits: [] as Array<[string, number]> };
 let host: SessionHost;
@@ -170,8 +180,8 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     const pid = Number(line.slice(4));
     expect(() => process.kill(pid, 0)).not.toThrow();
     await host.dispose();
-    // Signalled before dispose resolved; the reparented job is reaped by init shortly after.
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 400, interval: 10 });
+    // Signalled before dispose resolved: the reparented job is a zombie until init reaps it, or gone.
+    await vi.waitFor(() => expect(['Z', 'gone']).toContain(processState(pid)), { timeout: 5000, interval: 20 });
   });
 
   it('close escalates to SIGKILL when SIGHUP is ignored', async () => {

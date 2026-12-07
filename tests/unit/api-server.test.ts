@@ -1,8 +1,8 @@
 // The API server's pure parts: socket paths and `session.wait` semantics against a Model without processes.
 import { describe, expect, it } from 'vitest';
-import { MAX_SOCKET_PATH_BYTES, socketPathFor, waitForSession } from '../../src/core/api-server';
+import { encodeLine, MAX_SOCKET_PATH_BYTES, socketPathFor, waitForSession } from '../../src/core/api-server';
 import { Model } from '../../src/core/model';
-import { MindalError, type ErrorCode } from '../../src/core/protocol';
+import { MAX_LINE_BYTES, MindalError, type ErrorCode } from '../../src/core/protocol';
 
 function setup() {
   const model = new Model({ defaultCwd: '/home/u', now: () => 1000 });
@@ -63,6 +63,18 @@ describe('socketPathFor', () => {
     const a = socketPathFor('C:\\data', 'win32');
     expect(a).toMatch(/^\\\\\.\\pipe\\mindal-[0-9a-f]{16}$/);
     expect(socketPathFor('C:\\data', 'win32')).not.toBe(a);
+  });
+});
+
+describe('encodeLine', () => {
+  it('sends a response as one line', () => {
+    expect(encodeLine({ id: 1, result: { text: 'hi' } })).toBe('{"id":1,"result":{"text":"hi"}}\n');
+  });
+
+  it('answers internal with a hint at --lines when a result would pass the line cap', () => {
+    const text = 'é'.repeat(MAX_LINE_BYTES / 2); // under the cap in characters, over it in bytes
+    const line = encodeLine({ id: 7, result: { text } });
+    expect(JSON.parse(line)).toEqual({ id: 7, error: { code: 'internal', message: expect.stringMatching(/too large.*--lines/) } });
   });
 });
 

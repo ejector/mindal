@@ -427,7 +427,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   are pending after the end, an empty line is written every second: a client that is gone makes
   the write fail, which closes the connection and cancels its waits. A malformed line is
   answered `invalid_params` (id `null`, or the request's id when it has one). A connection whose
-  unread output passes 16 MiB (a subscriber that stopped reading) is dropped. At shutdown every
+  unread output already passes 16 MiB when the next message is written (a subscriber that
+  stopped reading) is dropped; one large response alone does not drop it. A result whose line
+  would pass the 16 MiB line cap is answered `internal` ("The result is too large to send …;
+  read fewer lines with --lines") instead. At shutdown every
   request not answered yet is answered `Mindal is shutting down` and its late result dropped.
 - `events.subscribe {workspace?}` → `{subscribed: true}`, then `{event, data}` lines for every
   model event (with `workspace`: only that workspace's events and its sessions' events). The
@@ -543,7 +546,10 @@ its own files there too.
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
   statuses and titles (written with the next other change), debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
-  from being reused after a restart.
+  from being reused after a restart. It is never pruned (an agent may still hold a closed ID):
+  it grows by about 14 bytes per closed workspace or session, some 0.5 MB after 36,000 closes,
+  and with the 200 ms debounce a burst of changes (a `cd` per OSC 7 cwd update) writes at most
+  five times a second.
 - Loading checks the shape, the Model's rules (`ws_…`/`s_…` ID shapes, also for `retiredIds`
   and owners; names not blank, single line, not ID-like; session names unique per workspace;
   absolute cwds) and the cross-references (every session listed by its workspace and vice
