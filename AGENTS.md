@@ -13,6 +13,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
 - Title bar (page-drawn bar and menu) plan and decisions: [`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md)
+- Release builds (packaging, release workflow) plan and decisions: [`docs/plans/2026-12-08-release-builds.md`](docs/plans/2026-12-08-release-builds.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -61,6 +62,8 @@ Tests must never touch the real user setup:
 | `npm test` | vitest: unit + integration projects |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
+| `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
+| `npm run test:packaged` | Playwright smoke test of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable) |
 | `npm run perf` | build, then the performance check (`tests/perf/perf.spec.ts`): 20 sessions, 10 printing, one shown; prints main's event-loop delay, memory and CPU, writes `test-results/perf/report.{txt,json}` (`MINDAL_PERF_SECONDS`, `MINDAL_PERF_IDLE_SECONDS`, `MINDAL_PERF_COMMAND` change the run) |
 
 ## Source layout
@@ -120,7 +123,9 @@ resources/              tray and app icons (drawn by scripts/make-icons.mjs; the
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 .github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
                         (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
-                        verified by hand)
+                        verified by hand); release.yml: installers per OS, packaged smoke
+                        test, draft GitHub Release on a tag
+electron-builder.yml    packaging: targets per OS, node-pty unpacked from app.asar, no publishing
 tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
@@ -130,6 +135,8 @@ tests/
   perf/                 performance check: perf.spec.ts (Playwright `_electron`, reuses
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
+  packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
+                        its own playwright.config.ts
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
@@ -209,10 +216,52 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   keys never reach accelerators; on macOS synthesized keys do not reach the app menu's key
   equivalents either); those tests and the window-buttons checks run only in CI.
 
+- Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
+  rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
+  `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must
+  stay enabled. Do not add a top-level `productName` to `package.json`: the app name `mindal`
+  keys the data folder, which the CLI computes too (`productName` lives in
+  `electron-builder.yml`; the smoke test checks `app.getName()`).
+- A change to the packaging is checked by the Release workflow on its pull request: it builds
+  and smoke-tests on every OS without publishing (see `## Releasing`).
+
+## Releasing
+
+Versions follow SemVer. Until 1.0.0: a new feature or a breaking change of the public API (the
+`mindal` commands, their options and `--json` output, the hooks `setup claude` writes) raises the
+minor version (0.1.0 → 0.2.0), a fix alone raises the patch (0.1.0 → 0.1.1). 1.0.0 comes when
+the owner decides the CLI is stable.
+
+Pushing a tag and publishing a release are the owner's decisions: an agent does them only when
+the owner asks for that release.
+
+1. Everything for the release is merged into the branch pull requests go to (now `mindal-v1`),
+   and its CI is green.
+2. Set the version on that branch: `npm version <x.y.z> --no-git-tag-version`, commit
+   `Release v<x.y.z>` and push.
+3. Tag that commit and push the tag: `git tag v<x.y.z> && git push origin v<x.y.z>`.
+4. The `Release` workflow (`.github/workflows/release.yml`) checks that the tag equals
+   `v` + the `package.json` version, packages the app on macOS, Windows and Ubuntu, runs
+   `npm run test:packaged` on each and creates a draft release `v<x.y.z>` with
+   `Mindal-<x.y.z>-arm64.dmg`, `Mindal-Setup-<x.y.z>.exe`, `Mindal-<x.y.z>.AppImage` and
+   `mindal_<x.y.z>_amd64.deb`. If it fails, fix on the branch, delete the tag
+   (`git push origin :refs/tags/v<x.y.z>`, `git tag -d v<x.y.z>`) and tag the fixed commit.
+5. Check the installers by hand: the smoke test runs the unpacked builds, not the installers.
+   At least download the `.dmg`, install it and open it the way the README says (the build is
+   unsigned); the `.exe`, `.deb` and AppImage where a machine is at hand.
+6. Edit the draft's notes (generated from the merged pull requests) and publish it.
+
+First release: `package.json` already says `0.1.0`, so step 2 is skipped and the tag is
+`v0.1.0`. The repository's default branch is `main`, which still holds only the first commit:
+visitors see its README, without the download section, until `mindal-v1` is merged into `main`
+or made the default branch.
+
 ## How to verify a change
 
 1. `npm run typecheck`
 2. `npm test`
 3. For anything the window shows or main does: `npm run test:e2e`, and look at the screenshots
    in `test-results/screenshots/`.
-4. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.
+4. For a change to the packaging or to what a packaged app does differently (`app.isPackaged`,
+   paths from `app.getAppPath()`): `npm run dist && npm run test:packaged`.
+5. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.
