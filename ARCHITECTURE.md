@@ -282,16 +282,18 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 
 ## Window and IPC
 
-- **Main** (`src/main/index.ts`): applies `MINDAL_DATA_DIR` to `userData` before `ready` (the
-  data folder is `userData`; the app keeps the name `mindal` without a `productName`, so the
-  default matches the CLI's), takes Electron's single-instance lock (keyed on `userData`; a
-  second launch focuses the first window and exits 0), creates the data folder (`0700`), starts
-  the core with the API (`MINDAL_TEST_SHELL` as the shell override, like run-core) and writes
-  the Electron shim in `beforeStart`, then registers the IPC handlers and opens the window. A
-  failed start (any of these steps) shows an error box, stops what already started and exits 1.
-  `MINDAL_TEST_MAX_PENDING_CHARS` and `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output
-  flow-control limits (E2E tests force a resync with them). It installs the app menu
-  (`menu.ts`) whose items send `mindal:command` to the focused window, and the tray icon.
+- **Main** (`src/main/index.ts`): on Linux adds the Chromium switch
+  `disable-accelerated-video-decode` (no VA-API probe at startup), applies `MINDAL_DATA_DIR` to
+  `userData` before `ready` (the data folder is `userData`; the app keeps the name `mindal`
+  without a `productName`, so the default matches the CLI's), takes Electron's single-instance
+  lock (keyed on `userData`; a second launch focuses the first window and exits 0), creates the
+  data folder (`0700`), starts the core with the API (`MINDAL_TEST_SHELL` as the shell override,
+  like run-core) and writes the Electron shim in `beforeStart`, then registers the IPC handlers
+  and opens the window. A failed start (any of these steps) shows an error box, stops what
+  already started and exits 1. `MINDAL_TEST_MAX_PENDING_CHARS` and
+  `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output flow-control limits (E2E tests force a resync
+  with them). It installs the app menu (`menu.ts`) whose items send `mindal:command` to the
+  focused window, and the tray icon.
 - **Lifecycle** (`src/main/index.ts`, `window.ts`, `tray.ts`, rules in `lifecycle.ts`):
   - Closing the window never quits: macOS and Windows hide it, Linux minimizes it (a tray icon
     is not available on every Linux desktop); a full-screen window on macOS leaves full screen
