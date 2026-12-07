@@ -144,6 +144,9 @@ export class HostedSession {
   private killTarget: PtyProcess | null = null;
   /** The SIGKILL round of the kill, once sent: settles when its signals are out. */
   private sigkillSent: Promise<void> | null = null;
+  /** Settles when the kill's SIGKILL round is out (created with the kill). */
+  private killDone: Promise<void> | null = null;
+  private resolveKillDone: (() => void) | null = null;
   private readonly exitWaiters: Array<() => void> = [];
   private readonly startWaiters: Array<() => void> = [];
   private _ready = false;
@@ -485,6 +488,7 @@ export class HostedSession {
     if (this._state === 'exited' || !this.pty || this.killTarget) return;
     const target = this.pty;
     this.killTarget = target;
+    this.killDone = new Promise((resolve) => (this.resolveKillDone = resolve));
     void target.kill('SIGHUP');
     this.killTimer = setTimeout(() => {
       this.killTimer = null;
@@ -500,13 +504,18 @@ export class HostedSession {
     return this.killTarget ? this.sendSigkill() : Promise.resolve();
   }
 
+  /** Settles once the kill's SIGKILL round is out; at once when the kill had no process to signal. */
+  whenKillDone(): Promise<void> {
+    return this.killDone ?? Promise.resolve();
+  }
+
   private sendSigkill(): Promise<void> {
     if (this.killTimer) clearTimeout(this.killTimer);
     this.killTimer = null;
     const target = this.killTarget;
     this.sigkillSent ??= Promise.resolve(target?.kill('SIGKILL')).catch((error: unknown) => {
       console.error(`SessionHost: killing ${this.id} failed:`, error);
-    });
+    }).finally(() => this.resolveKillDone?.());
     return this.sigkillSent;
   }
 
@@ -673,7 +682,7 @@ export class SessionHost {
     // Kept until its SIGKILL round is out: a shutdown meanwhile sends it at once.
     this.closing.add(session);
     void session.whenExited().then(() => session.dispose());
-    setTimeout(() => this.closing.delete(session), this.killGraceMs + 100).unref();
+    void session.whenKillDone().then(() => this.closing.delete(session));
   }
 
   /**

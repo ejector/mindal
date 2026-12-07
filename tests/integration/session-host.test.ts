@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { descendantGroups, liveTreeGroups, NodePtyBackend, parseProcessTable, readProcessTable } from '../../src/core/pty-backend';
+import { liveTreeGroups, NodePtyBackend, parseProcessTable, readProcessTable, type TreeMember } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
 import { sanitizedEnv } from '../test-env';
 
@@ -154,7 +154,7 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     s.input(`sh -c 'trap "" HUP; echo job=$$; while :; do sleep 0.1; done'\r`);
     const line = await waitForLine(s, (l) => l.startsWith('job='));
     const pid = Number(line.slice(4));
-    const groups = descendantGroups(s.pid!, (await readProcessTable())!);
+    const groups = liveTreeGroups(new Map([[s.pid!, { pgid: s.pid! }]]), parseProcessTable((await readProcessTable())!));
     expect(groups.has(pid)).toBe(true); // job control: the job leads its own group
     host.close(s.id);
     await s.whenExited();
@@ -184,25 +184,44 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
   });
 });
 
-describe('descendantGroups', () => {
-  it('collects the process groups of all descendants from ps output', () => {
-    const ps = ['  1     0     1', ' 10     1    10', ' 11    10    11', ' 12    11    11', ' 13    10    10', ' 20     1    20', ' 21    12    21', ''].join('\n');
-    expect([...descendantGroups(10, ps)].sort((a, b) => a - b)).toEqual([10, 11, 21]);
-    expect(descendantGroups(99, ps).size).toBe(0);
+describe('parseProcessTable', () => {
+  it('reads pid, ppid, pgid and the start time', () => {
+    const ps = ['    1     0     1 Tue Oct 20 20:14:20 2026    ', '  216 26333   216 Sun Dec  6 00:03:22 2026', 'garbage', ''].join('\n');
+    expect(parseProcessTable(ps)).toEqual([
+      { pid: 1, ppid: 0, pgid: 1, start: 'Tue Oct 20 20:14:20 2026' },
+      { pid: 216, ppid: 26333, pgid: 216, start: 'Sun Dec 6 00:03:22 2026' },
+    ]);
   });
 });
 
 describe('liveTreeGroups', () => {
+  const table = (lines: string[]) => parseProcessTable(lines.join('\n'));
+  const sorted = (values: Iterable<number>) => [...values].sort((a, b) => a - b);
+
   it('remembers the tree and keeps a group only while a remembered process is in it', () => {
-    const members = new Map([[10, 10]]);
-    const first = parseProcessTable(['  1     0     1', ' 10     1    10', ' 11    10    11', ' 12    11    11', ' 13    10    10', ' 20     1    20'].join('\n'));
-    expect([...liveTreeGroups(members, first)].sort((a, b) => a - b)).toEqual([10, 11]);
-    expect([...members.keys()].sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
-    // The root exited: its job 12 was reparented, job 13 is gone with it.
-    const second = parseProcessTable(['  1     0     1', ' 12     1    11', ' 30    12    31'].join('\n'));
-    expect([...liveTreeGroups(members, second)].sort((a, b) => a - b)).toEqual([11, 31]);
+    const members = new Map<number, TreeMember>([[10, { pgid: 10 }]]);
+    const first = table(['1 0 1 T0', '10 1 10 T1', '11 10 11 T1', '12 11 11 T1', '13 10 10 T1', '20 1 20 T1', '21 12 21 T1']);
+    expect(sorted(liveTreeGroups(members, first))).toEqual([10, 11, 21]);
+    expect(sorted(members.keys())).toEqual([10, 11, 12, 13, 21]);
+    // The root exited: its job 12 was reparented, jobs 13 and 21 are gone with it.
+    const second = table(['1 0 1 T0', '12 1 11 T1', '30 12 31 T2']);
+    expect(sorted(liveTreeGroups(members, second))).toEqual([11, 31]);
     // Nothing of the tree is left; group IDs 10 and 11 were reused by unrelated processes.
-    const third = parseProcessTable(['  1     0     1', ' 10     1    40', ' 41     1    10', ' 42     1    11'].join('\n'));
+    const third = table(['1 0 1 T0', '10 1 40 T3', '41 1 10 T3', '42 1 11 T3']);
     expect(liveTreeGroups(members, third).size).toBe(0);
+  });
+
+  it('does not count a reused PID that leads a group with the same number (start time differs)', () => {
+    const members = new Map<number, TreeMember>([[10, { pgid: 10 }]]);
+    expect(sorted(liveTreeGroups(members, table(['10 1 10 T1', '11 10 11 T1'])))).toEqual([10, 11]);
+    // 10 and 11 exited; unrelated processes got their PIDs and lead their own groups.
+    expect(liveTreeGroups(members, table(['10 1 10 T5', '11 1 11 T5', '12 10 12 T5'])).size).toBe(0);
+    expect(members.has(12)).toBe(false);
+  });
+
+  it('takes the first start time shown for a member without one', () => {
+    const members = new Map<number, TreeMember>([[10, { pgid: 10 }]]);
+    liveTreeGroups(members, table(['10 1 10 Mon Dec 7 10:00:00 2026']));
+    expect(members.get(10)).toEqual({ pgid: 10, start: 'Mon Dec 7 10:00:00 2026' });
   });
 });

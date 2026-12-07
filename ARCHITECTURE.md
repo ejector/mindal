@@ -181,8 +181,16 @@ and the corrupted-state message; the performance check and the CI workflow.
   `mindal: failed to start …` and exits with 1.
 - **Close:** SIGHUP to the PTY's process group and to the process groups of all its
   descendants (found by parent PID with `ps`; with job control each job has its own group), then
-  SIGKILL to the same groups after 2 s, even if the shell has exited by then (Windows: node-pty
-  kill); the exit, title and cwd of a closed session are not reported. `dispose()` (shutdown)
+  a SIGKILL round after 2 s, even if the shell has exited by then (Windows: node-pty kill). Each
+  PTY remembers the processes it saw in its tree with their group and start time (`ps` `lstart`;
+  the shell with its own group, start time taken when `ps` first shows it). Every round reads
+  `ps` again: a remembered process counts while `ps` shows its PID with the same group and start
+  time, the descendants of the ones that count are remembered too, and only their groups are
+  signalled, so a group emptied meanwhile, or a PID or group ID reused by an unrelated process,
+  is never hit. Once the shell has exited it is forgotten and never signalled itself (its PID may
+  be reused). When `ps` fails, the groups remembered so far are signalled. The exit, title and
+  cwd of a closed session are not reported; a closed session counts as closing until its SIGKILL
+  round is out. `dispose()` (shutdown)
   sends SIGHUP to every session, waits until their processes have exited (at most the grace
   period + 0.5 s), then sends the SIGKILL round at once to every session's groups (and to
   sessions closed just before whose round is pending) and resolves when it is signalled: the app
