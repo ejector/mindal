@@ -1,0 +1,78 @@
+# Packaging of the release builds (`npm run dist`, `.github/workflows/release.yml`).
+# macOS: Apple Silicon only, ad-hoc signed (no Developer ID, no notarization).
+# Windows: x64 NSIS installer, unsigned. Linux: x64 AppImage and deb.
+# No top-level `productName` in package.json: the data folder is Electron's `userData` of the
+# app named `mindal`, which the CLI computes too. `productName` here names the bundle and files.
+appId: com.mindal.app
+productName: Mindal
+copyright: Copyright © 2026 ejector
+
+directories:
+  output: release
+  buildResources: resources
+
+files:
+  - out/**/*
+  - resources/**/*
+  - package.json
+  # node-pty's sources and build intermediates are not needed at run time.
+  - "!node_modules/node-pty/{src,deps,third_party,scripts,typings}/**"
+  - "!node_modules/node-pty/binding.gyp"
+  - "!node_modules/node-pty/build/{Makefile,*.mk,config.gypi,node_gyp_bins,obj.target,.deps}/**"
+
+# node-pty loads a native module and starts helper executables (spawn-helper, conpty): they must
+# be real files, not entries of app.asar.
+asarUnpack:
+  - node_modules/node-pty/**
+
+# node-pty 1.x is N-API: the binary `npm ci` installed loads in Electron as is.
+npmRebuild: false
+
+# Electron fuses stay at their defaults: the `mindal` shim runs the CLI with
+# ELECTRON_RUN_AS_NODE=1, which needs the RunAsNode fuse enabled.
+
+mac:
+  target:
+    - target: dmg
+      arch: arm64
+  icon: resources/icon-mac.png
+  category: public.app-category.developer-tools
+  identity: "-"
+  hardenedRuntime: false
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+dmg:
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+  icon: resources/icon.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: ${productName}-Setup-${version}.${ext}
+
+linux:
+  target:
+    - target: AppImage
+      arch: x64
+    - target: deb
+      arch: x64
+  icon: resources/icon.png
+  category: Development
+  executableName: mindal
+  synopsis: A terminal for working with agents
+  maintainer: ejector <ejector@users.noreply.github.com>
+
+appImage:
+  artifactName: ${productName}-${version}.${ext}
+
+deb:
+  artifactName: ${name}_${version}_${arch}.${ext}
+
+# Nothing is published from here: the release workflow uploads the files with `gh release`
+# after every OS has built them and passed the packaged smoke test.
+publish: null
