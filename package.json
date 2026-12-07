@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "description": "A cross-platform terminal for working with agents",
+  "author": "ejector <ejector@users.noreply.github.com>",
+  "homepage": "https://github.com/ejector/mindal",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ejector/mindal.git"
+  },
   "main": "out/main/index.js",
   "scripts": {
     "build": "electron-vite build && node scripts/build-cli.mjs",
@@ -14,6 +20,8 @@
     "test:integration": "vitest run --project integration",
     "test:e2e": "npm run build && playwright test",
     "perf": "npm run build && playwright test -c tests/perf/playwright.config.ts",
+    "dist": "npm run build && electron-builder --publish never",
+    "test:packaged": "playwright test -c tests/packaged/playwright.config.ts",
     "postinstall": "node scripts/postinstall.mjs"
   },
   "engines": {
@@ -31,6 +39,7 @@
     "@playwright/test": "^1.65.2",
     "@types/node": "^24.19.4",
     "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
