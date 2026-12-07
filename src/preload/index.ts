@@ -1,5 +1,5 @@
 // Preload: the API the renderer sees as `window.mindal` (see `api.d.ts`).
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { EventMessage } from '../core/types';
 import type { MindalApi } from './api';
 import { COMMAND_CHANNEL, isAppCommand, type AppCommand } from './commands';
@@ -32,6 +32,13 @@ const api: MindalApi = {
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);
+  },
+  pathForFile(file) {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
   },
 };
 

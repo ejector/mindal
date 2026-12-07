@@ -295,6 +295,27 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await vi.waitFor(() => expect(savedState(dataDir).retiredIds).toContain(session.id), { timeout: 5000 });
   });
 
+  it('saves a title change only with the next other change (here the exit)', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir, { saveDebounceMs: 0 });
+    const [session] = await call<Session[]>(core, 'session.list');
+    // A save scheduled by the title change (debounce 0) would run before this longer timer, set
+    // when the title arrives.
+    const afterTitle = new Promise<void>((resolve) => {
+      const off = core.model.subscribe((message) => {
+        if (message.event === 'session.updated' && message.data.title === 'busy') {
+          off();
+          setTimeout(resolve, 20);
+        }
+      });
+    });
+    await run(core, session!.id, "printf '\\033]0;busy\\007'");
+    await afterTitle;
+    expect(savedState(dataDir).sessions[0]!.title).toBe('');
+    await run(core, session!.id, 'exit');
+    await vi.waitFor(() => expect(savedState(dataDir).sessions[0]).toMatchObject({ state: 'exited', title: 'busy' }), { timeout: 5000 });
+  });
+
   it('saves the current history on demand', async () => {
     const dataDir = newDataDir();
     const core = await start(dataDir);

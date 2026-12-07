@@ -1,12 +1,17 @@
 // Atomic file writes shared by persistence, the CLI shims and `mindal setup claude`: the data goes
-// to `<path>.<pid>.tmp`, is flushed to disk and renamed over `path`, so a crash leaves either the
-// old or the new content.
+// to a temp file next to `path`, is flushed to disk, gets its mode and is renamed over `path`;
+// then the folder is flushed. A crash leaves either the old or the new content.
+// `atomicWrite` blocks; `atomicWriteAsync` (history snapshots) does the same without blocking.
 import { chmodSync, closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-/** Flushes a folder's entries (a rename) to disk; not possible on Windows, ignored on failure. */
-export function fsyncDirSync(dir: string): void {
-  if (process.platform === 'win32') return;
+/** Folder fsync is not possible on Windows. */
+const CAN_FSYNC_DIR = process.platform !== 'win32';
+
+/** Flushes a folder's entries (a rename) to disk; ignored on failure (some file systems do not support it). */
+function fsyncDirSync(dir: string): void {
+  if (!CAN_FSYNC_DIR) return;
   try {
     const fd = openSync(dir, 'r');
     try {
@@ -15,7 +20,22 @@ export function fsyncDirSync(dir: string): void {
       closeSync(fd);
     }
   } catch {
-    // Best effort: some file systems do not support it.
+    // Best effort.
+  }
+}
+
+/** `fsyncDirSync` without blocking. */
+async function fsyncDirAsync(dir: string): Promise<void> {
+  if (!CAN_FSYNC_DIR) return;
+  try {
+    const handle = await open(dir, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Best effort.
   }
 }
 
@@ -40,4 +60,29 @@ export function atomicWrite(path: string, content: string, mode = 0o600): void {
     throw error;
   }
   fsyncDirSync(dirname(path));
+}
+
+let asyncTmpCounter = 0;
+
+/**
+ * `atomicWrite` without blocking the event loop. Each call writes its own temp file
+ * (`<path>.<pid>-<n>.tmp`), so overlapping writes of the same file never mix their data.
+ */
+export async function atomicWriteAsync(path: string, content: string, mode = 0o600): Promise<void> {
+  const tmp = `${path}.${process.pid}-${++asyncTmpCounter}.tmp`;
+  try {
+    const handle = await open(tmp, 'w', mode);
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+      await handle.chmod(mode);
+    } finally {
+      await handle.close();
+    }
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  await fsyncDirAsync(dirname(path));
 }

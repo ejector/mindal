@@ -1,14 +1,18 @@
 // Bridges the window to the core over IPC: requests (`mindal:invoke`), acks, Model events and
 // session output. The logic is in `bridge.ts` (no Electron); this file wires it to a window.
-import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
+// Only the app's own page is answered: requests and acks from any other page or frame are ignored.
+import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { Core } from '../core/core';
 import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
 import { ACK_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, OUTPUT_CHANNEL, type InvokeReply } from '../preload/messages';
+import { isAppPage, type AppPage } from './app-page';
 import { WindowBridge, type AppNotice } from './bridge';
 
 export interface IpcOptions {
   core: Core;
+  /** The app's page: the only one whose messages are answered. */
+  page: AppPage;
   /** The native folder picker for a new workspace. */
   pickFolder: (window: BrowserWindow | null) => Promise<string | null>;
   /** The window a request came from. */
@@ -40,8 +44,11 @@ export function setupIpc(options: IpcOptions): () => void {
       maxUnackedChars: options.maxUnackedChars,
     });
     bridges.set(contents.id, bridge);
-    // A reload (or a crashed renderer) starts with nothing attached.
-    contents.on('did-start-loading', () => bridge.reset());
+    // A reload (or a crashed renderer) starts with nothing attached. Navigation to another page
+    // is cancelled (`window.ts`) and keeps the page and what it attached, so it resets nothing.
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument && isAppPage(options.page, details.url)) bridge.reset();
+    });
     contents.on('render-process-gone', () => bridge.reset());
     contents.once('destroyed', () => {
       bridge.dispose();
@@ -50,8 +57,15 @@ export function setupIpc(options: IpcOptions): () => void {
     return bridge;
   };
 
+  /** Whether a message comes from the app's page (a destroyed or navigated-away frame does not). */
+  const fromAppPage = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => {
+    const url = event.senderFrame?.url;
+    return url !== undefined && isAppPage(options.page, url);
+  };
+
   ipcMain.handle(INVOKE_CHANNEL, async (event, method: unknown, params: unknown): Promise<InvokeReply> => {
     try {
+      if (!fromAppPage(event)) throw new Error('Not the Mindal window');
       if (typeof method !== 'string') throw new Error('method must be a string');
       const p = params && typeof params === 'object' ? (params as Params) : undefined;
       return { result: (await bridgeFor(event.sender).invoke(method, p)) ?? null };
@@ -60,6 +74,7 @@ export function setupIpc(options: IpcOptions): () => void {
     }
   });
   ipcMain.on(ACK_CHANNEL, (event, session: unknown, chars: unknown) => {
+    if (!fromAppPage(event)) return;
     if (typeof session === 'string' && typeof chars === 'number') bridges.get(event.sender.id)?.ack(session, chars);
   });
 

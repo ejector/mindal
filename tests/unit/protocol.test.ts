@@ -5,7 +5,6 @@ import {
   NdjsonDecoder,
   encodeMessage,
   isEventMessage,
-  isMethod,
   isRequest,
   isResponse,
   toErrorPayload,
@@ -113,11 +112,9 @@ describe('message guards', () => {
     expect(isResponse({ id: 1 })).toBe(false);
   });
 
-  it('recognizes events and methods', () => {
+  it('recognizes events', () => {
     expect(isEventMessage({ event: 'session.status', data: { id: 's_a' } })).toBe(true);
     expect(isEventMessage({ event: 'session.unknown', data: {} })).toBe(false);
-    expect(isMethod('session.wait')).toBe(true);
-    expect(isMethod('session.input')).toBe(false);
   });
 });
 

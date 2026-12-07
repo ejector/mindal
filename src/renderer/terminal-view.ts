@@ -2,12 +2,15 @@
 // another one is shown). A view attaches with a snapshot of the session's headless terminal and
 // then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot. A session
 // an agent locked shows the lock line below the terminal, which gives up that height (fewer rows)
-// while it is shown; the app's shortcuts pass through to the menu.
+// while it is shown; the app's shortcuts pass through to the menu. Files dropped on the terminal
+// area type their quoted paths into the shown session, like typed input; a file dropped elsewhere
+// in the window does nothing (the window never opens it).
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import type { SessionId } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
+import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
 import { flashesLockLine, isAppShortcut } from './shortcuts';
@@ -70,15 +73,18 @@ export class TerminalView {
     // The app's shortcuts are not the program's keys: xterm.js neither sends nor cancels them,
     // so the app menu's accelerators see them.
     this.terminal.attachCustomKeyEventHandler((event) => !isAppShortcut(event, window.mindal.platform));
-    this.terminal.onData((data) => {
-      // Main decides (it drops input to a locked session, and Enter unlocks it); the line shows it.
-      if (this.options.isLocked(session) && flashesLockLine(data)) this.lockLine.flash();
-      void window.mindal.invoke('session.input', { session, data }).catch(() => {});
-    });
+    this.terminal.onData((data) => this.input(data));
     this.terminal.onResize(({ cols, rows }) => {
       if (this.takingSnapshotSize) return;
       void window.mindal.invoke('session.resize', { session, cols, rows }).catch(() => {});
     });
+  }
+
+  /** User input for the session (typed, pasted or a dropped file's path). */
+  input(data: string): void {
+    // Main decides (it drops input to a locked session, and Enter unlocks it); the line shows it.
+    if (this.options.isLocked(this.session) && flashesLockLine(data)) this.lockLine.flash();
+    void window.mindal.invoke('session.input', { session: this.session, data }).catch(() => {});
   }
 
   /** The WebGL renderer, or xterm's DOM renderer when WebGL is not available (or its context is lost). */
@@ -214,6 +220,44 @@ export class TerminalArea {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => this.currentView()?.fit());
     }).observe(container);
+    this.handleFileDrops();
+  }
+
+  /**
+   * Files dragged over the window: dropped on the terminal area, their paths are typed into the
+   * shown session; elsewhere nothing happens. Without this Electron would open the file in the
+   * window in place of the app.
+   */
+  private handleFileDrops(): void {
+    const hasFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false;
+    const onTerminal = (event: DragEvent): boolean =>
+      event.target instanceof Node && this.container.contains(event.target) && this.currentView() !== undefined;
+    // Capture phase: before xterm.js's own elements see the events.
+    const capture = { capture: true };
+    document.addEventListener(
+      'dragover',
+      (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer!.dropEffect = onTerminal(event) ? 'copy' : 'none';
+      },
+      capture,
+    );
+    document.addEventListener(
+      'drop',
+      (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        const view = this.currentView();
+        if (!view || !onTerminal(event)) return;
+        const paths = [...(event.dataTransfer?.files ?? [])].map((file) => window.mindal.pathForFile(file));
+        const text = droppedPathsText(paths, window.mindal.platform);
+        if (text === '') return;
+        view.input(text);
+        view.focus();
+      },
+      capture,
+    );
   }
 
   private currentView(): TerminalView | undefined {

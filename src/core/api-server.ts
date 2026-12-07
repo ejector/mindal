@@ -15,6 +15,7 @@ import {
   MAX_TIMEOUT_MS,
   MindalError,
   NdjsonDecoder,
+  SOCKET_PATH_FILE,
   STATUS_STATES,
   toErrorPayload,
   type EventMessage,
@@ -25,8 +26,6 @@ import {
   type WorkspaceId,
 } from './protocol';
 
-/** File in the data folder that holds the socket / pipe path, for the CLI to find. */
-export const SOCKET_PATH_FILE = 'socket-path';
 /** Longest unix socket path used in the data folder (macOS allows 104 bytes, Linux 108). */
 export const MAX_SOCKET_PATH_BYTES = 100;
 /** A connection whose unread output grows past this (an event subscriber that stopped reading) is dropped. */

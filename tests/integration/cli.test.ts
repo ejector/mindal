@@ -145,7 +145,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     const waiting = cli(['session', 'wait', 'agent', '--workspace', 'status-ws', '--status', 'done,blocked', '--timeout', '20']).finally(() => (finished = true));
     // A status that is not waited for does not end the wait.
     expect(await ok(['status', 'set', id, 'working'])).toBe('');
-    await new Promise((r) => setTimeout(r, 500));
+    await vi.waitFor(async () => expect(await ok(['session', 'list', '--workspace', 'status-ws'])).toMatch(/\bworking\b/));
     expect(finished).toBe(false);
     const set = await json<Session>(['status', 'set', 'agent', '--workspace', 'status-ws', 'blocked', '--msg', 'needs approval']);
     expect(set.status).toMatchObject({ state: 'blocked', msg: 'needs approval' });

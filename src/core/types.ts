@@ -1,4 +1,4 @@
-// The wire shapes of the model, method and event names, error codes and `MindalError`. Pure
+// The wire shapes of the model, event names, error codes and `MindalError`. Pure
 // TypeScript without Node APIs, so the renderer can use these types too; `protocol.ts` re-exports
 // everything here.
 
@@ -45,28 +45,7 @@ export interface Session {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Methods and events
-
-export const METHODS = [
-  'workspace.list',
-  'workspace.create',
-  'workspace.rename',
-  'workspace.close',
-  'session.list',
-  'session.create',
-  'session.rename',
-  'session.close',
-  'session.write',
-  'session.press',
-  'session.read',
-  'session.setStatus',
-  'session.setUserInput',
-  'session.markSeen',
-  'session.wait',
-  'events.subscribe',
-  'app.ping',
-] as const;
-export type Method = (typeof METHODS)[number];
+// Events
 
 export const EVENTS = [
   'workspace.created',

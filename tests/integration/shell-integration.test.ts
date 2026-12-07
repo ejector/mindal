@@ -163,8 +163,8 @@ describe.runIf(posix)('bash with shell integration', () => {
   it.runIf(bashPastes)('multi-line write does not run before Enter (bracketed paste)', async () => {
     const s = makeHost(cleanBash, env()).start(shellSession());
     await s.write('echo one\necho two');
-    await new Promise((r) => setTimeout(r, 500));
-    await s.flush();
+    // The line editor shows the whole paste, and nothing has run.
+    await waitForLine(s, (l) => l.endsWith('echo two'));
     expect(s.readText()).not.toContain('one');
     await s.press('enter');
     await waitForLine(s, (l) => l === 'two');
@@ -216,8 +216,8 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
     const { env } = zshEnv('zsh-paste', { '.zshrc': "PS1='%# '\n" });
     const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
     await s.write('echo one\necho two');
-    await new Promise((r) => setTimeout(r, 500));
-    await s.flush();
+    // The line editor shows the whole paste, and nothing has run.
+    await waitForLine(s, (l) => l.endsWith('echo two'));
     expect(s.readText()).not.toContain('one');
     await s.press('enter');
     await waitForLine(s, (l) => l === 'two');

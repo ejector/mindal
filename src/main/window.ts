@@ -1,12 +1,17 @@
 // The main BrowserWindow. Closing it keeps Mindal running (hidden on macOS and Windows, minimized
 // on Linux); a crashed window reloads, and the renderer re-reads the state and re-attaches its
 // sessions with snapshots (the bridge in `ipc.ts` forgets what the dead renderer had attached).
+// The window shows only the app's page: it never navigates elsewhere (a link, a dropped file) and
+// opens no other windows, so no other page gets the preload's `window.mindal`.
 import { join } from 'node:path';
-import { app, BrowserWindow } from 'electron';
+import { BrowserWindow } from 'electron';
+import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
 
 export interface MainWindowOptions {
+  /** The page to show (see `app-page.ts`). */
+  page: AppPage;
   /** True while the app quits: the window may close then. */
   quitting: () => boolean;
   /** The user logs out or the system shuts down (Windows: Electron emits no `before-quit` then). */
@@ -34,6 +39,18 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
 
   win.once('ready-to-show', () => win.show());
 
+  // Navigation a page starts (a dropped file the renderer did not cancel, a link) is cancelled,
+  // in every frame, unless it goes to the app's page itself (which reloads it). Loads from main
+  // and reloads do not emit these events.
+  const page = options.page;
+  win.webContents.on('will-navigate', (event) => {
+    if (!isAppPage(page, event.url)) event.preventDefault();
+  });
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame || !isAppPage(page, event.url)) event.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
   win.on('close', (event) => {
     if (options.quitting()) return;
     event.preventDefault();
@@ -58,9 +75,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     else console.error('Mindal: the window crashed too often; not reloading it (View → Reload reloads it)');
   });
 
-  // `npm run dev` (electron-vite dev) sets ELECTRON_RENDERER_URL to its dev server.
-  const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
-  const load = devUrl ? win.loadURL(devUrl) : win.loadFile(join(__dirname, '../renderer/index.html'));
+  const load = page.kind === 'url' ? win.loadURL(page.url) : win.loadFile(page.path);
   load.catch((error: unknown) => {
     // `ready-to-show` may never fire after a failed load; show the window so the app is not invisible.
     console.error('Mindal: failed to load the window contents:', error);
