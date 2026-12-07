@@ -153,6 +153,18 @@ describe('menuTemplate ids and accelerators', () => {
     expect(ids('darwin')).toMatchObject({ app: 'appMenu', window: 'windowMenu', 'edit.selectAll': 'selectAll', 'edit.undo': 'undo' });
   });
 
+  it('registers Copy and Paste accelerators off macOS (Electron does not for these roles)', () => {
+    for (const platform of ['win32', 'linux']) {
+      const edit = everyItem(template(platform)).filter((item) => item.role === 'copy' || item.role === 'paste');
+      expect(edit.map((item) => [item.role, item.registerAccelerator])).toEqual([
+        ['copy', true],
+        ['paste', true],
+      ]);
+    }
+    const mac = everyItem(template('darwin')).filter((item) => item.registerAccelerator !== undefined);
+    expect(mac).toEqual([]);
+  });
+
   it('puts F11 on Toggle Full Screen off macOS only', () => {
     const fullScreen = (platform: string) => everyItem(template(platform)).find((i) => i.id === 'view.toggleFullScreen');
     expect(fullScreen('linux')?.accelerator).toBe('F11');

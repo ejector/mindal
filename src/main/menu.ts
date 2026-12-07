@@ -59,10 +59,12 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         { id: 'edit.paste', role: 'paste', accelerator: PASTE_ACCELERATOR.mac },
         { id: 'edit.selectAll', role: 'selectAll' },
       ]
-    : // Ctrl+C, Ctrl+V, Ctrl+A… belong to the programs in the terminal.
+    : // Ctrl+C, Ctrl+V, Ctrl+A… belong to the programs in the terminal. Electron registers no
+      // accelerator for the copy and paste roles on Windows and Linux (it leaves Ctrl+C/V to
+      // Chromium's own editing keys), so Ctrl+Shift+C/V are registered explicitly.
       [
-        { id: 'edit.copy', role: 'copy', accelerator: COPY_ACCELERATOR.other },
-        { id: 'edit.paste', role: 'paste', accelerator: PASTE_ACCELERATOR.other },
+        { id: 'edit.copy', role: 'copy', accelerator: COPY_ACCELERATOR.other, registerAccelerator: true },
+        { id: 'edit.paste', role: 'paste', accelerator: PASTE_ACCELERATOR.other, registerAccelerator: true },
       ];
 
   // No `&` mnemonics on Windows/Linux: Alt+F, Alt+E… belong to readline and TUIs (VS Code's

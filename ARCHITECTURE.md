@@ -495,7 +495,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   previous session ⌘⇧] ⌘⇧[ / Ctrl+Tab Ctrl+Shift+Tab (wrapping), session N of the selected
   workspace ⌘1…9 / Alt+1…9, next `blocked`/`done` session after the selected one ⌘J /
   Ctrl+Shift+J, copy/paste ⌘C ⌘V / Ctrl+Shift+C Ctrl+Shift+V (menu roles on xterm.js's
-  selection and paste handling), reload and developer tools ⌘R ⌥⌘I / Ctrl+Shift+R
+  selection and paste handling; off macOS they carry `registerAccelerator: true`, which Electron
+  leaves off for these roles), reload and developer tools ⌘R ⌥⌘I / Ctrl+Shift+R
   Ctrl+Shift+I, quit ⌘Q / Ctrl+Shift+Q. The window's capture-phase `keydown` listener runs a command key itself and
   cancels it (Electron gives menu accelerators only the keys a page leaves unhandled, so the
   command runs once); the menu items carry the same accelerators and send the command when
