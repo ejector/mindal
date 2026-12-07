@@ -5,7 +5,7 @@
 // `{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` to stdout; SIGTERM, SIGINT or
 // SIGHUP save the snapshots and the state, kill the sessions and exit with 0.
 // It serves the agent API on the data folder's socket and writes the `mindal` shim (run with
-// this `node`) into `<dataDir>/bin` before the sessions start.
+// this `node`) into `<dataDir>/bin` once the socket is taken, before the sessions start.
 import { join, resolve } from 'node:path';
 import { writeCliShim } from './cli-shim';
 import { startCore } from './core';
@@ -42,9 +42,12 @@ async function main(): Promise<void> {
     process.stderr.write(`run-core: ${(error as Error).message}\n`);
     process.exit(2);
   }
-  // The bundle lives in out/core; the CLI bundle next to it in out/cli.
-  writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js') });
-  const core = await startCore({ dataDir: args.dataDir, shellOverride: args.shell, api: true });
+  // The bundle lives in out/core; the CLI bundle next to it in out/cli. Written only once the
+  // socket is taken: a core already serving this data folder (the app) keeps its own shim.
+  const writeShim = (): void => {
+    writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js') });
+  };
+  const core = await startCore({ dataDir: args.dataDir, shellOverride: args.shell, api: true, beforeStart: writeShim });
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;

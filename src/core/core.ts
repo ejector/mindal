@@ -36,6 +36,11 @@ export interface CoreOptions {
    * core on the same data folder fails without touching it.
    */
   api?: boolean;
+  /**
+   * Runs once the socket is taken (with `api`) and before the state is loaded and sessions start,
+   * e.g. to write the CLI shim only when no other core serves the data folder.
+   */
+  beforeStart?: () => void;
   /** Home folder (the default workspace's cwd and the fallback cwd); default `os.homedir()`. */
   home?: string;
   /** Base environment of shell sessions; default `process.env`. */
@@ -115,6 +120,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const now = options.now ?? (() => new Date());
   const binDir = join(dataDir, 'bin');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
+  options.beforeStart?.();
   installShellIntegration(shellIntegrationDir);
 
   const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });

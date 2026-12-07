@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { SOCKET_PATH_FILE } from '../../src/core/api-server';
+import { ApiServer, SOCKET_PATH_FILE } from '../../src/core/api-server';
 import { startCore, type Core, type CoreOptions } from '../../src/core/core';
+import { Model } from '../../src/core/model';
 import { encodeMessage, NdjsonDecoder, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
 import { sanitizedEnv } from '../test-env';
 
@@ -143,6 +144,8 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(core.socketPath).toBe(join(dataDir, 'mindal.sock'));
     const stat = statSync(core.socketPath);
     expect(stat.isSocket()).toBe(true);
+    // The final mode only: the chmod after the bind sets it either way, so this cannot tell
+    // whether the socket was reachable by others before the chmod (umask / private folder).
     expect(stat.mode & 0o777).toBe(0o600);
     expect(readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8')).toBe(`${core.socketPath}\n`);
     expect(statSync(join(dataDir, SOCKET_PATH_FILE)).mode & 0o777).toBe(0o600);
@@ -272,13 +275,109 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     const client = await Client.connect(core.socketPath);
     const [shell] = await client.call<Session[]>('session.list');
     const wait = client.request('session.wait', { session: shell!.id, statuses: ['done'] });
-    await pendingAfter(wait, 50);
+    expect(await pendingAfter(wait, 50)).toBe(true);
     await core.shutdown();
     started.splice(started.indexOf(core), 1);
     expect(await wait).toMatchObject({ error: { code: 'internal', message: 'Mindal is shutting down' } });
     await client.closed;
     expect(existsSync(core.socketPath)).toBe(false);
     expect(existsSync(join(dataDir, SOCKET_PATH_FILE))).toBe(false);
+  });
+
+  it('answers a request still running (a write waiting for readiness) with "shutting down" at shutdown', async () => {
+    // An exec session that prints nothing becomes ready only after a minute.
+    const core = await start(undefined, { host: { killGraceMs: 300, readyQuietMs: 60_000, execReadyMaxMs: 60_000 } });
+    const client = await Client.connect(core.socketPath);
+    const [ws] = await client.call<Workspace[]>('workspace.list');
+    const s = await client.call<Session>('session.create', { workspace: ws!.id, exec: 'sleep 30' });
+    const write = client.request('session.write', { session: s.id, text: 'hello' });
+    expect(await pendingAfter(write, 300)).toBe(true);
+    await core.shutdown();
+    started.splice(started.indexOf(core), 1);
+    expect(await write).toMatchObject({ id: 3, error: { code: 'internal', message: 'Mindal is shutting down' } });
+    await client.closed;
+    expect(client.unmatched).toEqual([]); // the write's late result is dropped
+  });
+
+  it('answers a pending wait of a client that half-closed after sending it', async () => {
+    const core = await start();
+    const agent = await Client.connect(core.socketPath);
+    const [shell] = await agent.call<Session[]>('session.list');
+    const socket = createConnection(core.socketPath);
+    let data = '';
+    socket.on('data', (chunk) => (data += chunk.toString()));
+    const ended = new Promise<void>((resolve) => socket.on('end', () => resolve()));
+    socket.end(encodeMessage({ id: 'w', method: 'session.wait', params: { session: shell!.id, statuses: ['done'] } }));
+    expect(await pendingAfter(ended, 200)).toBe(true);
+    await agent.call('session.setStatus', { session: shell!.id, state: 'done' });
+    await ended;
+    socket.destroy();
+    expect(JSON.parse(data)).toEqual({ id: 'w', result: { status: 'done' } });
+  });
+
+  it('answers a wait on a session closed meanwhile with not_found', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const [ws] = await client.call<Workspace[]>('workspace.list');
+    const s = await client.call<Session>('session.create', { workspace: ws!.id });
+    const wait = client.request('session.wait', { session: s.id, exit: true });
+    expect(await pendingAfter(wait, 50)).toBe(true);
+    await client.call('session.close', { session: s.id });
+    expect(await wait).toMatchObject({ error: { code: 'not_found', message: `Session ${s.id} was closed` } });
+  });
+
+  it('cancels the waits of a client that disconnects', async () => {
+    const core = await start();
+    // Count the Model listeners a wait adds and removes.
+    let listeners = 0;
+    const subscribe = core.model.subscribe.bind(core.model);
+    vi.spyOn(core.model, 'subscribe').mockImplementation((listener) => {
+      listeners++;
+      const unsubscribe = subscribe(listener);
+      return () => {
+        listeners--;
+        unsubscribe();
+      };
+    });
+    const client = await Client.connect(core.socketPath);
+    const [shell] = await client.call<Session[]>('session.list');
+    void client.request('session.wait', { session: shell!.id, statuses: ['done'] });
+    void client.request('session.wait', { session: shell!.id, exit: true });
+    await vi.waitFor(() => expect(listeners).toBe(2));
+    // The client's exit looks like a half-close (FIN) until the server's probe line fails.
+    client.close();
+    await vi.waitFor(() => expect(listeners).toBe(0), { timeout: 5000, interval: 50 });
+  });
+
+  it('replaces the first event subscription of a connection with the second', async () => {
+    const core = await start();
+    const subscriber = await Client.connect(core.socketPath);
+    const agent = await Client.connect(core.socketPath);
+    const demo = await agent.call<Workspace>('workspace.create', { name: 'demo', cwd: home });
+    const other = await agent.call<Workspace>('workspace.create', { name: 'other', cwd: home });
+    expect(await subscriber.call('events.subscribe')).toEqual({ subscribed: true });
+    expect(await subscriber.call('events.subscribe', { workspace: 'demo' })).toEqual({ subscribed: true });
+    await agent.call('session.create', { workspace: other.id, name: 'elsewhere' });
+    const s = await agent.call<Session>('session.create', { workspace: demo.id, name: 'worker' });
+    await vi.waitFor(() => expect(subscriber.events.map((e) => e.event)).toContain('workspace.updated'));
+    // Only the second subscription's events, each once.
+    expect(subscriber.events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+    expect(subscriber.events[0]).toMatchObject({ data: { id: s.id } });
+  });
+
+  it('drops a subscriber whose unread output passes 16 MiB, and keeps serving the others', async () => {
+    const core = await start();
+    const subscriber = await Client.connect(core.socketPath);
+    const agent = await Client.connect(core.socketPath);
+    const [shell] = await agent.call<Session[]>('session.list');
+    expect(await subscriber.call('events.subscribe')).toEqual({ subscribed: true });
+    subscriber.socket.pause(); // stops reading: the server's output to it piles up
+    const msg = 'x'.repeat(1024 * 1024);
+    for (let i = 0; i < 20; i++) await agent.call('session.setStatus', { session: shell!.id, state: 'working', msg });
+    subscriber.socket.resume();
+    await subscriber.closed;
+    expect(subscriber.events.length).toBeLessThan(20);
+    expect(await agent.call('app.ping')).toEqual({ pong: true });
   });
 
   it('removes a stale socket left by a crash and listens again', async () => {
@@ -309,6 +408,24 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(await client.call('app.ping')).toEqual({ pong: true });
   });
 
+  it('lets requests sent before the core serves wait for it, or answers them "shutting down" if it never does', async () => {
+    const api = await ApiServer.listen({ dataDir: newDataDir() });
+    const early = await Client.connect(api.socketPath);
+    const ping = early.request('app.ping');
+    expect(await pendingAfter(ping, 100)).toBe(true);
+    api.serve({ model: new Model({ defaultCwd: home }), dispatch: async (method) => ({ method }) });
+    expect(await ping).toEqual({ id: 1, result: { method: 'app.ping' } });
+    await api.close();
+
+    // A startup that fails closes the server before it serves.
+    const failed = await ApiServer.listen({ dataDir: newDataDir() });
+    const client = await Client.connect(failed.socketPath);
+    const request = client.request('workspace.list');
+    expect(await pendingAfter(request, 100)).toBe(true);
+    await failed.close();
+    expect(await request).toEqual({ id: 1, error: { code: 'internal', message: 'Mindal is shutting down' } });
+  });
+
   it('refuses a path that exists and is not a socket', async () => {
     const dataDir = newDataDir();
     writeFileSync(join(dataDir, 'mindal.sock'), 'not a socket');
@@ -320,6 +437,7 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     mkdirSync(dataDir);
     const core = await start(dataDir);
     expect(core.socketPath).toMatch(/^\/tmp\/mindal-\d+-[0-9a-f]{12}\.sock$/);
+    // The final mode only (see the first test): the chmod sets it whether or not the umask did.
     expect(statSync(core.socketPath).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8').trim()).toBe(core.socketPath);
     const client = await Client.connect(core.socketPath);
@@ -384,5 +502,17 @@ describe.runIf(posix)('run-core (bundled) with the API', () => {
     } finally {
       child.kill('SIGKILL');
     }
+  });
+
+  it('leaves the shim alone when another core already serves the data folder', async () => {
+    const dataDir = newDataDir();
+    await start(dataDir);
+    mkdirSync(join(dataDir, 'bin'), { recursive: true });
+    writeFileSync(join(dataDir, 'bin', 'mindal'), 'the app shim');
+    const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL };
+    const result = spawnSync(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], { env, encoding: 'utf8', timeout: 10_000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/already running/);
+    expect(readFileSync(join(dataDir, 'bin', 'mindal'), 'utf8')).toBe('the app shim');
   });
 });

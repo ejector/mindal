@@ -3,9 +3,9 @@
 // waits for an agent-reported status or for the session's exit. Requests on one connection run
 // concurrently (a long `session.wait` does not hold up the others).
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, lstatSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Dispatch } from './core';
 import type { Model, Params } from './model';
 import { writeFileAtomic } from './persistence';
@@ -32,6 +32,16 @@ export const MAX_SOCKET_PATH_BYTES = 100;
 export const MAX_PENDING_WRITE_BYTES = 16 * 1024 * 1024;
 /** How long the stale-socket check waits for an answer before it counts the socket as dead. */
 const STALE_CHECK_TIMEOUT_MS = 1000;
+/** Longest `timeoutMs` a wait accepts (Node's timers run anything longer after 1 ms). */
+export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+/**
+ * After a client ends its side with requests still pending, an empty line (skipped by NDJSON
+ * readers) is written this often: a client that half-closed reads it, one that is gone makes it
+ * fail (EPIPE), which closes the connection and cancels its waits.
+ */
+const HALF_CLOSED_PROBE_MS = 1000;
+/** A listening server's errors (a failed accept: EMFILE, ENFILE) are logged at most this often. */
+const ERROR_LOG_INTERVAL_MS = 10_000;
 
 /**
  * The socket path for a data folder: `<dataDir>/mindal.sock`, or `/tmp/mindal-<uid>-<hash>.sock`
@@ -67,10 +77,22 @@ function socketAnswers(path: string): Promise<boolean> {
 
 /**
  * Makes the socket path free to listen on: a socket file nobody answers on (left by a crash) is
- * removed; a live one means another Mindal uses this data folder.
+ * removed; a live one means another Mindal uses this data folder. A named pipe gets a new random
+ * name at every start, so for pipes the one named in `<dataDir>/socket-path` is checked instead.
  */
-async function clearStaleSocket(path: string): Promise<void> {
-  if (isPipe(path)) return;
+async function clearStaleSocket(path: string, dataDir: string): Promise<void> {
+  if (isPipe(path)) {
+    let previous: string;
+    try {
+      previous = readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8').trim();
+    } catch {
+      return; // no other Mindal has served this data folder
+    }
+    if (isPipe(previous) && (await socketAnswers(previous))) {
+      throw new Error(`Another Mindal is already running with this data folder (pipe ${previous})`);
+    }
+    return;
+  }
   let stat;
   try {
     stat = lstatSync(path);
@@ -85,14 +107,30 @@ async function clearStaleSocket(path: string): Promise<void> {
   unlinkSync(path);
 }
 
-/** Listens on a unix socket created with mode 0600 (umask around the bind, chmod after it). */
+/** Whether only this user can reach what is inside the folder (owned by them, no group/other bits). */
+function isPrivateDir(dir: string): boolean {
+  if (typeof process.getuid !== 'function') return false;
+  try {
+    const stat = statSync(dir);
+    return stat.uid === process.getuid() && (stat.mode & 0o077) === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Listens on a unix socket that ends up with mode 0600 (chmod after the bind). In a private
+ * folder (Electron's `userData` is created 0700) nobody else can reach it before the chmod; in
+ * any other folder (`/tmp`) a umask covers the bind. The umask is process-wide, so it is only
+ * set when needed.
+ */
 function listen(server: Server, path: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const onError = (error: Error): void => reject(error);
     server.once('error', onError);
-    const pipe = isPipe(path);
+    const guard = !isPipe(path) && !isPrivateDir(dirname(path));
     // The bind happens synchronously inside `listen` for a path, so the umask covers it.
-    const previousUmask = pipe ? undefined : process.umask(0o177);
+    const previousUmask = guard ? process.umask(0o177) : undefined;
     try {
       server.listen(path, () => {
         server.off('error', onError);
@@ -139,8 +177,8 @@ export function waitForSession(model: Model, params: Params, signal?: AbortSigna
   const waitExit = exit === true;
   if (waitExit === (statuses !== null)) throw new MindalError('invalid_params', 'Give either statuses or exit: true');
   const timeoutMs = params?.timeoutMs;
-  if (timeoutMs !== undefined && timeoutMs !== null && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0)) {
-    throw new MindalError('invalid_params', 'timeoutMs must be a non-negative number');
+  if (timeoutMs !== undefined && timeoutMs !== null && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMEOUT_MS)) {
+    throw new MindalError('invalid_params', `timeoutMs must be a number from 0 to ${MAX_TIMEOUT_MS}`);
   }
   const what = statuses ? `status ${statuses.join(' or ')}` : 'exit';
 
@@ -227,6 +265,9 @@ class Connection {
   private unsubscribe: (() => void) | null = null;
   private pending = 0;
   private closing = false;
+  /** Requests not answered yet; `shutdown()` answers them all. */
+  private readonly unanswered = new Set<{ id: RequestId }>();
+  private probe: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly socket: Socket,
@@ -247,8 +288,10 @@ class Connection {
     socket.on('data', (chunk: Buffer) => this.decoder.push(chunk));
     socket.on('end', () => {
       this.decoder.end();
-      // The client is done sending; answer what is still running, then close.
+      // The client is done sending; answer what is still running, then close. A client that
+      // exited also only ends its side: the probe finds out whether it still reads.
       if (this.pending === 0 && this.unsubscribe === null) socket.end();
+      else this.probe = setInterval(() => this.send('\n'), HALF_CLOSED_PROBE_MS);
     });
     socket.on('error', () => {
       // A client that went away (EPIPE, ECONNRESET): the close handler cleans up.
@@ -257,19 +300,25 @@ class Connection {
   }
 
   private dispose(): void {
+    if (this.probe) clearInterval(this.probe);
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.aborter.abort(new MindalError('internal', 'The connection was closed'));
     this.onGone(this);
   }
 
-  /** The server is closing: pending waits answer `internal`, then the connection ends. */
+  /**
+   * The server is closing: every request not answered yet (a wait, a `write` waiting for the
+   * shell, one waiting for the core to serve) is answered `internal` now and its late result is
+   * dropped; then the connection ends.
+   */
   shutdown(): void {
     this.closing = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    for (const request of this.unanswered) this.send({ id: request.id, error: toErrorPayload(new ShuttingDown()) });
+    this.unanswered.clear();
     this.aborter.abort(new ShuttingDown());
-    // Let the error responses go out (the aborts settle in microtasks), then end.
     setImmediate(() => this.socket.end());
   }
 
@@ -277,9 +326,9 @@ class Connection {
     this.socket.destroy();
   }
 
-  private send(message: Message): void {
+  private send(message: Message | '\n'): void {
     if (this.socket.destroyed || !this.socket.writable) return;
-    this.socket.write(encodeMessage(message));
+    this.socket.write(message === '\n' ? message : encodeMessage(message));
     if (this.socket.writableLength > MAX_PENDING_WRITE_BYTES) {
       // A subscriber that stopped reading must not grow main's memory without bound.
       this.socket.destroy();
@@ -302,19 +351,25 @@ class Connection {
   }
 
   private async run(id: RequestId, method: string, params: Params): Promise<void> {
+    const request = { id };
+    this.unanswered.add(request);
+    // Answered by `shutdown()` meanwhile: the late result is dropped.
+    const answer = (message: Message): void => {
+      if (this.unanswered.delete(request)) this.send(message);
+    };
     try {
       const target = await this.target;
       if (this.closing) throw new ShuttingDown();
       if (method === 'events.subscribe') {
-        this.subscribe(id, target.model, params);
+        this.subscribe(target.model, params, () => answer({ id, result: { subscribed: true } }));
         return;
       }
       const result = method === 'session.wait' ? await waitForSession(target.model, params, this.aborter.signal) : await target.dispatch(method, params);
-      this.send({ id, result });
+      answer({ id, result });
     } catch (error) {
       // A wait cancelled because the client left has nobody to answer.
-      if (this.socket.destroyed) return;
-      this.send({ id, error: toErrorPayload(error) });
+      if (this.socket.destroyed) this.unanswered.delete(request);
+      else answer({ id, error: toErrorPayload(error) });
     }
   }
 
@@ -323,11 +378,11 @@ class Connection {
    * and the listener are set up in the same tick, so no event slips in before the answer. A
    * second subscribe on the same connection replaces the first.
    */
-  private subscribe(id: RequestId, model: Model, params: Params): void {
+  private subscribe(model: Model, params: Params, answer: () => void): void {
     const wsRef = params?.workspace;
     const workspace = wsRef === undefined || wsRef === null || wsRef === '' ? null : model.resolveWorkspace(wsRef).id;
     this.unsubscribe?.();
-    this.send({ id, result: { subscribed: true } });
+    answer();
     this.unsubscribe = model.subscribe((message) => {
       if (inWorkspace(message, workspace)) this.send(message);
     });
@@ -336,7 +391,8 @@ class Connection {
 
 /**
  * The API server. `listen()` first takes the socket (so a second Mindal on the same data folder
- * fails before it touches the state); requests that arrive before `serve()` wait for it.
+ * fails before it touches the state) and writes `socket-path`; requests that arrive before
+ * `serve()` wait for it (or get "shutting down" if the server closes first).
  */
 export class ApiServer {
   readonly socketPath: string;
@@ -344,13 +400,19 @@ export class ApiServer {
   private readonly server: Server;
   private readonly connections = new Set<Connection>();
   private resolveTarget!: (target: ApiTarget) => void;
+  private rejectTarget!: (error: Error) => void;
   private readonly target: Promise<ApiTarget>;
   private closed: Promise<void> | null = null;
+  private lastErrorLog = 0;
 
   private constructor(options: ApiServerOptions) {
     this.dataDir = options.dataDir;
     this.socketPath = options.socketPath ?? socketPathFor(options.dataDir);
-    this.target = new Promise((resolve) => (this.resolveTarget = resolve));
+    this.target = new Promise((resolve, reject) => {
+      this.resolveTarget = resolve;
+      this.rejectTarget = reject;
+    });
+    this.target.catch(() => {}); // rejected only by `close()`; each request handles it
     // Half-open: a client may end its side after the last request and still get the answers.
     this.server = createServer({ allowHalfOpen: true }, (socket) => {
       const connection = new Connection(socket, this.target, (c) => this.connections.delete(c));
@@ -358,19 +420,34 @@ export class ApiServer {
     });
   }
 
-  /** Removes a stale socket, listens (mode 0600) and returns the server. */
+  /** Removes a stale socket, listens (mode 0600), writes `<dataDir>/socket-path` and returns the server. */
   static async listen(options: ApiServerOptions): Promise<ApiServer> {
     const api = new ApiServer(options);
-    await clearStaleSocket(api.socketPath);
+    await clearStaleSocket(api.socketPath, api.dataDir);
     await listen(api.server, api.socketPath);
-    if (!isPipe(api.socketPath)) chmodSync(api.socketPath, 0o600);
+    // Once listening, a failed accept (EMFILE, ENFILE) must not become an uncaught exception that
+    // takes every session down: it is logged and the server keeps serving.
+    api.server.on('error', (error) => api.logServerError(error));
+    try {
+      if (!isPipe(api.socketPath)) chmodSync(api.socketPath, 0o600);
+      writeFileAtomic(join(api.dataDir, SOCKET_PATH_FILE), `${api.socketPath}\n`);
+    } catch (error) {
+      await api.close();
+      throw error;
+    }
     return api;
   }
 
-  /** Starts answering requests and writes `<dataDir>/socket-path` for the CLI. */
+  /** Starts answering requests (those that arrived before wait for this). */
   serve(target: ApiTarget): void {
     this.resolveTarget(target);
-    writeFileAtomic(join(this.dataDir, SOCKET_PATH_FILE), `${this.socketPath}\n`);
+  }
+
+  private logServerError(error: Error): void {
+    const now = Date.now();
+    if (now - this.lastErrorLog < ERROR_LOG_INTERVAL_MS) return;
+    this.lastErrorLog = now;
+    console.error('Mindal: the API server could not accept a connection:', error);
   }
 
   /**
@@ -379,6 +456,7 @@ export class ApiServer {
    */
   close(): Promise<void> {
     this.closed ??= new Promise<void>((resolve) => {
+      this.rejectTarget(new ShuttingDown()); // no effect once serving
       this.server.close(() => resolve());
       for (const connection of this.connections) connection.shutdown();
       // Clients that do not close their end are cut off.

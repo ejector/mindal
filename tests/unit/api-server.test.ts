@@ -133,6 +133,8 @@ describe('waitForSession: errors, timeout, cancel', () => {
     expectThrows(() => waitForSession(model, { session: s.id, statuses: ['finished'] }), 'invalid_params');
     expectThrows(() => waitForSession(model, { session: s.id, exit: 'yes' }), 'invalid_params');
     expectThrows(() => waitForSession(model, { session: s.id, exit: true, timeoutMs: -1 }), 'invalid_params');
+    // Node's timers would fire anything above 2^31-1 ms after 1 ms.
+    expectThrows(() => waitForSession(model, { session: s.id, exit: true, timeoutMs: 2 ** 31 }), 'invalid_params');
     expectThrows(() => waitForSession(model, { session: 's_none', exit: true }), 'not_found');
     expectThrows(() => waitForSession(model, { session: 'worker', exit: true }), 'invalid_params');
   });
