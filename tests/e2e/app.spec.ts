@@ -277,3 +277,31 @@ test('a file dropped on the terminal types its quoted path; the window never lea
   // (Playwright's locators would wait for the cancelled navigation to finish.)
   expect(await window.evaluate(() => [location.href, document.getElementById('sidebar') !== null])).toEqual([appUrl, true]);
 });
+
+test('the wheel over a program that tracks the mouse sends one wheel report per two rows scrolled', async () => {
+  test.skip(process.platform === 'win32', 'cat -v and stty');
+  launched = await launchApp();
+  const { window } = launched;
+  const id = await readySelectedSession(launched);
+  await typeCommand(launched, 'echo size-$(stty size)');
+  await expectTerminalText(window, id, /^size-\d+ \d+$/m);
+  const rows = Number(/^size-(\d+) /m.exec(await terminalText(window, id))![1]);
+  // Wheel reports (SGR encoding) arrive as input: `cat -v` prints them as ^[[<64;col;rowM (up) and
+  // ^[[<65;col;rowM (down).
+  await typeCommand(launched, "printf '\\033[?1000h\\033[?1006h'; stty -echo -icanon; cat -v");
+  const box = await window.locator('.terminal-view:not([hidden]) .xterm-screen').boundingBox();
+  expect(box).not.toBeNull();
+  await window.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  const rowHeight = box!.height / rows;
+  const reports = async (button: number) => (await terminalText(window, id)).replace(/\n/g, '').split(`^[[<${button};`).length - 1;
+
+  // One large event: several reports, where xterm.js alone sends one.
+  await window.mouse.wheel(0, rowHeight * 12);
+  await expect.poll(() => reports(65)).toBe(6);
+  // A trackpad (small steps): they add up, nothing slowed down further.
+  for (let i = 0; i < 16; i++) await window.mouse.wheel(0, rowHeight / 2);
+  await expect.poll(() => reports(65)).toBe(10);
+  await window.mouse.wheel(0, -rowHeight * 6);
+  await expect.poll(() => reports(64)).toBe(3);
+  await window.keyboard.press('Control+c');
+});
