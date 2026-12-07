@@ -25,6 +25,11 @@ import { createMainWindow } from './window';
 // the CLI applies the same rule. It must be applied before `ready`, because Electron keys its
 // own files (and the single-instance lock) on `userData`. Without it the data folder is Electron's
 // default `userData` for the app named `mindal` (no `productName`), which the CLI computes too.
+// Mindal plays no video. On Linux, Chromium's GPU process otherwise probes VA-API (hardware video
+// decoding) at startup and logs `vaInitialize failed` wherever no VA-API driver works (e.g. NVIDIA,
+// or no intel-media-driver). Switches must be added before `ready`.
+if (process.platform === 'linux') app.commandLine.appendSwitch('disable-accelerated-video-decode');
+
 const dataDirOverride = process.env.MINDAL_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', resolve(dataDirOverride));
 const dataDir = app.getPath('userData');
