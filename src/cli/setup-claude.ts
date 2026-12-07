@@ -20,7 +20,7 @@
 // they do nothing.
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
 import { isObject } from '../core/protocol';
 import { shQuote } from '../core/shell';
@@ -123,6 +123,7 @@ export function claudeConfigDir(env: EnvVars = process.env, cwd = process.cwd())
 
 /** The shim the hooks call: `$MINDAL_BIN/mindal` in a session, else `<dataDir>/bin/mindal`. */
 export function shimPath(env: EnvVars = process.env, cwd = process.cwd(), platform: NodeJS.Platform = process.platform): string {
+  const { join } = platform === 'win32' ? win32 : posix;
   const path = env.MINDAL_BIN ? join(env.MINDAL_BIN, 'mindal') : join(dataDirFrom(env, cwd), 'bin', 'mindal');
   // Claude Code runs hook commands with Git Bash on Windows, which takes forward slashes (unverified).
   return platform === 'win32' ? path.replace(/\\/g, '/') : path;

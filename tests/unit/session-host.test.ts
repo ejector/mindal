@@ -97,7 +97,7 @@ describe('SessionHost (fake PTY)', () => {
   });
 
   it('spawns the shell with the session environment and default size', () => {
-    const { backend, host } = makeHost();
+    const { backend, host } = makeHost({ platform: 'linux' });
     const s = host.start(shellSpec());
     const p = backend.last();
     expect(p.options.file).toBe('/bin/bash');
@@ -228,14 +228,14 @@ describe('SessionHost (fake PTY)', () => {
 
   it('runs exec sessions with the captured login env once it is available', async () => {
     let resolveEnv!: (env: Env) => void;
-    const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
+    const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)), platform: 'linux' });
     const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: `sh -c 'exit 3'` });
     expect(s.state).toBe('starting');
     expect(backend.spawned).toHaveLength(0);
     resolveEnv({ PATH: '/login/bin', LOGIN: 'yes', CLAUDECODE: '1' });
     await vi.waitFor(() => expect(backend.spawned).toHaveLength(1));
     const p = backend.last();
-    expect(p.options.file).toBe(process.platform === 'win32' ? expect.any(String) : '/bin/sh');
+    expect(p.options.file).toBe('/bin/sh');
     expect(p.options.env).toMatchObject({ LOGIN: 'yes', PATH: '/data/bin:/login/bin', MINDAL_SESSION_ID: 's_eeee' });
     expect(p.options.env.CLAUDECODE).toBeUndefined();
     expect(s.state).toBe('running');
@@ -480,7 +480,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
   it('an injected shell waits for its prompt mark, with a longer quiet fallback', async () => {
     vi.useFakeTimers();
     const dir = '/data/shell-integration';
-    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shell: { file: '/bin/zsh', args: ['-l'] } } });
+    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shell: { file: '/bin/zsh', args: ['-l'] } }, platform: 'linux' });
     const s = host.start(shellSpec());
     const p = backend.last();
     expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
