@@ -1,0 +1,14 @@
+node_modules/
+dist/
+out/
+build/
+release/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+.vscode/
+.idea/
+.env
+.env.*
