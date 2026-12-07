@@ -106,6 +106,21 @@ function contentAreaRight(window: Page): Promise<number> {
   });
 }
 
+/**
+ * Makes the window 600 × 500 and waits until the bar follows: its CSS (`env(titlebar-area-width)`)
+ * can take the overlay's new geometry a moment after the page's width (seen under openbox).
+ */
+async function resizeTo600(app: ElectronApplication, window: Page): Promise<void> {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
+  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+  await expect
+    .poll(async () => {
+      const area = (await box(window, '.titlebar-content'))!;
+      return Math.abs(area.x + area.width - (await contentAreaRight(window)));
+    })
+    .toBeLessThanOrEqual(0.5);
+}
+
 test('the window frame: the page draws the bar; window buttons per OS, no native menu bar', async () => {
   launched = await launchApp();
   const { app, window } = launched;
@@ -197,8 +212,7 @@ test('the title is centred; in a narrow window it is cut before the left part an
   const long = 'a-session-with-a-very-long-name-that-does-not-fit-in-a-narrow-window-at-all-even-without-the-workspace';
   expect((await mindal(dataDir, ['session', 'rename', shell, long])).code).toBe(0);
   await expect(window.locator('.titlebar-title')).toHaveText(`${long} — default`);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
-  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+  await resizeTo600(app, window);
 
   const cut = await window.locator('.titlebar-title').evaluate((el) => ({
     overflow: el.scrollWidth > el.clientWidth,
@@ -592,8 +606,7 @@ test('a narrow window cuts the title after the page menu', async () => {
   const long = 'a-session-with-a-very-long-name-that-does-not-fit-in-a-narrow-window-at-all-even-without-the-workspace';
   expect((await mindal(dataDir, ['session', 'rename', shell, long])).code).toBe(0);
   await expect(window.locator('.titlebar-title')).toHaveText(`${long} — default`);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
-  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+  await resizeTo600(app, window);
 
   const cut = await window.locator('.titlebar-title').evaluate((el) => ({
     overflow: el.scrollWidth > el.clientWidth,
