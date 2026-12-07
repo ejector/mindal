@@ -133,6 +133,8 @@ export interface MenuLike {
   id?: string | null;
   accelerator?: string | null;
   visible?: boolean;
+  /** False for a disabled item: the page draws it greyed out and does not run it. */
+  enabled?: boolean;
   submenu?: { items: MenuLike[] } | null;
 }
 
@@ -164,6 +166,7 @@ export function pageMenu(items: readonly MenuLike[]): PageMenu {
           id: pageId(item, topIndex, index),
           label: item.label,
           accelerator: item.accelerator ?? null,
+          enabled: item.enabled !== false,
         });
     });
     menu.push({ label: top.label, items: entries });
@@ -172,16 +175,17 @@ export function pageMenu(items: readonly MenuLike[]): PageMenu {
 }
 
 /**
- * The installed item a page id names, or null. Only the items `pageMenu()` describes resolve: no
- * top-level menu, no item of the `appMenu` menu or of an invisible one, no invisible item or
- * separator.
+ * The installed item a page id names, or null. Only the enabled items `pageMenu()` describes
+ * resolve: no top-level menu, no item of the `appMenu` menu or of an invisible one, no invisible
+ * or disabled item (the native menu does not run one either), no separator.
  */
 export function findMenuItem<T extends MenuLike>(items: readonly T[], id: string): T | null {
   if (!id) return null;
   for (const [topIndex, top] of items.entries()) {
     if (!shownOnPage(top) || !top.submenu) continue;
     const found = (top.submenu.items as T[]).find(
-      (item, index) => item.visible !== false && item.type !== 'separator' && pageId(item, topIndex, index) === id,
+      (item, index) =>
+        item.visible !== false && item.enabled !== false && item.type !== 'separator' && pageId(item, topIndex, index) === id,
     );
     if (found) return found;
   }

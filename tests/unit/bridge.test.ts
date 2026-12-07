@@ -248,7 +248,7 @@ describe('WindowBridge', () => {
 
   it('serves the page menu, or null when the page draws none', async () => {
     const menu: PageMenu = [
-      { label: 'File', items: [{ kind: 'item', id: 'session.new', label: 'New Session', accelerator: 'Ctrl+Shift+T' }, { kind: 'separator' }] },
+      { label: 'File', items: [{ kind: 'item', id: 'session.new', label: 'New Session', accelerator: 'Ctrl+Shift+T', enabled: true }, { kind: 'separator' }] },
     ];
     expect(await (await setup({ appMenu: () => menu })).bridge.invoke('app.menu', undefined)).toEqual(menu);
     expect(await (await setup({ appMenu: () => null })).bridge.invoke('app.menu', undefined)).toBeNull();

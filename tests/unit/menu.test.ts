@@ -119,6 +119,7 @@ function installed(items: MenuItemConstructorOptions[], platform: string): MenuL
     id: item.id ?? null,
     ...(item.accelerator === undefined ? {} : { accelerator: String(item.accelerator) }),
     visible: item.visible ?? true,
+    enabled: item.enabled ?? true,
     submenu: item.submenu ? { items: installed(submenuOf(item), platform) } : null,
   }));
 }
@@ -164,7 +165,7 @@ describe('pageMenu', () => {
   for (const platform of ['linux', 'win32']) {
     it(`describes the installed ${platform} menu: menus, items, separators, labels and accelerators in order`, () => {
       const quit = platform === 'win32' ? 'Exit' : 'Quit';
-      const item = (id: string, label: string, accelerator: string | null) => ({ kind: 'item', id, label, accelerator });
+      const item = (id: string, label: string, accelerator: string | null) => ({ kind: 'item', id, label, accelerator, enabled: true });
       const separator = { kind: 'separator' };
       const expected: PageMenu = [
         {
@@ -204,7 +205,7 @@ describe('pageMenu', () => {
     });
   }
 
-  it('drops the appMenu menu and invisible items, and gives items without an id a path id', () => {
+  it('drops the appMenu menu and invisible items, marks disabled ones, and gives items without an id a path id', () => {
     const menu: MenuLike[] = [
       { label: 'Mindal', role: 'appmenu', submenu: { items: [{ label: 'About', id: 'about' }] } },
       {
@@ -213,6 +214,7 @@ describe('pageMenu', () => {
           items: [
             { label: 'Hidden', id: 'hidden', visible: false },
             { label: 'New', id: 'new', accelerator: 'Cmd+T' },
+            { label: 'Off', id: 'off', enabled: false },
             { label: '', type: 'separator' },
           ],
         },
@@ -221,12 +223,19 @@ describe('pageMenu', () => {
       { label: 'Gone', visible: false, submenu: { items: [{ label: 'X', id: 'x' }] } },
     ];
     expect(pageMenu(menu)).toEqual([
-      { label: 'File', items: [{ kind: 'item', id: 'new', label: 'New', accelerator: 'Cmd+T' }, { kind: 'separator' }] },
+      {
+        label: 'File',
+        items: [
+          { kind: 'item', id: 'new', label: 'New', accelerator: 'Cmd+T', enabled: true },
+          { kind: 'item', id: 'off', label: 'Off', accelerator: null, enabled: false },
+          { kind: 'separator' },
+        ],
+      },
       {
         label: 'Window',
         items: [
-          { kind: 'item', id: '2/0', label: 'Minimize', accelerator: null },
-          { kind: 'item', id: '2/1', label: 'Zoom', accelerator: null },
+          { kind: 'item', id: '2/0', label: 'Minimize', accelerator: null, enabled: true },
+          { kind: 'item', id: '2/1', label: 'Zoom', accelerator: null, enabled: true },
         ],
       },
     ]);
@@ -242,7 +251,11 @@ describe('findMenuItem', () => {
   const menu = installed(template('linux'), 'linux');
   const generated: MenuLike[] = [
     { label: 'Mindal', role: 'appMenu', submenu: { items: [{ label: 'About' }, { label: 'Hide', id: 'hide' }] } },
-    { label: 'File', id: 'file', submenu: { items: [{ label: 'New', id: 'new' }, { label: 'Hidden', visible: false }] } },
+    {
+      label: 'File',
+      id: 'file',
+      submenu: { items: [{ label: 'New', id: 'new' }, { label: 'Hidden', visible: false }, { label: 'Off', id: 'off', enabled: false }] },
+    },
     { label: 'Window', submenu: { items: [{ label: 'Minimize' }, { label: '', type: 'separator' }, { label: 'Zoom', id: '' }] } },
     { label: 'Gone', visible: false, submenu: { items: [{ label: 'X', id: 'x' }, { label: 'Y' }] } },
   ];
@@ -258,8 +271,10 @@ describe('findMenuItem', () => {
     expect(findMenuItem(generated, '2/2')?.label).toBe('Zoom');
   });
 
-  it('resolves exactly the ids pageMenu gives', () => {
-    const ids = pageMenu(generated).flatMap((top) => top.items.flatMap((item) => (item.kind === 'item' ? [item.id] : [])));
+  it('resolves exactly the ids of the enabled items pageMenu gives', () => {
+    const ids = pageMenu(generated).flatMap((top) =>
+      top.items.flatMap((item) => (item.kind === 'item' && item.enabled ? [item.id] : [])),
+    );
     expect(ids).toEqual(['new', '2/0', '2/2']);
     for (const id of ids) expect(findMenuItem(generated, id)).not.toBeNull();
   });
@@ -278,6 +293,9 @@ describe('findMenuItem', () => {
     expect(findMenuItem(generated, '1/1')).toBeNull();
     expect(findMenuItem(generated, 'x')).toBeNull();
     expect(findMenuItem(generated, '3/1')).toBeNull();
+    // A disabled item, by its id and by its path: the native menu does not run it either.
+    expect(findMenuItem(generated, 'off')).toBeNull();
+    expect(findMenuItem(generated, '1/2')).toBeNull();
     // A separator, a path past the end, no id.
     expect(findMenuItem(generated, '2/1')).toBeNull();
     expect(findMenuItem(generated, '2/9')).toBeNull();

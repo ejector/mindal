@@ -29,10 +29,10 @@ export interface IpcOptions {
   notice?: AppNotice;
   /** The app menu as the page draws it, or null when the page draws none. */
   appMenu?: () => PageMenu | null;
-  /** Runs the app menu item with a page id for the window of `contents`; false when there is none. */
-  runMenuItem?: (id: string, contents: WebContents) => boolean;
-  /** The state of the window of `contents` for its title bar. */
-  windowState?: (contents: WebContents) => WindowStateMessage;
+  /** Runs the app menu item with a page id for `contents` and its window (`windowOf`); false when there is none. */
+  runMenuItem?: (id: string, contents: WebContents, window: BrowserWindow | null) => boolean;
+  /** The state of a request's window (`windowOf`) for its title bar. */
+  windowState?: (window: BrowserWindow | null) => WindowStateMessage;
   /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -57,8 +57,8 @@ export function setupIpc(options: IpcOptions): () => void {
       openExternal: (url) => shell.openExternal(url),
       notice: options.notice,
       appMenu: options.appMenu,
-      runMenuItem: runMenuItem && ((id) => runMenuItem(id, contents)),
-      windowState: windowState && (() => windowState(contents)),
+      runMenuItem: runMenuItem && ((id) => runMenuItem(id, contents, options.windowOf(contents))),
+      windowState: windowState && (() => windowState(options.windowOf(contents))),
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,
     });

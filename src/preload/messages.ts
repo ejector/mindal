@@ -70,10 +70,11 @@ export interface PageMenuTop {
 /**
  * An item of a top-level menu. `id` is the installed item's own id, or a path id
  * `"<top>/<index>"` (indexes into the installed menu) for an item without one; `app.runMenuItem`
- * takes it. `accelerator` is in Electron's text (`Ctrl+Shift+T`), or null.
+ * takes it. `accelerator` is in Electron's text (`Ctrl+Shift+T`), or null. A disabled item
+ * (`enabled: false`) is drawn greyed out and does not run.
  */
 export type PageMenuItem =
-  | { kind: 'item'; id: string; label: string; accelerator: string | null }
+  | { kind: 'item'; id: string; label: string; accelerator: string | null; enabled: boolean }
   | { kind: 'separator' };
 
 /** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */

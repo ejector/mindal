@@ -95,14 +95,13 @@ function appMenu(): PageMenu | null {
 }
 
 /**
- * Runs the installed app menu's item with a page id for the window of `contents`, as the native
+ * Runs the installed app menu's item with a page id for `contents` and its window, as the native
  * menu does: a role through `roleAction()` (on macOS `MenuItem.click()` does not run most roles),
- * any other item through its click. False when there is no such item.
+ * any other item through its click. False when there is no such (enabled) item.
  */
-function runMenuItem(id: string, contents: WebContents): boolean {
+function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | null): boolean {
   const item = findMenuItem(Menu.getApplicationMenu()?.items ?? [], id);
   if (!item) return false;
-  const window = BrowserWindow.fromWebContents(contents);
   const action = roleAction(item.role);
   if (action) {
     applyRoleAction(action, { contents, window, app });
@@ -160,7 +159,7 @@ async function start(): Promise<void> {
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       appMenu,
       runMenuItem,
-      windowState: (contents) => ({ fullScreen: BrowserWindow.fromWebContents(contents)?.isFullScreen() ?? false }),
+      windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
