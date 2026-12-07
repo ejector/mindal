@@ -2,8 +2,9 @@
 // CLI shim, the window, the tray, the app menu, the IPC bridge and quitting.
 //
 // Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
-// app menu or the dock, after a confirmation when sessions are running. Quitting saves the
-// history and the state and stops every session.
+// app menu or the dock, after a confirmation when sessions are running. A termination signal
+// and the end of the user's OS session (Windows logout or shutdown) quit without asking.
+// Quitting saves the history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, Menu, type Tray } from 'electron';
@@ -14,6 +15,7 @@ import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
 import { corruptStateNotice, quitConfirmMessage } from './lifecycle';
 import { menuTemplate } from './menu';
+import { resourcePath } from './resources';
 import { createTray } from './tray';
 import { createMainWindow } from './window';
 
@@ -38,11 +40,13 @@ let tray: Tray | null = null;
 let shutDown = false;
 /** A quit was asked for and is waiting for the confirmation. */
 let confirmingQuit = false;
-/** The quit was confirmed: the window may close, the core is shutting down. */
+/** Shutting down (a confirmed quit, a signal, the end of the OS session): the window may close. */
 let quitting = false;
+/** The shutdown that ends with the exit, once started. */
+let exiting: Promise<void> | null = null;
 
 function openWindow(): BrowserWindow {
-  return createMainWindow({ quitting: () => quitting });
+  return createMainWindow({ quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
 }
 
 function showWindow(): void {
@@ -124,7 +128,7 @@ async function start(): Promise<void> {
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand })));
     // The unpackaged app has Electron's dock icon otherwise.
-    if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'resources', 'icon.png'));
+    if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(resourcePath('icon.png'));
     mainWindow = openWindow();
     tray = createTray({ show: showWindow, quit: () => app.quit() });
   } catch (error) {
@@ -152,7 +156,9 @@ async function confirmQuit(): Promise<boolean> {
     message,
     detail: 'Their programs will be stopped. The sessions come back with their output and a new shell when Mindal starts again.',
   };
-  const parent = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null;
+  // A minimized window counts as visible, but a dialog owned by it would stay hidden with it.
+  const parent =
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null;
   // Quitting from the tray or the dock: bring the app forward so the question is seen.
   if (!parent && process.platform === 'darwin') app.focus({ steal: true });
   const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
@@ -168,19 +174,35 @@ if (!app.requestSingleInstanceLock()) {
   coreStarted = app.whenReady().then(start, failStart);
 }
 
-// Quitting (tray, app menu, dock, `app.quit()`): confirm, then save the history and the state and
-// stop every session before exiting.
+/**
+ * Saves the history and the state, stops every session and exits; runs once. It waits for the
+ * core's start (a quit during startup).
+ */
+function shutdownAndExit(): Promise<void> {
+  exiting ??= (async () => {
+    quitting = true;
+    await coreStarted;
+    stopIpc?.();
+    stopIpc = null;
+    try {
+      await core?.shutdown();
+    } catch (error) {
+      console.error('Mindal: shutting down failed:', error);
+    }
+    shutDown = true;
+    tray?.destroy();
+    tray = null;
+    app.exit(0);
+  })();
+  return exiting;
+}
+
+// Quitting (tray, app menu, dock, `app.quit()`): confirm, then shut down and exit.
 app.on('before-quit', (event) => {
   if (shutDown) return;
   event.preventDefault();
   if (quitting || confirmingQuit) return;
   confirmingQuit = true;
-  const done = (): void => {
-    shutDown = true;
-    tray?.destroy();
-    tray = null;
-    app.exit(0);
-  };
   void coreStarted
     .then(() => confirmQuit())
     .catch((error: unknown) => {
@@ -189,15 +211,18 @@ app.on('before-quit', (event) => {
     })
     .then((confirmed) => {
       confirmingQuit = false;
-      if (!confirmed) return;
-      quitting = true;
-      stopIpc?.();
-      stopIpc = null;
-      return Promise.resolve(core?.shutdown()).then(done, (error: unknown) => {
-        console.error('Mindal: shutting down failed:', error);
-        done();
-      });
+      if (confirmed) void shutdownAndExit();
     });
+});
+
+// A termination signal (`kill`, Ctrl+C in a terminal, a Linux logout) quits without asking:
+// nobody may be there to answer, and the system kills the app soon. These listeners replace
+// Electron's own handlers, which would go through `before-quit` and its question; registered
+// before `ready`, Electron's handlers (installed later) would replace them instead.
+void app.whenReady().then(() => {
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    process.on(signal, () => void shutdownAndExit());
+  }
 });
 
 // The window never really closes before quitting (it hides), but Electron would quit on this

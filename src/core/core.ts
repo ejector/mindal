@@ -211,7 +211,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     dirty.delete(id);
     await session.flush();
     if (host.get(id) !== session) return; // closed meanwhile
-    await persistence.saveSnapshot(id, session.serialize(SNAPSHOT_OPTIONS));
+    // The cursor ends on the last row with text: the separator after a restart goes below it.
+    await persistence.saveSnapshot(id, session.serialize(SNAPSHOT_OPTIONS) + session.cursorBelowContent());
     // Closed while the file was being written: `session.closed` deleted it before it existed.
     if (host.get(id) !== session) persistence.deleteSnapshot(id);
   };

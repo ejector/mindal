@@ -86,7 +86,8 @@ src/
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), menu.ts (app menu template, no Electron values),
-                        cli-shim.ts (the app's shim: Electron as Node)
+                        cli-shim.ts (the app's shim: Electron as Node),
+                        resources.ts (paths of the icons in `resources/`)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
                         messages.ts the IPC channels and payloads, commands.ts the menu
                         commands and the per-OS shortcut table (shared with main and renderer)

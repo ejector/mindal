@@ -459,6 +459,21 @@ export class HostedSession {
   }
 
   /**
+   * Moves the normal buffer's cursor down to the last row with text below it, as an escape
+   * sequence; empty when no text is below the cursor. A full-screen program (Claude Code) may
+   * leave the cursor mid-screen: a history snapshot ends with this, so the restart separator is
+   * written below all the old output instead of over its last rows.
+   */
+  cursorBelowContent(): string {
+    const buffer = this.terminal.buffer.normal;
+    const cursorRow = buffer.baseY + buffer.cursorY;
+    for (let y = buffer.length - 1; y > cursorRow; y--) {
+      if (buffer.getLine(y)?.translateToString(true)) return `\x1b[${y - cursorRow}B`;
+    }
+    return '';
+  }
+
+  /**
    * Kills the process tree: SIGHUP, then SIGKILL after the grace period, even when the process
    * itself has exited by then (jobs that ignore SIGHUP are left behind). A session whose process
    * has not been spawned yet never starts.

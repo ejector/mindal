@@ -1,7 +1,7 @@
 // The app's lifecycle: closing the window keeps Mindal and its sessions running; quitting and
 // starting again restores workspaces, sessions, their output and locks; a crashed window reloads
 // with its sessions intact; a corrupted state file is reset with a message.
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
@@ -77,6 +77,49 @@ test('closing the window keeps Mindal and its sessions running', async () => {
   await screenshot(window, 'lifecycle-shown-again');
 });
 
+/** What the replaced quit question was asked: the question and whether it was a sheet on the window. */
+interface Asked {
+  question: string;
+  sheet: boolean;
+}
+
+/**
+ * Replaces the native message box in main: it records each question and answers `response`
+ * (0 Quit, 1 Cancel), or, with null, waits for `answerPending(response)`.
+ */
+function stubQuitQuestion(app: ElectronApplication, response: number | null): Promise<void> {
+  return app.evaluate(({ dialog }, answer) => {
+    const g = globalThis as { asked?: Asked[]; answerPending?: (response: number) => void };
+    const asked = (g.asked ??= []);
+    dialog.showMessageBox = ((...args: unknown[]) => {
+      const options = args.at(-1) as Electron.MessageBoxOptions;
+      asked.push({ question: `${options.message} [${options.buttons?.join('/')}]`, sheet: args.length > 1 });
+      if (answer !== null) return Promise.resolve({ response: answer, checkboxChecked: false });
+      return new Promise((resolve) => {
+        g.answerPending = (r) => resolve({ response: r, checkboxChecked: false });
+      });
+    }) as typeof dialog.showMessageBox;
+  }, response);
+}
+
+function askedQuestions(app: ElectronApplication): Promise<Asked[]> {
+  return app.evaluate(() => (globalThis as { asked?: Asked[] }).asked ?? []);
+}
+
+test('closing a full-screen window leaves full screen, then hides it (macOS)', async () => {
+  test.skip(process.platform !== 'darwin', 'macOS full screen');
+  launched = await launchApp();
+  const { app } = launched;
+  await readySelectedSession(launched);
+  const fullScreen = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen());
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setFullScreen(true));
+  await expect.poll(fullScreen, { timeout: 10_000 }).toBe(true);
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await expect.poll(async () => (await windowState(app)).visible, { timeout: 10_000 }).toBe(false);
+  expect(await fullScreen()).toBe(false);
+});
+
 test('quitting with running sessions asks first; Cancel keeps everything running', async () => {
   const dataDir = tempDir('mindal-e2e-quit-');
   extraDirs.push(dataDir);
@@ -85,33 +128,62 @@ test('quitting with running sessions asks first; Cancel keeps everything running
   const { app } = launched;
   await readySelectedSession(launched);
   await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--exec', 'sleep 600']);
-  const answerWith = (response: number) =>
-    app.evaluate(({ dialog }, answer) => {
-      const asked = ((globalThis as { asked?: string[] }).asked ??= []);
-      dialog.showMessageBox = (async (...args: unknown[]) => {
-        const options = args.at(-1) as Electron.MessageBoxOptions;
-        asked.push(`${options.message} [${options.buttons?.join('/')}]`);
-        return { response: answer, checkboxChecked: false };
-      }) as typeof dialog.showMessageBox;
-    }, response);
-  const asked = () => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? []);
+  const question = '2 sessions are running. Quit? [Quit/Cancel]';
+  const quit = () => app.evaluate(({ app: electronApp }) => electronApp.quit());
 
-  await answerWith(1); // Cancel
-  await app.evaluate(({ app: electronApp }) => electronApp.quit());
-  await expect.poll(asked).toEqual(['2 sessions are running. Quit? [Quit/Cancel]']);
+  // The window is shown: a sheet on it. Cancel.
+  await stubQuitQuestion(app, 1);
+  await quit();
+  await expect.poll(() => askedQuestions(app)).toEqual([{ question, sheet: true }]);
   // Still running: the CLI answers and the window is there.
   const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
   expect(sessions.map((s) => s.state)).toEqual(['running', 'running']);
   expect((await windowState(app)).visible).toBe(true);
 
-  // Asked again, Quit: the app saves and exits.
-  await answerWith(0);
+  // The window is closed (hidden, or minimized on Linux): an app dialog, not a sheet on it. Cancel.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await expectClosed(app);
+  await quit();
+  await expect.poll(() => askedQuestions(app)).toEqual([
+    { question, sheet: true },
+    { question, sheet: false },
+  ]);
+
+  // A second quit while the question is open is ignored; then Quit: the app saves and exits.
+  await stubQuitQuestion(app, null);
+  await quit();
+  await expect.poll(async () => (await askedQuestions(app)).length).toBe(3);
+  await quit();
+  expect(await askedQuestions(app)).toHaveLength(3);
   const exited = app.waitForEvent('close');
-  await app.evaluate(({ app: electronApp }) => electronApp.quit()).catch(() => {});
+  await app
+    .evaluate(() => (globalThis as { answerPending?: (response: number) => void }).answerPending?.(0))
+    .catch(() => {});
   await exited;
   launched = null;
   expect((await mindal(dataDir, ['workspace', 'list'])).code).toBe(4);
   expect(existsSync(join(dataDir, 'state.json'))).toBe(true);
+});
+
+test('a termination signal quits without asking and saves', async () => {
+  test.skip(process.platform === 'win32', 'POSIX signals');
+  const dataDir = tempDir('mindal-e2e-signal-');
+  extraDirs.push(dataDir);
+  launched = await launchApp({ dataDir, env: { MINDAL_TEST_AUTO_CONFIRM: '' } });
+  const { app } = launched;
+  const shell = await readySelectedSession(launched);
+  await typeCommand(launched, 'echo before-signal');
+  await expectTerminalText(launched.window, shell, /^before-signal$/m);
+  // A question would never be answered: the app would not exit.
+  await stubQuitQuestion(app, null);
+
+  const exited = app.waitForEvent('close');
+  app.process().kill('SIGTERM');
+  await exited;
+  launched = null;
+  expect((await mindal(dataDir, ['workspace', 'list'])).code).toBe(4);
+  expect(existsSync(join(dataDir, 'state.json'))).toBe(true);
+  expect(readFileSync(join(dataDir, 'history', `${shell}.snap`), 'utf8')).toContain('before-signal');
 });
 
 test('quitting and starting again restores workspaces, sessions, output and locks', async () => {

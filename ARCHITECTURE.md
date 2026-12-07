@@ -256,20 +256,27 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (`menu.ts`) whose items send `mindal:command` to the focused window, and the tray icon.
 - **Lifecycle** (`src/main/index.ts`, `window.ts`, `tray.ts`, rules in `lifecycle.ts`):
   - Closing the window never quits: macOS and Windows hide it, Linux minimizes it (a tray icon
-    is not available on every Linux desktop). `window-all-closed` has an empty listener.
+    is not available on every Linux desktop); a full-screen window on macOS leaves full screen
+    first and hides on `leave-full-screen`. `window-all-closed` has an empty listener.
   - The tray icon (`resources/trayTemplate.png` on macOS, a template image the menu bar tints;
     `resources/tray.png` elsewhere; `@2x` variants) has the menu `Show Mindal` / `Quit Mindal`;
     a click on it shows the window on Windows and Linux (on macOS it opens the menu). Where no
     tray can be created the error is logged and the app goes on. The dock icon (`activate`) and
-    a second launch (`second-instance`) show the window too. The unpackaged app sets the dock
-    icon and the window icon from `resources/icon.png`.
+    a second launch (`second-instance`) show the window too. The window icon always comes from
+    `resources/icon.png`; the dock icon is set from it only in the unpackaged app. A tray icon
+    file that gives an empty image is logged and no tray is created. `resources.ts`
+    (`resourcePath(name)`) gives the paths of these files.
   - Quitting (tray, app menu, dock, `app.quit()`) goes through `before-quit`: it waits for the
     core's start, then, while sessions are running, asks `N sessions are running. Quit?`
-    (`1 session is running. Quit?`; Quit / Cancel; a sheet on the visible window, else an app
-    dialog) unless `MINDAL_TEST_AUTO_CONFIRM=1`; Cancel keeps everything running. Confirmed,
-    it removes the IPC handlers and stops the window bridges, runs `core.shutdown()`
-    (snapshots, state, sessions killed), removes the tray and exits. A second quit while the
-    question is open is ignored.
+    (`1 session is running. Quit?`; Quit / Cancel; a sheet on the window when it is visible and
+    not minimized, else an app dialog) unless `MINDAL_TEST_AUTO_CONFIRM=1`; Cancel keeps
+    everything running. Confirmed, `shutdownAndExit()` (runs once) removes the IPC handlers and
+    stops the window bridges, runs `core.shutdown()` (snapshots, state, sessions killed),
+    removes the tray and exits. A second quit while the question is open is ignored.
+  - Quits nobody is there to confirm call `shutdownAndExit()` directly, without the question,
+    even while it is open: `SIGTERM`, `SIGINT` and `SIGHUP` (listeners added after `ready`,
+    which replace Electron's handlers that would go through `before-quit`) and the window's
+    `session-end` (Windows logout or shutdown, where Electron emits no `before-quit`).
   - A crashed renderer (`render-process-gone`) reloads the window: the IPC bridge forgets what
     it had attached, and the new renderer reads `app.state` and re-attaches the sessions it
     shows with snapshots; the sessions never stop. At most 3 reloads a minute
@@ -470,7 +477,10 @@ they differ), `mindal.sock`, `socket-path`.
   state with no workspaces is restored as it is (empty).
 - History: `history/<id>.snap` = `serialize({excludeModes: true, excludeAltBuffer: true})` of
   the headless terminal (a restored shell must not inherit the old program's modes or alternate
-  screen; live window attach uses the full `serialize()`), written atomically without blocking
+  screen; live window attach uses the full `serialize()`), followed by a cursor-down sequence to
+  the last row with text when the cursor is above it (`cursorBelowContent()`: a full-screen
+  program such as Claude Code leaves it mid-screen, and the separator must not overwrite the rows
+  below it), written atomically without blocking
   the event loop (own temp file `<id>.snap.<pid>-<n>.tmp` per write, fsync, rename) on shutdown,
   on demand and every 30 s for sessions with new output; deleted when the session closes (also
   when it closes while its snapshot is being written).
@@ -498,8 +508,8 @@ they differ), `mindal.sock`, `socket-path`.
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
 | Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included), the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
-| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery) |
-| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery) |
+| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 
 E2E screenshots go to `test-results/screenshots/`.

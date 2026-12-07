@@ -4,10 +4,13 @@
 import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import { closeBehavior, CrashReloads } from './lifecycle';
+import { resourcePath } from './resources';
 
 export interface MainWindowOptions {
   /** True while the app quits: the window may close then. */
   quitting: () => boolean;
+  /** The user logs out or the system shuts down (Windows: Electron emits no `before-quit` then). */
+  onSessionEnd: () => void;
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
@@ -19,7 +22,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     minHeight: 400,
     backgroundColor: '#1e1e1e',
     // Windows and Linux take the window's icon from here; macOS from the dock (`index.ts`).
-    icon: join(app.getAppPath(), 'resources', 'icon.png'),
+    icon: resourcePath('icon.png'),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -34,9 +37,18 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   win.on('close', (event) => {
     if (options.quitting()) return;
     event.preventDefault();
-    if (closeBehavior(process.platform) === 'minimize') win.minimize();
-    else win.hide();
+    if (closeBehavior(process.platform) === 'minimize') {
+      win.minimize();
+    } else if (process.platform === 'darwin' && win.isFullScreen()) {
+      // Hidden while full screen, macOS would leave an empty black Space and a broken window.
+      win.once('leave-full-screen', () => win.hide());
+      win.setFullScreen(false);
+    } else {
+      win.hide();
+    }
   });
+
+  win.on('session-end', () => options.onSessionEnd());
 
   const crashes = new CrashReloads();
   win.webContents.on('render-process-gone', (_event, details) => {
