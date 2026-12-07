@@ -40,10 +40,10 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(commandFor(key('KeyW', { metaKey: true }, ','), 'darwin')).toBeNull();
     expect(commandFor(key('KeyT', { metaKey: true }, 'y'), 'darwin')).toBeNull();
     expect(commandFor(key('KeyK', { metaKey: true }, 't'), 'darwin')).toEqual({ command: 'session.new' });
-    // Cyrillic (ЙЦУКЕН): no Latin letter, so the physical key decides.
-    expect(commandFor(key('KeyW', { metaKey: true }, 'ц'), 'darwin')).toEqual({ command: 'session.close' });
-    expect(commandFor(key('KeyT', { ctrlKey: true, shiftKey: true }, 'Е'), 'linux')).toEqual({ command: 'session.new' });
-    expect(isAppShortcut(key('KeyC', { ctrlKey: true, shiftKey: true }, 'С'), 'linux')).toBe(true);
+    // Cyrillic layout: no Latin letter, so the physical key decides.
+    expect(commandFor(key('KeyW', { metaKey: true }, '\u0446'), 'darwin')).toEqual({ command: 'session.close' });
+    expect(commandFor(key('KeyT', { ctrlKey: true, shiftKey: true }, '\u0415'), 'linux')).toEqual({ command: 'session.new' });
+    expect(isAppShortcut(key('KeyC', { ctrlKey: true, shiftKey: true }, '\u0421'), 'linux')).toBe(true);
     expect(isAppShortcut(key('KeyC', { ctrlKey: true, shiftKey: true }, ','), 'linux')).toBe(false);
     // Digits, brackets and Tab stay physical keys (AZERTY's 1 key types &).
     expect(commandFor(key('Digit1', { metaKey: true }, '&'), 'darwin')).toEqual({ command: 'session.number', number: 1 });
