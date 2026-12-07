@@ -1,7 +1,7 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -311,9 +311,16 @@ describe('mindal CLI without a running Mindal', () => {
     const skill = await cli(['skill', 'show'], { env });
     expect(skill).toMatchObject({ code: 0, stderr: '' });
     expect(skill.stdout).toContain('Mindal');
-    const setup = await cli(['setup', 'claude', '--json'], { env: { ...env, CLAUDE_CONFIG_DIR: join(root, 'claude') } });
+    const config = join(root, 'claude-setup');
+    const setup = await cli(['setup', 'claude', '--json'], { env: { ...env, CLAUDE_CONFIG_DIR: config } });
     expect(setup.code).toBe(0);
-    expect(JSON.parse(setup.stdout)).toHaveProperty('installed');
+    expect(JSON.parse(setup.stdout)).toMatchObject({ installed: true, changed: true, configDir: config, shim: join(emptyDataDir, 'bin', 'mindal') });
+    const settings = JSON.parse(readFileSync(join(config, 'settings.json'), 'utf8')) as { hooks: Record<string, unknown[]> };
+    expect(Object.keys(settings.hooks)).toEqual(['UserPromptSubmit', 'PostToolUse', 'Notification', 'PermissionRequest', 'Stop', 'SessionEnd']);
+    expect(readFileSync(join(config, 'skills', 'mindal', 'SKILL.md'), 'utf8')).toContain('mindal skill show');
+    const again = await cli(['setup', 'claude'], { env: { ...env, CLAUDE_CONFIG_DIR: config } });
+    expect(again).toMatchObject({ code: 0, stderr: '' });
+    expect(again.stdout).toContain('nothing was changed');
   });
 
   it('exits 2 for bad arguments before looking for Mindal', async () => {

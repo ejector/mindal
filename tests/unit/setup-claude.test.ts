@@ -1,0 +1,172 @@
+// `mindal setup claude` into temp config folders: the skill, the hooks merge, idempotence, the
+// backup and the errors. Never the real ~/.claude.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  claudeConfigDir,
+  HOOKS,
+  hookCommand,
+  isMindalHandler,
+  mergeHooks,
+  SettingsError,
+  setupClaude,
+  shimPath,
+  skillFile,
+} from '../../src/cli/setup-claude';
+
+const root = mkdtempSync(join(tmpdir(), 'mindal-setup-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+let counter = 0;
+/** A fresh config folder and the env pointing at it (and at a data folder for the shim). */
+function fresh(): { dir: string; env: Record<string, string> } {
+  const dir = join(root, `claude-${++counter}`);
+  return { dir, env: { CLAUDE_CONFIG_DIR: dir, MINDAL_DATA_DIR: join(root, 'data'), HOME: join(root, 'home') } };
+}
+
+interface Handler {
+  type: string;
+  command: string;
+  timeout?: number;
+}
+type Settings = Record<string, unknown> & { hooks: Record<string, Array<{ matcher?: string; hooks: Handler[] }>> };
+
+function readSettings(dir: string): Settings {
+  return JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
+}
+
+const SHIM = '/data/bin/mindal';
+
+describe('hookCommand', () => {
+  it('guards on MINDAL_SESSION_ID, passes --hook, is silent and always exits 0', () => {
+    expect(hookCommand(SHIM, 'done')).toBe(`{ [ -z "$MINDAL_SESSION_ID" ] || '/data/bin/mindal' status set "$MINDAL_SESSION_ID" done --hook; } >/dev/null 2>&1; exit 0`);
+    expect(hookCommand("/it's/mindal", 'idle')).toContain(`'/it'\\''s/mindal'`);
+    expect(isMindalHandler({ type: 'command', command: hookCommand(SHIM, 'working') })).toBe(true);
+    expect(isMindalHandler({ type: 'command', command: 'echo hi' })).toBe(false);
+    expect(isMindalHandler('x')).toBe(false);
+  });
+});
+
+describe('claudeConfigDir and shimPath', () => {
+  it('uses CLAUDE_CONFIG_DIR (resolved against cwd) or ~/.claude', () => {
+    expect(claudeConfigDir({ CLAUDE_CONFIG_DIR: 'conf' }, '/work')).toBe(join('/work', 'conf'));
+    expect(claudeConfigDir({ HOME: '/home/u' }, '/work')).toBe(join('/home/u', '.claude'));
+  });
+
+  it('uses MINDAL_BIN inside a session, else the data folder', () => {
+    expect(shimPath({ MINDAL_BIN: '/d/bin', MINDAL_DATA_DIR: '/other' }, '/', 'darwin')).toBe('/d/bin/mindal');
+    expect(shimPath({ MINDAL_DATA_DIR: '/data' }, '/', 'linux')).toBe('/data/bin/mindal');
+  });
+});
+
+describe('mergeHooks', () => {
+  it('adds the six hook entries with the mapping', () => {
+    const merged = mergeHooks({}, SHIM) as Settings;
+    expect(Object.keys(merged.hooks)).toEqual(['UserPromptSubmit', 'PostToolUse', 'Notification', 'PermissionRequest', 'Stop', 'SessionEnd']);
+    const entries = Object.entries(merged.hooks).flatMap(([event, groups]) => groups.map((g) => ({ event, matcher: g.matcher, command: g.hooks[0]!.command })));
+    expect(entries).toEqual(HOOKS.map((h) => ({ event: h.event, matcher: h.matcher, command: hookCommand(SHIM, h.state) })));
+    expect(merged.hooks.Notification![0]!.matcher).toBe('permission_prompt');
+    expect(merged.hooks.Stop![0]!.hooks[0]).toEqual({ type: 'command', command: hookCommand(SHIM, 'done'), timeout: 10 });
+    expect(mergeHooks(merged, SHIM)).toEqual(merged);
+  });
+
+  it('keeps other hooks and settings, replaces another shim path and drops duplicates', () => {
+    const userHook = { type: 'command', command: 'say done' };
+    const settings = {
+      model: 'opus',
+      hooks: {
+        Stop: [
+          { hooks: [userHook, { type: 'command', command: hookCommand('/old/bin/mindal', 'done') }] },
+          { hooks: [{ type: 'command', command: hookCommand(SHIM, 'done') }] },
+          { hooks: [{ type: 'command', command: hookCommand(SHIM, 'done') }] },
+        ],
+        PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'check' }] }],
+      },
+    };
+    const merged = mergeHooks(settings, SHIM) as typeof settings;
+    expect(merged.model).toBe('opus');
+    expect(merged.hooks.PreToolUse).toEqual(settings.hooks.PreToolUse);
+    expect(merged.hooks.Stop).toEqual([{ hooks: [userHook] }, { hooks: [{ type: 'command', command: hookCommand(SHIM, 'done') }] }]);
+    expect(settings.hooks.Stop).toHaveLength(3); // the input is not changed
+  });
+
+  it('rejects shapes it cannot merge', () => {
+    expect(() => mergeHooks({ hooks: [] }, SHIM)).toThrow(SettingsError);
+    expect(() => mergeHooks({ hooks: { Stop: {} } }, SHIM)).toThrow(SettingsError);
+  });
+});
+
+describe('setupClaude', () => {
+  it('writes the skill and the hooks, and a second run changes nothing', async () => {
+    const { dir, env } = fresh();
+    const first = await setupClaude({ env, cwd: root });
+    expect(first).toMatchObject({ installed: true, changed: true, configDir: dir, shim: join(root, 'data', 'bin', 'mindal') });
+    expect(first.settings.backup).toBeNull();
+    const skill = readFileSync(join(dir, 'skills', 'mindal', 'SKILL.md'), 'utf8');
+    expect(skill).toBe(skillFile(first.shim));
+    expect(skill).toMatch(/^---\nname: mindal\ndescription: .+\n/);
+    expect(skill).toContain('mindal skill show');
+    const settings = readSettings(dir);
+    expect(Object.keys(settings.hooks)).toHaveLength(6);
+    expect(settings.hooks.SessionEnd![0]!.hooks[0]!.command).toBe(hookCommand(first.shim, 'idle'));
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'settings.json')).mode & 0o777).toBe(0o600);
+    expect(first.message).toContain('Installed Mindal');
+    expect(first.message).toContain('does not exist yet');
+
+    const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+    const second = await setupClaude({ env, cwd: root });
+    expect(second).toMatchObject({ changed: false, skill: { changed: false }, settings: { changed: false, backup: null } });
+    expect(second.message).toContain('already set up');
+    expect(readFileSync(join(dir, 'settings.json'), 'utf8')).toBe(before);
+  });
+
+  it('keeps existing settings and hooks and backs the original up once', async () => {
+    const { dir, env } = fresh();
+    mkdirSync(dir, { recursive: true });
+    const original = { theme: 'dark', permissions: { allow: ['Bash(ls)'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'afplay done.aiff' }] }] } };
+    const originalText = `${JSON.stringify(original, null, 4)}\n`;
+    writeFileSync(join(dir, 'settings.json'), originalText, { mode: 0o644 });
+    const result = await setupClaude({ env, cwd: root });
+    expect(result.settings.backup).toBe(join(dir, 'settings.json.mindal-backup'));
+    expect(readFileSync(result.settings.backup!, 'utf8')).toBe(originalText);
+    const settings = readSettings(dir);
+    expect(settings.theme).toBe('dark');
+    expect(settings.permissions).toEqual(original.permissions);
+    expect(settings.hooks.Stop![0]).toEqual(original.hooks.Stop[0]);
+    expect(settings.hooks.Stop![1]!.hooks[0]!.command).toBe(hookCommand(result.shim, 'done'));
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'settings.json')).mode & 0o777).toBe(0o644);
+
+    // A later change (another shim) does not overwrite the first backup.
+    const moved = await setupClaude({ env: { ...env, MINDAL_DATA_DIR: join(root, 'data2') }, cwd: root });
+    expect(moved.settings).toMatchObject({ changed: true, backup: null });
+    expect(readFileSync(join(dir, 'settings.json.mindal-backup'), 'utf8')).toBe(originalText);
+    const commands = Object.values(readSettings(dir).hooks).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command)));
+    expect(commands.filter((c) => c.includes('data2'))).toHaveLength(6);
+    expect(commands.filter((c) => c.includes(`${join(root, 'data')}/`))).toHaveLength(0);
+    expect(commands).toContain('afplay done.aiff');
+  });
+
+  it('refuses a settings file that is not a JSON object and writes nothing', async () => {
+    const { dir, env } = fresh();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'settings.json'), '{ "hooks": ');
+    await expect(setupClaude({ env, cwd: root })).rejects.toThrow(/not valid JSON.*nothing was changed/);
+    writeFileSync(join(dir, 'settings.json'), '[1]');
+    await expect(setupClaude({ env, cwd: root })).rejects.toThrow(/not hold a JSON object/);
+    writeFileSync(join(dir, 'settings.json'), '{"hooks": {"Stop": 1}}');
+    await expect(setupClaude({ env, cwd: root })).rejects.toThrow(/hooks\.Stop.*nothing was changed/);
+    expect(existsSync(join(dir, 'skills'))).toBe(false);
+    expect(existsSync(join(dir, 'settings.json.mindal-backup'))).toBe(false);
+  });
+
+  it('treats an empty settings file as empty settings', async () => {
+    const { dir, env } = fresh();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'settings.json'), '');
+    const result = await setupClaude({ env, cwd: root });
+    expect(result.settings.changed).toBe(true);
+    expect(Object.keys(readSettings(dir).hooks)).toHaveLength(6);
+  });
+});

@@ -1,0 +1,81 @@
+// The bundled run-core (out/core/run-core.js) as a child process with a temp data folder and a
+// clean bash, and the bundled CLI (out/cli/mindal.js) run against it. Used by tests that need a
+// real Mindal without Electron (integration and scenario tests); the integration project's global
+// setup bundles both first.
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { sanitizedEnv } from './test-env';
+
+const repoRoot = join(import.meta.dirname, '..');
+export const CLI = join(repoRoot, 'out', 'cli', 'mindal.js');
+export const RUN_CORE = join(repoRoot, 'out', 'core', 'run-core.js');
+
+export interface ProcessResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs `command args` with `env`; resolves its exit code and output. */
+export function runProcess(command: string, args: string[], env: Record<string, string>, cwd?: string): Promise<ProcessResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+export interface RunCore {
+  dataDir: string;
+  home: string;
+  socket: string;
+  pid: number;
+  /** `<dataDir>/bin/mindal`, the shim run-core wrote. */
+  shim: string;
+  /** A clean environment for processes that talk to this core (no MINDAL_SOCKET). */
+  env: Record<string, string>;
+  /** Runs the bundled CLI against this core; `env` is added. */
+  cli: (args: string[], env?: Record<string, string>) => Promise<ProcessResult>;
+  stop: () => Promise<void>;
+}
+
+/** Starts run-core with `<root>/data` and `<root>/home`; keep `root` short (socket path limit). */
+export async function startRunCore(root: string): Promise<RunCore> {
+  const home = join(root, 'home');
+  const dataDir = join(root, 'data');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir };
+  delete env.ZDOTDIR;
+  delete env.BASH_ENV;
+  delete env.ENV;
+  const child: ChildProcess = spawn(process.execPath, [RUN_CORE], { env: { ...env, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc', PS1: '$ ' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  const line = await new Promise<string>((resolve, reject) => {
+    createInterface({ input: child.stdout! }).once('line', resolve);
+    child.once('exit', (code) => reject(new Error(`run-core exited with ${code}: ${stderr}`)));
+  });
+  const ready = JSON.parse(line) as { socket: string; pid: number };
+  return {
+    dataDir,
+    home,
+    socket: ready.socket,
+    pid: ready.pid,
+    shim: join(dataDir, 'bin', 'mindal'),
+    env,
+    cli: (args, extra = {}) => runProcess(process.execPath, [CLI, ...args], { ...env, ...extra }, root),
+    stop: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill('SIGTERM');
+      await exited;
+    },
+  };
+}
