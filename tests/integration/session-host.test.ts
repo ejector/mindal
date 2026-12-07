@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { descendantGroups, NodePtyBackend } from '../../src/core/pty-backend';
+import { descendantGroups, NodePtyBackend, readProcessTable } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
 import { sanitizedEnv } from '../test-env';
 
@@ -154,7 +154,7 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     s.input(`sh -c 'trap "" HUP; echo job=$$; while :; do sleep 0.1; done'\r`);
     const line = await waitForLine(s, (l) => l.startsWith('job='));
     const pid = Number(line.slice(4));
-    const groups = descendantGroups(s.pid!);
+    const groups = descendantGroups(s.pid!, (await readProcessTable())!);
     expect(groups.has(pid)).toBe(true); // job control: the job leads its own group
     host.close(s.id);
     await s.whenExited();
