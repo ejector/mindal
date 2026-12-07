@@ -70,7 +70,8 @@ src/
     pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
     shell.ts            default shell per OS, login args, integration injection
     shell-env.ts        login-shell environment capture, env sanitizing
-    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133 and OSC 7)
+    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133 and OSC 7), bundled as text;
+                        index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
     keys.ts             key names → byte sequences
     api-server.ts       unix socket / named pipe server
@@ -105,6 +106,10 @@ Many modules are still placeholders; the plan says which task implements each on
 - `@xterm/headless` and `@xterm/addon-serialize` are CommonJS bundles: under vitest (Node ESM)
   only their `default` export exists, so `session-host.ts` imports them as namespaces and picks
   `default` when present. Keep that pattern for any other xterm import in `src/core/`.
+- The shell-integration scripts are imported with `?raw` (Vite, vitest, and a plugin in
+  `scripts/build-cli.mjs`); `src/core/shell-integration/raw.d.ts` types them. Check script
+  syntax with `bash -n` / `zsh -n` after editing; the bash script must keep working with
+  macOS's bash 3.2.
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 

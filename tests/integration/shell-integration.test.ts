@@ -1,0 +1,250 @@
+// Shell integration, readiness, write and press against real shells: a clean bash
+// (`--noprofile --norc`), a login bash and zsh with temp HOME / ZDOTDIR, and the real login $SHELL.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { MindalError } from '../../src/core/protocol';
+import { NodePtyBackend } from '../../src/core/pty-backend';
+import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
+import { defaultShell, type ShellSpec } from '../../src/core/shell';
+import { installShellIntegration } from '../../src/core/shell-integration';
+import { sanitizedEnv } from '../test-env';
+
+const posix = process.platform !== 'win32';
+const hasZsh = posix && (() => {
+  try {
+    execFileSync('zsh', ['-c', 'true']);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+/** bash ≥ 5.1 turns bracketed paste on by default (macOS ships bash 3.2, which has none). */
+const bashPastes = posix && Number(execFileSync('/bin/bash', ['-c', 'echo $((BASH_VERSINFO[0] * 10 + BASH_VERSINFO[1]))'], { encoding: 'utf8' }).trim()) >= 51;
+
+// realpath: macOS reports /private/var/… for the temp folder in OSC 7.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-si-')));
+const integrationDir = join(root, 'shell-integration');
+const binDir = join(root, 'bin');
+mkdirSync(binDir);
+installShellIntegration(integrationDir);
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const cwdEvents: string[] = [];
+let host: SessionHost | undefined;
+
+function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): SessionHost {
+  cwdEvents.length = 0;
+  host = new SessionHost({
+    backend: new NodePtyBackend(),
+    shell,
+    shellEnv: env,
+    loginEnv: sanitizedEnv(),
+    socket: join(root, 'mindal.sock'),
+    binDir,
+    shellIntegrationDir: integrationDir,
+    killGraceMs: 500,
+    events: { onCwd: (_id, cwd) => cwdEvents.push(cwd) },
+  });
+  return host;
+}
+
+afterEach(async () => {
+  await host?.dispose();
+  host = undefined;
+});
+
+let counter = 0;
+const shellSession = (cwd = root): SessionSpec => ({ id: `s_si${++counter}`, workspace: 'ws_test', cwd, mode: 'shell', exec: null });
+
+function recorder(s: HostedSession): { text: () => string } {
+  const chunks: string[] = [];
+  s.onOutput((d) => chunks.push(d));
+  return { text: () => chunks.join('') };
+}
+
+async function waitForLine(s: HostedSession, predicate: (line: string) => boolean, timeout = 10_000): Promise<string> {
+  return vi.waitFor(
+    async () => {
+      await s.flush();
+      const line = s.readText().find(predicate);
+      if (line === undefined) throw new Error(`no matching line in:\n${s.readText().join('\n')}`);
+      return line;
+    },
+    { timeout, interval: 25 },
+  );
+}
+
+async function run(s: HostedSession, command: string): Promise<void> {
+  await s.write(command);
+  await s.press('enter');
+}
+
+async function errorCode(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+    return 'resolved';
+  } catch (error) {
+    return error instanceof MindalError ? error.code : String(error);
+  }
+}
+
+/** A temp HOME (and optional ZDOTDIR) with the given startup files. */
+function makeHome(name: string, files: Record<string, string>): string {
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  for (const [file, content] of Object.entries(files)) writeFileSync(join(dir, file), content);
+  return dir;
+}
+
+const cleanBash: ShellSpec = { file: '/bin/bash', args: ['--noprofile', '--norc'] };
+
+describe.runIf(posix)('bash with shell integration', () => {
+  const env = () => ({ ...sanitizedEnv(), HOME: makeHome('bash-home', {}), PS1: '$ ' });
+
+  it('a write before the prompt is ready is not lost; Enter runs it', async () => {
+    const s = makeHost(cleanBash, env()).start(shellSession());
+    const out = recorder(s);
+    expect(s.ready).toBe(false);
+    await s.write('echo $((6*7))');
+    expect(s.ready).toBe(true);
+    expect(out.text()).toContain('\x1b]133;A\x07'); // ready from the prompt mark
+    await s.press('enter');
+    await waitForLine(s, (l) => l === '42');
+  });
+
+  it('reports the cwd with OSC 7 (encoded) and the command marks C and D with the exit code', async () => {
+    const odd = join(root, 'a b%c', 'é');
+    mkdirSync(odd, { recursive: true });
+    const s = makeHost(cleanBash, env()).start(shellSession());
+    const out = recorder(s);
+    await s.whenReady();
+    await vi.waitFor(() => expect(cwdEvents).toContain(root));
+    await run(s, `cd '${odd}'`);
+    await vi.waitFor(() => expect(cwdEvents[cwdEvents.length - 1]).toBe(odd));
+    await run(s, `sh -c 'exit 3'`); // a lone `( … )` does not trigger bash's DEBUG trap
+    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;3\x07'));
+    expect(out.text()).toContain('\x1b]133;C\x07');
+  });
+
+  it('a write into a running program (cat) goes through at once', async () => {
+    const s = makeHost(cleanBash, env()).start(shellSession());
+    const out = recorder(s);
+    await run(s, 'cat');
+    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;C\x07'));
+    const started = Date.now();
+    await s.write('meow');
+    expect(Date.now() - started).toBeLessThan(500);
+    await s.press('enter');
+    await vi.waitFor(async () => {
+      await s.flush();
+      expect(s.readText().filter((l) => l === 'meow')).toHaveLength(2); // the tty echo and cat's copy
+    });
+    await s.press('ctrl+d');
+    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;0\x07'));
+  });
+
+  it('write and press to an exited session fail with `exited`', async () => {
+    const s = makeHost(cleanBash, env()).start({ ...shellSession(), mode: 'exec', exec: 'true' });
+    await s.whenExited();
+    expect(await errorCode(s.write('x'))).toBe('exited');
+    expect(await errorCode(s.press('enter'))).toBe('exited');
+  });
+
+  it('a login bash loads the profile, then puts the mindal folder first on PATH again', async () => {
+    const home = makeHome('bash-login-home', { '.bash_profile': 'export PROFILE_LOADED=yes\nPATH=/early/bin:$PATH\nPS1="$ "\n' });
+    const s = makeHost({ file: '/bin/bash', args: ['-l'] }, { ...sanitizedEnv(), HOME: home }).start(shellSession());
+    await run(s, 'echo "profile=$PROFILE_LOADED first=${PATH%%:*} login=${MINDAL_SHELL_LOGIN-unset}"');
+    await waitForLine(s, (l) => l === `profile=yes first=${binDir} login=unset`);
+  });
+
+  it.runIf(bashPastes)('multi-line write does not run before Enter (bracketed paste)', async () => {
+    const s = makeHost(cleanBash, env()).start(shellSession());
+    await s.write('echo one\necho two');
+    await new Promise((r) => setTimeout(r, 500));
+    await s.flush();
+    expect(s.readText()).not.toContain('one');
+    await s.press('enter');
+    await waitForLine(s, (l) => l === 'two');
+  });
+});
+
+describe.runIf(hasZsh)('zsh with shell integration', () => {
+  function zshEnv(name: string, files: Record<string, string>) {
+    const home = makeHome(`${name}-home`, {});
+    const zdot = makeHome(`${name}-zdot`, files);
+    return { home, zdot, env: { ...sanitizedEnv(), HOME: home, ZDOTDIR: zdot } };
+  }
+
+  it('loads the user startup files from their ZDOTDIR, restores ZDOTDIR and keeps mindal first on PATH', async () => {
+    const { zdot, env } = zshEnv('zsh-files', {
+      '.zshenv': 'export ZENV=1\n',
+      '.zprofile': 'export ZPROFILE=1\npath=(/early/bin $path)\n',
+      '.zshrc': "PS1='%# '\nexport ZSHRC=1\n",
+      '.zlogin': 'export ZLOGIN=1\n',
+    });
+    const s = makeHost({ file: 'zsh', args: ['-l'] }, env).start(shellSession());
+    await run(s, 'echo "files=$ZENV$ZPROFILE$ZSHRC$ZLOGIN zdotdir=$ZDOTDIR user=${MINDAL_USER_ZDOTDIR-unset} first=${PATH%%:*}"');
+    await waitForLine(s, (l) => l === `files=1111 zdotdir=${zdot} user=unset first=${binDir}`);
+    // A child zsh gets the user's ZDOTDIR, not Mindal's.
+    await run(s, `zsh -c 'echo "child=$ZDOTDIR"'`);
+    await waitForLine(s, (l) => l === `child=${zdot}`);
+  });
+
+  it('without a ZDOTDIR it loads the files from HOME and leaves ZDOTDIR unset', async () => {
+    const home = makeHome('zsh-nozdot', { '.zshrc': "PS1='%# '\nexport HOMERC=1\n" });
+    const env: Record<string, string | undefined> = { ...sanitizedEnv(), HOME: home };
+    delete env.ZDOTDIR;
+    const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    await run(s, 'echo "rc=$HOMERC zdotdir=${ZDOTDIR-unset}"');
+    await waitForLine(s, (l) => l === 'rc=1 zdotdir=unset');
+  });
+
+  it('a write before the prompt is ready is not lost; Enter runs it', async () => {
+    const { env } = zshEnv('zsh-ready', { '.zshrc': "PS1='%# '\n" });
+    const s = makeHost({ file: 'zsh', args: ['-l'] }, env).start(shellSession());
+    const out = recorder(s);
+    await s.write('echo $((6*7))');
+    expect(out.text()).toContain('\x1b]133;A\x07');
+    await s.press('enter');
+    await waitForLine(s, (l) => l === '42');
+  });
+
+  it('multi-line write does not run before Enter (bracketed paste)', async () => {
+    const { env } = zshEnv('zsh-paste', { '.zshrc': "PS1='%# '\n" });
+    const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    await s.write('echo one\necho two');
+    await new Promise((r) => setTimeout(r, 500));
+    await s.flush();
+    expect(s.readText()).not.toContain('one');
+    await s.press('enter');
+    await waitForLine(s, (l) => l === 'two');
+    expect(s.readText()).toContain('one');
+  });
+
+  it('reports the cwd with OSC 7 (encoded) and the command marks C and D with the exit code', async () => {
+    const odd = join(root, 'z y%x', 'ü');
+    mkdirSync(odd, { recursive: true });
+    const { env } = zshEnv('zsh-osc', { '.zshrc': "PS1='%# '\n" });
+    const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    const out = recorder(s);
+    await s.whenReady();
+    await vi.waitFor(() => expect(cwdEvents).toContain(root));
+    await run(s, `cd '${odd}'`);
+    await vi.waitFor(() => expect(cwdEvents[cwdEvents.length - 1]).toBe(odd));
+    await run(s, '(exit 4)');
+    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;4\x07'));
+    expect(out.text()).toContain('\x1b]133;C\x07');
+  });
+});
+
+describe.runIf(posix)('the real login shell', () => {
+  it('reaches readiness and runs a command', async () => {
+    const s = makeHost(defaultShell(), sanitizedEnv()).start(shellSession());
+    await s.whenReady(20_000);
+    await run(s, 'echo $((6*7))');
+    await waitForLine(s, (l) => l === '42', 15_000);
+  }, 40_000);
+});

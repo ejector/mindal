@@ -1,6 +1,17 @@
 // Bundles the `mindal` CLI and the headless core runner into single files.
 // Native and runtime dependencies stay external and load from node_modules.
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { build } from 'esbuild';
+
+/** `import text from './file?raw'` (as in Vite): the file's content as a string. */
+const rawPlugin = {
+  name: 'raw',
+  setup(b) {
+    b.onResolve({ filter: /\?raw$/ }, (args) => ({ path: resolve(args.resolveDir, args.path.slice(0, -'?raw'.length)), namespace: 'raw' }));
+    b.onLoad({ filter: /.*/, namespace: 'raw' }, async (args) => ({ contents: await readFile(args.path, 'utf8'), loader: 'text' }));
+  },
+};
 
 const common = {
   bundle: true,
@@ -11,6 +22,7 @@ const common = {
   logLevel: 'warning',
   external: ['electron', 'node-pty', '@xterm/headless', '@xterm/addon-serialize'],
   loader: { '.md': 'text' },
+  plugins: [rawPlugin],
 };
 
 await build({

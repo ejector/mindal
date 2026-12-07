@@ -1,4 +1,15 @@
 # Shell integration scripts
 
-Scripts for zsh, bash, fish and PowerShell that emit OSC 133 (A/B/C/D) and OSC 7.
-Added in Task 4.
+Loaded into shell sessions so Mindal knows when the prompt is ready (OSC 133 `A`), follows the
+current folder (OSC 7) and keeps the `mindal` CLI first on PATH after the user's startup files.
+`index.ts` bundles them as text; `installShellIntegration(dir)` writes them to a folder and
+`shellIntegration()` in `../shell.ts` changes a shell's arguments and environment to load them:
+
+| Shell | Injection | Files |
+| --- | --- | --- |
+| zsh | `ZDOTDIR` → `<dir>/zsh`, the user's in `MINDAL_USER_ZDOTDIR` | `zsh/*.zsh` (installed as `.zshenv`, `.zprofile`, `.zshrc`, `mindal.zsh`) |
+| bash | `--rcfile <dir>/bash/mindal.bash` instead of `-l` (`MINDAL_SHELL_LOGIN` etc.) | `bash/mindal.bash` |
+| fish | `<dir>/fish` first on `XDG_DATA_DIRS` (vendor conf), the user's in `MINDAL_USER_XDG_DATA_DIRS` | `fish/mindal.fish` |
+| PowerShell | `-NoExit -Command` that loads the script | `pwsh/mindal.ps1` |
+
+fish and PowerShell are unverified (not available on the development machine).

@@ -1,6 +1,7 @@
 // Per session: a PTY plus a headless terminal that receives every chunk of output.
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
-// backs `session read`, snapshots for the window and history, and OSC 0/2 (title) and OSC 7 (cwd).
+// backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd) and
+// OSC 133 (prompt marks: readiness for `write`).
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,9 +9,10 @@ import * as headlessModule from '@xterm/headless';
 import * as serializeModule from '@xterm/addon-serialize';
 import type { ISerializeOptions } from '@xterm/addon-serialize';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
-import type { Session, SessionId } from './protocol';
+import { keySequence } from './keys';
+import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
-import { execPlan, type ShellSpec } from './shell';
+import { execPlan, shellIntegration, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 
 // Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
@@ -22,6 +24,12 @@ const { SerializeAddon } = ((serializeModule as { default?: SerializeExports }).
 export const DEFAULT_COLS = 120;
 export const DEFAULT_ROWS = 30;
 export const SCROLLBACK = 10_000;
+/** Readiness without shell integration: this long without output after the first output. */
+export const READY_QUIET_MS = 1000;
+/** Readiness of a shell with injected integration that never reports a prompt (broken by rc files). */
+export const INTEGRATED_READY_QUIET_MS = 5000;
+/** Default time `write` waits for readiness. */
+export const WRITE_TIMEOUT_MS = 10_000;
 
 /** What the SessionHost reports back (the core forwards it to the Model). */
 export interface SessionHostEvents {
@@ -49,6 +57,12 @@ export interface SessionHostOptions {
   rows?: number;
   /** Time between SIGHUP and SIGKILL when a session is closed; default 2 s. */
   killGraceMs?: number;
+  /** Folder with the installed shell-integration scripts; shell sessions load them when set. */
+  shellIntegrationDir?: string;
+  /** Readiness without shell integration (see `READY_QUIET_MS`). */
+  readyQuietMs?: number;
+  /** Readiness fallback of shells with injected integration (see `INTEGRATED_READY_QUIET_MS`). */
+  integratedReadyQuietMs?: number;
   platform?: NodeJS.Platform;
   events?: SessionHostEvents;
 }
@@ -57,6 +71,22 @@ export interface SessionHostOptions {
 export type SessionSpec = Pick<Session, 'id' | 'workspace' | 'cwd' | 'mode' | 'exec'>;
 
 export type OutputListener = (data: string) => void;
+
+export interface WriteOptions {
+  /** How long to wait for the session to become ready; default 10 s. */
+  timeoutMs?: number;
+}
+
+/** How a session becomes ready for agent input (besides an OSC 133 A prompt mark, always honoured). */
+export interface Readiness {
+  /** Ready after this long without program output. */
+  quietMs: number;
+  /** The quiet period also counts from the spawn, not only from the first output (exec sessions). */
+  fromStart: boolean;
+}
+
+const PASTE_START = '\x1b[200~';
+const PASTE_END = '\x1b[201~';
 
 function isDirectory(path: string): boolean {
   try {
@@ -96,6 +126,13 @@ export class HostedSession {
   /** The process a kill was sent to; still escalated to SIGKILL after it exits (jobs left behind). */
   private killTarget: PtyProcess | null = null;
   private readonly exitWaiters: Array<() => void> = [];
+  private readonly startWaiters: Array<() => void> = [];
+  private _ready = false;
+  private readyWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  private quietTimer: NodeJS.Timeout | null = null;
+  private readiness: Readiness | null = null;
+  /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write. */
+  private inputChain: Promise<void> = Promise.resolve();
 
   constructor(
     spec: SessionSpec,
@@ -116,6 +153,16 @@ export class HostedSession {
       if (cwd && !this.killRequested) host.report('onCwd', this.id, cwd);
       return true;
     });
+    // OSC 133 A: the prompt starts. The first one since the start makes the session ready.
+    this.terminal.parser.registerOscHandler(133, (data) => {
+      if (data === 'A' || data.startsWith('A;')) this.markReady();
+      return true;
+    });
+  }
+
+  /** True once the program showed its first prompt (or went quiet) since it started. */
+  get ready(): boolean {
+    return this._ready;
   }
 
   get state(): 'starting' | 'running' | 'exited' {
@@ -162,11 +209,119 @@ export class HostedSession {
    * Called by the host once the process is spawned. A process killed by a signal exits with
    * 128 + the signal number, as shells report it; `mapExit` may rewrite the code first.
    */
-  attach(pty: PtyProcess, mapExit: (exitCode: number) => number = (code) => code): void {
+  attach(pty: PtyProcess, readiness: Readiness, mapExit: (exitCode: number) => number = (code) => code): void {
     this.pty = pty;
     this._state = 'running';
-    pty.onData((data) => this.emit(data));
+    this.readiness = readiness;
+    for (const resolve of this.startWaiters.splice(0)) resolve();
+    if (readiness.fromStart) this.restartQuietTimer();
+    pty.onData((data) => {
+      if (!this._ready) this.restartQuietTimer();
+      this.emit(data);
+    });
     pty.onExit((exit) => this.finish(mapExit(exit.signal ? 128 + exit.signal : exit.exitCode)));
+  }
+
+  private restartQuietTimer(): void {
+    if (!this.readiness || this._ready || this._state !== 'running') return;
+    if (this.quietTimer) clearTimeout(this.quietTimer);
+    this.quietTimer = setTimeout(() => {
+      this.quietTimer = null;
+      this.markReady();
+    }, this.readiness.quietMs);
+  }
+
+  private markReady(): void {
+    if (this._ready || this._state === 'exited') return;
+    this._ready = true;
+    this.clearQuietTimer();
+    for (const waiter of this.readyWaiters.splice(0)) waiter.resolve();
+  }
+
+  private clearQuietTimer(): void {
+    if (this.quietTimer) clearTimeout(this.quietTimer);
+    this.quietTimer = null;
+  }
+
+  private exitedError(): MindalError {
+    return new MindalError('exited', `Session ${this.id} has exited`);
+  }
+
+  /** Resolves when the session is ready; rejects `exited` when it exits first, `timeout` after `timeoutMs`. */
+  whenReady(timeoutMs: number = WRITE_TIMEOUT_MS): Promise<void> {
+    if (this._state === 'exited') return Promise.reject(this.exitedError());
+    if (this._ready) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        reject: (error: Error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        this.readyWaiters = this.readyWaiters.filter((w) => w !== waiter);
+        const seconds = Math.round(timeoutMs / 100) / 10;
+        reject(new MindalError('timeout', `Session ${this.id} did not become ready within ${seconds} s (its shell has not shown a prompt)`));
+      }, timeoutMs);
+      this.readyWaiters.push(waiter);
+    });
+  }
+
+  /** Runs agent input after the input queued before it. */
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const run = this.inputChain.then(task);
+    this.inputChain = run.catch(() => {});
+    return run;
+  }
+
+  /** The running process (an exec session may still wait for the login env), after the headless
+   * terminal has parsed all output so its modes are current. */
+  private async runningPty(): Promise<PtyProcess> {
+    if (this._state === 'starting') await new Promise<void>((resolve) => this.startWaiters.push(resolve));
+    await this.flush();
+    if (this._state !== 'running' || !this.pty) throw this.exitedError();
+    return this.pty;
+  }
+
+  /**
+   * Types text into the session for an agent: waits until the session is ready (its first prompt
+   * since it started; after that at once), never adds Enter, and sends text with a line break as
+   * a bracketed paste when the program enabled bracketed-paste mode (raw otherwise). Rejects
+   * `timeout` when the session does not become ready in time and `exited` when it has exited.
+   */
+  write(text: string, options: WriteOptions = {}): Promise<void> {
+    return this.enqueue(async () => {
+      await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
+      const pty = await this.runningPty();
+      let data = text;
+      if (/[\r\n]/.test(text) && this.terminal.modes.bracketedPasteMode) {
+        // Like a terminal's paste: line breaks as CR, and no paste markers inside the text.
+        const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\r?\n/g, '\r');
+        data = PASTE_START + body + PASTE_END;
+      }
+      pty.write(data);
+    });
+  }
+
+  /**
+   * Sends a named key (see `keys.ts`) for an agent, after any write queued before it; arrows and
+   * Home/End follow the program's cursor-key mode. Rejects `invalid_params` for an unknown key and
+   * `exited` when the session has exited. Does not wait for readiness.
+   */
+  press(key: string): Promise<void> {
+    try {
+      keySequence(key);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.enqueue(async () => {
+      const pty = await this.runningPty();
+      pty.write(keySequence(key, { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
+    });
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
@@ -180,6 +335,9 @@ export class HostedSession {
     this._state = 'exited';
     this._exitCode = exitCode;
     this.pty = null;
+    this.clearQuietTimer();
+    for (const waiter of this.readyWaiters.splice(0)) waiter.reject(this.exitedError());
+    for (const resolve of this.startWaiters.splice(0)) resolve();
     this.emit(`\r\n[Session exited (code ${exitCode})]\r\n`);
     for (const resolve of this.exitWaiters.splice(0)) resolve();
     if (!this.killRequested) this.host.report('onExit', this.id, exitCode);
@@ -189,6 +347,9 @@ export class HostedSession {
   abort(): void {
     if (this._state === 'exited') return;
     this._state = 'exited';
+    this.clearQuietTimer();
+    for (const waiter of this.readyWaiters.splice(0)) waiter.reject(this.exitedError());
+    for (const resolve of this.startWaiters.splice(0)) resolve();
     for (const resolve of this.exitWaiters.splice(0)) resolve();
   }
 
@@ -269,6 +430,7 @@ export class HostedSession {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearQuietTimer();
     this.listeners.clear();
     this.terminal.dispose();
   }
@@ -279,6 +441,8 @@ export class SessionHost {
   readonly events: SessionHostEvents;
   readonly platform: NodeJS.Platform;
   readonly killGraceMs: number;
+  readonly readyQuietMs: number;
+  readonly integratedReadyQuietMs: number;
   private readonly sessions = new Map<SessionId, HostedSession>();
   private readonly home: string;
 
@@ -286,6 +450,8 @@ export class SessionHost {
     this.events = options.events ?? {};
     this.platform = options.platform ?? process.platform;
     this.killGraceMs = options.killGraceMs ?? 2000;
+    this.readyQuietMs = options.readyQuietMs ?? READY_QUIET_MS;
+    this.integratedReadyQuietMs = options.integratedReadyQuietMs ?? INTEGRATED_READY_QUIET_MS;
     this.home = options.home ?? homedir();
   }
 
@@ -351,11 +517,24 @@ export class SessionHost {
       platform: this.platform,
     });
     const plan = command === null ? null : execPlan(command, this.platform, env);
-    const file = plan ? plan.file : this.options.shell.file;
-    const args = plan ? plan.args : this.options.shell.args;
+    let file: string;
+    let args: string[] | string;
+    let spawnEnv = env;
+    let readiness: Readiness;
+    if (plan) {
+      ({ file, args } = plan);
+      readiness = { quietMs: this.readyQuietMs, fromStart: true };
+    } else if (this.options.shellIntegrationDir) {
+      const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform);
+      ({ file, args, env: spawnEnv } = integrated);
+      readiness = { quietMs: integrated.injected ? this.integratedReadyQuietMs : this.readyQuietMs, fromStart: false };
+    } else {
+      ({ file, args } = this.options.shell);
+      readiness = { quietMs: this.readyQuietMs, fromStart: false };
+    }
     let pty: PtyProcess;
     try {
-      pty = this.options.backend.spawn({ file, args, cwd, env, cols: session.cols, rows: session.rows });
+      pty = this.options.backend.spawn({ file, args, cwd, env: spawnEnv, cols: session.cols, rows: session.rows });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       session.notice(`mindal: failed to start ${command ?? file}: ${message}\r\n`);
@@ -364,13 +543,13 @@ export class SessionHost {
     }
     if (plan && this.platform === 'win32') {
       // cmd.exe reports a missing program with 9009: report it like the POSIX shells do (127).
-      session.attach(pty, (code) => {
+      session.attach(pty, readiness, (code) => {
         if (code !== 9009) return code;
         if (plan.program) session.notice(`mindal: command not found: ${plan.program}\r\n`);
         return 127;
       });
     } else {
-      session.attach(pty);
+      session.attach(pty, readiness);
     }
   }
 

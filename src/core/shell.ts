@@ -1,8 +1,8 @@
-// Default shell per OS, login arguments and the shell override used by tests.
-// Shell-integration injection (OSC 133 / OSC 7 scripts) is added in Task 4.
+// Default shell per OS, login arguments, the shell override used by tests and the injection of
+// the shell-integration scripts (OSC 133 / OSC 7, see ./shell-integration/).
 import { accessSync, constants, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { delimiter, join, win32 } from 'node:path';
+import { delimiter, join, posix, win32 } from 'node:path';
 import type { Env } from './pty-backend';
 
 /** A program and its arguments. */
@@ -112,6 +112,86 @@ export function resolveShell(override?: string | ShellSpec, lookup: ShellLookup 
 export function pathKey(env: Env, platform: NodeJS.Platform = process.platform): string {
   if (platform !== 'win32') return 'PATH';
   return Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'Path';
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shell integration
+
+export type IntegratedShell = 'zsh' | 'bash' | 'fish' | 'pwsh';
+
+/** The shell kind of a program path (`/bin/zsh`, `pwsh.exe`, …), or null when unsupported. */
+export function shellKind(file: string): IntegratedShell | null {
+  const name = (file.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '');
+  if (name === 'zsh' || name === 'bash' || name === 'fish') return name;
+  if (name === 'pwsh' || name === 'powershell') return 'pwsh';
+  return null;
+}
+
+export interface IntegratedSpawn {
+  file: string;
+  args: string[];
+  env: Env;
+  /** True when the scripts are injected (the shell reports its prompt with OSC 133). */
+  injected: boolean;
+}
+
+/**
+ * Changes a shell's arguments and environment so it loads the shell-integration scripts installed
+ * in `dir` (see `installShellIntegration`) after the user's own startup files. Only plain
+ * interactive starts are changed: a shell given other arguments (a script, `-c`, `-f`, …) or an
+ * unsupported shell is returned as is with `injected: false`. `env` is not modified.
+ *
+ * - zsh: `ZDOTDIR` points to `<dir>/zsh`, whose startup files load the user's ones from
+ *   `MINDAL_USER_ZDOTDIR` (empty: HOME) and put ZDOTDIR back.
+ * - bash: `--rcfile <dir>/bash/mindal.bash` instead of `-l`; the script loads the login files
+ *   (`MINDAL_SHELL_LOGIN`) or `~/.bashrc`, honouring `--noprofile` / `--norc`.
+ * - fish: `<dir>/fish` first on `XDG_DATA_DIRS` (a vendor conf file), the user's value kept in
+ *   `MINDAL_USER_XDG_DATA_DIRS`.
+ * - PowerShell: `-NoExit -Command` that loads the script after the profiles.
+ */
+export function shellIntegration(shell: ShellSpec, env: Env, dir: string, platform: NodeJS.Platform = process.platform): IntegratedSpawn {
+  const unchanged: IntegratedSpawn = { file: shell.file, args: [...shell.args], env: { ...env }, injected: false };
+  const kind = shellKind(shell.file);
+  const pathJoin = platform === 'win32' ? win32.join : posix.join;
+  const out: Env = { ...env };
+  const only = (allowed: string[]) => shell.args.every((a) => allowed.includes(a));
+
+  switch (kind) {
+    case 'zsh': {
+      if (!only(['-l', '--login', '-i', '--interactive'])) return unchanged;
+      if (env.ZDOTDIR) out.MINDAL_USER_ZDOTDIR = env.ZDOTDIR;
+      else delete out.MINDAL_USER_ZDOTDIR;
+      out.ZDOTDIR = pathJoin(dir, 'zsh');
+      return { file: shell.file, args: [...shell.args], env: out, injected: true };
+    }
+    case 'bash': {
+      if (!only(['-l', '--login', '-i', '--noprofile', '--norc'])) return unchanged;
+      for (const key of ['MINDAL_SHELL_LOGIN', 'MINDAL_SHELL_NOPROFILE', 'MINDAL_SHELL_NORC']) delete out[key];
+      if (shell.args.includes('-l') || shell.args.includes('--login')) out.MINDAL_SHELL_LOGIN = '1';
+      if (shell.args.includes('--noprofile')) out.MINDAL_SHELL_NOPROFILE = '1';
+      if (shell.args.includes('--norc')) out.MINDAL_SHELL_NORC = '1';
+      // `--norc` would stop bash from reading the rc file: the script honours it instead.
+      return { file: shell.file, args: ['--rcfile', pathJoin(dir, 'bash', 'mindal.bash')], env: out, injected: true };
+    }
+    case 'fish': {
+      if (!only(['-l', '--login', '-i', '--interactive'])) return unchanged;
+      const user = env.XDG_DATA_DIRS ?? '';
+      out.MINDAL_USER_XDG_DATA_DIRS = user;
+      // fish falls back to these when XDG_DATA_DIRS is unset; keep them after Mindal's folder.
+      out.XDG_DATA_DIRS = [pathJoin(dir, 'fish'), user || '/usr/local/share:/usr/share'].join(':');
+      return { file: shell.file, args: [...shell.args], env: out, injected: true };
+    }
+    case 'pwsh': {
+      const known = ['-nologo', '-noprofile', '-login', '-l'];
+      if (!shell.args.every((a) => known.includes(a.toLowerCase()))) return unchanged;
+      const script = pathJoin(dir, 'pwsh', 'mindal.ps1').replace(/'/g, "''");
+      // A script block made from the file's text is not subject to the execution policy.
+      const command = `try { . ([scriptblock]::Create([IO.File]::ReadAllText('${script}'))) } catch {}`;
+      return { file: shell.file, args: [...shell.args, '-NoExit', '-Command', command], env: out, injected: true };
+    }
+    default:
+      return unchanged;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
