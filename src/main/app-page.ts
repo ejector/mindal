@@ -1,7 +1,7 @@
 // The window's own page: the built `index.html`, or the Vite dev server's page under `npm run dev`
 // (`ELECTRON_RENDERER_URL`, honoured only when not packaged). `window.ts` loads it and allows no
 // other page in the window; `ipc.ts` answers only this page. No Electron here (unit-tested).
-import { join, resolve } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { EnvVars } from '../core/shell-env';
 
@@ -32,12 +32,14 @@ export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform 
     }
   }
   if (parsed.protocol !== 'file:') return false;
+  const windows = platform === 'win32';
+  const { resolve } = windows ? win32 : posix;
   let path: string;
   try {
-    path = resolve(fileURLToPath(parsed));
+    path = resolve(fileURLToPath(parsed, { windows }));
   } catch {
     return false; // a file URL with a host (not a local file)
   }
   const expected = resolve(page.path);
-  return platform === 'win32' ? path.toLowerCase() === expected.toLowerCase() : path === expected;
+  return windows ? path.toLowerCase() === expected.toLowerCase() : path === expected;
 }
