@@ -83,14 +83,23 @@ function looksLikeId(name: string): boolean {
 }
 
 /**
- * The trimmed `name` parameter, or undefined when it is absent or blank. A name must be a single
- * line and must not look like an ID (lookup by ID would always win over it).
+ * Why a workspace or session name is not allowed, or null when it is: a name is not blank, is a
+ * single line and does not look like an ID (lookup by ID would always win over it). Loading a
+ * saved state applies the same rules.
  */
+export function nameProblem(name: string): string | null {
+  if (name.trim() === '') return 'name is required';
+  if (/[\r\n\t]/.test(name)) return 'name must be a single line';
+  if (looksLikeId(name)) return `name must not look like an ID: ${name}`;
+  return null;
+}
+
+/** The trimmed `name` parameter, or undefined when it is absent or blank (see `nameProblem`). */
 function optionalName(params: Params): string | undefined {
   const name = optionalString(params, 'name')?.trim();
   if (name === undefined || name === '') return undefined;
-  if (/[\r\n\t]/.test(name)) throw new MindalError('invalid_params', 'name must be a single line');
-  if (looksLikeId(name)) throw new MindalError('invalid_params', `name must not look like an ID: ${name}`);
+  const problem = nameProblem(name);
+  if (problem) throw new MindalError('invalid_params', problem);
   return name;
 }
 
@@ -314,8 +323,8 @@ export class Model {
     const ws = this.findWorkspace(params?.workspace);
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
-    const defaultName = exec ? programName(exec) : 'shell';
-    const baseName = optionalName(params) ?? (looksLikeId(defaultName) ? 'exec' : defaultName);
+    const defaultName = exec ? programName(exec).trim() : 'shell';
+    const baseName = optionalName(params) ?? (nameProblem(defaultName) ? 'exec' : defaultName);
     const cwd = optionalCwd(params) ?? ws.cwd;
     const ownerParam = optionalString(params, 'owner');
     const owner = ownerParam !== undefined && this.sessions.has(ownerParam) ? ownerParam : 'user';

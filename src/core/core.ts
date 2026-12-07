@@ -13,6 +13,7 @@ import { resolveShell, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
+import { localTimeParts } from './local-time';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
@@ -65,14 +66,10 @@ export interface Core {
   shutdown(): Promise<void>;
 }
 
-function pad(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
 /** `── restarted · 2026-12-07 15:30 ──` in local time. */
 export function restartSeparator(date: Date): string {
-  const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  return `── restarted · ${stamp} ──`;
+  const t = localTimeParts(date);
+  return `── restarted · ${t.year}-${t.month}-${t.day} ${t.hours}:${t.minutes} ──`;
 }
 
 function optionalNumber(params: Params, key: string): number | undefined {
@@ -148,27 +145,38 @@ export async function startCore(options: CoreOptions): Promise<Core> {
   // Startup: restore the saved state, or start like a first launch.
   const loaded = persistence.load();
   const corruptStateCopy = loaded.kind === 'corrupt' ? loaded.copy : null;
-  if (loaded.kind === 'corrupt') console.error(`Mindal: the saved state was corrupted (${loaded.reason}); a copy was kept at ${loaded.copy}`);
+  if (loaded.kind === 'corrupt') {
+    const history = loaded.historyCopy ? ` and its history at ${loaded.historyCopy}` : '';
+    console.error(`Mindal: the saved state was corrupted (${loaded.reason}); a copy was kept at ${loaded.copy}${history}`);
+  }
   const unsubscribe = model.subscribe(onEvent);
-  if (loaded.kind === 'loaded') {
-    const restored = restoreState(loaded.state);
-    model.load(restored.state);
-    persistence.pruneSnapshots(restored.state.sessions.map((s) => s.id));
-    const separator = `\x1b[0m\r\n${restartSeparator(now())}\r\n`;
-    for (const s of restored.state.sessions) {
-      const prelude = (persistence.loadSnapshot(s.id) ?? '') + separator;
-      if (restored.newShell.has(s.id)) {
-        track(host.start(s, { prelude }));
-      } else {
-        host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
+  try {
+    if (loaded.kind === 'loaded') {
+      const restored = restoreState(loaded.state);
+      model.load(restored.state);
+      persistence.pruneSnapshots(restored.state.sessions.map((s) => s.id));
+      const separator = `\x1b[0m\r\n${restartSeparator(now())}\r\n`;
+      for (const s of restored.state.sessions) {
+        const prelude = (persistence.loadSnapshot(s.id) ?? '') + separator;
+        if (restored.newShell.has(s.id)) {
+          track(host.start(s, { prelude }));
+        } else {
+          host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
+        }
       }
+    } else {
+      // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
+      if (loaded.kind === 'missing') persistence.pruneSnapshots([]);
+      const ws = model.createWorkspace({ name: 'default', cwd: home });
+      model.createSession({ workspace: ws.id });
     }
     persistence.saveNow();
-  } else {
-    persistence.pruneSnapshots([]);
-    const ws = model.createWorkspace({ name: 'default', cwd: home });
-    model.createSession({ workspace: ws.id });
-    persistence.saveNow();
+  } catch (error) {
+    // Do not leave started shells behind without a handle to stop them.
+    unsubscribe();
+    persistence.dispose();
+    await host.dispose();
+    throw error;
   }
 
   const saveSnapshot = async (id: SessionId): Promise<void> => {
@@ -177,7 +185,9 @@ export async function startCore(options: CoreOptions): Promise<Core> {
     dirty.delete(id);
     await session.flush();
     if (host.get(id) !== session) return; // closed meanwhile
-    persistence.saveSnapshot(id, session.serialize(SNAPSHOT_OPTIONS));
+    await persistence.saveSnapshot(id, session.serialize(SNAPSHOT_OPTIONS));
+    // Closed while the file was being written: `session.closed` deleted it before it existed.
+    if (host.get(id) !== session) persistence.deleteSnapshot(id);
   };
   const saveSnapshots = async (ids: Iterable<SessionId> = host.ids()): Promise<void> => {
     for (const id of [...ids]) {
@@ -197,12 +207,17 @@ export async function startCore(options: CoreOptions): Promise<Core> {
   const shutdown = (): Promise<void> => {
     shutdownPromise ??= (async () => {
       clearInterval(snapshotTimer);
-      await saveSnapshots();
-      // Sessions stay `running` in the saved state, so they get a new shell after the restart.
-      unsubscribe();
-      persistence.saveNow();
-      persistence.dispose();
-      await host.dispose();
+      try {
+        await saveSnapshots();
+        // Sessions stay `running` in the saved state, so they get a new shell after the restart.
+        unsubscribe();
+        persistence.saveNow();
+      } finally {
+        // The sessions are killed even when saving failed; the error is then reported to the caller.
+        unsubscribe();
+        persistence.dispose();
+        await host.dispose();
+      }
     })();
     return shutdownPromise;
   };

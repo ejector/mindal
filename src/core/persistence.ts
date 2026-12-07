@@ -1,8 +1,11 @@
 // state.json (atomic, debounced writes), history snapshots and corrupt-file handling.
 // Data folder layout: `<dataDir>/state.json`, `<dataDir>/history/<sessionId>.snap`.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import type { ModelState, SavedSession } from './model';
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
+import { isId } from './ids';
+import { localTimeParts } from './local-time';
+import { nameProblem, type ModelState, type SavedSession } from './model';
 import type { Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
@@ -19,23 +22,88 @@ export interface SavedState extends ModelState {
 export type LoadResult =
   | { kind: 'missing' }
   | { kind: 'loaded'; state: ModelState }
-  /** The file could not be used: it was copied to `copy` and the caller starts like a first launch. */
-  | { kind: 'corrupt'; copy: string; reason: string };
+  /**
+   * The file could not be used: it was copied to `copy`, the history folder (if any) was moved to
+   * `historyCopy` next to it, and the caller starts like a first launch.
+   */
+  | { kind: 'corrupt'; copy: string; historyCopy: string | null; reason: string };
+
+/** Flushes a folder's entries (a rename) to disk; not possible on Windows, ignored on failure. */
+function fsyncDirSync(dir: string): void {
+  if (process.platform === 'win32') return;
+  try {
+    const fd = openSync(dir, 'r');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Best effort: some file systems do not support it.
+  }
+}
+
+async function fsyncDir(dir: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  try {
+    const handle = await open(dir, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Best effort: some file systems do not support it.
+  }
+}
 
 /**
- * Writes a file atomically: the data goes to `<path>.tmp`, which is then renamed over `path`, so
- * a crash leaves either the old or the new content. Files are readable by the user only.
+ * Writes a file atomically: the data goes to `<path>.tmp`, is flushed to disk and then renamed
+ * over `path`, so a crash leaves either the old or the new content. Files are readable by the
+ * user only.
  */
 export function writeFileAtomic(path: string, data: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, data, { mode: 0o600 });
   try {
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+      writeSync(fd, data);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, path);
   } catch (error) {
     rmSync(tmp, { force: true });
     throw error;
   }
+  fsyncDirSync(dirname(path));
+}
+
+let tmpCounter = 0;
+
+/**
+ * `writeFileAtomic` without blocking the event loop. Each call writes its own temp file
+ * (`<path>.<n>.tmp`), so overlapping writes of the same file never mix their data.
+ */
+export async function writeFileAtomicAsync(path: string, data: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}-${++tmpCounter}.tmp`;
+  try {
+    const handle = await open(tmp, 'w', 0o600);
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  await fsyncDir(dirname(path));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -54,12 +122,18 @@ function check(condition: unknown, message: string): asserts condition {
 const isString = (value: unknown): value is string => typeof value === 'string';
 const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
 
+const isWorkspaceId = (value: unknown): value is string => isString(value) && isId('ws', value);
+const isSessionId = (value: unknown): value is string => isString(value) && isId('s', value);
+/** A name the Model would accept (IDs and names are used in lookups; IDs also in file names). */
+const isName = (value: unknown): value is string => isString(value) && nameProblem(value) === null;
+const isCwd = (value: unknown): value is string => isString(value) && isAbsolute(value);
+
 function parseWorkspace(value: unknown, index: number): Workspace {
   check(isObject(value), `workspaces[${index}] is not an object`);
   const { id, name, cwd, sessions } = value;
-  check(isString(id) && id !== '', `workspaces[${index}].id is invalid`);
-  check(isString(name), `workspace ${id}: name is invalid`);
-  check(isString(cwd), `workspace ${id}: cwd is invalid`);
+  check(isWorkspaceId(id), `workspaces[${index}].id is invalid`);
+  check(isName(name), `workspace ${id}: name is invalid`);
+  check(isCwd(cwd), `workspace ${id}: cwd is invalid`);
   check(isStringArray(sessions), `workspace ${id}: sessions is invalid`);
   return { id, name, cwd, sessions: [...sessions] };
 }
@@ -67,14 +141,15 @@ function parseWorkspace(value: unknown, index: number): Workspace {
 function parseSession(value: unknown, index: number): SavedSession {
   check(isObject(value), `sessions[${index}] is not an object`);
   const v = value;
-  check(isString(v.id) && v.id !== '', `sessions[${index}].id is invalid`);
+  check(isSessionId(v.id), `sessions[${index}].id is invalid`);
   const what = `session ${v.id}`;
   check(isString(v.workspace), `${what}: workspace is invalid`);
-  check(isString(v.name), `${what}: name is invalid`);
-  check(isString(v.cwd), `${what}: cwd is invalid`);
+  check(isName(v.name), `${what}: name is invalid`);
+  check(isCwd(v.cwd), `${what}: cwd is invalid`);
   check(v.mode === 'shell' || v.mode === 'exec', `${what}: mode is invalid`);
   check(v.exec === null || isString(v.exec), `${what}: exec is invalid`);
-  check(v.owner === 'user' || isString(v.owner), `${what}: owner is invalid`);
+  // The owner may be a closed session: its ID stays retired, never reused.
+  check(v.owner === 'user' || isSessionId(v.owner), `${what}: owner is invalid`);
   check(v.userInput === 'locked' || v.userInput === 'unlocked', `${what}: userInput is invalid`);
   check(v.state === 'running' || v.state === 'exited', `${what}: state is invalid`);
   check(v.exitCode === null || (typeof v.exitCode === 'number' && Number.isInteger(v.exitCode)), `${what}: exitCode is invalid`);
@@ -96,14 +171,17 @@ function parseSession(value: unknown, index: number): SavedSession {
 
 /**
  * Checks a parsed `state.json` and returns the model state; throws (with the reason) when its
- * shape is wrong or it is inconsistent (sessions and workspaces must reference each other).
+ * shape is wrong, it breaks a rule the Model keeps (ID shapes, names, absolute cwds, session
+ * names unique per workspace) or it is inconsistent (sessions and workspaces must reference
+ * each other).
  */
 export function parseSavedState(value: unknown): ModelState {
   check(isObject(value), 'the state is not an object');
   check(value.version === STATE_VERSION, `unsupported version: ${JSON.stringify(value.version)}`);
   check(Array.isArray(value.workspaces), 'workspaces is not an array');
   check(Array.isArray(value.sessions), 'sessions is not an array');
-  check(value.retiredIds === undefined || isStringArray(value.retiredIds), 'retiredIds is invalid');
+  const retiredIds = value.retiredIds;
+  check(retiredIds === undefined || (Array.isArray(retiredIds) && retiredIds.every((id) => isWorkspaceId(id) || isSessionId(id))), 'retiredIds is invalid');
   const workspaces = value.workspaces.map(parseWorkspace);
   const sessions = value.sessions.map(parseSession);
 
@@ -114,35 +192,33 @@ export function parseSavedState(value: unknown): ModelState {
   }
   const sessionById = new Map<string, SavedSession>();
   for (const s of sessions) {
-    check(!sessionById.has(s.id) && !wsById.has(s.id), `duplicate session ${s.id}`);
+    check(!sessionById.has(s.id), `duplicate session ${s.id}`);
     sessionById.set(s.id, s);
     check(wsById.get(s.workspace)?.sessions.includes(s.id), `session ${s.id} is not listed in its workspace ${s.workspace}`);
   }
   const listed = new Set<string>();
   for (const ws of workspaces) {
+    const names = new Set<string>();
     for (const id of ws.sessions) {
-      check(sessionById.get(id)?.workspace === ws.id, `workspace ${ws.id} lists an unknown session ${id}`);
+      const s = sessionById.get(id);
+      check(s !== undefined && s.workspace === ws.id, `workspace ${ws.id} lists an unknown session ${id}`);
       check(!listed.has(id), `session ${id} is listed twice`);
       listed.add(id);
+      check(!names.has(s.name), `workspace ${ws.id} has two sessions named ${JSON.stringify(s.name)}`);
+      names.add(s.name);
     }
   }
   // Sessions in sidebar order (the workspaces' lists), whatever the order in the file.
   const ordered = workspaces.flatMap((ws) => ws.sessions.map((id) => sessionById.get(id)!));
-  return { workspaces, sessions: ordered, retiredIds: [...(value.retiredIds ?? [])] };
+  return { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };
 }
 
 // ---------------------------------------------------------------------------------------------
 
-function pad(n: number, width = 2): string {
-  return String(n).padStart(width, '0');
-}
-
 /** `20261207-153012` in local time: the suffix of a corrupt state copy. */
 export function fileTimestamp(date: Date): string {
-  return (
-    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
-    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
-  );
+  const t = localTimeParts(date);
+  return `${t.year}${t.month}${t.day}-${t.hours}${t.minutes}${t.seconds}`;
 }
 
 export interface PersistenceOptions {
@@ -178,7 +254,9 @@ export class Persistence {
 
   /**
    * Reads `state.json`. A file that is not valid JSON or not a valid state is copied to
-   * `state.json.corrupt-<timestamp>` and reported as `corrupt` (the next save overwrites it).
+   * `state.json.corrupt-<timestamp>`, the history folder is moved to `history.corrupt-<timestamp>`
+   * (the snapshots belong to the corrupted state's sessions) and it is reported as `corrupt` (the
+   * next save overwrites the state file).
    */
   load(): LoadResult {
     let text: string;
@@ -193,16 +271,28 @@ export class Persistence {
     } catch (error) {
       if (!(error instanceof InvalidState) && !(error instanceof SyntaxError)) throw error;
       const reason = error instanceof SyntaxError ? `invalid JSON: ${error.message}` : error.message;
-      return { kind: 'corrupt', copy: this.keepCorruptCopy(), reason };
+      return { kind: 'corrupt', ...this.keepCorruptCopy(), reason };
     }
   }
 
-  private keepCorruptCopy(): string {
-    const base = `${this.statePath}.corrupt-${fileTimestamp(this.now())}`;
-    let copy = base;
-    for (let n = 2; existsSync(copy); n++) copy = `${base}-${n}`;
+  private keepCorruptCopy(): { copy: string; historyCopy: string | null } {
+    const suffix = `.corrupt-${fileTimestamp(this.now())}`;
+    let copy = `${this.statePath}${suffix}`;
+    let historyCopy = `${this.historyDir}${suffix}`;
+    for (let n = 2; existsSync(copy) || existsSync(historyCopy); n++) {
+      copy = `${this.statePath}${suffix}-${n}`;
+      historyCopy = `${this.historyDir}${suffix}-${n}`;
+    }
     copyFileSync(this.statePath, copy);
-    return copy;
+    if (!existsSync(this.historyDir)) return { copy, historyCopy: null };
+    try {
+      renameSync(this.historyDir, historyCopy);
+      return { copy, historyCopy };
+    } catch (error) {
+      // The snapshots stay in place; the next startup that loads a state prunes them.
+      console.error('Persistence: moving the history folder aside failed:', error);
+      return { copy, historyCopy: null };
+    }
   }
 
   /** Saves the state after the debounce period (several calls in a row write once). */
@@ -218,21 +308,11 @@ export class Persistence {
     }, this.debounceMs);
   }
 
-  /** True while a debounced save is waiting. */
-  get savePending(): boolean {
-    return this.timer !== null;
-  }
-
   /** Writes the state now (cancelling a waiting debounced save). */
   saveNow(): void {
     this.cancelPendingSave();
     const saved: SavedState = { version: STATE_VERSION, ...this.options.getState() };
     writeFileAtomic(this.statePath, `${JSON.stringify(saved, null, 2)}\n`);
-  }
-
-  /** Writes a waiting debounced save now; nothing when none waits. */
-  flush(): void {
-    if (this.timer) this.saveNow();
   }
 
   private cancelPendingSave(): void {
@@ -247,8 +327,9 @@ export class Persistence {
     return join(this.historyDir, `${id}.snap`);
   }
 
-  saveSnapshot(id: string, data: string): void {
-    writeFileAtomic(this.snapshotPath(id), data);
+  /** Writes a session's snapshot without blocking the event loop. */
+  saveSnapshot(id: string, data: string): Promise<void> {
+    return writeFileAtomicAsync(this.snapshotPath(id), data);
   }
 
   /** The saved snapshot of a session, or null when there is none. */
@@ -274,12 +355,13 @@ export class Persistence {
       return;
     }
     for (const name of names) {
-      const match = /^(.+)\.snap(\.tmp)?$/.exec(name);
+      // `<id>.snap`, or a leftover temp file `<id>.snap.tmp` / `<id>.snap.<pid>-<n>.tmp`.
+      const match = /^([^.]+)\.snap(\.(?:\d+-\d+\.)?tmp)?$/.exec(name);
       if (match && (match[2] || !kept.has(match[1]!))) rmSync(join(this.historyDir, name), { force: true });
     }
   }
 
-  /** Stops the debounce timer without writing (see `flush`). */
+  /** Stops the debounce timer without writing. */
   dispose(): void {
     this.cancelPendingSave();
   }
