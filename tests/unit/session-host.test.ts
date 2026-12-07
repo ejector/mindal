@@ -1,7 +1,7 @@
 // SessionHost with a fake PTY backend: the bookkeeping around the process (output, OSC, exit,
 // kill, environment). The same behaviour against real node-pty is in tests/integration.
 import { homedir, tmpdir } from 'node:os';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { parseOsc7, SessionHost, type SessionHostEvents, type SessionSpec } from '../../src/core/session-host';
 
@@ -52,7 +52,9 @@ class FakeBackend implements PtyBackend {
   }
 }
 
-function makeHost(options: { loginEnv?: Env | Promise<Env>; events?: SessionHostEvents; killGraceMs?: number } = {}) {
+function makeHost(
+  options: { loginEnv?: Env | Promise<Env>; events?: SessionHostEvents; killGraceMs?: number; platform?: NodeJS.Platform } = {},
+) {
   const backend = new FakeBackend();
   const events = {
     onCwd: vi.fn(),
@@ -69,6 +71,7 @@ function makeHost(options: { loginEnv?: Env | Promise<Env>; events?: SessionHost
     binDir: '/data/bin',
     home: homedir(),
     killGraceMs: options.killGraceMs ?? 50,
+    ...(options.platform ? { platform: options.platform } : {}),
     events,
   });
   return { backend, host, events };
@@ -77,6 +80,11 @@ function makeHost(options: { loginEnv?: Env | Promise<Env>; events?: SessionHost
 const shellSpec = (id = 's_aaaa', cwd = tmpdir()): SessionSpec => ({ id, workspace: 'ws_bbbb', cwd, mode: 'shell', exec: null });
 
 describe('SessionHost (fake PTY)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it('spawns the shell with the session environment and default size', () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
@@ -179,16 +187,84 @@ describe('SessionHost (fake PTY)', () => {
     expect(s.state).toBe('running');
   });
 
-  it('a session closed before its exec process spawned never starts', async () => {
+  it('a session closed before its exec process spawned never starts and still counts as exited', async () => {
     let resolveEnv!: (env: Env) => void;
     const { backend, host, events } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
-    host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
     host.close('s_eeee');
     resolveEnv({});
-    await new Promise((r) => setTimeout(r, 10));
+    await s.whenExited();
+    expect(s.state).toBe('exited');
     expect(backend.spawned).toHaveLength(0);
     expect(host.get('s_eeee')).toBeUndefined();
     expect(events.onExit).not.toHaveBeenCalled();
+  });
+
+  it('dispose does not wait for the grace period when an exec session is still waiting for the login env', async () => {
+    const { host } = makeHost({ loginEnv: Promise.resolve({}), killGraceMs: 10_000 });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    expect(s.state).toBe('starting');
+    const started = Date.now();
+    await host.dispose();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(s.state).toBe('exited');
+  });
+
+  it('maps cmd.exe exit 9009 to 127 with a notice on Windows', async () => {
+    const { backend, host, events } = makeHost({ platform: 'win32', loginEnv: { Path: 'C:\\Windows', ComSpec: 'C:\\Windows\\cmd.exe' } });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'nosuchprog --flag' });
+    await vi.waitFor(() => expect(backend.spawned).toHaveLength(1));
+    expect(backend.last().options.file).toBe('C:\\Windows\\cmd.exe');
+    backend.last().exit({ exitCode: 9009 });
+    await s.flush();
+    expect(s.exitCode).toBe(127);
+    expect(events.onExit).toHaveBeenCalledWith('s_eeee', 127);
+    const text = s.readText();
+    const notice = text.indexOf('mindal: command not found: nosuchprog');
+    expect(notice).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('[Session exited (code 127)]')).toBeGreaterThan(notice);
+  });
+
+  it('isolates errors thrown by the event callbacks', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const boom = () => {
+      throw new Error('boom');
+    };
+    const { backend, host } = makeHost({ events: { onTitle: boom, onCwd: boom, onExit: boom } });
+    const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
+    backend.last().output('\x1b]0;title\x07\x1b]7;file:///tmp\x07after\r\n');
+    await s.flush();
+    expect(s.readText()).toContain('after');
+    backend.last().exit({ exitCode: 0 });
+    expect(s.state).toBe('exited');
+    expect(error).toHaveBeenCalledTimes(4);
+  });
+
+  it('isolates an onExit error after a failed exec spawn (no unhandled rejection)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { backend, host } = makeHost({
+      loginEnv: Promise.resolve({}),
+      events: {
+        onExit: () => {
+          throw new Error('boom');
+        },
+      },
+    });
+    backend.fail = new Error('posix_spawn failed');
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    await s.whenExited();
+    expect(s.exitCode).toBe(1);
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('a closed session no longer reports title or cwd', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    host.close('s_aaaa');
+    backend.last().output('\x1b]0;late\x07\x1b]7;file:///tmp\x07');
+    await s.flush();
+    expect(events.onTitle).not.toHaveBeenCalled();
+    expect(events.onCwd).not.toHaveBeenCalled();
   });
 
   it('reports a failed spawn as an exit with code 1 and a notice', async () => {
@@ -213,14 +289,20 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onExit).not.toHaveBeenCalled();
   });
 
-  it('close does not escalate when the process exits after SIGHUP', async () => {
-    const { backend, host } = makeHost({ killGraceMs: 30 });
-    host.start(shellSpec());
+  it('close still sends SIGKILL to the tree after the grace period when the process exited after SIGHUP', async () => {
+    vi.useFakeTimers();
+    const { backend, host, events } = makeHost({ killGraceMs: 30 });
+    const s = host.start(shellSpec());
     const p = backend.last();
     host.close('s_aaaa');
     p.exit({ exitCode: 0, signal: 1 });
-    await new Promise((r) => setTimeout(r, 60));
+    expect(s.state).toBe('exited');
+    vi.advanceTimersByTime(29);
     expect(p.signals).toEqual(['SIGHUP']);
+    vi.advanceTimersByTime(1);
+    // Jobs that ignored SIGHUP may outlive the shell; the backend skips groups that are gone.
+    expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect(events.onExit).not.toHaveBeenCalled();
   });
 
   it('dispose kills all sessions and resolves when they are gone', async () => {

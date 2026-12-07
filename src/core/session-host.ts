@@ -93,6 +93,8 @@ export class HostedSession {
   private killRequested = false;
   private disposed = false;
   private killTimer: NodeJS.Timeout | null = null;
+  /** The process a kill was sent to; still escalated to SIGKILL after it exits (jobs left behind). */
+  private killTarget: PtyProcess | null = null;
   private readonly exitWaiters: Array<() => void> = [];
 
   constructor(
@@ -105,10 +107,13 @@ export class HostedSession {
     this.terminal = new Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
     this.serializer = new SerializeAddon();
     this.terminal.loadAddon(this.serializer);
-    this.terminal.onTitleChange((title) => host.events.onTitle?.(this.id, title));
+    // A closed session still parses output during the kill grace period: report nothing then.
+    this.terminal.onTitleChange((title) => {
+      if (!this.killRequested) host.report('onTitle', this.id, title);
+    });
     this.terminal.parser.registerOscHandler(7, (data) => {
       const cwd = parseOsc7(data, host.platform);
-      if (cwd) host.events.onCwd?.(this.id, cwd);
+      if (cwd && !this.killRequested) host.report('onCwd', this.id, cwd);
       return true;
     });
   }
@@ -162,7 +167,6 @@ export class HostedSession {
     this._state = 'running';
     pty.onData((data) => this.emit(data));
     pty.onExit((exit) => this.finish(mapExit(exit.signal ? 128 + exit.signal : exit.exitCode)));
-    if (this.killRequested) this.kill();
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
@@ -176,11 +180,16 @@ export class HostedSession {
     this._state = 'exited';
     this._exitCode = exitCode;
     this.pty = null;
-    if (this.killTimer) clearTimeout(this.killTimer);
-    this.killTimer = null;
     this.emit(`\r\n[Session exited (code ${exitCode})]\r\n`);
     for (const resolve of this.exitWaiters.splice(0)) resolve();
-    if (!this.killRequested) this.host.events.onExit?.(this.id, exitCode);
+    if (!this.killRequested) this.host.report('onExit', this.id, exitCode);
+  }
+
+  /** The process never started because the session was closed first: exited, nothing reported. */
+  abort(): void {
+    if (this._state === 'exited') return;
+    this._state = 'exited';
+    for (const resolve of this.exitWaiters.splice(0)) resolve();
   }
 
   /** Raw input to the program (user keystrokes); ignored unless the process is running. */
@@ -213,17 +222,22 @@ export class HostedSession {
    */
   readText(lines?: number): string[] {
     const buffer = this.terminal.buffer.active;
+    const limit = lines !== undefined && lines >= 0 ? lines : Infinity;
+    // Walk backward one logical line (a row plus the wrapped rows after it) at a time, so asking
+    // for the last few lines does not translate the whole scrollback.
     const out: string[] = [];
-    for (let y = 0; y < buffer.length; y++) {
-      const line = buffer.getLine(y);
-      if (!line) continue;
-      const text = line.translateToString(false);
-      if (line.isWrapped && out.length > 0) out[out.length - 1] += text;
-      else out.push(text);
+    let end = buffer.length - 1;
+    while (end >= 0 && out.length < limit) {
+      let start = end;
+      while (start > 0 && buffer.getLine(start)?.isWrapped) start--;
+      let text = '';
+      for (let y = start; y <= end; y++) text += buffer.getLine(y)?.translateToString(false) ?? '';
+      end = start - 1;
+      text = text.replace(/\s+$/, '');
+      if (text === '' && out.length === 0) continue; // trailing blank lines
+      out.push(text);
     }
-    const trimmed = out.map((l) => l.replace(/\s+$/, ''));
-    while (trimmed.length > 0 && trimmed[trimmed.length - 1] === '') trimmed.pop();
-    return lines !== undefined && lines >= 0 ? trimmed.slice(Math.max(0, trimmed.length - lines)) : trimmed;
+    return out.reverse();
   }
 
   /** The serialized headless terminal (for window attach and history snapshots). */
@@ -232,19 +246,20 @@ export class HostedSession {
   }
 
   /**
-   * Kills the process tree: SIGHUP, then SIGKILL after the grace period if it is still running.
-   * A session whose process has not been spawned yet never starts.
+   * Kills the process tree: SIGHUP, then SIGKILL after the grace period, even when the process
+   * itself has exited by then (jobs that ignore SIGHUP are left behind). A session whose process
+   * has not been spawned yet never starts.
    */
   kill(): void {
     this.killRequested = true;
-    if (this._state === 'exited' || !this.pty) return;
-    this.pty.kill('SIGHUP');
-    if (!this.killTimer) {
-      this.killTimer = setTimeout(() => {
-        this.killTimer = null;
-        if (this._state !== 'exited') this.pty?.kill('SIGKILL');
-      }, this.host.killGraceMs);
-    }
+    if (this._state === 'exited' || !this.pty || this.killTarget) return;
+    const target = this.pty;
+    this.killTarget = target;
+    target.kill('SIGHUP');
+    this.killTimer = setTimeout(() => {
+      this.killTimer = null;
+      target.kill('SIGKILL');
+    }, this.host.killGraceMs);
   }
 
   get killed(): boolean {
@@ -274,6 +289,17 @@ export class SessionHost {
     this.home = options.home ?? homedir();
   }
 
+  /** Calls an event callback; an error it throws is reported and does not fail the caller. */
+  report<K extends keyof SessionHostEvents>(name: K, ...args: Parameters<NonNullable<SessionHostEvents[K]>>): void {
+    const callback = this.events[name] as ((...a: typeof args) => void) | undefined;
+    if (!callback) return;
+    try {
+      callback.apply(this.events, args);
+    } catch (error) {
+      console.error(`SessionHost: the ${name} callback failed:`, error);
+    }
+  }
+
   get(id: SessionId): HostedSession | undefined {
     return this.sessions.get(id);
   }
@@ -296,14 +322,15 @@ export class SessionHost {
     if (!isDirectory(cwd)) {
       session.notice(`Folder ${cwd} no longer exists; started in ${this.home}.\r\n`);
       cwd = this.home;
-      this.events.onCwd?.(spec.id, cwd);
+      this.report('onCwd', spec.id, cwd);
     }
 
     if (spec.mode === 'exec' && spec.exec !== null) {
       const command = spec.exec;
       void Promise.resolve(this.options.loginEnv)
         .catch(() => process.env)
-        .then((base) => this.spawn(session, spec, cwd, base, command));
+        .then((base) => this.spawn(session, spec, cwd, base, command))
+        .catch((error: unknown) => console.error(`SessionHost: starting ${spec.id} failed:`, error));
     } else {
       this.spawn(session, spec, cwd, this.options.shellEnv ?? process.env, null);
     }
@@ -311,7 +338,10 @@ export class SessionHost {
   }
 
   private spawn(session: HostedSession, spec: SessionSpec, cwd: string, base: Record<string, string | undefined>, command: string | null): void {
-    if (session.killed || this.sessions.get(spec.id) !== session) return;
+    if (session.killed || this.sessions.get(spec.id) !== session) {
+      session.abort();
+      return;
+    }
     const env = sessionEnv({
       base,
       sessionId: spec.id,

@@ -1,5 +1,6 @@
 // PtyBackend interface and NodePtyBackend, the only module that imports node-pty.
 // The SessionHost talks to PTYs only through this interface, so tests can swap in a fake.
+import { execFileSync } from 'node:child_process';
 import * as pty from 'node-pty';
 
 export type Env = Record<string, string>;
@@ -33,8 +34,10 @@ export interface PtyProcess {
   onData(listener: (data: string) => void): Disposable;
   onExit(listener: (exit: PtyExit) => void): Disposable;
   /**
-   * Sends a signal to the process tree: on macOS/Linux to the PTY's process group (the shell and
-   * its foreground job), falling back to the process alone; on Windows the process is killed and
+   * Sends a signal to the process tree. macOS/Linux: to the process group of the PTY's process and
+   * to every process group of its descendants (with job control the foreground and background jobs
+   * have their own groups), plus every group signalled by an earlier call, so a later SIGKILL still
+   * reaches jobs left behind after the process itself exited. Windows: the process is killed and
    * the signal is ignored.
    */
   kill(signal?: NodeJS.Signals): void;
@@ -47,7 +50,42 @@ export interface PtyBackend {
 
 const isWindows = process.platform === 'win32';
 
+/** The process groups of the descendants of `root` (by parent PID, from `ps`); empty when `ps` fails. */
+export function descendantGroups(root: number, psOutput?: string): Set<number> {
+  const groups = new Set<number>();
+  let output = psOutput;
+  if (output === undefined) {
+    try {
+      output = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return groups;
+    }
+  }
+  const children = new Map<number, Array<{ pid: number; pgid: number }>>();
+  for (const line of output.split('\n')) {
+    const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
+    if (!pid || ppid === undefined || !pgid || Number.isNaN(ppid)) continue;
+    const list = children.get(ppid) ?? [];
+    list.push({ pid, pgid });
+    children.set(ppid, list);
+  }
+  const queue = [root];
+  const seen = new Set<number>(queue);
+  while (queue.length > 0) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      if (seen.has(child.pid)) continue;
+      seen.add(child.pid);
+      groups.add(child.pgid);
+      queue.push(child.pid);
+    }
+  }
+  return groups;
+}
+
 class NodePtyProcess implements PtyProcess {
+  /** Process groups signalled so far (the tree as it was at the first signal and later ones). */
+  private readonly groups = new Set<number>();
+
   constructor(private readonly pty: pty.IPty) {}
 
   get pid(): number {
@@ -75,14 +113,23 @@ class NodePtyProcess implements PtyProcess {
       this.pty.kill();
       return;
     }
+    // node-pty starts the child as a session leader, so its PID is also its process group.
+    const own = this.pty.pid;
+    for (const pgid of descendantGroups(own)) if (pgid !== own) this.groups.add(pgid);
     try {
-      // node-pty starts the child as a session leader, so its PID is also its process group.
-      process.kill(-this.pty.pid, signal);
+      process.kill(-own, signal);
     } catch {
       try {
         this.pty.kill(signal);
       } catch {
         // Already gone.
+      }
+    }
+    for (const pgid of this.groups) {
+      try {
+        process.kill(-pgid, signal);
+      } catch {
+        // That group is gone.
       }
     }
   }

@@ -3,6 +3,7 @@
 // environment"), so a program started from an app launched by Finder still sees the user's PATH.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import type { Socket } from 'node:net';
 import { basename, delimiter } from 'node:path';
 import type { Env } from './pty-backend';
 import { pathKey, userShell } from './shell';
@@ -105,13 +106,28 @@ export function captureLoginEnv(options: CaptureOptions = {}): Promise<Env> {
   return new Promise((resolve) => {
     let settled = false;
     let output = '';
+    let timer: NodeJS.Timeout | undefined;
+    let child: ReturnType<typeof spawn> | undefined;
     const finish = (env: Env) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      // A background process started by an rc file may still hold stdout: keep draining it, but
+      // do not let it keep Node alive.
+      (child?.stdout as Socket | null | undefined)?.unref?.();
+      child?.unref();
       resolve(env);
     };
-    let child: ReturnType<typeof spawn>;
+    /** The environment between the markers, once both have arrived. */
+    const parsed = (): Env | null => {
+      const start = output.indexOf(mark);
+      if (start < 0) return null;
+      // `env -0` ends every entry with NUL, so the closing marker follows a NUL.
+      const end = output.indexOf(`\0${mark}`, start + mark.length);
+      if (end < 0) return null;
+      const env = parseEnvNul(output.slice(start + mark.length, end + 1));
+      return env ? sanitizeEnv(env) : null;
+    };
     try {
       child = spawn(shell, args, {
         env: { ...sanitizeEnv(startEnv), MINDAL_RESOLVING_ENVIRONMENT: '1' },
@@ -121,24 +137,24 @@ export function captureLoginEnv(options: CaptureOptions = {}): Promise<Env> {
     } catch {
       return finish(fallback);
     }
-    const timer = setTimeout(() => {
+    const pid = child.pid;
+    timer = setTimeout(() => {
       try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+        if (pid) process.kill(-pid, 'SIGKILL');
       } catch {
         // Already gone.
       }
-      finish(fallback);
+      finish(parsed() ?? fallback);
     }, options.timeoutMs ?? 10_000);
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
+      if (settled) return;
       output += chunk;
+      // Accept the environment as soon as it is complete, without waiting for stdout to close.
+      const env = parsed();
+      if (env) finish(env);
     });
     child.on('error', () => finish(fallback));
-    child.on('close', () => {
-      const start = output.indexOf(mark);
-      const end = output.lastIndexOf(mark);
-      const env = start >= 0 && end > start ? parseEnvNul(output.slice(start + mark.length, end)) : null;
-      finish(env ? sanitizeEnv(env) : fallback);
-    });
+    child.on('close', () => finish(parsed() ?? fallback));
   });
 }
