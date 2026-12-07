@@ -124,12 +124,6 @@ export function userShell(env: Record<string, string | undefined> = process.env)
   return '/bin/sh';
 }
 
-/** Arguments that make a shell a login shell (macOS/Linux). */
-export function loginArgs(_file: string): string[] {
-  // Every common shell (sh, bash, zsh, fish, ksh, dash, csh, tcsh) accepts `-l`.
-  return ['-l'];
-}
-
 /**
  * The default session shell: the user's login shell with `-l` on macOS/Linux; on Windows `pwsh`
  * when installed, else Windows PowerShell.
@@ -139,7 +133,8 @@ export function defaultShell(lookup: ShellLookup = {}): ShellSpec {
   const env = lookup.env ?? process.env;
   if (platform !== 'win32') {
     const file = userShell(env);
-    return { file, args: loginArgs(file) };
+    // Every common shell (sh, bash, zsh, fish, ksh, dash, csh, tcsh) accepts `-l`.
+    return { file, args: ['-l'] };
   }
   const find = lookup.findExecutable ?? ((name: string) => findExecutable(name, env, platform));
   const pwsh = find('pwsh');

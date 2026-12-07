@@ -12,6 +12,7 @@ import { writeFileAtomic } from './persistence';
 import {
   encodeMessage,
   isRequest,
+  MAX_LINE_BYTES,
   MAX_TIMEOUT_MS,
   MindalError,
   NdjsonDecoder,
@@ -25,6 +26,19 @@ import {
   type StatusState,
   type WorkspaceId,
 } from './protocol';
+
+/**
+ * One message as one line. A response whose line would pass the peer's line cap (the client
+ * would close the connection) is answered `internal` instead, pointing at `--lines`.
+ */
+export function encodeLine(message: Message): string {
+  const line = encodeMessage(message);
+  if (!('result' in message)) return line;
+  const bytes = Buffer.byteLength(line) - 1;
+  if (bytes <= MAX_LINE_BYTES) return line;
+  const tooLarge = new MindalError('internal', `The result is too large to send (${bytes} bytes); read fewer lines with --lines`);
+  return encodeMessage({ id: message.id, error: toErrorPayload(tooLarge) });
+}
 
 /** Longest unix socket path used in the data folder (macOS allows 104 bytes, Linux 108). */
 export const MAX_SOCKET_PATH_BYTES = 100;
@@ -328,11 +342,13 @@ class Connection {
 
   private send(message: Message | '\n'): void {
     if (this.socket.destroyed || !this.socket.writable) return;
-    this.socket.write(message === '\n' ? message : encodeMessage(message));
     if (this.socket.writableLength > MAX_PENDING_WRITE_BYTES) {
-      // A subscriber that stopped reading must not grow main's memory without bound.
+      // A subscriber that stopped reading must not grow main's memory without bound. Only output
+      // already queued counts: one large response on its own does not drop the connection.
       this.socket.destroy();
+      return;
     }
+    this.socket.write(message === '\n' ? message : encodeLine(message));
   }
 
   private handle(value: unknown): void {

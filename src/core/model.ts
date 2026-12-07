@@ -137,6 +137,11 @@ export class Model {
   private readonly sessions = new Map<SessionId, Session>();
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
   private readonly reported = new Map<SessionId, StatusState | null>();
+  /**
+   * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
+   * never name a new session. Grows by one short ID per close (about 14 bytes of `state.json`,
+   * some 0.5 MB after 36,000 closes), which the debounced state save writes in full.
+   */
   private readonly retired = new Set<string>();
   private readonly defaultCwd: string;
   private readonly now: () => number;

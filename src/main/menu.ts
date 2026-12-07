@@ -58,10 +58,12 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         { role: 'paste', accelerator: PASTE_ACCELERATOR.other },
       ];
 
+  // No `&` mnemonics on Windows/Linux: Alt+F, Alt+E… belong to readline and TUIs (VS Code's
+  // terminal leaves them to the shell too).
   return [
     ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
     {
-      label: mac ? 'File' : '&File',
+      label: 'File',
       submenu: [
         item('session.new'),
         item('workspace.new'),
@@ -75,9 +77,9 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
             ]),
       ],
     },
-    { label: mac ? 'Edit' : '&Edit', submenu: edit },
+    { label: 'Edit', submenu: edit },
     {
-      label: mac ? 'View' : '&View',
+      label: 'View',
       submenu: [
         { role: 'reload', accelerator: acceleratorFor(RELOAD_ACCELERATOR, platform) },
         { role: 'toggleDevTools', accelerator: acceleratorFor(DEVTOOLS_ACCELERATOR, platform) },
@@ -86,7 +88,7 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
       ],
     },
     {
-      label: mac ? 'Go' : '&Go',
+      label: 'Go',
       submenu: [
         item('session.next'),
         item('session.previous'),
@@ -98,6 +100,6 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
     mac
       ? { role: 'windowMenu' }
       : // Not the `windowMenu` role, whose Minimize and Close take Ctrl+M and Ctrl+W.
-        { label: '&Window', submenu: [{ label: 'Minimize', click: (_item, window) => window?.minimize() }] },
+        { label: 'Window', submenu: [{ label: 'Minimize', click: (_item, window) => window?.minimize() }] },
   ];
 }
