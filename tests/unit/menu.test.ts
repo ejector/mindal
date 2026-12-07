@@ -1,7 +1,7 @@
 // The app menu's ids, the page menu's description of the installed menu, resolving the item the
 // page runs, and the role actions (`src/main/menu.ts`).
 import type { MenuItem, MenuItemConstructorOptions } from 'electron';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { findMenuItem, menuTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
 import type { PageMenu } from '../../src/preload/messages';
 
@@ -233,36 +233,54 @@ describe('pageMenu', () => {
   });
 
   it("accepts Electron's MenuItem", () => {
-    // Type-level: the installed menu's items go straight in.
-    const fromElectron = (items: MenuItem[]): PageMenu => pageMenu(items);
-    expect(fromElectron([])).toEqual([]);
+    // Checked by the type check: the installed menu's items go straight in.
+    expectTypeOf<MenuItem[]>().toExtend<readonly MenuLike[]>();
   });
 });
 
 describe('findMenuItem', () => {
   const menu = installed(template('linux'), 'linux');
   const generated: MenuLike[] = [
-    { label: 'File', id: 'file', submenu: { items: [{ label: 'New', id: 'new' }] } },
+    { label: 'Mindal', role: 'appMenu', submenu: { items: [{ label: 'About' }, { label: 'Hide', id: 'hide' }] } },
+    { label: 'File', id: 'file', submenu: { items: [{ label: 'New', id: 'new' }, { label: 'Hidden', visible: false }] } },
     { label: 'Window', submenu: { items: [{ label: 'Minimize' }, { label: '', type: 'separator' }, { label: 'Zoom', id: '' }] } },
+    { label: 'Gone', visible: false, submenu: { items: [{ label: 'X', id: 'x' }, { label: 'Y' }] } },
   ];
 
-  it('resolves an own id at any depth', () => {
+  it('resolves the own id of an item in a menu', () => {
     expect(findMenuItem(menu, 'edit.copy')?.role).toBe('copy');
     expect(findMenuItem(menu, 'session.number.3')?.label).toBe('Session 3');
     expect(findMenuItem(menu, 'window.minimize')?.label).toBe('Minimize');
-    expect(findMenuItem(menu, 'go')?.label).toBe('Go');
   });
 
   it('resolves a path id', () => {
-    expect(findMenuItem(generated, '1/0')?.label).toBe('Minimize');
-    expect(findMenuItem(generated, '1/2')?.label).toBe('Zoom');
-    expect(findMenuItem(generated, '0/0')?.label).toBe('New');
+    expect(findMenuItem(generated, '2/0')?.label).toBe('Minimize');
+    expect(findMenuItem(generated, '2/2')?.label).toBe('Zoom');
   });
 
-  it('returns null for an unknown id, a path past the end or a separator', () => {
+  it('resolves exactly the ids pageMenu gives', () => {
+    const ids = pageMenu(generated).flatMap((top) => top.items.flatMap((item) => (item.kind === 'item' ? [item.id] : [])));
+    expect(ids).toEqual(['new', '2/0', '2/2']);
+    for (const id of ids) expect(findMenuItem(generated, id)).not.toBeNull();
+  });
+
+  it('returns null for an id the page menu does not show', () => {
     expect(findMenuItem(menu, 'nope')).toBeNull();
+    // A top-level menu.
+    expect(findMenuItem(menu, 'go')).toBeNull();
+    expect(findMenuItem(generated, 'file')).toBeNull();
+    // The appMenu menu's items.
+    expect(findMenuItem(generated, '0/0')).toBeNull();
+    expect(findMenuItem(generated, 'hide')).toBeNull();
+    // An item with its own id, by path.
+    expect(findMenuItem(generated, '1/0')).toBeNull();
+    // Invisible items and the items of an invisible menu.
     expect(findMenuItem(generated, '1/1')).toBeNull();
-    expect(findMenuItem(generated, '1/9')).toBeNull();
+    expect(findMenuItem(generated, 'x')).toBeNull();
+    expect(findMenuItem(generated, '3/1')).toBeNull();
+    // A separator, a path past the end, no id.
+    expect(findMenuItem(generated, '2/1')).toBeNull();
+    expect(findMenuItem(generated, '2/9')).toBeNull();
     expect(findMenuItem(generated, '9/0')).toBeNull();
     expect(findMenuItem(generated, '')).toBeNull();
   });
@@ -277,6 +295,7 @@ describe('roleAction', () => {
     expect(roleAction('minimize')).toEqual({ target: 'window', action: 'minimize' });
     expect(roleAction('zoom')).toEqual({ target: 'window', action: 'zoom' });
     expect(roleAction('quit')).toEqual({ target: 'app', action: 'quit' });
+    expect(roleAction('front')).toEqual({ target: 'app', action: 'focus' });
   });
 
   it("ignores the role's case and returns null for other roles", () => {
@@ -294,5 +313,10 @@ describe('roleAction', () => {
         if (item.role && item.role !== 'appMenu' && item.role !== 'windowMenu') expect(roleAction(item.role), item.role).not.toBeNull();
       }
     }
+  });
+
+  it("covers the roles of the items Electron generates for macOS's windowMenu", () => {
+    // The macOS `windowMenu` role expands to Minimize, Zoom, a separator and Bring All to Front.
+    for (const role of ['minimize', 'zoom', 'front']) expect(roleAction(role), role).not.toBeNull();
   });
 });

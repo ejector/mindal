@@ -50,6 +50,12 @@ export interface WindowState {
 export const TITLE_BAR_HEIGHT = 35;
 
 /**
+ * The title bar's background, the sidebar's (`--sidebar-bg` in `src/renderer/styles.css`): the
+ * page's bar and `titleBarOverlay.color` (one source).
+ */
+export const TITLE_BAR_COLOR = '#252526';
+
+/**
  * The app menu as the page draws it (`app.menu`, Windows and Linux): built in main from the
  * installed menu (`pageMenu()` in `src/main/menu.ts`), so the two cannot drift.
  */

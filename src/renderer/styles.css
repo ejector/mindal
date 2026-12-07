@@ -1,5 +1,7 @@
 :root {
   color-scheme: dark;
+  /* Also the title bar's colour: keep it equal to TITLE_BAR_COLOR in src/preload/messages.ts
+     (the window buttons' overlay off macOS). */
   --sidebar-bg: #252526;
   --terminal-bg: #1e1e1e;
   --border: #333;

@@ -23,10 +23,6 @@ describe('titleBarOptions', () => {
     const y = options.trafficLightPosition!.y;
     expect(Math.abs(y + 16 / 2 - TITLE_BAR_HEIGHT / 2)).toBeLessThanOrEqual(0.5);
   });
-
-  it('has the bar 35 px high', () => {
-    expect(TITLE_BAR_HEIGHT).toBe(35);
-  });
 });
 
 describe('pageDrawsMenu', () => {

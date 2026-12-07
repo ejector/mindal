@@ -137,6 +137,12 @@ export interface MenuLike {
 
 const isAppMenu = (item: MenuLike): boolean => item.role?.toLowerCase() === 'appmenu';
 
+/** The top-level menus the page shows: visible, with a submenu, not the macOS `appMenu`. */
+const shownOnPage = (top: MenuLike): boolean => top.visible !== false && !isAppMenu(top) && !!top.submenu;
+
+/** A page item's id: its own, or the path id `"<top>/<index>"`. */
+const pageId = (item: MenuLike, topIndex: number, index: number): string => (item.id ? item.id : `${topIndex}/${index}`);
+
 /**
  * The page's description of an installed menu (`Menu.getApplicationMenu().items`): its top-level
  * menus without the macOS `appMenu` one, their visible items and separators in order. An item
@@ -146,7 +152,7 @@ const isAppMenu = (item: MenuLike): boolean => item.role?.toLowerCase() === 'app
 export function pageMenu(items: readonly MenuLike[]): PageMenu {
   const menu: PageMenu = [];
   items.forEach((top, topIndex) => {
-    if (top.visible === false || isAppMenu(top) || !top.submenu) return;
+    if (!shownOnPage(top) || !top.submenu) return;
     const entries: PageMenuItem[] = [];
     top.submenu.items.forEach((item, index) => {
       if (item.visible === false) return;
@@ -154,7 +160,7 @@ export function pageMenu(items: readonly MenuLike[]): PageMenu {
       else
         entries.push({
           kind: 'item',
-          id: item.id ? item.id : `${topIndex}/${index}`,
+          id: pageId(item, topIndex, index),
           label: item.label,
           accelerator: item.accelerator ?? null,
         });
@@ -164,34 +170,34 @@ export function pageMenu(items: readonly MenuLike[]): PageMenu {
   return menu;
 }
 
-/** The installed item a page id names (its own id at any depth, or a path id), or null. */
+/**
+ * The installed item a page id names, or null. Only the items `pageMenu()` describes resolve: no
+ * top-level menu, no item of the `appMenu` menu or of an invisible one, no invisible item or
+ * separator.
+ */
 export function findMenuItem<T extends MenuLike>(items: readonly T[], id: string): T | null {
   if (!id) return null;
-  const byId = (list: readonly T[]): T | null => {
-    for (const item of list) {
-      if (item.id === id) return item;
-      const found = item.submenu ? byId(item.submenu.items as T[]) : null;
-      if (found) return found;
-    }
-    return null;
-  };
-  const own = byId(items);
-  if (own) return own;
-  const path = /^(\d+)\/(\d+)$/.exec(id);
-  if (!path) return null;
-  const item = items[Number(path[1])]?.submenu?.items[Number(path[2])];
-  return item && item.type !== 'separator' ? (item as T) : null;
+  for (const [topIndex, top] of items.entries()) {
+    if (!shownOnPage(top) || !top.submenu) continue;
+    const found = (top.submenu.items as T[]).find(
+      (item, index) => item.visible !== false && item.type !== 'separator' && pageId(item, topIndex, index) === id,
+    );
+    if (found) return found;
+  }
+  return null;
 }
 
 /**
  * How the page menu runs a role item, as data the caller applies: a method of the window's web
- * contents, an action on its window, or `app.quit()` (with its confirmation).
+ * contents, an action on its window, or one on `app`. The table covers the template's roles and
+ * those of the items Electron generates for macOS's `windowMenu` role (minimize, zoom, front).
  */
 export type RoleAction =
   | { target: 'contents'; action: 'copy' | 'paste' | 'cut' | 'undo' | 'redo' | 'selectAll' | 'reload' | 'toggleDevTools' }
   /** `toggleFullScreen` → `setFullScreen(!isFullScreen())`; `zoom` → maximize or unmaximize. */
   | { target: 'window'; action: 'toggleFullScreen' | 'minimize' | 'zoom' }
-  | { target: 'app'; action: 'quit' };
+  /** `quit` → `app.quit()` (with its confirmation); `focus` → `app.focus({ steal: true })` (Bring All to Front). */
+  | { target: 'app'; action: 'quit' | 'focus' };
 
 const ROLE_ACTIONS: Record<string, RoleAction> = {
   copy: { target: 'contents', action: 'copy' },
@@ -206,6 +212,7 @@ const ROLE_ACTIONS: Record<string, RoleAction> = {
   minimize: { target: 'window', action: 'minimize' },
   zoom: { target: 'window', action: 'zoom' },
   quit: { target: 'app', action: 'quit' },
+  front: { target: 'app', action: 'focus' },
 };
 
 /** The action for a role (any case: Electron's roles are case-insensitive), or null. */
