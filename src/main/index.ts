@@ -21,6 +21,8 @@ let core: Core | null = null;
 /** Settles once the core started (or failed to): a quit during startup waits for it. */
 let coreStarted: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
+/** Removes the IPC handlers and stops the window bridges (before the core shuts down). */
+let stopIpc: (() => void) | null = null;
 /** Set once the core has shut down: the next quit goes through. */
 let shutDown = false;
 let quitting = false;
@@ -48,9 +50,31 @@ async function pickFolder(window: BrowserWindow | null): Promise<string | null> 
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
-async function start(): Promise<void> {
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+/** A failed start: says why, stops what already started and exits 1. */
+async function failStart(error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error('Mindal could not start:', error);
+  dialog.showErrorBox('Mindal could not start', message);
+  shutDown = true;
+  stopIpc?.();
+  stopIpc = null;
   try {
+    await core?.shutdown();
+  } catch (shutdownError) {
+    console.error('Mindal: shutting down failed:', shutdownError);
+  }
+  app.exit(1);
+}
+
+/** A positive whole number from a test-only variable, or undefined. */
+function testLimit(name: string): number | undefined {
+  const value = Number(process.env[name]);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+async function start(): Promise<void> {
+  try {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     core = await startCore({
       dataDir,
       api: true,
@@ -61,22 +85,19 @@ async function start(): Promise<void> {
         writeElectronCliShim(join(dataDir, 'bin'), dataDir);
       },
     });
+    stopIpc = setupIpc({
+      core,
+      pickFolder,
+      windowOf: (contents) => BrowserWindow.fromWebContents(contents),
+      // Lower flow-control limits let E2E tests force a resync.
+      maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
+      maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
+    });
+    mainWindow = createMainWindow();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('Mindal could not start:', error);
-    dialog.showErrorBox('Mindal could not start', message);
-    shutDown = true;
-    app.exit(1);
+    await failStart(error);
     return;
   }
-
-  const startedCore = core;
-  setupIpc({
-    core: startedCore,
-    pickFolder,
-    windowOf: (contents) => BrowserWindow.fromWebContents(contents),
-  });
-  mainWindow = createMainWindow();
 
   app.on('activate', () => showWindow());
 }
@@ -87,10 +108,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => showWindow());
-  coreStarted = app.whenReady().then(start, (error: unknown) => {
-    console.error('Mindal could not start:', error);
-    app.exit(1);
-  });
+  coreStarted = app.whenReady().then(start, failStart);
 }
 
 // Quitting saves the history and the state and stops every session first.
@@ -104,7 +122,11 @@ app.on('before-quit', (event) => {
     app.exit(0);
   };
   void coreStarted
-    .then(() => core?.shutdown())
+    .then(() => {
+      stopIpc?.();
+      stopIpc = null;
+      return core?.shutdown();
+    })
     .then(done, (error: unknown) => {
       console.error('Mindal: shutting down failed:', error);
       done();

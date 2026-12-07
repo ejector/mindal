@@ -55,6 +55,8 @@ interface Attachment {
   unacked: number;
   /** A resync was sent and no new snapshot was taken since. */
   resyncing: boolean;
+  /** Rejects the snapshots still being taken (the session closed or the window reloaded). */
+  cancels: Set<() => void>;
 }
 
 function requiredNumber(params: Params, key: string): number {
@@ -65,11 +67,24 @@ function requiredNumber(params: Params, key: string): number {
   return value;
 }
 
-/** The name of a workspace made from a folder: its basename (the path itself for a root). */
+/** Name of a workspace made from a folder whose name cannot be used at all. */
+const FALLBACK_WORKSPACE_NAME = 'folder';
+
+/**
+ * The name of a workspace made from a folder: its basename (the path itself for a root), with
+ * line breaks and tabs replaced by spaces. Never a name the Model rejects.
+ */
 export function workspaceNameFor(folder: string): string {
-  const name = basename(folder) || folder;
+  const name = (basename(folder) || folder).replace(/[\r\n\t]/g, ' ').trim();
+  if (name === '') return FALLBACK_WORKSPACE_NAME;
   // A folder named like an ID (`s_ab12`) would never resolve by name.
   return nameProblem(name) ? `${name} folder` : name;
+}
+
+/** Stops an attachment's output and rejects the snapshots it is still taking. */
+function detach(a: Attachment): void {
+  a.unsubscribe();
+  for (const cancel of [...a.cancels]) cancel();
 }
 
 export class WindowBridge {
@@ -111,7 +126,11 @@ export class WindowBridge {
     }
   }
 
-  /** The window parsed `chars` characters of a session's output. */
+  /**
+   * The window parsed `chars` characters of a session's output. The window acknowledges only
+   * batches written since its latest snapshot request, and IPC delivers an ack sent before that
+   * request ahead of it, so a snapshot can restart the count at 0.
+   */
   ack(session: SessionId, chars: number): void {
     const a = this.attached.get(session);
     if (!a || !Number.isFinite(chars) || chars <= 0) return;
@@ -121,7 +140,7 @@ export class WindowBridge {
 
   /** The window (re)loaded: it has attached nothing. */
   reset(): void {
-    for (const a of this.attached.values()) a.unsubscribe();
+    for (const a of this.attached.values()) detach(a);
     this.attached.clear();
     this.clearFlushTimer();
   }
@@ -157,7 +176,7 @@ export class WindowBridge {
     const hosted = this.hostedSession(session);
     let a = this.attached.get(session.id);
     if (!a || a.hosted !== hosted) {
-      a?.unsubscribe();
+      if (a) detach(a);
       const attachment: Attachment = {
         hosted,
         unsubscribe: () => {},
@@ -166,6 +185,7 @@ export class WindowBridge {
         pendingChars: 0,
         unacked: 0,
         resyncing: false,
+        cancels: new Set(),
       };
       attachment.unsubscribe = hosted.onOutput((data) => this.onOutput(attachment, data));
       this.attached.set(session.id, attachment);
@@ -178,10 +198,18 @@ export class WindowBridge {
     a.unacked = 0;
     a.resyncing = false;
     const attachment = a;
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+      // A session closed (its terminal disposed) or a window reloaded before the write callback
+      // ran: the callback may never run, so the request fails instead of hanging.
+      const cancel = (): void => {
+        attachment.cancels.delete(cancel);
+        reject(new MindalError('not_found', `Session ${session.id} was closed or detached`));
+      };
+      attachment.cancels.add(cancel);
       // The write callback runs right after the headless terminal parsed every chunk written
       // before it, and before it parses any later one: serializing here gives exactly `seq`.
       hosted.terminal.write('', () => {
+        if (!attachment.cancels.delete(cancel)) return; // cancelled
         resolve({ data: hosted.serialize(), seq, cols: hosted.cols, rows: hosted.rows });
         if (this.attached.get(session.id) === attachment && attachment.pending.length > 0) this.scheduleFlush();
       });
@@ -216,7 +244,7 @@ export class WindowBridge {
     if (message.event === 'session.closed') {
       const a = this.attached.get(message.data.id);
       if (a) {
-        a.unsubscribe();
+        detach(a);
         this.attached.delete(message.data.id);
       }
     }

@@ -13,6 +13,9 @@ export interface IpcOptions {
   pickFolder: (window: BrowserWindow | null) => Promise<string | null>;
   /** The window a request came from. */
   windowOf: (contents: WebContents) => BrowserWindow | null;
+  /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
+  maxPendingChars?: number;
+  maxUnackedChars?: number;
 }
 
 /** Registers the IPC handlers; one bridge per window contents. Returns the function that removes them. */
@@ -30,6 +33,8 @@ export function setupIpc(options: IpcOptions): () => void {
       sendEvent: (message) => send(EVENT_CHANNEL, message),
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
+      maxPendingChars: options.maxPendingChars,
+      maxUnackedChars: options.maxUnackedChars,
     });
     bridges.set(contents.id, bridge);
     // A reload (or a crashed renderer) starts with nothing attached.

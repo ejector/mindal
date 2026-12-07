@@ -23,6 +23,12 @@ export class TerminalView {
   private disposed = false;
   /** Bumped by every attach: a late snapshot of an earlier attach is ignored. */
   private attachRun = 0;
+  /** Attaches so far: the first one and one per `resync` (diagnostics and E2E tests). */
+  get attaches(): number {
+    return this.attachRun;
+  }
+  /** Set while the terminal takes a snapshot's size, which main's terminal already has. */
+  private takingSnapshotSize = false;
 
   constructor(
     readonly session: SessionId,
@@ -48,6 +54,7 @@ export class TerminalView {
       void window.mindal.invoke('session.input', { session, data }).catch(() => {});
     });
     this.terminal.onResize(({ cols, rows }) => {
+      if (this.takingSnapshotSize) return;
       void window.mindal.invoke('session.resize', { session, cols, rows }).catch(() => {});
     });
   }
@@ -75,14 +82,24 @@ export class TerminalView {
       return; // closed meanwhile: the view goes away with its session
     }
     if (this.disposed || run !== this.attachRun) return;
-    this.terminal.reset();
-    if (snapshot.cols !== this.terminal.cols || snapshot.rows !== this.terminal.rows) {
-      this.terminal.resize(snapshot.cols, snapshot.rows);
-    }
-    this.terminal.write(snapshot.data);
-    for (const batch of this.gate.ready(snapshot.seq)) this.writeBatch(batch);
-    // The window's size wins over the snapshot's once it is written.
-    this.fit();
+    // Batches of an earlier attach may still wait in xterm's write queue, and `reset()` and
+    // `resize()` act at once without emptying it: do both in order with the queue, once it has
+    // parsed everything written before (an empty write's callback runs then).
+    this.terminal.write('', () => {
+      if (this.disposed || run !== this.attachRun) return;
+      this.terminal.reset();
+      // The snapshot is parsed at its own size; the window's size wins once it is parsed.
+      if (snapshot.cols !== this.terminal.cols || snapshot.rows !== this.terminal.rows) {
+        this.takingSnapshotSize = true;
+        try {
+          this.terminal.resize(snapshot.cols, snapshot.rows);
+        } finally {
+          this.takingSnapshotSize = false;
+        }
+      }
+      this.terminal.write(snapshot.data, () => this.fit());
+      for (const batch of this.gate.ready(snapshot.seq)) this.writeBatch(batch);
+    });
   }
 
   /** Output for this session from main. */
@@ -97,8 +114,12 @@ export class TerminalView {
 
   private writeBatch(batch: OutputBatch): void {
     const chars = batch.data.length;
+    const run = this.attachRun;
     // Acknowledged once parsed, so main never sends far ahead of what the terminal keeps up with.
-    this.terminal.write(batch.data, () => window.mindal.ack(this.session, chars));
+    // Not after a new attach began: main restarted its count with that snapshot request.
+    this.terminal.write(batch.data, () => {
+      if (run === this.attachRun) window.mindal.ack(this.session, chars);
+    });
   }
 
   get visible(): boolean {
