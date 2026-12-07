@@ -13,7 +13,7 @@
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:e2e": "npm run build && playwright test",
-    "perf": "node tests/perf/run-perf.mjs",
+    "perf": "npm run build && playwright test -c tests/perf/playwright.config.ts",
     "postinstall": "node scripts/postinstall.mjs"
   },
   "engines": {

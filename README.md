@@ -5,25 +5,138 @@ sessions; the terminal of the selected session is on the right. Agents running i
 (primarily Claude Code) use the `mindal` CLI to create sessions, drive them and wait for their
 statuses, which the sidebar shows.
 
-Status: early development. See [the design](docs/plans/2026-12-07-mindal-design.md) and
-[`ARCHITECTURE.md`](ARCHITECTURE.md).
+Status: first version, run from source. See [the design](docs/plans/2026-12-07-mindal-design.md),
+[`ARCHITECTURE.md`](ARCHITECTURE.md) and, for contributors and agents, [`AGENTS.md`](AGENTS.md).
 
 ## Requirements
 
 - Node.js 20.19 or newer
-- macOS (Linux and Windows are supported by the code but not yet verified)
+- macOS (Linux and Windows are supported by the code but not yet verified, see below)
 
-## Install and run
+## Install and start
 
 ```sh
 npm install
-npm start
+npm start      # builds, then opens the window
 ```
+
+The first launch creates a workspace `default` in your home folder with one shell session (your
+login shell). Closing the window does not quit: the sessions keep running and the window comes
+back from the tray icon or the dock (on Linux the window is minimized). Quit from the tray menu
+or the app menu (⌘Q / Ctrl+Shift+Q); with running sessions Mindal asks `N sessions are running.
+Quit?`. On the next start every workspace and session comes back with its previous output, a
+`── restarted · <date> ──` line and a new shell in the last folder; programs started with
+`--exec` are not restarted.
+
+## The `mindal` CLI
+
+Every session gets the `mindal` command on its `PATH`: Mindal writes a small shim to
+`<data folder>/bin/mindal` (`mindal.cmd` on Windows), puts that folder first on `PATH`, and the
+shell integration puts it first again after your shell's startup files. Sessions also get
+`MINDAL_SOCKET`, `MINDAL_SESSION_ID` and `MINDAL_WORKSPACE_ID`, so `mindal` inside a session
+always talks to the Mindal that runs it.
+
+From a terminal outside Mindal, call the shim by its full path, e.g. on macOS:
+
+```sh
+~/Library/Application\ Support/mindal/bin/mindal session list
+```
+
+A session is given by its ID (`s_…`) or by its name with `--workspace <W>` (a workspace ID or
+name). Every command takes `--json` (machine-readable output; errors as
+`{"error": {"code", "message"}}`) and `--help`.
+
+| Command | What it does |
+| --- | --- |
+| `mindal workspace list` | list workspaces |
+| `mindal workspace new <name> [--cwd dir]` | create a workspace (default folder: the current one); prints its ID |
+| `mindal workspace rename <W> <name>` | rename a workspace |
+| `mindal workspace close <W>` | close a workspace and its sessions |
+| `mindal session list [--workspace W]` | list sessions with their state and status |
+| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it and starts locked for the user |
+| `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
+| `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
+| `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
+| `mindal session wait <s> --status done[,blocked] [--timeout sec]` | wait until the session's agent reports one of the statuses; prints the one reached |
+| `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
+| `mindal session rename <s> <name>` | rename a session |
+| `mindal session close <s>` | close a session (its processes are stopped) |
+| `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
+| `mindal events [--workspace W]` | print one JSON line per change until interrupted |
+| `mindal skill show` | print the instructions for agents |
+| `mindal setup claude` | install the Claude Code skill and status hooks |
+
+Exit codes: `0` success, `1` error or timeout, `2` invalid arguments, `3` session or workspace
+not found or ambiguous, `4` Mindal is not running.
+
+## Claude Code
+
+```sh
+mindal setup claude
+```
+
+This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
+
+- the skill `mindal` (`skills/mindal/SKILL.md`), which loads its instructions from
+  `mindal skill show`: how to create sessions, start a child Claude Code in one, wait for it and
+  read its output;
+- status hooks in `settings.json`: a prompt or tool use → `working`, a permission question →
+  `blocked`, the end of a turn → `done`, the end of the Claude Code session → `idle`. The hooks
+  are silent and do nothing outside Mindal. Your other settings and hooks stay; the original
+  file is copied once to `settings.json.mindal-backup`. Running it again changes nothing.
+
+Run it from inside a Mindal session (or with the shim's full path) so the hooks point at the
+right shim. Then `claude` in any Mindal session shows its status in the sidebar.
+
+## Keyboard shortcuts
+
+| Action | macOS | Windows and Linux |
+| --- | --- | --- |
+| New session | ⌘T | Ctrl+Shift+T |
+| Close session | ⌘W | Ctrl+Shift+W |
+| New workspace | ⌘⇧N | Ctrl+Shift+N |
+| Next / previous session | ⌘⇧] / ⌘⇧[ | Ctrl+Tab / Ctrl+Shift+Tab |
+| Session 1–9 of the workspace | ⌘1…⌘9 | Alt+1…Alt+9 |
+| Next blocked or done session | ⌘J | Ctrl+Shift+J |
+| Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
+| Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
+| Quit | ⌘Q | Ctrl+Shift+Q |
+
+A session an agent created is locked: your keys are not sent until you press Enter on the line
+`Session locked by an agent. Press Enter to unlock`.
+
+## Where data is stored
+
+The data folder is `MINDAL_DATA_DIR` if set, otherwise:
+
+- macOS: `~/Library/Application Support/mindal`
+- Linux: `$XDG_CONFIG_HOME/mindal` or `~/.config/mindal`
+- Windows: `%APPDATA%\mindal`
+
+It holds `state.json` (workspaces and sessions), `history/` (each session's saved output),
+`bin/` (the `mindal` shims), `shell-integration/`, the socket `mindal.sock` and `socket-path`.
+Only one Mindal runs per data folder. A corrupted `state.json` is kept as
+`state.json.corrupt-<timestamp>` and Mindal starts fresh.
 
 ## Tests
 
 ```sh
 npm run typecheck   # TypeScript
-npm test            # unit + integration tests
-npm run test:e2e    # end-to-end tests against the Electron app
+npm test            # unit + integration tests (vitest)
+npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright)
+npm run perf        # builds, then the performance check: 20 sessions, 10 printing
 ```
+
+Tests use temporary data and config folders and never touch a running Mindal or your
+`~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
+`test-results/perf/`. CI (`.github/workflows/ci.yml`) runs everything on macOS, Ubuntu (E2E
+under `xvfb-run`) and Windows.
+
+## Not verified yet
+
+Developed and tested on macOS with zsh and bash. The code also handles the following, but they
+have not been run:
+
+- Linux and Windows (the CI workflow has not run yet: the repository has no remote);
+- fish and PowerShell shell integration;
+- the Windows named pipe's access rules.

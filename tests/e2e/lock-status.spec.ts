@@ -88,6 +88,27 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   await screenshot(window, 'lock-unlocked');
 });
 
+test('a Claude Code hook command run inside an app session sets its status', async () => {
+  // `status set --hook` walks up from the CLI to the session's shell, whose parent is the app's
+  // main process (`MINDAL_APP_PID`): an app session is inside Mindal, so the status is set.
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  await readySelectedSession(launched);
+  const hooked = await newSession(dataDir, 'hooked'); // not selected: the window does not mark it seen
+  await expect(sessionRow(window, 'hooked')).toBeVisible();
+  const command = 'mindal status set "$MINDAL_SESSION_ID" done --hook --msg from-hook; echo "hook-exit=$?"';
+  expect((await mindal(dataDir, ['session', 'write', hooked.id, command])).code).toBe(0);
+  expect((await mindal(dataDir, ['session', 'press', hooked.id, 'enter'])).code).toBe(0);
+  await expect
+    .poll(async () => (await mindalJson<{ text: string }>(dataDir, ['session', 'read', hooked.id])).text, { timeout: 15_000 })
+    .toMatch(/^hook-exit=0$/m);
+  const status = sessionRow(window, 'hooked').locator('.status');
+  await expect(status).toHaveAttribute('data-state', 'done');
+  await expect(status).toHaveAttribute('title', 'done: from-hook');
+  const wait = await mindal(dataDir, ['session', 'wait', hooked.id, '--status', 'done', '--timeout', '5']);
+  expect(wait).toMatchObject({ code: 0, stdout: 'done\n' });
+});
+
 test('statuses show in the sidebar; opening a session resets blocked and done', async () => {
   launched = await launchApp();
   const { window, dataDir } = launched;
