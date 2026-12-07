@@ -264,19 +264,24 @@ body {
 .terminal-view {
   position: absolute;
   inset: 4px 0 0 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The xterm.js terminal: the view's height less the lock line's, when it is shown. */
+.terminal-host {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .terminal-view[hidden] {
   display: none;
 }
 
-/* The line over the bottom of a session an agent has locked. */
+/* The line below the terminal of a session an agent has locked (the terminal gives up its height). */
 .lock-line {
-  position: absolute;
-  left: -8px;
-  right: 0;
-  bottom: 0;
-  z-index: 10;
+  flex: none;
+  margin-left: -8px;
   padding: 3px 12px;
   background: #3a3d41;
   border-top: 1px solid var(--blocked);

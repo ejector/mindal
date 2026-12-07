@@ -4,6 +4,9 @@
 // `src/renderer/shortcuts.ts`), so an accelerator here runs only for a key the window left
 // unhandled; copy and paste always come through the menu. The template is built without touching
 // Electron (unit-tested); `index.ts` installs it.
+// On Windows and Linux no item may take Ctrl+<letter> from the programs in the terminal, Electron's
+// role defaults included: no `windowMenu` (Ctrl+M, Ctrl+W), no `selectAll` (Ctrl+A), and roles
+// with such a default get an explicit accelerator.
 // The quit confirmation comes with the tray (Task 10).
 import type { MenuItemConstructorOptions } from 'electron';
 import {
@@ -11,6 +14,7 @@ import {
   COPY_ACCELERATOR,
   DEVTOOLS_ACCELERATOR,
   PASTE_ACCELERATOR,
+  QUIT_ACCELERATOR,
   RELOAD_ACCELERATOR,
   SHORTCUTS,
   type AppCommand,
@@ -62,7 +66,12 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         item('workspace.new'),
         { type: 'separator' },
         item('session.close'),
-        ...(mac ? [] : [{ type: 'separator' } as MenuItemConstructorOptions, { role: 'quit' } as MenuItemConstructorOptions]),
+        ...(mac
+          ? []
+          : [
+              { type: 'separator' } as MenuItemConstructorOptions,
+              { role: 'quit', accelerator: QUIT_ACCELERATOR.other } as MenuItemConstructorOptions,
+            ]),
       ],
     },
     { label: mac ? 'Edit' : '&Edit', submenu: edit },
@@ -85,6 +94,9 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => item('session.number', n)),
       ],
     },
-    { role: 'windowMenu' },
+    mac
+      ? { role: 'windowMenu' }
+      : // Not the `windowMenu` role, whose Minimize and Close take Ctrl+M and Ctrl+W.
+        { label: '&Window', submenu: [{ label: 'Minimize', click: (_item, window) => window?.minimize() }] },
   ];
 }

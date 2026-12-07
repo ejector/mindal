@@ -18,10 +18,8 @@ import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
-import type { OutputMessage, SnapshotResult, WindowState } from '../preload/messages';
+import { UNLOCK_KEY, type OutputMessage, type SnapshotResult, type WindowState } from '../preload/messages';
 
-/** What the window sends for Enter: in a locked session it unlocks it (and is not sent). */
-export const UNLOCK_KEY = '\r';
 /** Output is flushed to the window this often. */
 export const OUTPUT_FLUSH_MS = 16;
 /** A session's pending output above this many characters is dropped and the window resyncs. */
@@ -228,18 +226,17 @@ export class WindowBridge {
   /**
    * User keystrokes: straight to the program, unless an agent locked the session. In a locked
    * session the input is dropped, except Enter, which unlocks the session and is not sent either.
-   * `sent` tells whether the input reached the program.
    */
-  private input(params: Params): { ok: true; sent: boolean } {
+  private input(params: Params): { ok: true } {
     const session = this.core.model.resolveSession(params);
     const data = params?.data;
     if (typeof data !== 'string') throw new MindalError('invalid_params', 'data must be a string');
     if (session.userInput === 'locked') {
       if (data === UNLOCK_KEY) this.core.model.setUserInput({ session: session.id, userInput: 'unlocked' });
-      return { ok: true, sent: false };
+      return { ok: true };
     }
     this.hostedSession(session).input(data);
-    return { ok: true, sent: true };
+    return { ok: true };
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */

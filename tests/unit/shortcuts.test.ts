@@ -120,6 +120,47 @@ function flatten(items: MenuItemConstructorOptions[]): MenuItemConstructorOption
   return items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? flatten(item.submenu) : [])]);
 }
 
+/** Electron's default accelerators of the roles on Windows and Linux (used when an item gives none). */
+const ROLE_DEFAULTS: Record<string, string> = {
+  undo: 'CommandOrControl+Z',
+  redo: 'Shift+CommandOrControl+Z',
+  cut: 'CommandOrControl+X',
+  copy: 'CommandOrControl+C',
+  paste: 'CommandOrControl+V',
+  pasteandmatchstyle: 'Shift+CommandOrControl+V',
+  selectall: 'CommandOrControl+A',
+  minimize: 'CommandOrControl+M',
+  close: 'CommandOrControl+W',
+  quit: 'CommandOrControl+Q',
+  reload: 'CommandOrControl+R',
+  forcereload: 'Shift+CommandOrControl+R',
+  toggledevtools: 'Ctrl+Shift+I',
+  togglefullscreen: 'F11',
+  resetzoom: 'CommandOrControl+0',
+  zoomin: 'CommandOrControl+Plus',
+  zoomout: 'CommandOrControl+-',
+};
+
+/** The items Electron puts into the menu roles on Windows and Linux. */
+const ROLE_MENUS: Record<string, string[]> = {
+  filemenu: ['quit'],
+  editmenu: ['undo', 'redo', 'cut', 'copy', 'paste', 'delete', 'selectall'],
+  viewmenu: ['reload', 'forcereload', 'toggledevtools', 'resetzoom', 'zoomin', 'zoomout', 'togglefullscreen'],
+  windowmenu: ['minimize', 'zoom', 'close'],
+};
+
+/** Every accelerator the menu ends up with: the items' own, else their role's default. */
+function effectiveAccelerators(items: MenuItemConstructorOptions[]): string[] {
+  return items.flatMap((item) => {
+    const role = item.role?.toLowerCase();
+    if (item.accelerator) return [String(item.accelerator)];
+    if (!role) return [];
+    const menu = ROLE_MENUS[role];
+    if (menu) return menu.flatMap((r) => (ROLE_DEFAULTS[r] ? [ROLE_DEFAULTS[r]] : []));
+    return ROLE_DEFAULTS[role] ? [ROLE_DEFAULTS[role]] : [];
+  });
+}
+
 describe('menuTemplate', () => {
   for (const platform of ['darwin', 'linux', 'win32']) {
     it(`has an item per shortcut with the ${platform} accelerator, which sends its command`, () => {
@@ -142,9 +183,27 @@ describe('menuTemplate', () => {
       if (platform !== 'darwin') {
         expect(items.find((i) => i.role === 'selectAll')).toBeUndefined();
         expect(items.find((i) => i.role === 'reload')?.accelerator).toBe('Ctrl+Shift+R');
+        expect(items.find((i) => i.role === 'quit')?.accelerator).toBe('Ctrl+Shift+Q');
       }
     });
   }
+
+  for (const platform of ['linux', 'win32']) {
+    it(`takes no Ctrl+<letter> from the programs on ${platform}, role defaults included`, () => {
+      const accelerators = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {} })));
+      expect(accelerators).toContain('Ctrl+Shift+Q');
+      expect(accelerators.filter((a) => /^(Ctrl|Control|CommandOrControl|CmdOrCtrl)\+[A-Z]$/i.test(a))).toEqual([]);
+      // Every accelerator is one the terminal lets through to the menu (or a function key).
+      const appKeys = appAccelerators(platform);
+      expect(accelerators.filter((a) => !appKeys.includes(a) && !/^F\d+$/.test(a))).toEqual([]);
+    });
+  }
+
+  it('catches a role default that takes Ctrl+<letter>', () => {
+    expect(effectiveAccelerators([{ role: 'windowMenu' }, { role: 'quit' }])).toEqual(
+      expect.arrayContaining(['CommandOrControl+M', 'CommandOrControl+W', 'CommandOrControl+Q']),
+    );
+  });
 });
 
 describe('flashesLockLine', () => {
