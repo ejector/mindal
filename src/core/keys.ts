@@ -38,15 +38,28 @@ const FIXED: Record<string, string> = {
 /** Cursor keys: the final byte of `ESC [ x` (normal) or `ESC O x` (application cursor mode). */
 const CURSOR: Record<string, string> = { up: 'A', down: 'B', right: 'C', left: 'D', home: 'H', end: 'F' };
 
+/** The known keys, for messages and help. */
+export const KNOWN_KEYS = `${KEY_NAMES.join(', ')}, ctrl+<letter>`;
+
+/** The normalized key name (trimmed, lower case), or null for an unknown key. */
+export function parseKey(name: string): string | null {
+  const key = name.trim().toLowerCase();
+  return (KEY_NAMES as readonly string[]).includes(key) || /^ctrl\+[a-z]$/.test(key) ? key : null;
+}
+
+/** The message for an unknown key name. */
+export function unknownKeyMessage(name: string): string {
+  return `Unknown key: ${name}. Known keys: ${KNOWN_KEYS}`;
+}
+
 /** The bytes for a key name; an unknown name throws `invalid_params`. */
 export function keySequence(name: string, modes: KeyModes = {}): string {
-  const key = name.trim().toLowerCase();
+  const key = parseKey(name);
+  if (key === null) throw new MindalError('invalid_params', unknownKeyMessage(name));
   const fixed = FIXED[key];
   if (fixed !== undefined) return fixed;
   const cursor = CURSOR[key];
   if (cursor !== undefined) return (modes.applicationCursorKeys ? '\x1bO' : '\x1b[') + cursor;
-  const ctrl = /^ctrl\+([a-z])$/.exec(key);
-  if (ctrl) return String.fromCharCode(ctrl[1]!.charCodeAt(0) - 96);
-  throw new MindalError('invalid_params', `Unknown key: ${name}. Known keys: ${KEY_NAMES.join(', ')}, ctrl+<letter>`);
+  return String.fromCharCode(key.charCodeAt(key.length - 1) - 96);
 }
 

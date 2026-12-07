@@ -285,8 +285,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 `run` that maps the arguments to one or two protocol requests) and a hand-written parser:
 `mindal <noun> <verb> <arguments> [--option value | --option=value]`; `--json` and
 `--help`/`-h` go anywhere; `--` ends the options (a text starting with `--` can be written);
-single-dash words are arguments. `runCli(argv, io)` checks the arguments first and connects only
-at the first request, so bad arguments exit 2 even when Mindal is not running.
+single-dash words are arguments. `runCli(argv, io)` checks the arguments first (key names
+through `parseKey` from `src/core/keys.ts`, status names, `--timeout` up to the protocol's
+`MAX_TIMEOUT_MS`) and connects only at the first request, so bad arguments exit 2 even when
+Mindal is not running.
 
 | Command | Request | Plain output |
 | --- | --- | --- |
@@ -313,7 +315,8 @@ codes are the protocol's plus `not_running`; exit codes: `invalid_params` 2, `no
 `ambiguous` 3, `not_running` 4, everything else (`timeout`, `exited`, `internal`, a lost
 connection) 1. `src/cli/client.ts` finds the socket (`MINDAL_SOCKET`, else `<dataDir>/socket-path`
 with the data folder rule below; a missing file, socket or a refused connection is
-`not_running`) and sends numbered NDJSON requests over one connection.
+`not_running`) and sends numbered NDJSON requests over one connection; an answer to a pending
+request that it cannot read fails that request as `internal`.
 
 ## Data folder
 

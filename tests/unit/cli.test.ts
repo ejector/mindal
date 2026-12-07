@@ -62,6 +62,15 @@ describe('parseArgs', () => {
     expect(command(['session', 'write', 's_ab12', '']).args.text).toBe('');
   });
 
+  it('marks usage errors with --json, also when it comes after the error, but not as a value', () => {
+    expect(usage(['nope', '--json']).json).toBe(true);
+    expect(usage(['session', 'read', '--json']).json).toBe(true);
+    expect(usage(['session', 'read', '--bogus', '--json']).json).toBe(true);
+    expect(usage(['session', 'read']).json).toBe(false);
+    expect(usage(['session', 'write', 's_ab12', '--bogus', '--', '--json']).json).toBe(false);
+    expect(usage(['session', 'read', '--bogus', '--workspace', '--json']).json).toBe(false);
+  });
+
   it('knows the commands without a verb', () => {
     expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
   });
@@ -163,6 +172,9 @@ describe('formatting', () => {
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');
+    // Line breaks in any cell would break the table.
+    const multiLine = formatSessions([{ ...session, name: 'two\nlines', status: { state: 'done', msg: 'a\r\nb', at: 0 } }], new Map());
+    expect(multiLine?.split('\n')).toHaveLength(2);
   });
 });
 
@@ -216,6 +228,17 @@ describe('runCli without a server', () => {
     expect((await run(['session', 'wait', 's_ab12', '--status', 'done', '--exit'])).code).toBe(2);
     expect((await run(['session', 'wait', 's_ab12', '--status', 'nope'])).code).toBe(2);
     expect((await run(['session', 'wait', 's_ab12', '--exit', '--timeout', '-1'])).code).toBe(2);
+    const tooLong = await run(['session', 'wait', 's_ab12', '--exit', '--timeout', '2147484']);
+    expect(tooLong.code).toBe(2);
+    expect(tooLong.stderr).toMatch(/--timeout must be at most 2147483 seconds/);
+    expect((await run(['session', 'write', 's_ab12', 'x', '--timeout', '9'.repeat(400)])).code).toBe(2);
+    const badKey = await run(['session', 'press', 's_ab12', 'hyperspace']);
+    expect(badKey.code).toBe(2);
+    expect(badKey.stderr).toMatch(/^mindal: Unknown key: hyperspace\./);
+    expect((await run(['status', 'set', 's_ab12', 'finished'])).code).toBe(2);
+    // Valid values get as far as looking for Mindal.
+    expect((await run(['session', 'press', 's_ab12', 'Ctrl+C'])).code).toBe(4);
+    expect((await run(['session', 'wait', 's_ab12', '--exit', '--timeout', '2147483'])).code).toBe(4);
   });
 
   it('exits 4 when Mindal is not running', async () => {

@@ -8,7 +8,8 @@
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
-import { STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
+import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
 import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
 import { setupClaude } from './setup-claude';
 import skillText from './skill.md?raw';
@@ -37,6 +38,9 @@ export function exitCodeFor(code: string): number {
 
 /** Invalid arguments (exit 2). `help` names the command whose help the message points to. */
 export class UsageError extends Error {
+  /** Whether the parser had seen `--json` (set for errors of `parseArgs`), so the error prints as JSON. */
+  json = false;
+
   constructor(
     message: string,
     readonly help = 'mindal',
@@ -112,20 +116,26 @@ function stringOption(ctx: Context, name: string): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+/** The longest `--timeout` in whole seconds (the protocol's cap is in milliseconds). */
+const MAX_TIMEOUT_SECONDS = Math.floor(MAX_TIMEOUT_MS / 1000);
+
 /** `--timeout <seconds>` in milliseconds. */
 function timeoutMs(ctx: Context, help: string): number | undefined {
   const value = stringOption(ctx, 'timeout');
   if (value === undefined) return undefined;
   if (!/^(\d+(\.\d*)?|\.\d+)$/.test(value)) throw new UsageError(`--timeout must be a number of seconds: ${value}`, help);
-  return Math.round(Number(value) * 1000);
+  const ms = Math.round(Number(value) * 1000);
+  if (!Number.isFinite(ms) || ms > MAX_TIMEOUT_SECONDS * 1000) throw new UsageError(`--timeout must be at most ${MAX_TIMEOUT_SECONDS} seconds: ${value}`, help);
+  return ms;
 }
 
 function silent(json: unknown): Output {
   return { json, text: null };
 }
 
-/** Rows as columns separated by two spaces (the last column is not padded). */
-export function formatTable(rows: string[][]): string {
+/** Rows as columns separated by two spaces (the last column is not padded); line breaks and tabs in cells become spaces. */
+export function formatTable(table: string[][]): string {
+  const rows = table.map((row) => row.map((cell) => cell.replace(/[\r\n\t]/g, ' ')));
   const widths: number[] = [];
   for (const row of rows) row.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)));
   return rows.map((row) => row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join('  ').trimEnd()).join('\n');
@@ -144,9 +154,16 @@ export function formatSessions(sessions: Session[], workspaceNames: Map<string, 
     s.name,
     s.state === 'exited' ? (s.exitCode === null ? 'exited' : `exited ${s.exitCode}`) : 'running',
     s.status.msg ? `${s.status.state}: ${s.status.msg}` : s.status.state,
-    s.title.replace(/[\r\n\t]/g, ' '),
+    s.title,
   ]);
   return formatTable([['ID', 'WORKSPACE', 'NAME', 'STATE', 'STATUS', 'TITLE'], ...rows]);
+}
+
+/** Throws a `UsageError` unless `status` is a known status. */
+function checkStatus(status: string, help: string): void {
+  if (!(STATUS_STATES as readonly string[]).includes(status)) {
+    throw new UsageError(`Unknown status: ${status} (one of: ${STATUS_STATES.join(', ')})`, help);
+  }
 }
 
 /** Splits `--status a,b` into a list of known statuses. */
@@ -156,11 +173,7 @@ export function parseStatusList(value: string, help = 'mindal session wait'): st
     .map((s) => s.trim())
     .filter((s) => s !== '');
   if (list.length === 0) throw new UsageError('--status needs at least one status', help);
-  for (const status of list) {
-    if (!(STATUS_STATES as readonly string[]).includes(status)) {
-      throw new UsageError(`Unknown status: ${status} (one of: ${STATUS_STATES.join(', ')})`, help);
-    }
-  }
+  for (const status of list) checkStatus(status, help);
   return list;
 }
 
@@ -289,14 +302,13 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'press',
     summary: 'Press a key in a session',
-    details: [
-      'Keys: enter, tab, esc, backspace, delete, up, down, left, right, home, end, pgup, pgdn,',
-      'space, ctrl+<letter> (e.g. ctrl+c).',
-      ...SESSION_REF_DETAILS,
-    ],
+    details: [`Keys: ${KEY_NAMES.join(', ')},`, 'ctrl+<letter> (e.g. ctrl+c).', ...SESSION_REF_DETAILS],
     args: [SESSION_ARG, { name: 'key', help: 'the key to press' }],
     options: [SESSION_WORKSPACE],
-    run: async (ctx) => silent(await ctx.call('session.press', { ...sessionRef(ctx), key: ctx.args.key })),
+    run: async (ctx) => {
+      if (parseKey(ctx.args.key!) === null) throw new UsageError(unknownKeyMessage(ctx.args.key!), 'mindal session press');
+      return silent(await ctx.call('session.press', { ...sessionRef(ctx), key: ctx.args.key }));
+    },
   },
   {
     noun: 'session',
@@ -360,6 +372,7 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
     options: [SESSION_WORKSPACE, { name: 'msg', value: 'text', help: 'a short message shown with the status' }],
     run: async (ctx) => {
+      checkStatus(ctx.args.state!, 'mindal status set');
       const params: Record<string, unknown> = { ...sessionRef(ctx), state: ctx.args.state };
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
@@ -471,10 +484,24 @@ export type Parsed =
   | { kind: 'help'; text: string; json: boolean }
   | { kind: 'command'; command: Command; args: Record<string, string>; options: Record<string, string | true>; json: boolean };
 
-/** Parses the arguments (without `node` and the script); throws `UsageError`. */
+/**
+ * Parses the arguments (without `node` and the script); throws `UsageError`, with `json` set when
+ * `--json` is given (also after the point of the error), so the error is printed as asked.
+ */
 export function parseArgs(argv: string[]): Parsed {
-  let json = false;
+  const seen = { json: false };
+  try {
+    return parseWords(argv, seen);
+  } catch (error) {
+    if (error instanceof UsageError) error.json = seen.json;
+    throw error;
+  }
+}
+
+function parseWords(argv: string[], seen: { json: boolean }): Parsed {
   let help = false;
+  /** The first error; the rest of the arguments are then only scanned for `--json`. */
+  let failure: UsageError | undefined;
   let command: Command | undefined;
   let noun: string | undefined;
   const words: string[] = [];
@@ -482,6 +509,43 @@ export function parseArgs(argv: string[]): Parsed {
   let endOfOptions = false;
 
   const helpTarget = (): string => (command ? commandName(command) : noun ? `mindal ${noun}` : 'mindal');
+
+  /** Takes the option or word at `i`; returns the index of the last argument it used. */
+  const take = (i: number): number => {
+    const arg = argv[i]!;
+    if (!endOfOptions && arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const name = eq < 0 ? arg.slice(2) : arg.slice(2, eq);
+      const spec = command?.options.find((o) => o.name === name);
+      if (!spec) throw new UsageError(`Unknown option: --${name}`, helpTarget());
+      if (Object.hasOwn(options, name)) throw new UsageError(`--${name} is given twice`, helpTarget());
+      if (!spec.value) {
+        if (eq >= 0) throw new UsageError(`--${name} takes no value`, helpTarget());
+        options[name] = true;
+        return i;
+      }
+      if (eq >= 0) {
+        options[name] = arg.slice(eq + 1);
+        return i;
+      }
+      const value = argv[i + 1];
+      if (value === undefined) throw new UsageError(`--${name} needs a value <${spec.value}>`, helpTarget());
+      options[name] = value;
+      return i + 1;
+    }
+    // A word: the noun, the verb, then the command's arguments.
+    if (noun === undefined) {
+      if (!NOUNS.includes(arg)) throw new UsageError(`Unknown command: ${arg}`);
+      noun = arg;
+      command = COMMANDS.find((c) => c.noun === noun && c.verb === '');
+    } else if (command === undefined) {
+      command = COMMANDS.find((c) => c.noun === noun && c.verb === arg);
+      if (!command) throw new UsageError(`Unknown command: ${noun} ${arg}`, `mindal ${noun}`);
+    } else {
+      words.push(arg);
+    }
+    return i;
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -494,46 +558,26 @@ export function parseArgs(argv: string[]): Parsed {
       continue;
     }
     if (!endOfOptions && arg === '--json') {
-      json = true;
+      seen.json = true;
       continue;
     }
-    if (!endOfOptions && arg.startsWith('--')) {
-      const eq = arg.indexOf('=');
-      const name = eq < 0 ? arg.slice(2) : arg.slice(2, eq);
-      const spec = command?.options.find((o) => o.name === name);
-      if (!spec) throw new UsageError(`Unknown option: --${name}`, helpTarget());
-      if (Object.hasOwn(options, name)) throw new UsageError(`--${name} is given twice`, helpTarget());
-      if (!spec.value) {
-        if (eq >= 0) throw new UsageError(`--${name} takes no value`, helpTarget());
-        options[name] = true;
-      } else if (eq >= 0) {
-        options[name] = arg.slice(eq + 1);
-      } else {
-        const value = argv[i + 1];
-        if (value === undefined) throw new UsageError(`--${name} needs a value <${spec.value}>`, helpTarget());
-        options[name] = value;
-        i++;
-      }
+    if (failure) {
+      // Skip a known option's value, so that a value `--json` is not taken for the flag.
+      if (!endOfOptions && arg.startsWith('--') && !arg.includes('=') && command?.options.find((o) => o.name === arg.slice(2))?.value) i++;
       continue;
     }
-    // A word: the noun, the verb, then the command's arguments.
-    if (noun === undefined) {
-      if (!NOUNS.includes(arg)) throw new UsageError(`Unknown command: ${arg}`);
-      noun = arg;
-      command = COMMANDS.find((c) => c.noun === noun && c.verb === '');
-      continue;
+    try {
+      i = take(i);
+    } catch (error) {
+      if (!(error instanceof UsageError)) throw error;
+      failure = error;
     }
-    if (command === undefined) {
-      command = COMMANDS.find((c) => c.noun === noun && c.verb === arg);
-      if (!command) throw new UsageError(`Unknown command: ${noun} ${arg}`, `mindal ${noun}`);
-      continue;
-    }
-    words.push(arg);
   }
+  if (failure) throw failure;
 
   if (help || noun === undefined || command === undefined) {
     const text = command ? commandHelp(command) : noun ? nounHelp(noun) : mainHelp();
-    if (help) return { kind: 'help', text, json };
+    if (help) return { kind: 'help', text, json: seen.json };
     throw new UsageError(noun ? `Missing command: mindal ${noun} <command>` : 'Missing command', helpTarget());
   }
 
@@ -547,7 +591,7 @@ export function parseArgs(argv: string[]): Parsed {
   }
   const args: Record<string, string> = {};
   command.args.forEach((spec, i) => (args[spec.name] = words[i]!));
-  return { kind: 'command', command, args, options, json };
+  return { kind: 'command', command, args, options, json: seen.json };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -569,13 +613,13 @@ function errorPayload(error: unknown): { code: CliErrorCode; message: string } {
 
 /** Runs the CLI; resolves the exit code. Never throws. */
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  // Known before parsing, so that usage errors are printed as JSON too.
-  const endOfOptions = argv.indexOf('--');
-  const json = (endOfOptions < 0 ? argv : argv.slice(0, endOfOptions)).includes('--json');
+  // Whether errors print as JSON: the parser's decision, also for its own usage errors.
+  let json = false;
   // Set by `connection()`; a holder, so the `finally` below sees the closure's assignment.
   const opened: { client: MindalClient | null } = { client: null };
   try {
     const parsed = parseArgs(argv);
+    json = parsed.json;
     if (parsed.kind === 'help') {
       io.stdout(parsed.json ? `${JSON.stringify({ help: parsed.text })}\n` : `${parsed.text}\n`);
       return EXIT.ok;
@@ -600,6 +644,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     else if (output.text !== null) io.stdout(`${output.text}\n`);
     return EXIT.ok;
   } catch (error) {
+    if (error instanceof UsageError && error.json) json = true;
     const payload = errorPayload(error);
     if (json) io.stdout(`${JSON.stringify({ error: payload })}\n`);
     else {

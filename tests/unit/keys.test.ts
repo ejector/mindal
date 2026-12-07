@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KEY_NAMES, keySequence } from '../../src/core/keys';
+import { KEY_NAMES, keySequence, parseKey } from '../../src/core/keys';
 import { MindalError } from '../../src/core/protocol';
 
 describe('keySequence', () => {
@@ -56,5 +56,14 @@ describe('keySequence', () => {
         expect((error as MindalError).message).toContain(`Unknown key: ${bad}`);
       }
     }
+  });
+});
+
+describe('parseKey', () => {
+  it('normalizes known keys and rejects unknown ones', () => {
+    expect(parseKey(' Enter ')).toBe('enter');
+    expect(parseKey('CTRL+C')).toBe('ctrl+c');
+    for (const name of KEY_NAMES) expect(parseKey(name)).toBe(name);
+    for (const bad of ['', 'f1', 'ctrl+1', 'ctrl+', 'ctrl+ab', 'alt+x', 'return']) expect(parseKey(bad)).toBeNull();
   });
 });
