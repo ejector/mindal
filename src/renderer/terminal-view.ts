@@ -1,7 +1,8 @@
 // One xterm.js per opened session (created when the session is first selected, hidden while
 // another one is shown). A view attaches with a snapshot of the session's headless terminal and
 // then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot. A session
-// an agent locked shows the lock line; the app's shortcuts pass through to the menu.
+// an agent locked shows the lock line below the terminal, which gives up that height (fewer rows)
+// while it is shown; the app's shortcuts pass through to the menu.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -48,6 +49,10 @@ export class TerminalView {
     this.element.className = 'terminal-view';
     this.element.dataset.session = session;
     container.appendChild(this.element);
+    // xterm.js fits to this element; the lock line below it takes its height when shown.
+    const host = document.createElement('div');
+    host.className = 'terminal-host';
+    this.element.appendChild(host);
 
     this.terminal = new Terminal({
       fontFamily: 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
@@ -57,7 +62,7 @@ export class TerminalView {
       theme: THEME,
     });
     this.terminal.loadAddon(this.fitAddon);
-    this.terminal.open(this.element);
+    this.terminal.open(host);
     this.loadWebgl();
     this.lockLine = new LockLine(this.element);
     this.setLocked(options.isLocked(session));
@@ -143,9 +148,11 @@ export class TerminalView {
     return !this.element.hidden;
   }
 
-  /** Shows or removes the lock line. */
+  /** Shows or removes the lock line; the terminal gives up its height or takes it back. */
   setLocked(locked: boolean): void {
+    if (this.lockLine.shown === locked) return;
     this.lockLine.set(locked);
+    this.fit();
   }
 
   show(): void {

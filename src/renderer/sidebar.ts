@@ -179,12 +179,15 @@ export class Sidebar {
     const workspaces = this.state.workspaceList();
     const liveWorkspaces = new Set<WorkspaceId>();
     const liveSessions = new Set<SessionId>();
+    // The keyboard cursor shows only while the list has the focus (computed once per render).
+    const cursor = document.activeElement === this.list ? this.current() : null;
+    const isCursor = (kind: Item['kind'], id: string): boolean => cursor !== null && cursor.kind === kind && cursor.id === id;
     const groups = workspaces.map((ws) => {
       liveWorkspaces.add(ws.id);
-      const item = this.renderWorkspace(ws);
+      const item = this.renderWorkspace(ws, isCursor('workspace', ws.id));
       const rows = this.state.sessionsOf(ws.id).map((session) => {
         liveSessions.add(session.id);
-        return this.renderSession(session);
+        return this.renderSession(session, isCursor('session', session.id));
       });
       arrange(item.group, [item.row, ...rows]);
       return item.group;
@@ -194,7 +197,7 @@ export class Sidebar {
     for (const id of this.sessionItems.keys()) if (!liveSessions.has(id)) this.sessionItems.delete(id);
   }
 
-  private renderWorkspace(ws: Workspace): WorkspaceItem {
+  private renderWorkspace(ws: Workspace, cursor: boolean): WorkspaceItem {
     let item = this.workspaceItems.get(ws.id);
     if (!item) {
       const group = document.createElement('div');
@@ -218,13 +221,13 @@ export class Sidebar {
       this.workspaceItems.set(ws.id, item);
     }
     item.group.classList.toggle('selected-workspace', ws.id === this.state.selectedWorkspace);
-    item.row.classList.toggle('cursor', this.isCursor('workspace', ws.id));
+    item.row.classList.toggle('cursor', cursor);
     if (item.row.title !== ws.cwd) item.row.title = ws.cwd;
     if (item.name.textContent !== ws.name) item.name.textContent = ws.name;
     return item;
   }
 
-  private renderSession(session: Session): HTMLElement {
+  private renderSession(session: Session, cursor: boolean): HTMLElement {
     let item = this.sessionItems.get(session.id);
     if (!item) {
       const row = document.createElement('div');
@@ -250,7 +253,7 @@ export class Sidebar {
     }
     const { row, name, title } = item;
     this.renderStatus(item, session);
-    row.classList.toggle('cursor', this.isCursor('session', session.id));
+    row.classList.toggle('cursor', cursor);
     if (row.dataset.state !== session.state) row.dataset.state = session.state;
     row.classList.toggle('exited', session.state === 'exited');
     const selected = session.id === this.state.selected;
@@ -276,13 +279,6 @@ export class Sidebar {
     if (status.title !== label) status.title = label;
     if (label) status.setAttribute('aria-label', label);
     else status.removeAttribute('aria-label');
-  }
-
-  /** Whether the item shows the keyboard cursor (only while the list has the focus). */
-  private isCursor(kind: Item['kind'], id: string): boolean {
-    if (document.activeElement !== this.list) return false;
-    const current = this.current();
-    return current !== null && current.kind === kind && current.id === id;
   }
 
   /** Replaces the item's name with a text field (double-click, or Enter / F2 in the focused sidebar). */

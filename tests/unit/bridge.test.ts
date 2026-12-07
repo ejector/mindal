@@ -188,7 +188,7 @@ describe('WindowBridge', () => {
 
   it('sends user input and window sizes to the session', async () => {
     const { core, bridge, session, pty } = await setup();
-    expect(await bridge.invoke('session.input', { session: session.id, data: 'ls\r' })).toEqual({ ok: true, sent: true });
+    expect(await bridge.invoke('session.input', { session: session.id, data: 'ls\r' })).toEqual({ ok: true });
     expect(pty.written).toEqual(['ls\r']);
     await bridge.invoke('session.resize', { session: session.id, cols: 90, rows: 20 });
     expect(pty.sizes).toEqual([[90, 20]]);
@@ -207,17 +207,19 @@ describe('WindowBridge', () => {
       return found;
     });
 
-    expect(await bridge.invoke('session.input', { session: worker.id, data: 'x' })).toEqual({ ok: true, sent: false });
-    expect(await bridge.invoke('session.input', { session: worker.id, data: 'ls\r' })).toEqual({ ok: true, sent: false });
+    expect(await bridge.invoke('session.input', { session: worker.id, data: 'x' })).toEqual({ ok: true });
+    expect(await bridge.invoke('session.input', { session: worker.id, data: 'ls\r' })).toEqual({ ok: true });
     expect(core.model.getSession(worker.id)?.userInput).toBe('locked');
+    expect(workerPty.written).toEqual([]);
 
     events.length = 0;
-    expect(await bridge.invoke('session.input', { session: worker.id, data: '\r' })).toEqual({ ok: true, sent: false });
+    expect(await bridge.invoke('session.input', { session: worker.id, data: '\r' })).toEqual({ ok: true });
+    expect(workerPty.written).toEqual([]);
     expect(core.model.getSession(worker.id)?.userInput).toBe('unlocked');
     expect(events).toContainEqual({ event: 'session.updated', data: expect.objectContaining({ id: worker.id, userInput: 'unlocked' }) });
 
     // Unlocked: input goes through, Enter included.
-    expect(await bridge.invoke('session.input', { session: worker.id, data: 'y\r' })).toEqual({ ok: true, sent: true });
+    expect(await bridge.invoke('session.input', { session: worker.id, data: 'y\r' })).toEqual({ ok: true });
     expect(workerPty.written).toEqual(['y\r']);
     expect(pty.written).toEqual([]);
   });

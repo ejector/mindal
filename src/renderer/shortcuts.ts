@@ -5,6 +5,7 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: which input flashes the lock line.
 import { acceleratorFor, appAccelerators, SHORTCUTS, type AppCommand } from '../preload/commands';
+import { UNLOCK_KEY } from '../preload/messages';
 
 /** The parts of a `KeyboardEvent` the matcher reads. */
 export interface KeyLike {
@@ -92,5 +93,5 @@ const FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O']);
 
 /** Whether input the terminal produced in a locked session flashes the lock line (Enter unlocks instead). */
 export function flashesLockLine(data: string): boolean {
-  return data !== '\r' && !FOCUS_REPORTS.has(data);
+  return data !== UNLOCK_KEY && !FOCUS_REPORTS.has(data);
 }

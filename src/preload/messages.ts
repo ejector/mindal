@@ -11,6 +11,9 @@ export const OUTPUT_CHANNEL = 'mindal:output';
 /** Renderer → main (`ipcRenderer.send`): `(session, chars)` of output the terminal has parsed. */
 export const ACK_CHANNEL = 'mindal:ack';
 
+/** What the window sends for Enter (`session.input`): in a locked session it unlocks it and is not sent. */
+export const UNLOCK_KEY = '\r';
+
 /** A reply to `invoke`: errors travel as data, so their code survives IPC. */
 export type InvokeReply = { result: unknown } | { error: ErrorPayload };
 

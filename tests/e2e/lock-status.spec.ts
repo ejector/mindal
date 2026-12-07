@@ -56,6 +56,15 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   const lockLine = window.locator(`.terminal-view[data-session="${worker.id}"] .lock-line`);
   await expect(lockLine).toBeVisible();
   await expect(lockLine).toHaveText('Session locked by an agent. Press Enter to unlock');
+  // The line sits below the terminal, which gave up its height: no row is covered.
+  const screen = window.locator(`.terminal-view[data-session="${worker.id}"] .xterm-screen`);
+  const screenBottom = async () => {
+    const box = await screen.boundingBox();
+    return box ? box.y + box.height : NaN;
+  };
+  const lockTop = async () => (await lockLine.boundingBox())?.y ?? NaN;
+  await expect.poll(async () => (await screenBottom()) <= (await lockTop())).toBe(true);
+  const lockedBottom = await screenBottom();
   await screenshot(window, 'lock-line');
 
   // A letter is not sent; the line flashes.
@@ -64,16 +73,18 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   // Enter unlocks and is not sent either: still one prompt, nothing typed.
   await window.keyboard.press('Enter');
   await expect(lockLine).toBeHidden();
+  // The terminal takes the line's height back.
+  await expect.poll(screenBottom).toBeGreaterThan(lockedBottom);
   const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
   expect(sessions.find((s) => s.id === worker.id)?.userInput).toBe('unlocked');
-  await window.waitForTimeout(300);
   expect(await terminalText(window, worker.id)).toBe('$ ');
   const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', worker.id]);
   expect(text).toBe('$');
 
-  // Now typing works (and the `x` never reached the shell).
+  // Now typing works. The whole buffer: neither the `x` nor the unlocking Enter reached the shell
+  // (an Enter would have left an empty prompt line above).
   await typeCommand(launched, 'echo typed');
-  await expectTerminalText(window, worker.id, /^\$ echo typed\ntyped\n\$ $/m);
+  await expect.poll(() => terminalText(window, worker.id)).toBe('$ echo typed\ntyped\n$ ');
   await screenshot(window, 'lock-unlocked');
 });
 
@@ -140,8 +151,8 @@ test('shortcuts jump to the next blocked or done session and move between sessio
   await expect.poll(() => selectedSession(window)).toBe(c.id);
   await expect.poll(() => statusOf(dataDir, c.id)).toBe('idle');
   // None left: the selection stays.
+  // (The window runs the command in its keydown listener, so the press has acted when it returns.)
   await pressShortcut(window, 'Meta+J', 'Control+Shift+J');
-  await window.waitForTimeout(200);
   expect(await selectedSession(window)).toBe(c.id);
 
   // Next / previous (wrapping) and by number in the workspace.

@@ -58,10 +58,16 @@ function markShownSeen(opened: boolean): void {
   if (id === null || markingSeen.has(id)) return;
   if (!shouldMarkSeen(state.session(id), { opened, focused: document.hasFocus() })) return;
   markingSeen.add(id);
-  void api
-    .invoke('session.markSeen', { session: id })
-    .catch(() => {})
-    .finally(() => markingSeen.delete(id));
+  void api.invoke('session.markSeen', { session: id }).then(
+    () => {
+      markingSeen.delete(id);
+      // A `blocked`/`done` that arrived while this request was on its way was skipped above: mark
+      // it now (nothing is sent when the session is no longer blocked/done). No retry after a
+      // failure, which would only fail again.
+      markShownSeen(false);
+    },
+    () => markingSeen.delete(id),
+  );
 }
 
 const actions = {

@@ -50,16 +50,18 @@ export const PASTE_ACCELERATOR = { mac: 'Cmd+V', other: 'Ctrl+Shift+V' } as cons
 /** Reloading the window and its developer tools (Ctrl+R and Ctrl+I belong to the programs elsewhere). */
 export const RELOAD_ACCELERATOR = { mac: 'Cmd+R', other: 'Ctrl+Shift+R' } as const;
 export const DEVTOOLS_ACCELERATOR = { mac: 'Alt+Cmd+I', other: 'Ctrl+Shift+I' } as const;
+/** Quitting the app (Ctrl+Q belongs to the programs on Windows and Linux, like Ctrl+W and Ctrl+M). */
+export const QUIT_ACCELERATOR = { mac: 'Cmd+Q', other: 'Ctrl+Shift+Q' } as const;
 
 /** The accelerator of `entry` on `platform` (a Node `process.platform` value). */
 export function acceleratorFor(entry: { mac: string; other: string }, platform: string): string {
   return platform === 'darwin' ? entry.mac : entry.other;
 }
 
-/** Every app accelerator on `platform`: the shortcuts, copy, paste, reload and developer tools. */
+/** Every app accelerator on `platform`: the shortcuts, copy, paste, reload, developer tools and quit. */
 export function appAccelerators(platform: string): string[] {
-  return [...SHORTCUTS, COPY_ACCELERATOR, PASTE_ACCELERATOR, RELOAD_ACCELERATOR, DEVTOOLS_ACCELERATOR].map((entry) =>
-    acceleratorFor(entry, platform),
+  return [...SHORTCUTS, COPY_ACCELERATOR, PASTE_ACCELERATOR, RELOAD_ACCELERATOR, DEVTOOLS_ACCELERATOR, QUIT_ACCELERATOR].map(
+    (entry) => acceleratorFor(entry, platform),
   );
 }
 
