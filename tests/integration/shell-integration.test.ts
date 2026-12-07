@@ -172,10 +172,13 @@ describe.runIf(posix)('bash with shell integration', () => {
 });
 
 describe.runIf(hasZsh)('zsh with shell integration', () => {
+  // Ubuntu's /etc/zsh/zshrc runs compinit, which on the GitHub runner finds "insecure
+  // directories" and waits for a y/n answer before the first prompt; this is Ubuntu's opt-out.
+  const zshBaseEnv = () => ({ ...sanitizedEnv(), skip_global_compinit: '1' });
   function zshEnv(name: string, files: Record<string, string>) {
     const home = makeHome(`${name}-home`, {});
     const zdot = makeHome(`${name}-zdot`, files);
-    return { home, zdot, env: { ...sanitizedEnv(), HOME: home, ZDOTDIR: zdot } };
+    return { home, zdot, env: { ...zshBaseEnv(), HOME: home, ZDOTDIR: zdot } };
   }
 
   it('loads the user startup files from their ZDOTDIR, restores ZDOTDIR and keeps mindal first on PATH', async () => {
@@ -195,7 +198,7 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
 
   it('without a ZDOTDIR it loads the files from HOME and leaves ZDOTDIR unset', async () => {
     const home = makeHome('zsh-nozdot', { '.zshrc': "PS1='%# '\nexport HOMERC=1\n" });
-    const env: Record<string, string | undefined> = { ...sanitizedEnv(), HOME: home };
+    const env: Record<string, string | undefined> = { ...zshBaseEnv(), HOME: home };
     delete env.ZDOTDIR;
     const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
     await run(s, 'echo "rc=$HOMERC zdotdir=${ZDOTDIR-unset}"');
