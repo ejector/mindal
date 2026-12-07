@@ -57,7 +57,7 @@ Tests must never touch the real user setup:
 | `npm test` | vitest: unit + integration projects |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
-| `npm run perf` | performance check (Task 12) |
+| `npm run perf` | build, then the performance check (`tests/perf/perf.spec.ts`): 20 sessions, 10 printing, one shown; prints main's event-loop delay, memory and CPU, writes `test-results/perf/report.{txt,json}` (`MINDAL_PERF_SECONDS`, `MINDAL_PERF_IDLE_SECONDS`, `MINDAL_PERF_COMMAND` change the run) |
 
 ## Source layout
 
@@ -79,6 +79,8 @@ src/
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
     cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots
+    atomic-write.ts     atomicWrite(): temp file, fsync, mode, rename, folder fsync (state,
+                        shims, setup claude)
     local-time.ts       local date/time parts for the restart separator and file names
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
@@ -101,13 +103,17 @@ src/
                         (`status set --hook`: the nested-claude check over `ps`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
+.github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu (xvfb-run),
+                        Windows (only macOS verified)
 tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
                         (global-setup.ts bundles them with scripts/build-cli.mjs first)
   scenario/             vitest, a fake agent drives Mindal through the CLI
   e2e/                  Playwright `_electron` (`*.spec.ts`)
-  perf/                 performance check
+  perf/                 performance check: perf.spec.ts (Playwright `_electron`, reuses
+                        e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
+                        and table, unit-tested)
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
