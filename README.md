@@ -5,15 +5,37 @@ sessions; the terminal of the selected session is on the right. Agents running i
 (primarily Claude Code) use the `mindal` CLI to create sessions, drive them and wait for their
 statuses, which the sidebar shows.
 
-Status: first version, run from source. See [the design](docs/plans/2026-12-07-mindal-design.md),
+Status: first version. Installers are on the
+[Releases](https://github.com/ejector/mindal/releases) page; it also runs from source. See [the design](docs/plans/2026-12-07-mindal-design.md),
 [`ARCHITECTURE.md`](ARCHITECTURE.md) and, for contributors and agents, [`AGENTS.md`](AGENTS.md).
 
-## Requirements
+## Download
+
+Get the file for your system from the latest release on the
+[Releases](https://github.com/ejector/mindal/releases) page. The builds are not signed, so each
+system warns on the first start:
+
+- **macOS** (Apple Silicon only): `Mindal-<version>-arm64.dmg`. Open it and drag Mindal to
+  Applications. macOS refuses to open an app from an unknown developer (or says it is damaged):
+  right-click Mindal in Applications → Open → Open, or run
+  `xattr -cr /Applications/Mindal.app` once.
+- **Windows** (x64): `Mindal-Setup-<version>.exe`. SmartScreen says "Windows protected your PC":
+  click More info → Run anyway.
+- **Ubuntu / Debian** (x64): `mindal_<version>_amd64.deb`, installed with
+  `sudo apt install ./mindal_<version>_amd64.deb`; Mindal appears in the applications menu.
+- **Other Linux** (x64): `Mindal-<version>.AppImage`: `chmod +x Mindal-<version>.AppImage`, then
+  run it.
+
+There is no automatic update: to update, download the new version and install it over the old
+one. Data (workspaces, sessions, history) stays in the data folder (see below).
+
+## Run from source
+
+Requirements:
 
 - Node.js 20.19 or newer
 - macOS (Linux and Windows are supported by the code but not yet verified, see below)
 
-## Install and start
 
 ```sh
 npm install
@@ -125,6 +147,8 @@ npm run typecheck   # TypeScript
 npm test            # unit + integration tests (vitest)
 npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright)
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
+npm run dist        # builds, then packages the installer for this OS into release/
+npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)
 ```
 
 Tests use temporary data and config folders and never touch a running Mindal or your
@@ -132,6 +156,17 @@ Tests use temporary data and config folders and never touch a running Mindal or 
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
 Ubuntu (E2E under `xvfb-run` with openbox) and Windows. The Windows job is informational: many tests use `/bin/bash`, so
 it is expected to fail, and it does not turn the workflow red (`continue-on-error`).
+
+## Releasing
+
+1. Set the new version in `package.json` (`npm version <x.y.z> --no-git-tag-version`), commit.
+2. Tag it and push the tag: `git tag v<x.y.z> && git push origin v<x.y.z>`.
+3. The `Release` workflow (`.github/workflows/release.yml`) packages the app on macOS, Windows
+   and Ubuntu, runs the packaged smoke test on each and attaches the four files to a draft
+   release `v<x.y.z>`. Edit its notes and publish it.
+
+The workflow also runs, without publishing, on pull requests that change the packaging and by
+hand (Actions → Release → Run workflow); the files are then the run's artifacts.
 
 ## Not verified yet
 
