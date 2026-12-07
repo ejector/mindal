@@ -3,11 +3,15 @@
 // sessions with snapshots (the bridge in `ipc.ts` forgets what the dead renderer had attached).
 // The window shows only the app's page: it never navigates elsewhere (a link, a dropped file) and
 // opens no other windows, so no other page gets the preload's `window.mindal`.
+// The page draws the title bar (`title-bar.ts`): the system title bar is hidden, and off macOS the
+// native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
 import { BrowserWindow } from 'electron';
+import { WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
+import { titleBarOptions } from './title-bar';
 
 export interface MainWindowOptions {
   /** The page to show (see `app-page.ts`). */
@@ -28,6 +32,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     backgroundColor: '#1e1e1e',
     // Windows and Linux take the window's icon from here; macOS from the dock (`index.ts`).
     icon: resourcePath('icon.png'),
+    ...titleBarOptions(process.platform),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -37,7 +42,19 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     },
   });
 
+  // Never `autoHideMenuBar`: a lone Alt would bring the native menu bar back under the page's bar.
+  if (process.platform !== 'darwin') win.setMenuBarVisibility(false);
+
   win.once('ready-to-show', () => win.show());
+
+  // macOS hides the traffic lights in full screen: the page's bar drops their gap.
+  const sendWindowState = () => {
+    if (win.isDestroyed()) return;
+    const message: WindowStateMessage = { fullScreen: win.isFullScreen() };
+    win.webContents.send(WINDOW_STATE_CHANNEL, message);
+  };
+  win.on('enter-full-screen', sendWindowState);
+  win.on('leave-full-screen', sendWindowState);
 
   // Navigation a page starts (a dropped file the renderer did not cancel, a link) is cancelled,
   // in every frame, unless it goes to the app's page itself (which reloads it). Loads from main

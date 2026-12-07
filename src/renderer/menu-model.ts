@@ -1,0 +1,113 @@
+// The page menu's state (no DOM, unit-tested): which top-level menu is open and which of its
+// items is active, and what clicks, hovers and keys do to them. The title bar (`title-bar.ts`)
+// draws it. Like VS Code's custom menu: a click opens a list and a second click closes it, hovering
+// another top-level item switches lists while one is open, Up/Down move over the items that can
+// run (skipping separators and disabled items, wrapping), Left/Right switch menus (wrapping),
+// Enter runs the active item and Escape closes. No key opens the menu.
+import type { PageMenu, PageMenuItem } from '../preload/messages';
+
+/** What the view does after an input: nothing more, close the list, or close it and run an item. */
+export type MenuAction = { kind: 'none' } | { kind: 'close' } | { kind: 'run'; id: string };
+
+const NONE: MenuAction = { kind: 'none' };
+
+/** An item that can run: not a separator, not disabled. */
+const runnable = (item: PageMenuItem | undefined): item is Extract<PageMenuItem, { kind: 'item' }> =>
+  item?.kind === 'item' && item.enabled;
+
+export class MenuModel {
+  /** The open top-level menu, or null when the menu is closed. */
+  openIndex: number | null = null;
+  /** The active item of the open menu (keyboard or pointer), or null. */
+  activeItem: number | null = null;
+
+  constructor(readonly menu: PageMenu) {}
+
+  get isOpen(): boolean {
+    return this.openIndex !== null;
+  }
+
+  /** The items of the open menu (none when closed). */
+  get items(): readonly PageMenuItem[] {
+    return this.openIndex === null ? [] : (this.menu[this.openIndex]?.items ?? []);
+  }
+
+  /** A click on a top-level item: opens its list, or closes it when it is the open one. */
+  click(top: number): MenuAction {
+    if (this.openIndex === top) {
+      this.close();
+      return { kind: 'close' };
+    }
+    this.open(top);
+    return NONE;
+  }
+
+  /** The pointer over a top-level item: switches to its list only while another one is open. */
+  hover(top: number): void {
+    if (this.openIndex !== null && this.openIndex !== top) this.open(top);
+  }
+
+  /** The pointer over an item of the open list: it becomes active when it can run (null: none). */
+  point(index: number | null): void {
+    this.activeItem = index !== null && runnable(this.items[index]) ? index : null;
+  }
+
+  /** A click on an item of the open list: runs it when it can run (a disabled item does nothing). */
+  activate(index: number): MenuAction {
+    const item = this.items[index];
+    if (!runnable(item)) return NONE;
+    this.close();
+    return { kind: 'run', id: item.id };
+  }
+
+  /** A key pressed while a list is open (`KeyboardEvent.key`). */
+  key(key: string): MenuAction {
+    if (this.openIndex === null) return NONE;
+    switch (key) {
+      case 'ArrowDown':
+        this.activeItem = this.step(1);
+        return NONE;
+      case 'ArrowUp':
+        this.activeItem = this.step(-1);
+        return NONE;
+      case 'ArrowRight':
+      case 'ArrowLeft': {
+        const count = this.menu.length;
+        this.open((this.openIndex + (key === 'ArrowRight' ? 1 : -1) + count) % count);
+        return NONE;
+      }
+      case 'Enter':
+        return this.activeItem === null ? NONE : this.activate(this.activeItem);
+      case 'Escape':
+        this.close();
+        return { kind: 'close' };
+      default:
+        return NONE;
+    }
+  }
+
+  close(): void {
+    this.openIndex = null;
+    this.activeItem = null;
+  }
+
+  private open(top: number): void {
+    this.openIndex = top;
+    this.activeItem = null;
+  }
+
+  /**
+   * The next runnable item from the active one in `direction`, wrapping; with none active, the
+   * first (down) or the last (up). Null when the list has no runnable item.
+   */
+  private step(direction: 1 | -1): number | null {
+    const items = this.items;
+    const count = items.length;
+    let index = this.activeItem ?? (direction === 1 ? -1 : count);
+    for (let i = 0; i < count; i++) {
+      index = (index + direction + count) % count;
+      if (runnable(items[index])) return index;
+    }
+    return null;
+  }
+}
