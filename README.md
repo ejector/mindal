@@ -124,13 +124,13 @@ Only one Mindal runs per data folder. A corrupted `state.json` is kept as
 npm run typecheck   # TypeScript
 npm test            # unit + integration tests (vitest)
 npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright)
-npm run perf        # builds, then the performance check: 20 sessions, 10 printing
+npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
 ```
 
 Tests use temporary data and config folders and never touch a running Mindal or your
 `~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
-`test-results/perf/`. CI (`.github/workflows/ci.yml`) runs everything on macOS, Ubuntu (E2E
-under `xvfb-run`) and Windows. The Windows job is informational: many tests use `/bin/bash`, so
+`test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
+Ubuntu (E2E under `xvfb-run`) and Windows. The Windows job is informational: many tests use `/bin/bash`, so
 it is expected to fail, and it does not turn the workflow red (`continue-on-error`).
 
 ## Not verified yet

@@ -1,6 +1,6 @@
 // PtyBackend interface and NodePtyBackend, the only module that imports node-pty.
 // The SessionHost talks to PTYs only through this interface, so tests can swap in a fake.
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import * as pty from 'node-pty';
 
 export type Env = Record<string, string>;
@@ -37,8 +37,9 @@ export interface PtyProcess {
    * Sends a signal to the process tree. macOS/Linux: to the process group of the PTY's process and
    * to every process group of its descendants (with job control the foreground and background jobs
    * have their own groups), plus every group signalled by an earlier call, so a later SIGKILL still
-   * reaches jobs left behind after the process itself exited. Windows: the process is killed and
-   * the signal is ignored.
+   * reaches jobs left behind after the process itself exited. The process table is read
+   * asynchronously, so the signals go out when `ps` answers; calls are signalled in order.
+   * Windows: the process is killed and the signal is ignored.
    */
   kill(signal?: NodeJS.Signals): void;
 }
@@ -50,19 +51,28 @@ export interface PtyBackend {
 
 const isWindows = process.platform === 'win32';
 
-/** The process groups of the descendants of `root` (by parent PID, from `ps`); empty when `ps` fails. */
-export function descendantGroups(root: number, psOutput?: string): Set<number> {
+/** The `ps` run in flight: kills that start meanwhile share its answer (shutdown kills every session at once). */
+let processTableRun: Promise<string | undefined> | null = null;
+
+/**
+ * The process table as `pid ppid pgid` lines, read with `ps` without blocking the event loop;
+ * undefined when `ps` fails.
+ */
+export function readProcessTable(): Promise<string | undefined> {
+  processTableRun ??= new Promise<string | undefined>((resolve) => {
+    execFile('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
+      processTableRun = null;
+      resolve(error ? undefined : stdout);
+    });
+  });
+  return processTableRun;
+}
+
+/** The process groups of the descendants of `root` (by parent PID), from `readProcessTable`'s output. */
+export function descendantGroups(root: number, psOutput: string): Set<number> {
   const groups = new Set<number>();
-  let output = psOutput;
-  if (output === undefined) {
-    try {
-      output = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch {
-      return groups;
-    }
-  }
   const children = new Map<number, Array<{ pid: number; pgid: number }>>();
-  for (const line of output.split('\n')) {
+  for (const line of psOutput.split('\n')) {
     const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
     if (!pid || ppid === undefined || !pgid || Number.isNaN(ppid)) continue;
     const list = children.get(ppid) ?? [];
@@ -85,6 +95,8 @@ export function descendantGroups(root: number, psOutput?: string): Set<number> {
 class NodePtyProcess implements PtyProcess {
   /** Process groups signalled so far (the tree as it was at the first signal and later ones). */
   private readonly groups = new Set<number>();
+  /** The last kill call's signalling; the next one waits for it, so SIGKILL never goes before SIGHUP. */
+  private killRound: Promise<void> = Promise.resolve();
 
   constructor(private readonly pty: pty.IPty) {}
 
@@ -113,9 +125,18 @@ class NodePtyProcess implements PtyProcess {
       this.pty.kill();
       return;
     }
+    this.killRound = this.killRound.then(() => this.signalTree(signal));
+  }
+
+  /**
+   * Reads the tree before signalling: once the process exits, its jobs are reparented and can no
+   * longer be found from its PID.
+   */
+  private async signalTree(signal: NodeJS.Signals): Promise<void> {
     // node-pty starts the child as a session leader, so its PID is also its process group.
     const own = this.pty.pid;
-    for (const pgid of descendantGroups(own)) if (pgid !== own) this.groups.add(pgid);
+    const table = await readProcessTable();
+    if (table !== undefined) for (const pgid of descendantGroups(own, table)) if (pgid !== own) this.groups.add(pgid);
     try {
       process.kill(-own, signal);
     } catch {

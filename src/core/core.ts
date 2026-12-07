@@ -225,7 +225,18 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       }
     }
   };
-  const snapshotTimer = setInterval(() => void saveSnapshots(dirty), options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
+  // Snapshot rounds run one after another: two writes of one session's file could finish in either
+  // order, so an older snapshot could replace a newer one.
+  let lastRound: Promise<void> = Promise.resolve();
+  const runRound = (ids?: Iterable<SessionId>): Promise<void> => (lastRound = lastRound.catch(() => undefined).then(() => saveSnapshots(ids)));
+  let timerRoundPending = false;
+  const snapshotTimer = setInterval(() => {
+    if (timerRoundPending) return; // the previous timer round is still writing
+    timerRoundPending = true;
+    void runRound(dirty).finally(() => {
+      timerRoundPending = false;
+    });
+  }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
   snapshotTimer.unref();
 
   const dispatch = createDispatch(model, host);
@@ -238,7 +249,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
       try {
-        await saveSnapshots();
+        // Runs after a timer round already writing, so nothing writes after it or during dispose.
+        await runRound();
         // Sessions stay `running` in the saved state, so they get a new shell after the restart.
         unsubscribe();
         persistence.saveNow();
@@ -252,7 +264,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return shutdownPromise;
   };
 
-  return { model, host, persistence, dataDir, binDir, socketPath, api, corruptStateCopy, dispatch, saveSnapshots: () => saveSnapshots(), shutdown };
+  return { model, host, persistence, dataDir, binDir, socketPath, api, corruptStateCopy, dispatch, saveSnapshots: () => runRound(), shutdown };
 }
 
 /**
