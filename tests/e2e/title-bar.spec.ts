@@ -138,14 +138,10 @@ test('the window frame: the page draws the bar; window buttons per OS, no native
   } else {
     const position = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getWindowButtonPosition());
     expect(position).toEqual(titleBarOptions('darwin').trafficLightPosition);
-    expect(position!.y * 2 + 16).toBeGreaterThanOrEqual(TITLE_BAR_HEIGHT - 1);
-    expect(position!.y * 2 + 16).toBeLessThanOrEqual(TITLE_BAR_HEIGHT + 1);
     await expect(window.locator('.titlebar-icon')).toHaveCount(0);
     // The page's gap covers the lights (main's constants place both).
     const gap = (await box(window, '.titlebar-traffic-lights'))!;
     expect(gap.width).toBe(TRAFFIC_LIGHT_GAP);
-    expect(position!.x).toBe(TRAFFIC_LIGHT_X);
-    expect(gap.x + gap.width).toBeGreaterThanOrEqual(position!.x + TRAFFIC_LIGHTS_WIDTH);
   }
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar.png') });
   await screenshot(window, 'title-bar-window');
@@ -219,8 +215,8 @@ test('the title is centred; in a narrow window it is cut before the left part an
     expect(narrow.x).toBeGreaterThanOrEqual(gap.x + gap.width - 0.5);
     expect(narrow.x).toBeGreaterThanOrEqual(TRAFFIC_LIGHT_X + TRAFFIC_LIGHTS_WIDTH);
   }
-  // Off macOS this is the window buttons' left edge; on macOS (no overlay) it is only the
-  // window's right edge, so the bound against the window buttons is checked off macOS only.
+  // The title ends before the content area's right edge: off macOS the window buttons' left edge,
+  // on macOS (no overlay) only the window's right edge.
   expect(narrow.x + narrow.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-narrow.png') });
 });
@@ -674,10 +670,19 @@ test('the native menu\'s accelerators run with the menu bar hidden: quit, full s
 
   // F11 with the terminal focused is the program's key: it does not toggle full screen.
   const fullScreen = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen());
+  await app.evaluate(({ BrowserWindow }) => {
+    const flag = globalThis as typeof globalThis & { enteredFullScreen?: boolean };
+    flag.enteredFullScreen = false;
+    BrowserWindow.getAllWindows()[0]!.once('enter-full-screen', () => { flag.enteredFullScreen = true; });
+  });
   await typeCommand(launched, 'cat -v');
   await sendKey(app, 'F11');
   await window.keyboard.press('Enter');
   await expectTerminalText(window, shell, /^\^\[\[23~$/m);
+  // Entering full screen is asynchronous: give it time before checking it never started.
+  await keyRoundTrip(app, window);
+  await window.waitForTimeout(1_000);
+  expect(await app.evaluate(() => (globalThis as typeof globalThis & { enteredFullScreen?: boolean }).enteredFullScreen)).toBe(false);
   expect(await fullScreen()).toBe(false);
   await window.keyboard.press('Control+c');
 

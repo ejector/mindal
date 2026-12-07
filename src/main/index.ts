@@ -97,9 +97,11 @@ function appMenu(): PageMenu | null {
 /**
  * Runs the installed app menu's item with a page id for `contents` and its window, as the native
  * menu does: a role through `roleAction()` (on macOS `MenuItem.click()` does not run most roles),
- * any other item through its click. False when there is no such (enabled) item.
+ * any other item through its click. False when the page draws no menu (macOS) or there is no such
+ * (enabled) item.
  */
 function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | null): boolean {
+  if (!pageDrawsMenu(process.platform, process.env)) return false;
   const item = findMenuItem(Menu.getApplicationMenu()?.items ?? [], id);
   if (!item) return false;
   const action = roleAction(item.role);
