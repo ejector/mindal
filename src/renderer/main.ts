@@ -1,9 +1,13 @@
-// Renderer entry: the window's state (from `app.state` and Model events), the sidebar and the
-// terminal area. Everything is asked of main; the window stores nothing.
+// Renderer entry: the window's state (from `app.state` and Model events), the sidebar, the
+// terminal area and the app menu's commands. Everything is asked of main; the window stores
+// nothing.
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
+import type { AppCommand } from '../preload/commands';
 import type { WindowState } from '../preload/messages';
+import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
+import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
 import { AppState } from './state';
 import { TerminalArea } from './terminal-view';
@@ -14,7 +18,9 @@ const terminalElement = document.getElementById('terminal-area')!;
 sidebarElement.dataset.platform = api.platform;
 
 const state = new AppState();
-const terminals = new TerminalArea(terminalElement);
+const terminals = new TerminalArea(terminalElement, {
+  isLocked: (session) => state.session(session)?.userInput === 'locked',
+});
 
 /** A short message at the bottom of the window (a failed action). */
 const errorBar = document.createElement('div');
@@ -39,9 +45,33 @@ async function run<T>(method: string, params?: Record<string, unknown>): Promise
   }
 }
 
+/** Sessions a `markSeen` is on its way for (one request at a time per session). */
+const markingSeen = new Set<SessionId>();
+
+/**
+ * Resets the shown session's `blocked`/`done` to `idle` once the user has seen it: when they open
+ * it (`opened`), or while the window has the focus (a status that arrives for the session in
+ * front of the user, or the window coming to the front).
+ */
+function markShownSeen(opened: boolean): void {
+  const id = state.selected;
+  if (id === null || markingSeen.has(id)) return;
+  if (!shouldMarkSeen(state.session(id), { opened, focused: document.hasFocus() })) return;
+  markingSeen.add(id);
+  void api
+    .invoke('session.markSeen', { session: id })
+    .catch(() => {})
+    .finally(() => markingSeen.delete(id));
+}
+
 const actions = {
-  selectSession(id: SessionId): void {
+  /** The user opens a session (click, shortcut, keyboard in the sidebar). */
+  selectSession(id: SessionId, focusTerminal = true): void {
     state.select(id);
+    if (focusTerminal) terminals.focus();
+    markShownSeen(true);
+  },
+  focusTerminal(): void {
     terminals.focus();
   },
   selectWorkspace(id: WorkspaceId): void {
@@ -53,6 +83,7 @@ const actions = {
     if (!session) return;
     state.upsertSession(session);
     state.select(session.id);
+    terminals.focus();
   },
   async newWorkspace(): Promise<void> {
     const created = await run<{ workspace: Workspace; session: Session } | null>('workspace.new');
@@ -60,9 +91,10 @@ const actions = {
     state.upsertWorkspace(created.workspace);
     state.upsertSession(created.session);
     state.select(created.session.id);
+    terminals.focus();
   },
-  closeSession(id: SessionId): void {
-    void run('session.close', { session: id });
+  closeSession(id: SessionId | null = state.selected): void {
+    if (id !== null) void run('session.close', { session: id });
   },
   closeWorkspace(id: WorkspaceId): void {
     void run('workspace.close', { workspace: id });
@@ -75,21 +107,75 @@ const actions = {
   },
 };
 
-const sidebar = new Sidebar(sidebarElement, state, {
-  ...actions,
-  newSession: (workspace) => void actions.newSession(workspace),
-  newWorkspace: () => void actions.newWorkspace(),
-});
+const sidebar = new Sidebar(
+  sidebarElement,
+  state,
+  {
+    ...actions,
+    newSession: (workspace) => void actions.newSession(workspace),
+    newWorkspace: () => void actions.newWorkspace(),
+  },
+  api.platform,
+);
 
 state.onChange(() => {
   sidebar.render();
   terminals.retain(state.sessionIds());
-  terminals.show(state.selected);
+  // A newly shown session takes the keyboard, unless the user is working in the sidebar.
+  if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();
+  markShownSeen(false);
 });
+window.addEventListener('focus', () => markShownSeen(false));
+
+/** A command from the app menu (its shortcuts). */
+function runCommand(command: AppCommand): void {
+  switch (command.command) {
+    case 'session.new':
+      void actions.newSession();
+      break;
+    case 'session.close':
+      actions.closeSession();
+      break;
+    case 'workspace.new':
+      void actions.newWorkspace();
+      break;
+    case 'session.next':
+    case 'session.previous': {
+      const id = stepSession(state.flat(), state.selected, command.command === 'session.next' ? 1 : -1);
+      if (id !== null) actions.selectSession(id);
+      break;
+    }
+    case 'session.number': {
+      const workspace = state.selectedWorkspace;
+      const id = workspace === null ? null : sessionByNumber(state.sessionsOf(workspace), command.number ?? 0);
+      if (id !== null) actions.selectSession(id);
+      break;
+    }
+    case 'session.nextAttention': {
+      const id = nextAttention(state.flat(), state.selected);
+      if (id !== null) actions.selectSession(id);
+      break;
+    }
+  }
+}
 
 // Subscribe first: events that arrive before the state are applied on top of it.
 api.onEvent((message) => state.apply(message));
 api.onOutput((message) => terminals.receive(message));
+api.onCommand(runCommand);
+// The shortcuts are handled here, before the terminal or a text field sees them; cancelling the
+// key keeps the menu's accelerator from running the command a second time.
+window.addEventListener(
+  'keydown',
+  (event) => {
+    const command = commandFor(event, api.platform);
+    if (!command) return;
+    event.preventDefault();
+    event.stopPropagation();
+    runCommand(command);
+  },
+  true,
+);
 
 /** Diagnostics (and E2E tests): what a session's terminal in this window shows. */
 Object.defineProperty(window, 'mindalDebug', {

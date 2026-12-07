@@ -188,13 +188,38 @@ describe('WindowBridge', () => {
 
   it('sends user input and window sizes to the session', async () => {
     const { core, bridge, session, pty } = await setup();
-    await bridge.invoke('session.input', { session: session.id, data: 'ls\r' });
+    expect(await bridge.invoke('session.input', { session: session.id, data: 'ls\r' })).toEqual({ ok: true, sent: true });
     expect(pty.written).toEqual(['ls\r']);
     await bridge.invoke('session.resize', { session: session.id, cols: 90, rows: 20 });
     expect(pty.sizes).toEqual([[90, 20]]);
     expect(core.host.get(session.id)).toMatchObject({ cols: 90, rows: 20 });
     await expect(bridge.invoke('session.resize', { session: session.id, cols: 0, rows: 20 })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  it('drops input to a locked session; Enter unlocks it without being sent', async () => {
+    const { core, backend, bridge, events, session, pty } = await setup();
+    const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;
+    expect(worker.userInput).toBe('locked');
+    const workerPty = await vi.waitFor(() => {
+      const found = backend.spawned.find((p) => p.options.env?.MINDAL_SESSION_ID === worker.id);
+      if (!found) throw new Error('not spawned yet');
+      return found;
+    });
+
+    expect(await bridge.invoke('session.input', { session: worker.id, data: 'x' })).toEqual({ ok: true, sent: false });
+    expect(await bridge.invoke('session.input', { session: worker.id, data: 'ls\r' })).toEqual({ ok: true, sent: false });
+    expect(core.model.getSession(worker.id)?.userInput).toBe('locked');
+
+    events.length = 0;
+    expect(await bridge.invoke('session.input', { session: worker.id, data: '\r' })).toEqual({ ok: true, sent: false });
+    expect(core.model.getSession(worker.id)?.userInput).toBe('unlocked');
+    expect(events).toContainEqual({ event: 'session.updated', data: expect.objectContaining({ id: worker.id, userInput: 'unlocked' }) });
+
+    // Unlocked: input goes through, Enter included.
+    expect(await bridge.invoke('session.input', { session: worker.id, data: 'y\r' })).toEqual({ ok: true, sent: true });
+    expect(workerPty.written).toEqual(['y\r']);
+    expect(pty.written).toEqual([]);
   });
 
   it('forgets a closed session and everything on reset', async () => {

@@ -79,10 +79,13 @@ export interface CliResult {
   stderr: string;
 }
 
-/** Runs the app's `mindal` shim (`<dataDir>/bin/mindal`) from outside the app, as a user would. */
-export function mindal(dataDir: string, args: string[]): Promise<CliResult> {
+/**
+ * Runs the app's `mindal` shim (`<dataDir>/bin/mindal`) from outside the app, as a user would;
+ * `env` adds variables (e.g. `MINDAL_SESSION_ID`, to act as an agent in that session).
+ */
+export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}): Promise<CliResult> {
   return new Promise((resolve) => {
-    execFile(join(dataDir, 'bin', 'mindal'), args, { env: sanitizedEnv() }, (error, stdout, stderr) => {
+    execFile(join(dataDir, 'bin', 'mindal'), args, { env: { ...sanitizedEnv(), ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -90,8 +93,8 @@ export function mindal(dataDir: string, args: string[]): Promise<CliResult> {
 }
 
 /** `mindal … --json`, expecting success. */
-export async function mindalJson<T>(dataDir: string, args: string[]): Promise<T> {
-  const result = await mindal(dataDir, [...args, '--json']);
+export async function mindalJson<T>(dataDir: string, args: string[], env: Record<string, string> = {}): Promise<T> {
+  const result = await mindal(dataDir, [...args, '--json'], env);
   expect(result.code, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as T;
 }
@@ -128,4 +131,19 @@ export function sessionRow(window: Page, name: string) {
 /** The sidebar group of a workspace, by its name. */
 export function workspaceGroup(window: Page, name: string) {
   return window.locator('.workspace', { has: window.locator('.workspace-name', { hasText: new RegExp(`^${name}$`) }) });
+}
+
+/** Types a command line into the focused terminal and presses Enter. */
+export async function typeCommand(launch: LaunchedApp, command: string): Promise<void> {
+  await launch.window.keyboard.type(command);
+  await launch.window.keyboard.press('Enter');
+}
+
+/** The selected session's ID once its terminal shows the shell prompt. */
+export async function readySelectedSession(launch: LaunchedApp): Promise<string> {
+  await expect(launch.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
+  const id = await selectedSession(launch.window);
+  expect(id).toMatch(/^s_/);
+  await expectTerminalText(launch.window, id!, /\$ $/);
+  return id!;
 }

@@ -1,12 +1,20 @@
 // One xterm.js per opened session (created when the session is first selected, hidden while
 // another one is shown). A view attaches with a snapshot of the session's headless terminal and
-// then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot.
+// then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot. A session
+// an agent locked shows the lock line; the app's shortcuts pass through to the menu.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import type { SessionId } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
+import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
+import { flashesLockLine, isAppShortcut } from './shortcuts';
+
+export interface TerminalOptions {
+  /** Whether an agent has locked the session (main drops the user's input then). */
+  isLocked(session: SessionId): boolean;
+}
 
 const THEME = {
   background: '#1e1e1e',
@@ -20,6 +28,7 @@ export class TerminalView {
   readonly terminal: Terminal;
   private readonly fitAddon = new FitAddon();
   private readonly gate = new OutputGate();
+  private readonly lockLine: LockLine;
   private disposed = false;
   /** Bumped by every attach: a late snapshot of an earlier attach is ignored. */
   private attachRun = 0;
@@ -33,6 +42,7 @@ export class TerminalView {
   constructor(
     readonly session: SessionId,
     container: HTMLElement,
+    private readonly options: TerminalOptions,
   ) {
     this.element = document.createElement('div');
     this.element.className = 'terminal-view';
@@ -49,8 +59,15 @@ export class TerminalView {
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.open(this.element);
     this.loadWebgl();
+    this.lockLine = new LockLine(this.element);
+    this.setLocked(options.isLocked(session));
 
+    // The app's shortcuts are not the program's keys: xterm.js neither sends nor cancels them,
+    // so the app menu's accelerators see them.
+    this.terminal.attachCustomKeyEventHandler((event) => !isAppShortcut(event, window.mindal.platform));
     this.terminal.onData((data) => {
+      // Main decides (it drops input to a locked session, and Enter unlocks it); the line shows it.
+      if (this.options.isLocked(session) && flashesLockLine(data)) this.lockLine.flash();
       void window.mindal.invoke('session.input', { session, data }).catch(() => {});
     });
     this.terminal.onResize(({ cols, rows }) => {
@@ -126,9 +143,17 @@ export class TerminalView {
     return !this.element.hidden;
   }
 
+  /** Shows or removes the lock line. */
+  setLocked(locked: boolean): void {
+    this.lockLine.set(locked);
+  }
+
   show(): void {
     this.element.hidden = false;
     this.fit();
+  }
+
+  focus(): void {
     this.terminal.focus();
   }
 
@@ -169,7 +194,10 @@ export class TerminalArea {
   private current: SessionId | null = null;
   private readonly empty: HTMLDivElement;
 
-  constructor(private readonly container: HTMLElement) {
+  constructor(
+    private readonly container: HTMLElement,
+    private readonly options: TerminalOptions,
+  ) {
     this.empty = document.createElement('div');
     this.empty.className = 'terminal-empty';
     this.empty.textContent = 'No session. Create one with + in the sidebar.';
@@ -185,33 +213,40 @@ export class TerminalArea {
     return this.current === null ? undefined : this.views.get(this.current);
   }
 
-  /** Shows the session's terminal (created and attached the first time); null shows the empty state. */
-  show(session: SessionId | null): void {
+  /**
+   * Shows the session's terminal (created and attached the first time); null shows the empty
+   * state. Returns whether the shown session changed. Does not move the keyboard focus.
+   */
+  show(session: SessionId | null): boolean {
     this.empty.hidden = session !== null;
-    if (session === this.current) return;
+    if (session === this.current) return false;
     this.currentView()?.hide();
     this.current = session;
-    if (session === null) return;
+    if (session === null) return true;
     let view = this.views.get(session);
     if (!view) {
-      view = new TerminalView(session, this.container);
+      view = new TerminalView(session, this.container, this.options);
       this.views.set(session, view);
       view.show(); // sized before the snapshot, so main's terminal already has the window's size
       void view.attach();
     } else {
       view.show();
     }
+    return true;
   }
 
   /** Puts the keyboard focus into the shown terminal. */
   focus(): void {
-    this.currentView()?.terminal.focus();
+    this.currentView()?.focus();
   }
 
-  /** Removes the views of sessions that no longer exist. */
+  /** Removes the views of sessions that no longer exist and brings the lock lines up to date. */
   retain(sessions: Set<SessionId>): void {
     for (const [id, view] of this.views) {
-      if (sessions.has(id)) continue;
+      if (sessions.has(id)) {
+        view.setLocked(this.options.isLocked(id));
+        continue;
+      }
       view.dispose();
       this.views.delete(id);
       if (this.current === id) this.current = null;

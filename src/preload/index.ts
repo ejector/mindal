@@ -2,6 +2,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { EventMessage } from '../core/types';
 import type { MindalApi } from './api';
+import { COMMAND_CHANNEL, isAppCommand, type AppCommand } from './commands';
 import { ACK_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, OUTPUT_CHANNEL, type InvokeReply, type OutputMessage } from './messages';
 
 function listen<T>(channel: string, listener: (message: T) => void): () => void {
@@ -25,6 +26,10 @@ const api: MindalApi = {
   },
   onEvent: (listener) => listen<EventMessage>(EVENT_CHANNEL, listener),
   onOutput: (listener) => listen<OutputMessage>(OUTPUT_CHANNEL, listener),
+  onCommand: (listener) =>
+    listen<AppCommand>(COMMAND_CHANNEL, (command) => {
+      if (isAppCommand(command)) listener(command);
+    }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);
   },

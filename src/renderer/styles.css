@@ -10,6 +10,9 @@
   --selected-focus: #04395e;
   --accent: #3794ff;
   --error: #f14c4c;
+  --blocked: #e9a23b;
+  --done: #3fb950;
+  --working: #3794ff;
 }
 
 html,
@@ -121,6 +124,91 @@ body {
   opacity: 0.5;
 }
 
+/* Keyboard cursor while the sidebar has the focus. */
+.sidebar-list:focus {
+  outline: none;
+}
+
+.sidebar-list:focus .cursor {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.sidebar-list:focus .session.selected.cursor {
+  background: var(--selected-focus);
+}
+
+/* Status indicators: working spins, blocked/done/error are badges, idle shows nothing. */
+.status {
+  flex: none;
+  display: none;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-transform: lowercase;
+}
+
+.status[data-state='working'] {
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px;
+  border: 2px solid var(--working);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: status-spin 0.9s linear infinite;
+}
+
+.status[data-state='blocked'],
+.status[data-state='done'],
+.status[data-state='error'] {
+  display: block;
+  padding: 0 6px;
+  border-radius: 8px;
+}
+
+.status[data-state='blocked'] {
+  background: var(--blocked);
+  color: #1e1e1e;
+  animation: status-pulse 1.6s ease-in-out infinite;
+}
+
+.status[data-state='done'] {
+  background: transparent;
+  border: 1px solid var(--done);
+  color: var(--done);
+  line-height: 14px;
+}
+
+.status[data-state='error'] {
+  background: var(--error);
+  color: #fff;
+}
+
+/* A blocked session waits for the user: its row is marked too. */
+.session[data-status='blocked'] {
+  border-left-color: var(--blocked);
+}
+
+@keyframes status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes status-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status[data-state='working'],
+  .status[data-state='blocked'] {
+    animation: none;
+  }
+}
+
 #sidebar button {
   flex: none;
   width: 20px;
@@ -180,6 +268,38 @@ body {
 
 .terminal-view[hidden] {
   display: none;
+}
+
+/* The line over the bottom of a session an agent has locked. */
+.lock-line {
+  position: absolute;
+  left: -8px;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  padding: 3px 12px;
+  background: #3a3d41;
+  border-top: 1px solid var(--blocked);
+  color: var(--text);
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.lock-line[hidden] {
+  display: none;
+}
+
+.lock-line.flash {
+  animation: lock-flash 0.6s ease-out;
+}
+
+@keyframes lock-flash {
+  0%,
+  40% {
+    background: var(--blocked);
+    color: #1e1e1e;
+  }
 }
 
 .terminal-empty {

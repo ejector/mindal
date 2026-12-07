@@ -12,9 +12,9 @@ SessionHost, the shell-integration scripts, readiness, `write` and `press`, pers
 restore, the headless core (`startCore`, its dispatch), the `run-core` runner, the API server,
 the CLI shim writer, the `mindal` CLI (its `skill show` text and `setup claude` are placeholders
 until Task 11), and the Electron app: main runs the core with the API and the shim, the IPC
-bridge, and the window with its sidebar and one xterm.js per opened session. The input lock,
-statuses in the sidebar and shortcuts come in Task 9; tray, quit confirmation, crash reload and
-the corrupted-state message in Task 10.
+bridge, and the window with its sidebar and one xterm.js per opened session, the input lock and
+its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts. Tray, quit
+confirmation, crash reload and the corrupted-state message come in Task 10.
 The components not marked implemented in the table below are placeholder modules until their
 task lands; each task updates this file.
 
@@ -66,9 +66,10 @@ task lands; each task updates this file.
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window, shutdown on quit | **implemented** (tray and quit confirmation: Task 10) |
-| IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts` | renderer ⇄ core: the core's dispatch plus the window's methods, Model events, attach snapshots with sequence numbers, output batching, flow control and resync | **implemented** (the input lock: Task 9) |
-| Lifecycle | `src/main/tray.ts`, `src/main/menu.ts` | tray, app menu and shortcuts, quit confirmation | placeholder (Tasks 9, 10) |
-| Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: state and selection (`state.ts`), sidebar (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`); lock line and shortcuts in Task 9 |
+| IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts` | renderer ⇄ core: the core's dispatch plus the window's methods, Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
+| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators; the shortcut table shared by main and the window | **implemented** |
+| Lifecycle | `src/main/tray.ts` | tray, quit confirmation | placeholder (Task 10) |
+| Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), lock line (`lock-line.ts`), shortcut matching (`shortcuts.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes; `setup claude` and the skill text are placeholders (Task 11) |
 
 ## Model
@@ -230,8 +231,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 - **Output:** PTY → SessionHost (always drained) → headless terminal (feeds `read`, snapshots,
   OSC 0/2/7/133) and output listeners → IPC bridge batches per attached session every ~16 ms →
   the session's xterm.js.
-- **User input:** xterm.js → IPC `session.input` → PTY (Task 9: main checks the lock; Enter
-  unlocks a locked session and is not sent).
+- **User input:** xterm.js → IPC `session.input` → PTY. Main checks the lock: input to a locked
+  session is dropped, and Enter (`\r`) unlocks it (`setUserInput unlocked`) and is not sent.
 - **Agent input:** `mindal session write|press` → socket → the same Model/SessionHost
   operations. `write` waits for the shell's first prompt, never presses Enter, and uses
   bracketed paste for multi-line text only when the program enabled it.
@@ -252,18 +253,21 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   Quitting removes the IPC handlers and stops the window bridges, then runs `core.shutdown()`
   (snapshots, state, sessions killed) before the app exits; a quit during startup waits for it.
   `MINDAL_TEST_MAX_PENDING_CHARS` and `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output
-  flow-control limits (E2E tests force a resync with them). Closing the
-  window quits until Task 10 adds the tray.
+  flow-control limits (E2E tests force a resync with them). It installs the app menu
+  (`menu.ts`) whose items send `mindal:command` to the focused window. Closing the window quits
+  until Task 10 adds the tray.
 - **IPC** (`src/main/ipc.ts`, channels in `src/preload/messages.ts`): `mindal:invoke`
   `(method, params)` → `{result}` or `{error: {code, message}}` (errors travel as data so the
   code survives IPC; the preload turns them back into an `Error` with `code`); `mindal:event`
   (main → window: one Model event); `mindal:output` (main → window: `{kind: 'data', session,
   data, firstSeq, lastSeq}` or `{kind: 'resync', session}`); `mindal:ack` (window → main:
-  `(session, chars)` parsed). One `WindowBridge` per window contents; a reload
+  `(session, chars)` parsed); `mindal:command` (main → window: an `AppCommand` from the menu,
+  `src/preload/commands.ts`). One `WindowBridge` per window contents; a reload
   (`did-start-loading`) or a crashed renderer resets it, its destruction disposes it.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
   (`{workspaces, sessions}`), `session.snapshot {session}` → `{data, seq, cols, rows}`,
-  `session.resize {session, cols, rows}`, `session.input {session, data}`, `workspace.new`
+  `session.resize {session, cols, rows}`, `session.input {session, data}` → `{ok, sent}` (a
+  locked session drops the input; Enter unlocks it, unsent), `workspace.new`
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the
   folder's basename with one shell session, `{workspace, session}`; null when cancelled), and
   passes everything else to the core's dispatch (the agent API's methods; `session.wait` and
@@ -305,6 +309,32 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   its first snapshot (so main's terminal already has the window's size), sends size changes
   (`session.resize`) and keystrokes (`session.input`), refits on window resizes, and re-attaches
   on `resync`. Failed actions show a message at the bottom of the window for 5 s.
+- **Lock line** (`lock-line.ts`): a locked session's view shows `Session locked by an agent.
+  Press Enter to unlock` over the bottom of its terminal; input the terminal produces while
+  locked (except Enter and focus reports) flashes it; it goes away when the session's
+  `session.updated` event says `unlocked`. Main decides what is dropped; the line only shows it.
+- **Statuses:** each session row has a status element (`data-state`): `working` a spinner,
+  `blocked` a filled amber badge (and an amber row edge), `done` an outlined green badge,
+  `error` a red badge, `idle` nothing; the status message is its tooltip. The window calls
+  `session.markSeen` for the shown session when it is `blocked`/`done` and the user opened it
+  (click, shortcut, sidebar keyboard) or the window has the focus (a status arriving for the
+  shown session, the window coming to the front); `navigation.ts` holds the rule.
+- **Shortcuts** (`src/preload/commands.ts`, the design doc's table): new session ⌘T /
+  Ctrl+Shift+T, close session ⌘W / Ctrl+Shift+W, new workspace ⌘⇧N / Ctrl+Shift+N, next /
+  previous session ⌘⇧] ⌘⇧[ / Ctrl+Tab Ctrl+Shift+Tab (wrapping), session N of the selected
+  workspace ⌘1…9 / Alt+1…9, next `blocked`/`done` session after the selected one ⌘J /
+  Ctrl+Shift+J, copy/paste ⌘C ⌘V / Ctrl+Shift+C Ctrl+Shift+V (menu roles on xterm.js's
+  selection and paste handling), reload and developer tools ⌘R ⌥⌘I / Ctrl+Shift+R
+  Ctrl+Shift+I. The window's capture-phase `keydown` listener runs a command key itself and
+  cancels it (Electron gives menu accelerators only the keys a page leaves unhandled, so the
+  command runs once); the menu items carry the same accelerators and send the command when
+  clicked. xterm.js's custom key handler lets the app's keys through (on macOS every ⌘ key)
+  instead of sending them to the program.
+- **Sidebar keyboard:** clicking a workspace row or the list's empty space focuses the sidebar
+  list; Up/Down move a cursor over workspaces and sessions (a session is selected as the cursor
+  reaches it, the terminal keeps its place), Enter on macOS / F2 on Windows and Linux renames
+  the cursor's item, Esc (and Enter on Windows/Linux) goes back to the terminal. Clicking a
+  session row focuses its terminal.
   `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`) exposes what the window shows,
   for diagnostics and E2E tests.
 
@@ -446,7 +476,7 @@ they differ), `mindal.sock`, `socket-path`.
 | --- | --- | --- | --- |
 | Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input, resize, `workspace.new`), the renderer's state and output gate, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
 | Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery) |
-| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits |
+| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; a locked agent session drops a letter, Enter unlocks it without being sent, then typing works; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 
 E2E screenshots go to `test-results/screenshots/`.
