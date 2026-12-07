@@ -6,11 +6,12 @@ implementation plan, task status and decisions are in
 [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
 
 This document describes the target architecture of the first version and marks what is
-implemented. **Status:** Tasks 1–6 — the build, the test setup, a node-pty smoke test, an
+implemented. **Status:** Tasks 1–7 — the build, the test setup, a node-pty smoke test, an
 Electron window with an empty sidebar and terminal area, the core IDs, Model and Protocol, the
 PTY backend, shell selection, session environments, the SessionHost, the shell-integration
 scripts, readiness, `write` and `press`, persistence and restore, the headless core
-(`startCore`, its dispatch), the `run-core` runner, the API server and the CLI shim writer.
+(`startCore`, its dispatch), the `run-core` runner, the API server, the CLI shim writer and the
+`mindal` CLI (its `skill show` text and `setup claude` are placeholders until Task 11).
 The components not marked implemented in the table below are placeholder modules until their
 task lands; each task updates this file.
 
@@ -65,7 +66,7 @@ task lands; each task updates this file.
 | IPC bridge | `src/main/ipc.ts`, `src/preload/index.ts` | renderer ⇄ core, output batching, flow control, attach | placeholder (Task 8); preload exposes `window.mindal.platform` |
 | Lifecycle | `src/main/tray.ts`, `src/main/menu.ts` | tray, app menu and shortcuts, quit confirmation | placeholder (Tasks 9, 10) |
 | Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: empty sidebar + terminal area layout |
-| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | placeholder (Tasks 7, 11) |
+| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes; `setup claude` and the skill text are placeholders (Task 11) |
 
 ## Model
 
@@ -202,7 +203,8 @@ end starts serving the API (`core.api`):
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
   `session.list|create|rename|close|setStatus|setUserInput|markSeen` → the Model (results are
   the objects); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
-  `\n`); `session.write {session, workspace?, text, timeoutMs?}` and `session.press {session,
+  `\n`); `session.write {session, workspace?, text, timeoutMs?}` (`timeoutMs` at most
+  2147483647) and `session.press {session,
   workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
   `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
   (`session.wait` and `events.subscribe` belong to a connection: the API server serves them).
@@ -277,11 +279,49 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
 
+## CLI
+
+`src/cli/main.ts` holds the command table (one entry per command: arguments, options, help, a
+`run` that maps the arguments to one or two protocol requests) and a hand-written parser:
+`mindal <noun> <verb> <arguments> [--option value | --option=value]`; `--json` and
+`--help`/`-h` go anywhere; `--` ends the options (a text starting with `--` can be written);
+single-dash words are arguments. `runCli(argv, io)` checks the arguments first and connects only
+at the first request, so bad arguments exit 2 even when Mindal is not running.
+
+| Command | Request | Plain output |
+| --- | --- | --- |
+| `workspace list` | `workspace.list` | table `ID NAME SESSIONS CWD` (nothing when empty) |
+| `workspace new <name> [--cwd dir]` | `workspace.create` (cwd resolved against the CLI's folder, default the CLI's folder) | the ID |
+| `workspace rename <W> <name>` / `close <W>` | `workspace.rename` / `workspace.close` | nothing |
+| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names) | table `ID WORKSPACE NAME STATE STATUS TITLE` |
+| `session new --workspace W [--name] [--cwd] [--exec]` | `session.create` with `owner = MINDAL_SESSION_ID` | the ID |
+| `session read <s> [--lines N]` | `session.read` | the text |
+| `session write <s> <text> [--timeout sec]` | `session.write` (never presses Enter) | nothing |
+| `session press <s> <key>` | `session.press` | nothing |
+| `session wait <s> (--status a,b \| --exit) [--timeout sec]` | `session.wait` | the status reached, or the exit code (`unknown` when there is none) |
+| `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
+| `status set <s> <state> [--msg text]` | `session.setStatus` | nothing |
+| `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
+| `skill show` | — | `src/cli/skill.md` |
+| `setup claude` | — | what was installed |
+
+Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
+result object (`{text}` for `read` and `skill show`, `{ok: true}` for `write`/`press`, `{status}`
+or `{exitCode}` for `wait`), an error prints `{"error": {"code", "message"}}` on stdout; without
+it errors go to stderr as `mindal: <message>` (usage errors add a pointer to `--help`). Error
+codes are the protocol's plus `not_running`; exit codes: `invalid_params` 2, `not_found` and
+`ambiguous` 3, `not_running` 4, everything else (`timeout`, `exited`, `internal`, a lost
+connection) 1. `src/cli/client.ts` finds the socket (`MINDAL_SOCKET`, else `<dataDir>/socket-path`
+with the data folder rule below; a missing file, socket or a refused connection is
+`not_running`) and sends numbered NDJSON requests over one connection.
+
 ## Data folder
 
 `MINDAL_DATA_DIR` if set (resolved to an absolute path against the current folder; main applies
 it to Electron's `userData` before `ready`, and the CLI uses the same rule), else
-Electron's `userData`. Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
+Electron's `userData` (the CLI computes the same default without Electron: `<appData>/mindal`,
+with `appData` = `~/Library/Application Support` on macOS, `%APPDATA%` on Windows,
+`$XDG_CONFIG_HOME` or `~/.config` on Linux). Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
 `bin/mindal` + `bin/mindal.cmd` (the shims: they set `MINDAL_DATA_DIR` to this folder and run
 `out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ),
 `shell-integration/` (the scripts, rewritten at startup when
@@ -330,8 +370,8 @@ they differ), `mindal.sock`, `socket-path`.
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | postinstall script, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
-| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim |
+| Unit | vitest project `unit` | `tests/unit/` | postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery) |
 | E2E | Playwright `_electron` | `tests/e2e/` | the app launches with a temp `MINDAL_DATA_DIR` and shows its window |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 

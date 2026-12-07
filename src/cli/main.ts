@@ -1,4 +1,633 @@
 // The `mindal` CLI: argument parsing, command table, --json and exit codes.
-// The commands are implemented in Task 7; until then the CLI only reports that.
-process.stderr.write('mindal: the CLI is not implemented yet\n');
-process.exitCode = 1;
+//   mindal <noun> <verb> [arguments] [options]
+// The parser is hand-written (no dependencies): options are `--name value` or `--name=value`
+// after the noun and verb, `--json` and `--help`/`-h` go anywhere, and `--` ends the options
+// (so a text starting with `--` can be written). Success prints a short plain result, or the
+// result object with `--json`; errors print `mindal: <message>` to stderr, or
+// `{"error": {"code", "message"}}` to stdout with `--json`.
+// Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
+// ambiguous, 4 Mindal not running.
+import { resolve } from 'node:path';
+import { STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
+import { setupClaude } from './setup-claude';
+import skillText from './skill.md?raw';
+
+type Env = Record<string, string | undefined>;
+
+export const EXIT = { ok: 0, error: 1, usage: 2, notFound: 3, notRunning: 4 } as const;
+
+/** The CLI's error codes: the protocol's, plus `not_running` (Mindal could not be reached). */
+export type CliErrorCode = ErrorPayload['code'] | 'not_running';
+
+/** The exit code for an error code: usage 2, not found/ambiguous 3, not running 4, others 1. */
+export function exitCodeFor(code: string): number {
+  switch (code) {
+    case 'invalid_params':
+      return EXIT.usage;
+    case 'not_found':
+    case 'ambiguous':
+      return EXIT.notFound;
+    case 'not_running':
+      return EXIT.notRunning;
+    default:
+      return EXIT.error;
+  }
+}
+
+/** Invalid arguments (exit 2). `help` names the command whose help the message points to. */
+export class UsageError extends Error {
+  constructor(
+    message: string,
+    readonly help = 'mindal',
+  ) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The command table
+
+interface ArgSpec {
+  name: string;
+  help: string;
+}
+
+interface OptionSpec {
+  name: string;
+  /** The value's placeholder; absent for a flag. */
+  value?: string;
+  help: string;
+  required?: boolean;
+}
+
+/** What a command prints: `json` with `--json`, else `text` (nothing when null). */
+interface Output {
+  json: unknown;
+  text: string | null;
+}
+
+interface Context {
+  args: Record<string, string>;
+  options: Record<string, string | true | undefined>;
+  json: boolean;
+  env: Env;
+  cwd: string;
+  /** Prints one line to stdout (for streaming commands). */
+  print: (line: string) => void;
+  /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
+  call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  /** The connection (made now if not yet), for streaming commands. */
+  connection: () => Promise<MindalClient>;
+}
+
+interface Command {
+  noun: string;
+  verb: string;
+  summary: string;
+  /** The usage line, when the generated one does not say it well. */
+  usage?: string;
+  /** Lines shown under the usage in `--help`. */
+  details?: string[];
+  args: ArgSpec[];
+  options: OptionSpec[];
+  run: (ctx: Context) => Promise<Output>;
+}
+
+const SESSION_ARG: ArgSpec = { name: 's', help: 'the session: its ID, or its name together with --workspace' };
+const WORKSPACE_ARG: ArgSpec = { name: 'W', help: 'the workspace: its ID or name' };
+const SESSION_WORKSPACE: OptionSpec = { name: 'workspace', value: 'W', help: "the session's workspace (ID or name) when <s> is a name" };
+const SESSION_REF_DETAILS = ['Sessions are given explicitly: by ID (s_…), or by name with --workspace <W>.'];
+
+/** `{session, workspace?}` for the request. */
+function sessionRef(ctx: Context): Record<string, unknown> {
+  const ref: Record<string, unknown> = { session: ctx.args.s };
+  if (typeof ctx.options.workspace === 'string') ref.workspace = ctx.options.workspace;
+  return ref;
+}
+
+function stringOption(ctx: Context, name: string): string | undefined {
+  const value = ctx.options[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** `--timeout <seconds>` in milliseconds. */
+function timeoutMs(ctx: Context, help: string): number | undefined {
+  const value = stringOption(ctx, 'timeout');
+  if (value === undefined) return undefined;
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(value)) throw new UsageError(`--timeout must be a number of seconds: ${value}`, help);
+  return Math.round(Number(value) * 1000);
+}
+
+function silent(json: unknown): Output {
+  return { json, text: null };
+}
+
+/** Rows as columns separated by two spaces (the last column is not padded). */
+export function formatTable(rows: string[][]): string {
+  const widths: number[] = [];
+  for (const row of rows) row.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)));
+  return rows.map((row) => row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join('  ').trimEnd()).join('\n');
+}
+
+export function formatWorkspaces(workspaces: Workspace[]): string | null {
+  if (workspaces.length === 0) return null;
+  return formatTable([['ID', 'NAME', 'SESSIONS', 'CWD'], ...workspaces.map((ws) => [ws.id, ws.name, String(ws.sessions.length), ws.cwd])]);
+}
+
+export function formatSessions(sessions: Session[], workspaceNames: Map<string, string>): string | null {
+  if (sessions.length === 0) return null;
+  const rows = sessions.map((s) => [
+    s.id,
+    workspaceNames.get(s.workspace) ?? s.workspace,
+    s.name,
+    s.state === 'exited' ? (s.exitCode === null ? 'exited' : `exited ${s.exitCode}`) : 'running',
+    s.status.msg ? `${s.status.state}: ${s.status.msg}` : s.status.state,
+    s.title.replace(/[\r\n\t]/g, ' '),
+  ]);
+  return formatTable([['ID', 'WORKSPACE', 'NAME', 'STATE', 'STATUS', 'TITLE'], ...rows]);
+}
+
+/** Splits `--status a,b` into a list of known statuses. */
+export function parseStatusList(value: string, help = 'mindal session wait'): string[] {
+  const list = value
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s !== '');
+  if (list.length === 0) throw new UsageError('--status needs at least one status', help);
+  for (const status of list) {
+    if (!(STATUS_STATES as readonly string[]).includes(status)) {
+      throw new UsageError(`Unknown status: ${status} (one of: ${STATUS_STATES.join(', ')})`, help);
+    }
+  }
+  return list;
+}
+
+export const COMMANDS: Command[] = [
+  {
+    noun: 'workspace',
+    verb: 'list',
+    summary: 'List the workspaces',
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const workspaces = (await ctx.call('workspace.list')) as Workspace[];
+      return { json: workspaces, text: formatWorkspaces(workspaces) };
+    },
+  },
+  {
+    noun: 'workspace',
+    verb: 'new',
+    summary: 'Create a workspace and print its ID',
+    args: [{ name: 'name', help: 'the name of the new workspace' }],
+    options: [{ name: 'cwd', value: 'dir', help: "the workspace's folder (default: the current folder)" }],
+    run: async (ctx) => {
+      const cwd = resolve(ctx.cwd, stringOption(ctx, 'cwd') ?? '.');
+      const ws = (await ctx.call('workspace.create', { name: ctx.args.name, cwd })) as Workspace;
+      return { json: ws, text: ws.id };
+    },
+  },
+  {
+    noun: 'workspace',
+    verb: 'rename',
+    summary: 'Rename a workspace',
+    args: [WORKSPACE_ARG, { name: 'name', help: 'the new name' }],
+    options: [],
+    run: async (ctx) => silent(await ctx.call('workspace.rename', { workspace: ctx.args.W, name: ctx.args.name })),
+  },
+  {
+    noun: 'workspace',
+    verb: 'close',
+    summary: 'Close a workspace and all its sessions',
+    args: [WORKSPACE_ARG],
+    options: [],
+    run: async (ctx) => silent(await ctx.call('workspace.close', { workspace: ctx.args.W })),
+  },
+  {
+    noun: 'session',
+    verb: 'list',
+    summary: 'List the sessions with their statuses',
+    args: [],
+    options: [{ name: 'workspace', value: 'W', help: 'only the sessions of this workspace (ID or name)' }],
+    run: async (ctx) => {
+      const workspace = stringOption(ctx, 'workspace');
+      const sessions = (await ctx.call('session.list', workspace === undefined ? {} : { workspace })) as Session[];
+      if (ctx.json) return { json: sessions, text: null };
+      const workspaces = (await ctx.call('workspace.list')) as Workspace[];
+      return { json: sessions, text: formatSessions(sessions, new Map(workspaces.map((ws) => [ws.id, ws.name]))) };
+    },
+  },
+  {
+    noun: 'session',
+    verb: 'new',
+    summary: 'Create a session and print its ID',
+    details: [
+      'The session runs your login shell, or the program of --exec instead of a shell.',
+      'Created from inside a Mindal session, the new session belongs to the calling session',
+      'and its keyboard input is locked until the user unlocks it.',
+    ],
+    args: [],
+    options: [
+      { name: 'workspace', value: 'W', help: 'the workspace to create the session in (ID or name)', required: true },
+      { name: 'name', value: 'name', help: 'the session name (default: shell, or the program name; -2, -3 … when taken)' },
+      { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
+      { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
+    ],
+    run: async (ctx) => {
+      const params: Record<string, unknown> = { workspace: ctx.options.workspace };
+      const name = stringOption(ctx, 'name');
+      const cwd = stringOption(ctx, 'cwd');
+      const exec = stringOption(ctx, 'exec');
+      if (name !== undefined) params.name = name;
+      if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
+      if (exec !== undefined) params.exec = exec;
+      if (ctx.env.MINDAL_SESSION_ID) params.owner = ctx.env.MINDAL_SESSION_ID;
+      const session = (await ctx.call('session.create', params)) as Session;
+      return { json: session, text: session.id };
+    },
+  },
+  {
+    noun: 'session',
+    verb: 'read',
+    summary: "Print a session's screen and history as text",
+    details: SESSION_REF_DETAILS,
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE, { name: 'lines', value: 'N', help: 'only the last N lines' }],
+    run: async (ctx) => {
+      const params = sessionRef(ctx);
+      const lines = stringOption(ctx, 'lines');
+      if (lines !== undefined) {
+        if (!/^[1-9]\d*$/.test(lines)) throw new UsageError(`--lines must be a positive whole number: ${lines}`, 'mindal session read');
+        params.lines = Number(lines);
+      }
+      const result = (await ctx.call('session.read', params)) as { text: string };
+      return { json: result, text: result.text === '' ? null : result.text };
+    },
+  },
+  {
+    noun: 'session',
+    verb: 'write',
+    summary: 'Type text into a session (does not press Enter)',
+    details: [
+      'The text is typed as from a keyboard. It does NOT press Enter: run',
+      '`mindal session press <s> enter` next to run a command or send a message.',
+      'A new shell session gets the text once its first prompt is shown (fails with a timeout',
+      'otherwise); a running program gets it at once. Multi-line text is sent as a bracketed',
+      'paste when the program supports it. Use -- before a text that starts with --.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG, { name: 'text', help: 'the text to type' }],
+    options: [SESSION_WORKSPACE, { name: 'timeout', value: 'seconds', help: "how long to wait for a new shell's first prompt (default: 10)" }],
+    run: async (ctx) => {
+      const params = { ...sessionRef(ctx), text: ctx.args.text };
+      const timeout = timeoutMs(ctx, 'mindal session write');
+      return silent(await ctx.call('session.write', timeout === undefined ? params : { ...params, timeoutMs: timeout }));
+    },
+  },
+  {
+    noun: 'session',
+    verb: 'press',
+    summary: 'Press a key in a session',
+    details: [
+      'Keys: enter, tab, esc, backspace, delete, up, down, left, right, home, end, pgup, pgdn,',
+      'space, ctrl+<letter> (e.g. ctrl+c).',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG, { name: 'key', help: 'the key to press' }],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.press', { ...sessionRef(ctx), key: ctx.args.key })),
+  },
+  {
+    noun: 'session',
+    verb: 'wait',
+    summary: "Wait for a session's status or for its program to exit",
+    usage: 'mindal session wait <s> (--status <list> | --exit) [--workspace <W>] [--timeout <seconds>] [--json]',
+    details: [
+      'Give exactly one of --status and --exit.',
+      '--status returns at once if the status was already reported since the last write/press',
+      'into the session, else on the next matching `status set`; it prints the status reached.',
+      '--exit waits until the program (or shell) exits and prints its exit code (`unknown` when',
+      'the app was restarted while it ran); the CLI itself then exits with 0.',
+      'Exits with 1 on a timeout.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'status', value: 'list', help: `one status or a comma-separated list (${STATUS_STATES.join(', ')}), e.g. done,blocked` },
+      { name: 'exit', help: 'wait for the session to exit' },
+      { name: 'timeout', value: 'seconds', help: 'give up after this many seconds (default: wait forever)' },
+    ],
+    run: async (ctx) => {
+      const help = 'mindal session wait';
+      const status = stringOption(ctx, 'status');
+      const exit = ctx.options.exit === true;
+      if ((status !== undefined) === exit) throw new UsageError('Give either --status <list> or --exit', help);
+      const params: Record<string, unknown> = sessionRef(ctx);
+      if (status !== undefined) params.statuses = parseStatusList(status, help);
+      else params.exit = true;
+      const timeout = timeoutMs(ctx, help);
+      if (timeout !== undefined) params.timeoutMs = timeout;
+      const result = (await ctx.call('session.wait', params)) as { status: string } | { exitCode: number | null };
+      if ('status' in result) return { json: result, text: result.status };
+      return { json: result, text: result.exitCode === null ? 'unknown' : String(result.exitCode) };
+    },
+  },
+  {
+    noun: 'session',
+    verb: 'rename',
+    summary: 'Rename a session',
+    details: SESSION_REF_DETAILS,
+    args: [SESSION_ARG, { name: 'name', help: 'the new name (unique in the workspace)' }],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.rename', { ...sessionRef(ctx), name: ctx.args.name })),
+  },
+  {
+    noun: 'session',
+    verb: 'close',
+    summary: 'Close a session (its processes are killed)',
+    details: SESSION_REF_DETAILS,
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.close', sessionRef(ctx))),
+  },
+  {
+    noun: 'status',
+    verb: 'set',
+    summary: "Set a session's status (shown in the sidebar)",
+    details: [`States: ${STATUS_STATES.join(', ')}.`, ...SESSION_REF_DETAILS],
+    args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
+    options: [SESSION_WORKSPACE, { name: 'msg', value: 'text', help: 'a short message shown with the status' }],
+    run: async (ctx) => {
+      const params: Record<string, unknown> = { ...sessionRef(ctx), state: ctx.args.state };
+      const msg = stringOption(ctx, 'msg');
+      if (msg !== undefined) params.msg = msg;
+      return silent(await ctx.call('session.setStatus', params));
+    },
+  },
+  {
+    noun: 'events',
+    verb: '',
+    summary: 'Print events as JSON lines until interrupted',
+    details: ['Each line is {"event": "<name>", "data": <the workspace or session after the change>}.'],
+    args: [],
+    options: [{ name: 'workspace', value: 'W', help: 'only the events of this workspace (ID or name)' }],
+    run: async (ctx) => {
+      const workspace = stringOption(ctx, 'workspace');
+      const client = await ctx.connection();
+      await client.subscribe(workspace === undefined ? {} : { workspace }, (message: EventMessage) => ctx.print(JSON.stringify(message)));
+      await client.closed;
+      throw new ConnectionLostError();
+    },
+  },
+  {
+    noun: 'skill',
+    verb: 'show',
+    summary: 'Print the instructions for agents',
+    args: [],
+    options: [],
+    run: async () => ({ json: { text: skillText }, text: skillText.replace(/\n+$/, '') }),
+  },
+  {
+    noun: 'setup',
+    verb: 'claude',
+    summary: 'Install the Mindal skill and status hooks into Claude Code',
+    args: [],
+    options: [],
+    run: async () => {
+      const result = await setupClaude();
+      return { json: result, text: result.message };
+    },
+  },
+];
+
+const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
+
+function commandName(command: Command): string {
+  return command.verb ? `mindal ${command.noun} ${command.verb}` : `mindal ${command.noun}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Help
+
+const GLOBAL_OPTIONS: OptionSpec[] = [
+  { name: 'json', help: 'print the result (or the error) as JSON' },
+  { name: 'help', help: 'show this help' },
+];
+
+function optionLabel(option: OptionSpec): string {
+  const name = option.name === 'help' ? '-h, --help' : `--${option.name}`;
+  return option.value ? `${name} <${option.value}>` : name;
+}
+
+function usageLine(command: Command): string {
+  if (command.usage) return command.usage;
+  const parts = [commandName(command), ...command.args.map((a) => `<${a.name}>`)];
+  for (const option of command.options) parts.push(option.required ? optionLabel(option) : `[${optionLabel(option)}]`);
+  parts.push('[--json]');
+  return parts.join(' ');
+}
+
+function listing(entries: [string, string][]): string[] {
+  const width = Math.max(...entries.map(([label]) => label.length));
+  return entries.map(([label, help]) => `  ${label.padEnd(width)}  ${help}`);
+}
+
+export function commandHelp(command: Command): string {
+  const lines = [`Usage: ${usageLine(command)}`, '', `${command.summary}.`];
+  if (command.details) lines.push('', ...command.details);
+  if (command.args.length > 0) lines.push('', 'Arguments:', ...listing(command.args.map((a) => [`<${a.name}>`, a.help])));
+  lines.push('', 'Options:', ...listing([...command.options, ...GLOBAL_OPTIONS].map((o) => [optionLabel(o), o.required ? `${o.help} (required)` : o.help])));
+  return lines.join('\n');
+}
+
+function nounHelp(noun: string): string {
+  const commands = COMMANDS.filter((c) => c.noun === noun);
+  return [`Usage: mindal ${noun} <command> [arguments] [options]`, '', 'Commands:', ...listing(commands.map((c) => [c.verb, c.summary])), '', `Run 'mindal ${noun} <command> --help' for a command's arguments and options.`].join('\n');
+}
+
+export function mainHelp(): string {
+  return [
+    'Usage: mindal <command> [arguments] [options]',
+    '',
+    'Drives Mindal, the terminal for agents: workspaces, sessions and their statuses.',
+    '',
+    'Commands:',
+    ...listing(COMMANDS.map((c) => [commandName(c).slice('mindal '.length), c.summary])),
+    '',
+    'Sessions are given explicitly: by ID (s_…), or by name with --workspace <W> (ID or name).',
+    'Every command takes --json (machine-readable output) and --help.',
+    '',
+    'Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or',
+    'ambiguous, 4 Mindal is not running.',
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parsing
+
+export type Parsed =
+  | { kind: 'help'; text: string; json: boolean }
+  | { kind: 'command'; command: Command; args: Record<string, string>; options: Record<string, string | true>; json: boolean };
+
+/** Parses the arguments (without `node` and the script); throws `UsageError`. */
+export function parseArgs(argv: string[]): Parsed {
+  let json = false;
+  let help = false;
+  let command: Command | undefined;
+  let noun: string | undefined;
+  const words: string[] = [];
+  const options: Record<string, string | true> = {};
+  let endOfOptions = false;
+
+  const helpTarget = (): string => (command ? commandName(command) : noun ? `mindal ${noun}` : 'mindal');
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true;
+      continue;
+    }
+    if (!endOfOptions && (arg === '-h' || arg === '--help')) {
+      help = true;
+      continue;
+    }
+    if (!endOfOptions && arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (!endOfOptions && arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const name = eq < 0 ? arg.slice(2) : arg.slice(2, eq);
+      const spec = command?.options.find((o) => o.name === name);
+      if (!spec) throw new UsageError(`Unknown option: --${name}`, helpTarget());
+      if (Object.hasOwn(options, name)) throw new UsageError(`--${name} is given twice`, helpTarget());
+      if (!spec.value) {
+        if (eq >= 0) throw new UsageError(`--${name} takes no value`, helpTarget());
+        options[name] = true;
+      } else if (eq >= 0) {
+        options[name] = arg.slice(eq + 1);
+      } else {
+        const value = argv[i + 1];
+        if (value === undefined) throw new UsageError(`--${name} needs a value <${spec.value}>`, helpTarget());
+        options[name] = value;
+        i++;
+      }
+      continue;
+    }
+    // A word: the noun, the verb, then the command's arguments.
+    if (noun === undefined) {
+      if (!NOUNS.includes(arg)) throw new UsageError(`Unknown command: ${arg}`);
+      noun = arg;
+      command = COMMANDS.find((c) => c.noun === noun && c.verb === '');
+      continue;
+    }
+    if (command === undefined) {
+      command = COMMANDS.find((c) => c.noun === noun && c.verb === arg);
+      if (!command) throw new UsageError(`Unknown command: ${noun} ${arg}`, `mindal ${noun}`);
+      continue;
+    }
+    words.push(arg);
+  }
+
+  if (help || noun === undefined || command === undefined) {
+    const text = command ? commandHelp(command) : noun ? nounHelp(noun) : mainHelp();
+    if (help) return { kind: 'help', text, json };
+    throw new UsageError(noun ? `Missing command: mindal ${noun} <command>` : 'Missing command', helpTarget());
+  }
+
+  const target = commandName(command);
+  if (words.length < command.args.length) {
+    throw new UsageError(`Missing argument <${command.args[words.length]!.name}>`, target);
+  }
+  if (words.length > command.args.length) throw new UsageError(`Unexpected argument: ${words[command.args.length]}`, target);
+  for (const option of command.options) {
+    if (option.required && !Object.hasOwn(options, option.name)) throw new UsageError(`Missing option --${option.name} <${option.value}>`, target);
+  }
+  const args: Record<string, string> = {};
+  command.args.forEach((spec, i) => (args[spec.name] = words[i]!));
+  return { kind: 'command', command, args, options, json };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running
+
+export interface CliIo {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+  env: Env;
+  cwd: string;
+}
+
+function errorPayload(error: unknown): { code: CliErrorCode; message: string } {
+  if (error instanceof UsageError) return { code: 'invalid_params', message: error.message };
+  if (error instanceof NotRunningError) return { code: 'not_running', message: error.message };
+  if (error instanceof RemoteError) return error.payload;
+  return { code: 'internal', message: error instanceof Error ? error.message : String(error) };
+}
+
+/** Runs the CLI; resolves the exit code. Never throws. */
+export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  // Known before parsing, so that usage errors are printed as JSON too.
+  const endOfOptions = argv.indexOf('--');
+  const json = (endOfOptions < 0 ? argv : argv.slice(0, endOfOptions)).includes('--json');
+  // Set by `connection()`; a holder, so the `finally` below sees the closure's assignment.
+  const opened: { client: MindalClient | null } = { client: null };
+  try {
+    const parsed = parseArgs(argv);
+    if (parsed.kind === 'help') {
+      io.stdout(parsed.json ? `${JSON.stringify({ help: parsed.text })}\n` : `${parsed.text}\n`);
+      return EXIT.ok;
+    }
+    const { command } = parsed;
+    let connecting: Promise<MindalClient> | null = null;
+    const connection = (): Promise<MindalClient> => {
+      connecting ??= MindalClient.connect(discoverSocket(io.env, io.cwd)).then((c) => (opened.client = c));
+      return connecting;
+    };
+    const output = await command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: parsed.json,
+      env: io.env,
+      cwd: io.cwd,
+      print: (line) => io.stdout(`${line}\n`),
+      call: async (method, params) => (await connection()).call(method, params),
+      connection,
+    });
+    if (parsed.json) io.stdout(`${JSON.stringify(output.json ?? null)}\n`);
+    else if (output.text !== null) io.stdout(`${output.text}\n`);
+    return EXIT.ok;
+  } catch (error) {
+    const payload = errorPayload(error);
+    if (json) io.stdout(`${JSON.stringify({ error: payload })}\n`);
+    else {
+      io.stderr(`mindal: ${payload.message}\n`);
+      if (error instanceof UsageError) io.stderr(`Run '${error.help} --help' for usage.\n`);
+    }
+    return exitCodeFor(payload.code);
+  } finally {
+    opened.client?.close();
+  }
+}
+
+async function main(): Promise<void> {
+  // `mindal events | head -1`: a closed pipe ends the CLI quietly.
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EPIPE') process.exit(EXIT.ok);
+    throw error;
+  });
+  const code = await runCli(process.argv.slice(2), {
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
+    env: process.env,
+    cwd: process.cwd(),
+  });
+  process.exitCode = code;
+}
+
+// Run only as the entry point (the bundle), not when a test imports the parser.
+if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
+  void main();
+}

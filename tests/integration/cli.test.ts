@@ -1,0 +1,315 @@
+// The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
+// folder and a clean bash: every command, plain and --json output, exit codes 1–4.
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { sanitizedEnv } from '../test-env';
+
+const posix = process.platform !== 'win32';
+const repoRoot = join(import.meta.dirname, '..', '..');
+const CLI = join(repoRoot, 'out', 'cli', 'mindal.js');
+const RUN_CORE = join(repoRoot, 'out', 'core', 'run-core.js');
+// Short root: the socket path must stay below the unix limit. realpath: macOS's /private/var.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-cli-')));
+const home = join(root, 'home');
+const dataDir = join(root, 'data');
+const emptyDataDir = join(root, 'empty');
+for (const dir of [home, dataDir, emptyDataDir]) mkdirSync(dir);
+
+interface Result {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs the bundled CLI; `env` is added to a clean environment pointing at the test data folder. */
+function cli(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<Result> {
+  const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, ...options.env };
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], { env, cwd: options.cwd ?? root, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+/** Runs the CLI with --json, expects exit 0 and returns the parsed output. */
+async function json<T>(args: string[], options?: Parameters<typeof cli>[1]): Promise<T> {
+  const result = await cli([...args, '--json'], options);
+  expect(result, result.stderr).toMatchObject({ code: 0 });
+  return JSON.parse(result.stdout) as T;
+}
+
+/** Runs the CLI and expects exit 0; returns stdout without the trailing newline. */
+async function ok(args: string[], options?: Parameters<typeof cli>[1]): Promise<string> {
+  const result = await cli(args, options);
+  expect(result, result.stderr).toMatchObject({ code: 0 });
+  return result.stdout.replace(/\n$/, '');
+}
+
+/** The error of a failed --json run, with its exit code. */
+async function jsonError(args: string[]): Promise<{ exit: number | null; code: string; message: string }> {
+  const result = await cli([...args, '--json']);
+  const parsed = JSON.parse(result.stdout) as { error: { code: string; message: string } };
+  return { exit: result.code, ...parsed.error };
+}
+
+let core: ChildProcess | undefined;
+let socket = '';
+
+beforeAll(async () => {
+  if (!posix) return;
+  const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc' };
+  delete env.ZDOTDIR;
+  delete env.BASH_ENV;
+  delete env.ENV;
+  const child = spawn(process.execPath, [RUN_CORE], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  core = child;
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  const line = await new Promise<string>((resolve, reject) => {
+    createInterface({ input: child.stdout }).once('line', resolve);
+    child.once('exit', (code) => reject(new Error(`run-core exited with ${code}: ${stderr}`)));
+  });
+  socket = (JSON.parse(line) as { socket: string }).socket;
+});
+
+afterAll(async () => {
+  if (core && core.exitCode === null) {
+    const exited = new Promise((resolve) => core!.once('exit', resolve));
+    core.kill('SIGTERM');
+    await exited;
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function waitForRead(args: string[], needle: RegExp): Promise<string> {
+  let text = '';
+  await vi.waitFor(
+    async () => {
+      text = await ok(['session', 'read', ...args]);
+      if (!needle.test(text)) throw new Error(`${String(needle)} not in:\n${text}`);
+    },
+    { timeout: 10_000, interval: 100 },
+  );
+  return text;
+}
+
+describe.runIf(posix)('mindal CLI against run-core', () => {
+  it('creates, lists, renames and closes workspaces', async () => {
+    const id = await ok(['workspace', 'new', 'demo-ws', '--cwd', 'sub'], { cwd: home });
+    expect(id).toMatch(/^ws_[a-z0-9]+$/);
+    const listed = await json<Workspace[]>(['workspace', 'list']);
+    expect(listed.find((ws) => ws.id === id)).toMatchObject({ name: 'demo-ws', cwd: join(home, 'sub'), sessions: [] });
+    expect(await ok(['workspace', 'list'])).toMatch(new RegExp(`^${id}\\s+demo-ws\\s+0\\s+${join(home, 'sub')}$`, 'm'));
+    // The default cwd is the CLI's current folder.
+    const here = await json<Workspace>(['workspace', 'new', 'here-ws'], { cwd: home });
+    expect(here.cwd).toBe(home);
+
+    expect(await ok(['workspace', 'rename', 'demo-ws', 'renamed-ws'])).toBe('');
+    expect((await json<Workspace>(['workspace', 'rename', id, 'renamed2-ws'])).name).toBe('renamed2-ws');
+    expect((await json<Workspace>(['workspace', 'close', 'renamed2-ws'])).id).toBe(id);
+    expect(await ok(['workspace', 'close', here.id])).toBe('');
+    expect((await json<Workspace[]>(['workspace', 'list'])).map((ws) => ws.id)).not.toContain(id);
+  });
+
+  it('creates sessions, writes, presses and reads them by name and ID', async () => {
+    await ok(['workspace', 'new', 'demo', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', 'demo', '--name', 'worker']);
+    expect(id).toMatch(/^s_[a-z0-9]+$/);
+    const ref = ['worker', '--workspace', 'demo'];
+    expect(await ok(['session', 'write', ...ref, 'echo $((6*7))'])).toBe('');
+    expect(await json(['session', 'press', ...ref, 'enter'])).toEqual({ ok: true });
+    await waitForRead(ref, /^42$/m);
+    expect(await ok(['session', 'read', id, '--lines', '1'])).not.toContain('42');
+    const read = await json<{ text: string }>(['session', 'read', id]);
+    expect(read.text).toMatch(/^42$/m);
+    // A text after -- may start with dashes; write never presses Enter.
+    const dashed = await cli(['session', 'write', id, '--json', '--', '--not-an-option']);
+    expect(JSON.parse(dashed.stdout)).toEqual({ ok: true });
+    await waitForRead([id], /--not-an-option/);
+    await ok(['session', 'press', id, 'ctrl+c']);
+
+    const listed = await json<Session[]>(['session', 'list', '--workspace', 'demo']);
+    expect(listed.map((s) => s.name)).toEqual(['worker']);
+    expect(await ok(['session', 'list', '--workspace', 'demo'])).toMatch(new RegExp(`^${id}\\s+demo\\s+worker\\s+running\\s+idle`, 'm'));
+
+    expect(await ok(['session', 'rename', ...ref, 'worker-2'])).toBe('');
+    expect((await json<Session>(['session', 'close', 'worker-2', '--workspace', 'demo'])).id).toBe(id);
+    expect((await cli(['session', 'read', id])).code).toBe(3);
+  });
+
+  it('passes the calling session as the owner and locks the new session', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'owners', '--cwd', home]);
+    mkdirSync(join(home, 'sub'), { recursive: true });
+    const parent = await json<Session>(['session', 'new', '--workspace', ws.id]);
+    expect(parent).toMatchObject({ owner: 'user', userInput: 'unlocked', name: 'shell', cwd: home });
+    const child = await json<Session>(['session', 'new', '--workspace', 'owners', '--cwd', 'sub'], { env: { MINDAL_SESSION_ID: parent.id }, cwd: home });
+    expect(child).toMatchObject({ owner: parent.id, userInput: 'locked', name: 'shell-2', cwd: join(home, 'sub') });
+  });
+
+  it('waits for an exec session to exit and prints its code', async () => {
+    await ok(['workspace', 'new', 'exec-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', 'exec-ws', '--exec', "sh -c 'sleep 0.3; exit 3'"]);
+    const waited = await cli(['session', 'wait', id, '--exit', '--timeout', '10']);
+    expect(waited).toMatchObject({ code: 0, stdout: '3\n' });
+    expect(await json(['session', 'wait', id, '--exit'])).toEqual({ exitCode: 3 });
+    const missing = await ok(['session', 'new', '--workspace', 'exec-ws', '--exec', 'no-such-program-mindal']);
+    expect(await ok(['session', 'wait', missing, '--exit'])).toBe('127');
+    // A write into an exited session fails with 1.
+    expect(await jsonError(['session', 'write', missing, 'x'])).toMatchObject({ exit: 1, code: 'exited' });
+  });
+
+  it('sets statuses and waits for them', async () => {
+    await ok(['workspace', 'new', 'status-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', 'status-ws', '--name', 'agent']);
+    const waiting = cli(['session', 'wait', 'agent', '--workspace', 'status-ws', '--status', 'done,blocked', '--timeout', '20']);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await ok(['status', 'set', id, 'working'])).toBe('');
+    const set = await json<Session>(['status', 'set', 'agent', '--workspace', 'status-ws', 'blocked', '--msg', 'needs approval']);
+    expect(set.status).toMatchObject({ state: 'blocked', msg: 'needs approval' });
+    expect(await waiting).toMatchObject({ code: 0, stdout: 'blocked\n' });
+    // Already reported: returns at once.
+    expect(await json(['session', 'wait', id, '--status', 'blocked'])).toEqual({ status: 'blocked' });
+    // A timeout exits 1.
+    const timedOut = await cli(['session', 'wait', id, '--status', 'done', '--timeout', '0.3']);
+    expect(timedOut.code).toBe(1);
+    expect(timedOut.stderr).toMatch(/^mindal: Timed out/);
+    expect(await jsonError(['session', 'wait', id, '--status', 'done', '--timeout', '0.2'])).toMatchObject({ exit: 1, code: 'timeout' });
+    expect(await jsonError(['status', 'set', id, 'finished'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await ok(['session', 'list', '--workspace', 'status-ws'])).toMatch(/blocked: needs approval/);
+  });
+
+  it('streams events as JSON lines', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'events-ws', '--cwd', home]);
+    const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
+    const child = spawn(process.execPath, [CLI, 'events', '--workspace', 'events-ws'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    try {
+      const lines: string[] = [];
+      createInterface({ input: child.stdout }).on('line', (line) => lines.push(line));
+      // The subscription is made once the CLI has connected: create sessions until one shows.
+      let id = '';
+      await vi.waitFor(
+        async () => {
+          if (lines.length === 0) id = await ok(['session', 'new', '--workspace', ws.id]);
+          if (!lines.some((l) => l.includes(id))) throw new Error('no event yet');
+        },
+        { timeout: 10_000, interval: 200 },
+      );
+      const created = lines.map((l) => JSON.parse(l) as EventMessage).find((m) => m.event === 'session.created' && m.data.id === id);
+      expect(created?.data).toMatchObject({ workspace: ws.id });
+      // Events of other workspaces are not shown.
+      await ok(['workspace', 'new', 'other-ws', '--cwd', home]);
+      await ok(['status', 'set', id, 'done']);
+      await vi.waitFor(() => expect(lines.some((l) => l.includes('"session.status"'))).toBe(true));
+      expect(lines.some((l) => l.includes('other-ws'))).toBe(false);
+    } finally {
+      child.kill('SIGTERM');
+    }
+  });
+
+  it('finds the socket through MINDAL_SOCKET', async () => {
+    const listed = await json<Workspace[]>(['workspace', 'list'], { env: { MINDAL_DATA_DIR: emptyDataDir, MINDAL_SOCKET: socket } });
+    expect(listed.length).toBeGreaterThan(0);
+  });
+
+  it('exits 3 for unknown or ambiguous targets', async () => {
+    await ok(['workspace', 'new', 'dup', '--cwd', home]);
+    await ok(['workspace', 'new', 'dup', '--cwd', home]);
+    expect(await jsonError(['session', 'list', '--workspace', 'dup'])).toMatchObject({ exit: 3, code: 'ambiguous' });
+    expect(await jsonError(['session', 'new', '--workspace', 'dup'])).toMatchObject({ exit: 3, code: 'ambiguous' });
+    expect(await jsonError(['workspace', 'close', 'nope'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['session', 'read', 's_zzzz'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['session', 'read', 'ghost', '--workspace', 'demo'])).toMatchObject({ exit: 3, code: 'not_found' });
+    const plain = await cli(['session', 'press', 's_zzzz', 'enter']);
+    expect(plain).toMatchObject({ code: 3, stdout: '' });
+    expect(plain.stderr).toBe('mindal: Session not found: s_zzzz\n');
+  });
+
+  it('exits 2 for bad arguments, also those the server rejects', async () => {
+    expect(await jsonError(['session', 'read', 'worker'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await jsonError(['workspace', 'new', 's_abcd'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await jsonError(['session', 'press', 's_zzzz', 'enter', 'extra'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    const ws = await json<Workspace>(['workspace', 'new', 'args-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', ws.id]);
+    expect(await jsonError(['session', 'press', id, 'hyperspace'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await jsonError(['session', 'write', id, 'x', '--timeout', '3000000'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await jsonError(['session', 'wait', id, '--exit', '--timeout', '3000000'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect((await cli(['session', 'wait', id])).code).toBe(2);
+  });
+
+  it('prints valid JSON for every command', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'json-ws', '--cwd', home]);
+    expect(ws.name).toBe('json-ws');
+    expect(Array.isArray(await json(['workspace', 'list']))).toBe(true);
+    expect(await json<Workspace>(['workspace', 'rename', ws.id, 'json-ws2'])).toMatchObject({ id: ws.id, name: 'json-ws2' });
+    const s = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'j']);
+    expect(Array.isArray(await json(['session', 'list']))).toBe(true);
+    expect(await json(['session', 'write', s.id, 'echo json'])).toEqual({ ok: true });
+    expect(await json(['session', 'press', s.id, 'enter'])).toEqual({ ok: true });
+    expect(await json(['session', 'read', s.id, '--lines', '5'])).toHaveProperty('text');
+    expect(await json<Session>(['status', 'set', s.id, 'done'])).toMatchObject({ id: s.id, status: { state: 'done' } });
+    expect(await json(['session', 'wait', s.id, '--status', 'done'])).toEqual({ status: 'done' });
+    expect(await json<Session>(['session', 'rename', s.id, 'j2'])).toMatchObject({ name: 'j2' });
+    expect(await json<Session>(['session', 'close', s.id])).toMatchObject({ id: s.id });
+    expect(await json<Workspace>(['workspace', 'close', ws.id])).toMatchObject({ id: ws.id });
+    expect(await json(['skill', 'show'])).toHaveProperty('text');
+    expect(await json(['setup', 'claude'], { env: { CLAUDE_CONFIG_DIR: join(root, 'claude') } })).toHaveProperty('installed');
+    expect(await json(['--help'])).toHaveProperty('help');
+  });
+});
+
+describe('mindal CLI without a running Mindal', () => {
+  const env = { MINDAL_DATA_DIR: emptyDataDir };
+  const serverCommands = [
+    ['workspace', 'list'],
+    ['workspace', 'new', 'x'],
+    ['workspace', 'rename', 'x', 'y'],
+    ['workspace', 'close', 'x'],
+    ['session', 'list'],
+    ['session', 'new', '--workspace', 'x'],
+    ['session', 'read', 's_abcd'],
+    ['session', 'write', 's_abcd', 'text'],
+    ['session', 'press', 's_abcd', 'enter'],
+    ['session', 'wait', 's_abcd', '--status', 'done'],
+    ['session', 'wait', 's_abcd', '--exit'],
+    ['session', 'rename', 's_abcd', 'y'],
+    ['session', 'close', 's_abcd'],
+    ['status', 'set', 's_abcd', 'done'],
+    ['events'],
+  ];
+
+  it.each(serverCommands)('exits 4 for %s %s', async (...args) => {
+    const plain = await cli(args, { env });
+    expect(plain).toMatchObject({ code: 4, stdout: '', stderr: 'mindal: Mindal is not running\n' });
+    const asJson = await cli([...args, '--json'], { env });
+    expect(asJson.code).toBe(4);
+    expect(JSON.parse(asJson.stdout)).toEqual({ error: { code: 'not_running', message: 'Mindal is not running' } });
+  });
+
+  it('exits 4 when MINDAL_SOCKET names a socket nobody listens on', async () => {
+    const result = await cli(['session', 'list'], { env: { MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
+    expect(result.code).toBe(4);
+  });
+
+  it('runs skill show and setup claude', async () => {
+    const skill = await cli(['skill', 'show'], { env });
+    expect(skill).toMatchObject({ code: 0, stderr: '' });
+    expect(skill.stdout).toContain('Mindal');
+    const setup = await cli(['setup', 'claude', '--json'], { env: { ...env, CLAUDE_CONFIG_DIR: join(root, 'claude') } });
+    expect(setup.code).toBe(0);
+    expect(JSON.parse(setup.stdout)).toHaveProperty('installed');
+  });
+
+  it('exits 2 for bad arguments before looking for Mindal', async () => {
+    expect((await cli(['session', 'read'], { env })).code).toBe(2);
+    expect((await cli(['nope'], { env })).code).toBe(2);
+  });
+});

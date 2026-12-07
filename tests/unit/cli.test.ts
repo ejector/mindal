@@ -1,0 +1,236 @@
+// The `mindal` CLI without a server: parsing, help, exit codes, output formatting and socket
+// discovery.
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { dataDirFrom, defaultDataDir, discoverSocket, NotRunningError } from '../../src/cli/client';
+import {
+  COMMANDS,
+  EXIT,
+  exitCodeFor,
+  formatSessions,
+  formatTable,
+  formatWorkspaces,
+  parseArgs,
+  parseStatusList,
+  runCli,
+  UsageError,
+  type Parsed,
+} from '../../src/cli/main';
+import type { Session } from '../../src/core/protocol';
+
+const root = mkdtempSync(join(tmpdir(), 'mindal-cli-unit-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+function command(argv: string[]): Extract<Parsed, { kind: 'command' }> {
+  const parsed = parseArgs(argv);
+  if (parsed.kind !== 'command') throw new Error('expected a command');
+  return parsed;
+}
+
+function usage(argv: string[]): UsageError {
+  try {
+    parseArgs(argv);
+  } catch (error) {
+    if (error instanceof UsageError) return error;
+    throw error;
+  }
+  throw new Error(`no usage error for ${argv.join(' ')}`);
+}
+
+describe('parseArgs', () => {
+  it('finds the command, its arguments and options', () => {
+    const parsed = command(['session', 'write', 'worker', '--workspace', 'demo', 'echo hi']);
+    expect(`${parsed.command.noun} ${parsed.command.verb}`).toBe('session write');
+    expect(parsed.args).toEqual({ s: 'worker', text: 'echo hi' });
+    expect(parsed.options).toEqual({ workspace: 'demo' });
+    expect(parsed.json).toBe(false);
+  });
+
+  it('takes --name=value, flags and --json anywhere', () => {
+    const parsed = command(['--json', 'session', 'wait', 's_ab12', '--exit', '--timeout=5']);
+    expect(parsed.options).toEqual({ exit: true, timeout: '5' });
+    expect(parsed.json).toBe(true);
+    expect(command(['session', 'list', '--json']).json).toBe(true);
+  });
+
+  it('treats everything after -- and single-dash words as arguments', () => {
+    expect(command(['session', 'write', 's_ab12', '--', '--json']).args.text).toBe('--json');
+    expect(command(['session', 'write', 's_ab12', '--', '--help']).args.text).toBe('--help');
+    expect(command(['session', 'write', 's_ab12', '-la']).args.text).toBe('-la');
+    expect(command(['session', 'write', 's_ab12', '']).args.text).toBe('');
+  });
+
+  it('knows the commands without a verb', () => {
+    expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
+  });
+
+  it('has exactly the commands of the design', () => {
+    expect(COMMANDS.map((c) => `${c.noun} ${c.verb}`.trim())).toEqual([
+      'workspace list',
+      'workspace new',
+      'workspace rename',
+      'workspace close',
+      'session list',
+      'session new',
+      'session read',
+      'session write',
+      'session press',
+      'session wait',
+      'session rename',
+      'session close',
+      'status set',
+      'events',
+      'skill show',
+      'setup claude',
+    ]);
+  });
+
+  it('gives help for the CLI, a noun and every command', () => {
+    expect(parseArgs(['--help'])).toMatchObject({ kind: 'help', text: expect.stringContaining('Exit codes') });
+    expect(parseArgs(['session', '-h'])).toMatchObject({ kind: 'help', text: expect.stringContaining('wait') });
+    expect(parseArgs(['session', 'list', '--help', '--json'])).toMatchObject({ kind: 'help', json: true });
+    for (const c of COMMANDS) {
+      const parsed = parseArgs([c.noun, ...(c.verb ? [c.verb] : []), '--help']);
+      expect(parsed.kind).toBe('help');
+      expect(parsed.kind === 'help' && parsed.text).toContain('--json');
+    }
+    const write = parseArgs(['session', 'write', '--help']);
+    expect(write.kind === 'help' && write.text).toMatch(/does NOT press Enter/);
+    const wait = parseArgs(['session', 'wait', '--help']);
+    expect(wait.kind === 'help' && wait.text).toContain('(--status <list> | --exit)');
+  });
+
+  it('rejects bad arguments with a usage error pointing to the right help', () => {
+    expect(usage([]).message).toBe('Missing command');
+    expect(usage(['nope']).message).toBe('Unknown command: nope');
+    expect(usage(['session']).help).toBe('mindal session');
+    expect(usage(['session', 'nope']).message).toBe('Unknown command: session nope');
+    expect(usage(['session', 'read']).message).toBe('Missing argument <s>');
+    expect(usage(['session', 'read']).help).toBe('mindal session read');
+    expect(usage(['session', 'read', 'a', 'b']).message).toBe('Unexpected argument: b');
+    expect(usage(['session', 'read', 'a', '--nope']).message).toBe('Unknown option: --nope');
+    expect(usage(['session', 'read', 'a', '--lines']).message).toMatch(/--lines needs a value/);
+    expect(usage(['session', 'read', 'a', '--lines', '1', '--lines', '2']).message).toMatch(/given twice/);
+    expect(usage(['session', 'wait', 'a', '--exit=yes']).message).toMatch(/takes no value/);
+    expect(usage(['session', 'new']).message).toBe('Missing option --workspace <W>');
+    expect(usage(['--workspace', 'x', 'session', 'list']).message).toBe('Unknown option: --workspace');
+  });
+});
+
+describe('exit codes', () => {
+  it('maps error codes', () => {
+    expect(exitCodeFor('invalid_params')).toBe(EXIT.usage);
+    expect(exitCodeFor('not_found')).toBe(3);
+    expect(exitCodeFor('ambiguous')).toBe(3);
+    expect(exitCodeFor('not_running')).toBe(4);
+    for (const code of ['timeout', 'exited', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
+  });
+});
+
+describe('parseStatusList', () => {
+  it('splits a comma-separated list and checks each status', () => {
+    expect(parseStatusList('done')).toEqual(['done']);
+    expect(parseStatusList('done, blocked,')).toEqual(['done', 'blocked']);
+    expect(() => parseStatusList(',')).toThrow(UsageError);
+    expect(() => parseStatusList('done,finished')).toThrow(/Unknown status: finished/);
+  });
+});
+
+describe('formatting', () => {
+  it('aligns columns', () => {
+    expect(formatTable([['ID', 'NAME'], ['ws_1', 'a'], ['ws_22', 'bb']])).toBe('ID     NAME\nws_1   a\nws_22  bb');
+  });
+
+  it('lists workspaces and sessions, nothing for empty lists', () => {
+    expect(formatWorkspaces([])).toBeNull();
+    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
+    expect(formatSessions([], new Map())).toBeNull();
+    const session: Session = {
+      id: 's_a',
+      workspace: 'ws_a',
+      name: 'worker',
+      cwd: '/p',
+      mode: 'exec',
+      exec: 'false',
+      owner: 'user',
+      userInput: 'unlocked',
+      state: 'exited',
+      exitCode: 1,
+      title: 'a\ttitle',
+      status: { state: 'blocked', msg: 'needs input', at: 0 },
+    };
+    const text = formatSessions([session], new Map([['ws_a', 'demo']]));
+    expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');
+  });
+});
+
+describe('socket discovery', () => {
+  it('computes the default data folder per OS like Electron', () => {
+    expect(defaultDataDir('darwin', {}, '/Users/u')).toBe(join('/Users/u', 'Library', 'Application Support', 'mindal'));
+    expect(defaultDataDir('linux', {}, '/home/u')).toBe(join('/home/u', '.config', 'mindal'));
+    expect(defaultDataDir('linux', { XDG_CONFIG_HOME: '/x' }, '/home/u')).toBe(join('/x', 'mindal'));
+    expect(defaultDataDir('win32', { APPDATA: 'C:\\AppData' }, 'C:\\Users\\u')).toBe(join('C:\\AppData', 'mindal'));
+  });
+
+  it('resolves a relative MINDAL_DATA_DIR against the current folder', () => {
+    expect(dataDirFrom({ MINDAL_DATA_DIR: 'data' }, '/work')).toBe(resolve('/work', 'data'));
+    expect(dataDirFrom({ MINDAL_DATA_DIR: '/abs' }, '/work')).toBe(resolve('/abs'));
+  });
+
+  it('prefers MINDAL_SOCKET, then the data folder socket-path file', () => {
+    const dataDir = join(root, 'd1');
+    mkdirSync(dataDir);
+    expect(discoverSocket({ MINDAL_SOCKET: '/s.sock', MINDAL_DATA_DIR: dataDir })).toBe('/s.sock');
+    expect(() => discoverSocket({ MINDAL_DATA_DIR: dataDir })).toThrow(NotRunningError);
+    writeFileSync(join(dataDir, 'socket-path'), '/run/mindal.sock\n');
+    expect(discoverSocket({ MINDAL_DATA_DIR: dataDir })).toBe('/run/mindal.sock');
+    writeFileSync(join(dataDir, 'socket-path'), '\n');
+    expect(() => discoverSocket({ MINDAL_DATA_DIR: dataDir })).toThrow(NotRunningError);
+  });
+});
+
+describe('runCli without a server', () => {
+  async function run(argv: string[], env: Record<string, string> = { MINDAL_DATA_DIR: join(root, 'empty') }) {
+    let stdout = '';
+    let stderr = '';
+    const code = await runCli(argv, { stdout: (t) => (stdout += t), stderr: (t) => (stderr += t), env, cwd: root });
+    return { code, stdout, stderr };
+  }
+
+  it('prints help with exit 0 and usage errors with exit 2', async () => {
+    expect(await run(['--help'])).toMatchObject({ code: 0, stdout: expect.stringContaining('Usage: mindal') });
+    const bad = await run(['session', 'read']);
+    expect(bad).toMatchObject({ code: 2, stdout: '' });
+    expect(bad.stderr).toBe("mindal: Missing argument <s>\nRun 'mindal session read --help' for usage.\n");
+    const badJson = await run(['session', 'read', '--json']);
+    expect(badJson.code).toBe(2);
+    expect(JSON.parse(badJson.stdout)).toEqual({ error: { code: 'invalid_params', message: 'Missing argument <s>' } });
+    expect(JSON.parse((await run(['--help', '--json'])).stdout).help).toContain('Usage: mindal');
+  });
+
+  it('checks option values before connecting', async () => {
+    expect((await run(['session', 'read', 's_ab12', '--lines', '0'])).code).toBe(2);
+    expect((await run(['session', 'wait', 's_ab12'])).stderr).toMatch(/Give either --status <list> or --exit/);
+    expect((await run(['session', 'wait', 's_ab12', '--status', 'done', '--exit'])).code).toBe(2);
+    expect((await run(['session', 'wait', 's_ab12', '--status', 'nope'])).code).toBe(2);
+    expect((await run(['session', 'wait', 's_ab12', '--exit', '--timeout', '-1'])).code).toBe(2);
+  });
+
+  it('exits 4 when Mindal is not running', async () => {
+    expect(await run(['session', 'list'])).toMatchObject({ code: 4, stderr: 'mindal: Mindal is not running\n' });
+    const json = await run(['workspace', 'list', '--json']);
+    expect(json.code).toBe(4);
+    expect(JSON.parse(json.stdout)).toEqual({ error: { code: 'not_running', message: 'Mindal is not running' } });
+  });
+
+  it('runs skill show and setup claude without Mindal', async () => {
+    const skill = await run(['skill', 'show']);
+    expect(skill.code).toBe(0);
+    expect(skill.stdout).toContain('Mindal');
+    expect(JSON.parse((await run(['skill', 'show', '--json'])).stdout).text).toContain('Mindal');
+    expect((await run(['setup', 'claude'])).code).toBe(0);
+    expect(JSON.parse((await run(['setup', 'claude', '--json'])).stdout)).toHaveProperty('installed');
+  });
+});

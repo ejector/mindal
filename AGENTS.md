@@ -119,6 +119,11 @@ Many modules are still placeholders; the plan says which task implements each on
   process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses
   to start without a data folder). Tests of the agent API pass `api: true` and talk to
   `core.socketPath`; keep temp data folders short (a socket path over 100 bytes moves to `/tmp`).
+- CLI commands are entries of `COMMANDS` in `src/cli/main.ts` (arguments, options, help text,
+  `run`); a new command or option there also goes into the CLI table in `ARCHITECTURE.md`. The
+  CLI checks its arguments before it connects. CLI integration tests run `out/cli/mindal.js`
+  with `sanitizedEnv()` plus `MINDAL_DATA_DIR` of a temp folder served by the bundled run-core
+  (`tests/integration/cli.test.ts`).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 
