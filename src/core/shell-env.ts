@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { Socket } from 'node:net';
-import { basename, delimiter } from 'node:path';
+import { basename } from 'node:path';
 import type { Env } from './pty-backend';
 import { pathKey, userShell } from './shell';
 
@@ -56,7 +56,7 @@ export function sessionEnv(options: SessionEnvOptions): Env {
   const platform = options.platform ?? process.platform;
   const env = sanitizeEnv(options.base);
   const key = pathKey(env, platform);
-  const sep = platform === 'win32' ? ';' : delimiter;
+  const sep = platform === 'win32' ? ';' : ':';
   const rest = (env[key] ?? '').split(sep).filter((dir) => dir !== '' && dir !== options.binDir);
   env[key] = [options.binDir, ...rest].join(sep);
   env.MINDAL_SOCKET = options.socket;
