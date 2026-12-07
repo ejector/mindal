@@ -554,7 +554,7 @@ request that it cannot read fails that request as `internal`.
 it to Electron's `userData` before `ready`, and the CLI uses the same rule), else
 Electron's `userData` (the CLI computes the same default without Electron: `<appData>/mindal`,
 with `appData` = `~/Library/Application Support` on macOS, `%APPDATA%` on Windows,
-`$XDG_CONFIG_HOME` or `~/.config` on Linux). Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
+`$XDG_CONFIG_HOME` or `~/.config` on Linux). Contents: `state.json`, `history/<sessionId>.snap`,
 `bin/mindal` + `bin/mindal.cmd` (the shims: they set `MINDAL_DATA_DIR` to this folder and run
 `out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ),
 `shell-integration/` (the scripts, rewritten at startup when
