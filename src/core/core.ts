@@ -5,7 +5,7 @@
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { ApiServer, socketPathFor } from './api-server';
+import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId } from './protocol';
@@ -308,6 +308,9 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
       const session = model.resolveSession(p);
       const text = requiredText(p, 'text');
       const timeoutMs = optionalNumber(p, 'timeoutMs');
+      if (timeoutMs !== undefined && timeoutMs > MAX_TIMEOUT_MS) {
+        throw new MindalError('invalid_params', `timeoutMs must be a number from 0 to ${MAX_TIMEOUT_MS}`);
+      }
       const hosted = running(session);
       model.agentInput(session.id);
       await hosted.write(text, { timeoutMs });

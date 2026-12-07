@@ -1,2 +1,174 @@
-// Socket discovery and the NDJSON client used by the CLI. Implemented in Task 7.
-export {};
+// Socket discovery and the NDJSON client used by the CLI.
+// Discovery: `MINDAL_SOCKET` (set in every session) → else `<dataDir>/socket-path`, where the data
+// folder is `MINDAL_DATA_DIR` (a relative value resolved against the current folder, like main
+// does) or the app's default data folder (Electron's `userData` for the app name `mindal`).
+// A missing `socket-path`, a missing socket or a refused connection means Mindal is not running.
+import { readFileSync } from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  encodeMessage,
+  isEventMessage,
+  isResponse,
+  NdjsonDecoder,
+  type ErrorPayload,
+  type EventMessage,
+  type Request,
+  type Response,
+} from '../core/protocol';
+
+/** The file in the data folder that holds the socket path (the same name the API server writes). */
+const SOCKET_PATH_FILE = 'socket-path';
+/** The app's name: Electron's default `userData` is `<appData>/<name>`. */
+const APP_NAME = 'mindal';
+
+type Env = Record<string, string | undefined>;
+
+/** Mindal could not be reached (exit code 4). */
+export class NotRunningError extends Error {
+  constructor(detail?: string) {
+    super(detail ? `Mindal is not running (${detail})` : 'Mindal is not running');
+    this.name = 'NotRunningError';
+  }
+}
+
+/** The server answered a request with an error. */
+export class RemoteError extends Error {
+  constructor(readonly payload: ErrorPayload) {
+    super(payload.message);
+    this.name = 'RemoteError';
+  }
+}
+
+/** The connection broke after it was made (the app quit or crashed mid-request). */
+export class ConnectionLostError extends Error {
+  constructor() {
+    super('The connection to Mindal was lost');
+    this.name = 'ConnectionLostError';
+  }
+}
+
+/**
+ * The app's default data folder without Electron: Electron's `appData` per OS plus the app name
+ * (macOS `~/Library/Application Support`, Windows `%APPDATA%`, Linux `$XDG_CONFIG_HOME` or
+ * `~/.config`).
+ */
+export function defaultDataDir(platform: NodeJS.Platform = process.platform, env: Env = process.env, home = homedir()): string {
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', APP_NAME);
+  if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), APP_NAME);
+  return join(env.XDG_CONFIG_HOME || join(home, '.config'), APP_NAME);
+}
+
+/** The data folder the CLI talks to: `MINDAL_DATA_DIR` (resolved against `cwd`) or the default. */
+export function dataDirFrom(env: Env = process.env, cwd = process.cwd()): string {
+  return env.MINDAL_DATA_DIR ? resolve(cwd, env.MINDAL_DATA_DIR) : defaultDataDir(process.platform, env);
+}
+
+/** The socket to connect to; throws `NotRunningError` when there is none to find. */
+export function discoverSocket(env: Env = process.env, cwd = process.cwd()): string {
+  if (env.MINDAL_SOCKET) return env.MINDAL_SOCKET;
+  const file = join(dataDirFrom(env, cwd), SOCKET_PATH_FILE);
+  let path: string;
+  try {
+    path = readFileSync(file, 'utf8').trim();
+  } catch {
+    throw new NotRunningError();
+  }
+  if (path === '') throw new NotRunningError();
+  return path;
+}
+
+/** Errors of `connect` that mean nothing listens on the socket. */
+const NOT_RUNNING_CODES = new Set(['ENOENT', 'ECONNREFUSED', 'ENOTSOCK', 'ENOTDIR']);
+
+/** One connection to Mindal: numbered requests answered by id, events to a listener. */
+export class MindalClient {
+  private nextId = 1;
+  private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  private onEvent: ((message: EventMessage) => void) | null = null;
+  private closedByUs = false;
+  private lost = false;
+  /** Resolves when the connection ends, for whatever reason. */
+  readonly closed: Promise<void>;
+
+  private constructor(private readonly socket: Socket) {
+    const decoder = new NdjsonDecoder({
+      onMessage: (value) => this.receive(value),
+      onError: () => {
+        // A garbled line from the server: nothing sensible can follow.
+        this.socket.destroy();
+      },
+    });
+    socket.on('data', (chunk: Buffer) => decoder.push(chunk));
+    this.closed = new Promise((resolveClosed) => {
+      socket.on('close', () => {
+        if (!this.closedByUs) this.lost = true;
+        for (const { reject } of this.pending.values()) reject(new ConnectionLostError());
+        this.pending.clear();
+        resolveClosed();
+      });
+    });
+    socket.on('error', () => {
+      // `close` follows and rejects what is pending.
+    });
+  }
+
+  /** Connects to `path`; rejects `NotRunningError` when nothing listens there. */
+  static connect(path: string): Promise<MindalClient> {
+    return new Promise((resolveClient, reject) => {
+      const socket = createConnection(path);
+      const onError = (error: NodeJS.ErrnoException): void => {
+        socket.destroy();
+        reject(error.code && NOT_RUNNING_CODES.has(error.code) ? new NotRunningError() : error);
+      };
+      socket.once('error', onError);
+      socket.once('connect', () => {
+        socket.off('error', onError);
+        resolveClient(new MindalClient(socket));
+      });
+    });
+  }
+
+  /** Whether the server went away (rather than `close()` being called). */
+  get connectionLost(): boolean {
+    return this.lost;
+  }
+
+  /** Sends a request; resolves its result, rejects `RemoteError` or `ConnectionLostError`. */
+  call(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    if (this.socket.destroyed) return Promise.reject(new ConnectionLostError());
+    const id = this.nextId++;
+    const request: Request = params === undefined ? { id, method } : { id, method, params };
+    return new Promise((resolveCall, reject) => {
+      this.pending.set(id, { resolve: resolveCall, reject });
+      this.socket.write(encodeMessage(request));
+    });
+  }
+
+  /** Subscribes to events (`{workspace?}`); `listener` gets each `{event, data}` in order. */
+  async subscribe(params: Record<string, unknown>, listener: (message: EventMessage) => void): Promise<void> {
+    this.onEvent = listener;
+    await this.call('events.subscribe', params);
+  }
+
+  close(): void {
+    this.closedByUs = true;
+    this.socket.destroy();
+  }
+
+  private receive(value: unknown): void {
+    if (isEventMessage(value)) {
+      this.onEvent?.(value);
+      return;
+    }
+    if (!isResponse(value)) return;
+    const response = value as Response;
+    if (typeof response.id !== 'number') return;
+    const waiter = this.pending.get(response.id);
+    if (!waiter) return;
+    this.pending.delete(response.id);
+    if ('error' in response) waiter.reject(new RemoteError(response.error));
+    else waiter.resolve(response.result);
+  }
+}
