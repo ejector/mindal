@@ -119,7 +119,8 @@ src/
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 .github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
-                        (xvfb-run + openbox), Windows (only macOS verified)
+                        (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
+                        verified by hand)
 tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
@@ -187,6 +188,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
   `attaches(session)` counts a view's snapshots).
+- E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
+  Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
+  `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the
+  prompt with `PROMPT` / `PROMPT_AT_END` / `PROMPT_READ` (`$ ` or `PS <folder>> `), never a
+  literal `$ `; write a command per shell where bash's differs (`windows ? … : …`; exec sessions
+  run in cmd.exe there); escape paths with `literal()`; allow ConPTY's wrapped rows and trailing
+  spaces. Tests that need POSIX tools or signals are skipped on Windows (`test.skip(windows, …)`).
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): native dialogs are replaced in main through
   `app.evaluate` (e.g. `dialog.showMessageBox`) to test the quit question without
   `MINDAL_TEST_AUTO_CONFIRM`; after `forcefullyCrashRenderer()` Playwright's page stays

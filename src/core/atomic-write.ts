@@ -3,7 +3,7 @@
 // then the folder is flushed. A crash leaves either the old or the new content.
 // `atomicWrite` blocks; `atomicWriteAsync` (history snapshots) does the same without blocking.
 import { chmodSync, closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { open, rename, rm } from 'node:fs/promises';
+import { open, rename, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 /** Folder fsync is not possible on Windows. */
@@ -64,6 +64,30 @@ export function atomicWrite(path: string, content: string, mode = 0o600): void {
 
 let asyncTmpCounter = 0;
 
+/** How long a rename on Windows is retried while another handle holds the target (ms). */
+const WIN_RENAME_RETRY_MS = 2_000;
+
+/**
+ * `rename` that, on Windows, retries while the target is busy: replacing a file fails with EPERM,
+ * EACCES or EBUSY while another rename onto it, a reader or an antivirus scanner holds it (what
+ * graceful-fs and VS Code do). A target that is a folder fails at once.
+ */
+async function renameAsync(from: string, to: string): Promise<void> {
+  if (process.platform !== 'win32') return rename(from, to);
+  const start = Date.now();
+  for (let delay = 10; ; delay = Math.min(delay * 2, 100)) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const busy = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!busy || Date.now() - start >= WIN_RENAME_RETRY_MS) throw error;
+      if (await stat(to).then((s) => s.isDirectory(), () => false)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 /**
  * `atomicWrite` without blocking the event loop. Each call writes its own temp file
  * (`<path>.<pid>-<n>.tmp`), so overlapping writes of the same file never mix their data.
@@ -79,7 +103,7 @@ export async function atomicWriteAsync(path: string, content: string, mode = 0o6
     } finally {
       await handle.close();
     }
-    await rename(tmp, path);
+    await renameAsync(tmp, path);
   } catch (error) {
     await rm(tmp, { force: true });
     throw error;
