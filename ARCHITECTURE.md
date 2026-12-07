@@ -377,7 +377,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     a click on it shows the window on Windows and Linux (on macOS it opens the menu). Where no
     tray can be created the error is logged and the app goes on. The dock icon (`activate`) and
     a second launch (`second-instance`) show the window too. The window icon always comes from
-    `resources/icon.png`; the dock icon is set from it only in the unpackaged app. A tray icon
+    `resources/icon.png`; the dock icon is set from `resources/icon-mac.png` (Apple's icon grid:
+    an 824 px rounded square on a 1024 px canvas, with a shadow) only in the unpackaged app. A tray icon
     file that gives an empty image is logged and no tray is created. `resources.ts`
     (`resourcePath(name)`) gives the paths of these files.
   - Quitting (tray, app menu, dock, `app.quit()`) goes through `before-quit`: it waits for the
