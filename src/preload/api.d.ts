@@ -19,6 +19,8 @@ export interface MindalApi {
   onCommand(listener: (command: AppCommand) => void): () => void;
   /** Tells main the terminal has parsed `chars` characters of a session's output (flow control). */
   ack(session: SessionId, chars: number): void;
+  /** The path of a dropped file on disk; empty for a file that is not on disk. */
+  pathForFile(file: File): string;
 }
 
 declare global {

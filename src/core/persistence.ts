@@ -1,13 +1,13 @@
 // state.json (atomic, debounced writes), history snapshots and corrupt-file handling.
 // Data folder layout: `<dataDir>/state.json`, `<dataDir>/history/<sessionId>.snap`.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import { atomicWrite } from './atomic-write';
+import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
 import { nameProblem, type ModelState, type SavedSession } from './model';
-import type { Workspace } from './protocol';
+import { isObject, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
 export const HISTORY_DIR = 'history';
@@ -29,20 +29,6 @@ export type LoadResult =
    */
   | { kind: 'corrupt'; copy: string; historyCopy: string | null; reason: string };
 
-async function fsyncDir(dir: string): Promise<void> {
-  if (process.platform === 'win32') return;
-  try {
-    const handle = await open(dir, 'r');
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-  } catch {
-    // Best effort: some file systems do not support it.
-  }
-}
-
 /**
  * Writes a file atomically (see `atomicWrite`), creating its folder: files are readable by the
  * user only, new folders `0700`.
@@ -52,39 +38,16 @@ export function writeFileAtomic(path: string, data: string): void {
   atomicWrite(path, data, 0o600);
 }
 
-let tmpCounter = 0;
-
-/**
- * `writeFileAtomic` without blocking the event loop. Each call writes its own temp file
- * (`<path>.<n>.tmp`), so overlapping writes of the same file never mix their data.
- */
+/** `writeFileAtomic` without blocking the event loop (see `atomicWriteAsync`). */
 export async function writeFileAtomicAsync(path: string, data: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}-${++tmpCounter}.tmp`;
-  try {
-    const handle = await open(tmp, 'w', 0o600);
-    try {
-      await handle.writeFile(data);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await rename(tmp, path);
-  } catch (error) {
-    await rm(tmp, { force: true });
-    throw error;
-  }
-  await fsyncDir(dirname(path));
+  await atomicWriteAsync(path, data, 0o600);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Validation
 
 class InvalidState extends Error {}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new InvalidState(message);

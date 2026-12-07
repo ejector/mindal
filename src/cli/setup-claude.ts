@@ -22,6 +22,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSy
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
+import { isObject } from '../core/protocol';
 import { shQuote } from '../core/shell';
 import { dataDirFrom } from './client';
 
@@ -126,10 +127,6 @@ export function shimPath(env: Env = process.env, cwd = process.cwd(), platform: 
   const path = env.MINDAL_BIN ? join(env.MINDAL_BIN, 'mindal') : join(dataDirFrom(env, cwd), 'bin', 'mindal');
   // Claude Code runs hook commands with Git Bash on Windows, which takes forward slashes (unverified).
   return platform === 'win32' ? path.replace(/\\/g, '/') : path;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** A settings file that cannot be merged safely; nothing is written. */

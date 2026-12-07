@@ -1,0 +1,44 @@
+// The window's own page: the built `index.html`, or the Vite dev server's page under `npm run dev`
+// (`ELECTRON_RENDERER_URL`, honoured only when not packaged). `window.ts` loads it and allows no
+// other page in the window; `ipc.ts` answers only this page. No Electron here (unit-tested).
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export type AppPage = { kind: 'file'; path: string } | { kind: 'url'; url: string };
+
+type Env = Record<string, string | undefined>;
+
+/** The page to load; `mainDir` is the folder of the built main script (`out/main`). */
+export function appPage(isPackaged: boolean, env: Env, mainDir: string): AppPage {
+  const devUrl = isPackaged ? undefined : env.ELECTRON_RENDERER_URL;
+  return devUrl ? { kind: 'url', url: devUrl } : { kind: 'file', path: join(mainDir, '../renderer/index.html') };
+}
+
+/**
+ * Whether `url` (a frame's URL) is the app's page: the same file (query and fragment ignored), or
+ * for the dev server the same origin.
+ */
+export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform = process.platform): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (page.kind === 'url') {
+    try {
+      return parsed.origin === new URL(page.url).origin;
+    } catch {
+      return false;
+    }
+  }
+  if (parsed.protocol !== 'file:') return false;
+  let path: string;
+  try {
+    path = resolve(fileURLToPath(parsed));
+  } catch {
+    return false; // a file URL with a host (not a local file)
+  }
+  const expected = resolve(page.path);
+  return platform === 'win32' ? path.toLowerCase() === expected.toLowerCase() : path === expected;
+}

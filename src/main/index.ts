@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, Menu, type Tray } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
+import { appPage } from './app-page';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
@@ -27,6 +28,8 @@ import { createMainWindow } from './window';
 const dataDirOverride = process.env.MINDAL_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', resolve(dataDirOverride));
 const dataDir = app.getPath('userData');
+/** The window's page; `npm run dev` (electron-vite dev) sets ELECTRON_RENDERER_URL to its dev server. */
+const page = appPage(app.isPackaged, process.env, __dirname);
 
 let core: Core | null = null;
 /** Settles once the core started (or failed to): a quit during startup waits for it. */
@@ -46,7 +49,7 @@ let quitting = false;
 let exiting: Promise<void> | null = null;
 
 function openWindow(): BrowserWindow {
-  return createMainWindow({ quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
+  return createMainWindow({ page, quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
 }
 
 function showWindow(): void {
@@ -119,6 +122,7 @@ async function start(): Promise<void> {
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };
     stopIpc = setupIpc({
       core,
+      page,
       pickFolder,
       notice,
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),

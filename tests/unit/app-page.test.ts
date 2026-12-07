@@ -1,0 +1,40 @@
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { appPage, isAppPage } from '../../src/main/app-page';
+
+describe('appPage', () => {
+  it('is the built index.html, or the dev server only when not packaged', () => {
+    const file = { kind: 'file', path: join('/app/out/main', '../renderer/index.html') };
+    expect(appPage(false, {}, '/app/out/main')).toEqual(file);
+    expect(appPage(false, { ELECTRON_RENDERER_URL: 'http://localhost:5173' }, '/app/out/main')).toEqual({ kind: 'url', url: 'http://localhost:5173' });
+    expect(appPage(true, { ELECTRON_RENDERER_URL: 'http://localhost:5173' }, '/app/out/main')).toEqual(file);
+  });
+});
+
+describe('isAppPage', () => {
+  const page = { kind: 'file', path: '/app/out/renderer/index.html' } as const;
+
+  it('accepts the page file, also with a query or fragment', () => {
+    expect(isAppPage(page, 'file:///app/out/renderer/index.html', 'darwin')).toBe(true);
+    expect(isAppPage(page, 'file:///app/out/renderer/index.html#x?y', 'darwin')).toBe(true);
+    const odd = { kind: 'file', path: '/a b/ü/index.html' } as const;
+    expect(isAppPage(odd, pathToFileURL(odd.path).href, 'darwin')).toBe(true);
+  });
+
+  it('refuses other files, other schemes and garbage', () => {
+    expect(isAppPage(page, 'file:///tmp/evil.html', 'darwin')).toBe(false);
+    expect(isAppPage(page, 'file:///app/out/renderer/index.htm', 'darwin')).toBe(false);
+    expect(isAppPage(page, 'https://example.com/app/out/renderer/index.html', 'darwin')).toBe(false);
+    expect(isAppPage(page, 'about:blank', 'darwin')).toBe(false);
+    expect(isAppPage(page, '', 'darwin')).toBe(false);
+  });
+
+  it('accepts the dev server origin only', () => {
+    const dev = { kind: 'url', url: 'http://localhost:5173' } as const;
+    expect(isAppPage(dev, 'http://localhost:5173/', 'darwin')).toBe(true);
+    expect(isAppPage(dev, 'http://localhost:5173/index.html', 'darwin')).toBe(true);
+    expect(isAppPage(dev, 'http://localhost:5174/', 'darwin')).toBe(false);
+    expect(isAppPage(dev, 'file:///tmp/evil.html', 'darwin')).toBe(false);
+  });
+});

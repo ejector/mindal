@@ -12,14 +12,13 @@ import {
   isEventMessage,
   isResponse,
   NdjsonDecoder,
+  SOCKET_PATH_FILE,
   type ErrorPayload,
   type EventMessage,
   type Request,
   type Response,
 } from '../core/protocol';
 
-/** The file in the data folder that holds the socket path (the same name the API server writes). */
-const SOCKET_PATH_FILE = 'socket-path';
 /** The app's name: Electron's default `userData` is `<appData>/<name>`. */
 const APP_NAME = 'mindal';
 

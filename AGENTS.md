@@ -67,7 +67,7 @@ src/
     ids.ts              short prefixed IDs, never reused
     model.ts            workspaces, sessions, operations, events, name resolution
     protocol.ts         NDJSON framing, request/response/event types; re-exports types.ts
-    types.ts            wire shapes, method/event names, error codes (no Node APIs: the
+    types.ts            wire shapes, event names, error codes (no Node APIs: the
                         renderer imports its types from here)
     pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
     shell.ts            default shell per OS, login args, integration injection
@@ -79,12 +79,13 @@ src/
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
     cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots
-    atomic-write.ts     atomicWrite(): temp file, fsync, mode, rename, folder fsync (state,
-                        shims, setup claude)
+    atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
+                        folder fsync (state, shims, setup claude; history snapshots async)
     local-time.ts       local date/time parts for the restart separator and file names
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
+                        app-page.ts (the window's only page, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), menu.ts (app menu template, no Electron values),
@@ -96,7 +97,8 @@ src/
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
-                        shortcuts.ts (key matching, no DOM), sidebar.ts, terminal-view.ts,
+                        shortcuts.ts (key matching, no DOM), drop.ts (dropped files' paths
+                        quoted for the shell, no DOM), sidebar.ts, terminal-view.ts,
                         lock-line.ts, styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill + hooks), hook-guard.ts

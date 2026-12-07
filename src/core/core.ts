@@ -130,6 +130,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     debounceMs: options.saveDebounceMs,
     now,
   });
+  /** True while the Model applies a title reported by the host (see `onEvent`). */
+  let titleChange = false;
   const host = new SessionHost({
     ...options.host,
     backend: options.backend ?? new NodePtyBackend(),
@@ -142,7 +144,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     shellIntegrationDir,
     events: {
       onCwd: (id, cwd) => model.setCwd(id, cwd),
-      onTitle: (id, title) => model.setTitle(id, title),
+      onTitle: (id, title) => {
+        titleChange = true;
+        try {
+          model.setTitle(id, title);
+        } finally {
+          titleChange = false;
+        }
+      },
       onExit: (id, code) => model.setExited(id, code),
     },
   });
@@ -164,8 +173,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         persistence.deleteSnapshot(message.data.id);
         break;
     }
-    // Statuses are not saved; every other change is structural (or cwd/title/exit).
-    if (message.event !== 'session.status') persistence.scheduleSave();
+    // Statuses are not saved. A title change alone schedules no save either: programs animate
+    // their titles (Claude Code several times a second), and the title is only restored for an
+    // exited session, so it is written with the next other change, the exit or the shutdown.
+    if (message.event !== 'session.status' && !titleChange) persistence.scheduleSave();
   };
 
   // Startup: restore the saved state, or start like a first launch.

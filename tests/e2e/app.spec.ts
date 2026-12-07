@@ -1,9 +1,10 @@
 // The window with its sidebar and terminals: first launch, typing, heavy output and resync,
 // sessions created by the CLI from inside a session, rename and close, new sessions and
-// workspaces, one instance per data folder.
+// workspaces, one instance per data folder, a dropped file and navigation away from the app.
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
 import {
@@ -16,6 +17,7 @@ import {
   selectedSession,
   sessionRow,
   tempDir,
+  terminalText,
   typeCommand,
   workspaceGroup,
   type LaunchedApp,
@@ -203,4 +205,57 @@ test('a second launch on the same data folder shows the first one\'s window and 
   const sessions = await mindalJson<Session[]>(launched.dataDir, ['session', 'list']);
   expect(sessions).toHaveLength(1);
   await expect(launched.window.locator('.session.selected')).toBeVisible();
+});
+
+test('a file dropped on the terminal types its quoted path; the window never leaves the app page', async () => {
+  launched = await launchApp();
+  const { window } = launched;
+  const id = await readySelectedSession(launched);
+  const appUrl = window.url();
+  expect(appUrl).toMatch(/\/renderer\/index\.html$/);
+
+  const dir = tempDir('mindal-e2e-drop-');
+  extraDirs.push(dir);
+  const file = join(dir, "it's a file.txt");
+  writeFileSync(file, 'dropped-content\n');
+
+  await window.keyboard.type('cat ');
+  // A file input gives the page a File backed by the file on disk, as a real drop does.
+  await window.evaluate(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.id = 'e2e-drop-input';
+    input.hidden = true;
+    document.body.appendChild(input);
+  });
+  await window.setInputFiles('#e2e-drop-input', file);
+  await window.evaluate(() => {
+    const input = document.getElementById('e2e-drop-input') as HTMLInputElement;
+    const data = new DataTransfer();
+    data.items.add(input.files![0]!);
+    input.remove();
+    const target = document.querySelector('.terminal-view:not([hidden]) .xterm-screen')!;
+    const over = new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true });
+    target.dispatchEvent(over);
+    if (!over.defaultPrevented) throw new Error('dragover was not cancelled');
+    const drop = new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true });
+    target.dispatchEvent(drop);
+    if (!drop.defaultPrevented) throw new Error('drop was not cancelled');
+  });
+  const quoted = `'${file.replace(/'/g, `'\\''`)}'`;
+  await expect.poll(() => terminalText(window, id)).toContain(`$ cat ${quoted}`);
+  await window.keyboard.press('Enter');
+  await expectTerminalText(window, id, /^dropped-content$/m);
+
+  // Navigation the page starts (what a file dropped outside the terminal would do) is cancelled,
+  // and the window keeps showing the session's output.
+  const other = join(dir, 'other.html');
+  writeFileSync(other, '<p>other</p>');
+  await window.evaluate((url) => {
+    location.href = url;
+  }, pathToFileURL(other).href);
+  await typeCommand(launched, 'echo still-here');
+  await expectTerminalText(window, id, /^still-here$/m);
+  // (Playwright's locators would wait for the cancelled navigation to finish.)
+  expect(await window.evaluate(() => [location.href, document.getElementById('sidebar') !== null])).toEqual([appUrl, true]);
 });

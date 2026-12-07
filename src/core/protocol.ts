@@ -1,12 +1,15 @@
 // NDJSON framing and request/response/event messages; re-exports the wire shapes, names and
 // error codes of `types.ts`. Shared by the core, the API server, the IPC bridge and the CLI; no
 // heavy imports here.
-import { EVENTS, METHODS, isErrorCode, type ErrorPayload, type EventMessage, type Method } from './types';
+import { EVENTS, isErrorCode, type ErrorPayload, type EventMessage } from './types';
 
 export * from './types';
 
 // ---------------------------------------------------------------------------------------------
 // Messages
+
+/** The file in the data folder that holds the socket / pipe path: the API server writes it, the CLI reads it. */
+export const SOCKET_PATH_FILE = 'socket-path';
 
 export type RequestId = number | string;
 
@@ -30,7 +33,8 @@ export type Response = SuccessResponse | ErrorResponse;
 
 export type Message = Request | Response | EventMessage;
 
-function isObject(value: unknown): value is Record<string, unknown> {
+/** A plain object (not null, not an array). */
+export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -60,10 +64,6 @@ export function isEventMessage(value: unknown): value is EventMessage {
     (EVENTS as readonly string[]).includes(value.event) &&
     isObject(value.data)
   );
-}
-
-export function isMethod(value: string): value is Method {
-  return (METHODS as readonly string[]).includes(value);
 }
 
 // ---------------------------------------------------------------------------------------------

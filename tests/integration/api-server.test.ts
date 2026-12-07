@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiServer, SOCKET_PATH_FILE } from '../../src/core/api-server';
+import { ApiServer } from '../../src/core/api-server';
 import { startCore, type Core, type CoreOptions } from '../../src/core/core';
 import { Model } from '../../src/core/model';
-import { encodeMessage, NdjsonDecoder, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
+import { encodeMessage, NdjsonDecoder, SOCKET_PATH_FILE, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';

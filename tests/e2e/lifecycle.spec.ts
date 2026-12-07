@@ -316,6 +316,20 @@ test('a crashed window reloads; sessions keep running with their output', async 
   await screenshotFromMain(app, 'lifecycle-after-crash');
 });
 
+test('a reloaded window shows the sessions with their output again and goes on with new output', async () => {
+  launched = await launchApp();
+  const { window } = launched;
+  const shell = await readySelectedSession(launched);
+  await typeCommand(launched, 'echo before-reload');
+  await expectTerminalText(window, shell, /^before-reload$/m);
+  await window.reload();
+  await expectTerminalText(window, shell, /^before-reload$/m);
+  await expectTerminalText(window, shell, /\$ $/);
+  await window.locator('.terminal-view:not([hidden]) .xterm-helper-textarea').focus();
+  await typeCommand(launched, 'echo after-reload');
+  await expectTerminalText(window, shell, /^after-reload$/m);
+});
+
 test('a corrupted state file is kept aside; the app starts with the default workspace and says so', async () => {
   const dataDir = tempDir('mindal-e2e-corrupt-');
   extraDirs.push(dataDir);
