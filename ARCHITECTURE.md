@@ -6,10 +6,11 @@ implementation plan, task status and decisions are in
 [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
 
 This document describes the target architecture of the first version and marks what is
-implemented. **Status:** Tasks 1–4 — the build, the test setup, a node-pty smoke test, an
+implemented. **Status:** Tasks 1–5 — the build, the test setup, a node-pty smoke test, an
 Electron window with an empty sidebar and terminal area, the core IDs, Model and Protocol, the
 PTY backend, shell selection, session environments, the SessionHost, the shell-integration
-scripts, readiness, `write` and `press`.
+scripts, readiness, `write` and `press`, persistence and restore, the headless core
+(`startCore`, its dispatch) and the `run-core` runner.
 The components not marked implemented in the table below are placeholder modules until their
 task lands; each task updates this file.
 
@@ -56,8 +57,8 @@ task lands; each task updates this file.
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133, exit | **implemented** |
-| Persistence | `src/core/persistence.ts` | `state.json` (atomic), history snapshots, corrupt-file handling | placeholder (Task 5) |
-| Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires the pieces; the dispatch shared by IPC and the API server | placeholder (Task 5) |
+| Persistence | `src/core/persistence.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots | **implemented** |
+| Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence, first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; `run-core` runs it without Electron | **implemented** (the API server joins in Task 6) |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, method dispatch, event subscriptions, waits | placeholder (Task 6) |
 | Main | `src/main/index.ts`, `src/main/window.ts` | data folder (`MINDAL_DATA_DIR`), the window | **implemented**: data folder override and the window |
 | IPC bridge | `src/main/ipc.ts`, `src/preload/index.ts` | renderer ⇄ core, output batching, flow control, attach | placeholder (Task 8); preload exposes `window.mindal.platform` |
@@ -89,6 +90,9 @@ task lands; each task updates this file.
   (`session.created`, `session.closed`) to drive the SessionHost, and the SessionHost reports
   back through `setCwd`, `setTitle`, `setExited`. `agentInput(id)` is what `session.write` /
   `session.press` call to clear `reported` and reset `blocked`/`done`.
+- `exportState()` / `load(state)`: the persistent state (workspaces and sessions in sidebar
+  order, sessions without `status`, `retiredIds`); `load` fills an empty model without events,
+  every session `idle`.
 - Defaults: workspace cwd = the given `cwd` (the CLI passes its own cwd) or the home folder;
   session cwd = the workspace's; name = `--name`, `shell` or the exec program's basename, with
   `-2`, `-3` … when taken in the workspace; owner = the given `owner` session if it exists, else
@@ -170,6 +174,41 @@ task lands; each task updates this file.
   while it waits for the login environment never starts and counts as exited. Errors thrown by
   the `SessionHostEvents` callbacks are caught and logged.
 
+## Core
+
+`startCore({dataDir, shellOverride?, socketPath?, home?, shellEnv?, loginEnv?, snapshotIntervalMs?, …})`
+(`src/core/core.ts`) installs the shell-integration scripts into `<dataDir>/shell-integration`,
+creates the Model, the Persistence and the SessionHost (shell = the override or the default
+shell; exec sessions use the login environment captured once; `MINDAL_SOCKET` =
+`<dataDir>/mindal.sock` until Task 6 chooses the real path), and wires them:
+
+- Model events drive the SessionHost: `session.created` → `host.start`, `session.closed` →
+  `host.close` + the snapshot file deleted. Every event except `session.status` schedules a
+  state save (debounced 200 ms).
+- SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
+  `setExited`.
+- Startup: restore the saved state (below), or on a missing or corrupted `state.json` create
+  workspace `default` in the home folder with one shell session; the state is saved at once.
+  `core.corruptStateCopy` is the kept copy of a corrupted file (else null). Snapshot files of
+  sessions not in the state are pruned.
+- History: every 30 s the sessions with output since their last snapshot are serialized;
+  `saveSnapshots()` saves all on demand.
+- `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
+  `session.list|create|rename|close|setStatus|setUserInput|markSeen` → the Model (results are
+  the objects); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
+  `\n`); `session.write {session, workspace?, text, timeoutMs?}` and `session.press {session,
+  workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
+  `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
+  (`session.wait` and `events.subscribe` come with the API server in Task 6).
+- `shutdown()`: saves every snapshot, then the state (running sessions stay `running` on disk
+  so they get a new shell after the restart), then kills every session.
+
+`run-core` (`src/core/run-core.ts`, bundled to `out/core/run-core.js`): `node
+out/core/run-core.js --data-dir <dir> [--shell "<command line>"]` (or `MINDAL_DATA_DIR`,
+`MINDAL_TEST_SHELL`); the data folder is required (exit 2 without it). It prints one JSON line
+`{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` and on SIGTERM/SIGINT/SIGHUP
+shuts the core down and exits 0.
+
 ## Data flow
 
 - **Output:** PTY → SessionHost (always drained) → headless terminal (feeds `read`, snapshots,
@@ -210,12 +249,26 @@ they differ), `mindal.sock`, `socket-path`.
 
 ## Persistence and restore
 
-`state.json` (workspaces + sessions without statuses) is written atomically after every
-structural change, debounced 200 ms. History snapshots are saved on quit and every 30 s for
-sessions with new output. On startup each session gets its saved history, the
-`── restarted · <date> ──` separator and a new shell in its last cwd; exec and already exited
-sessions stay exited with `Session exited: the app was restarted`. A corrupted state file is
-copied aside and the app starts like a first launch, with a message.
+- `state.json` = `{version: 1, workspaces, sessions (without status), retiredIds}`, written
+  atomically (`state.json.tmp` + rename, files `0600`, folders `0700`) after every change except
+  statuses, debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
+  from being reused after a restart.
+- Loading checks the shape and the cross-references (every session listed by its workspace and
+  vice versa); invalid JSON or any failed check counts as corrupted: the file is copied to
+  `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken) and the core starts
+  like a first launch. A state with no workspaces is restored as it is (empty).
+- History: `history/<id>.snap` = `serialize({excludeModes: true, excludeAltBuffer: true})` of
+  the headless terminal (a restored shell must not inherit the old program's modes or alternate
+  screen; live window attach uses the full `serialize()`), written atomically on shutdown, on
+  demand and every 30 s for sessions with new output; deleted when the session closes.
+- Restore per session: a new headless terminal gets the snapshot, `ESC[0m`, then
+  `\r\n── restarted · <YYYY-MM-DD HH:mm> ──\r\n` (local time). Shell sessions that were running
+  get a new shell in their last cwd (home fallback), title cleared. Exec sessions that were
+  running and sessions that had exited get no process: `state: exited` (a running exec session's
+  `exitCode` is null; an exited one keeps its code) and the line
+  `Session exited: the app was restarted`. Owner and `userInput` are kept; statuses start `idle`.
+  Their terminal (with the separator) is snapshotted again, so the history of several restarts
+  accumulates.
 
 ## Build
 
@@ -231,8 +284,8 @@ copied aside and the app starts like a first launch, with a message.
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | postinstall script, IDs, Model, Protocol, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
-| Integration | vitest project `integration` | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME |
+| Unit | vitest project `unit` | `tests/unit/` | postinstall script, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core` |
 | E2E | Playwright `_electron` | `tests/e2e/` | the app launches with a temp `MINDAL_DATA_DIR` and shows its window |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 

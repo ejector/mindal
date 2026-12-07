@@ -445,3 +445,48 @@ describe('programName', () => {
     expect(programName("FOO='a b' BAR=1 /bin/sh -c x")).toBe('sh');
   });
 });
+
+describe('Model state export and load', () => {
+  it('exports workspaces and sessions without statuses, and the retired IDs', () => {
+    const { model } = setup();
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    const b = model.createSession({ workspace: ws.id, owner: a.id });
+    const gone = model.createSession({ workspace: ws.id });
+    model.closeSession({ session: gone.id });
+    model.setStatus({ session: a.id, state: 'done' });
+    const state = model.exportState();
+    expect(state.workspaces).toEqual([{ id: ws.id, name: 'w', cwd: '/w', sessions: [a.id, b.id] }]);
+    expect(state.sessions.map((s) => s.id)).toEqual([a.id, b.id]);
+    expect(state.sessions[0]).not.toHaveProperty('status');
+    expect(state.sessions[1]).toMatchObject({ owner: a.id, userInput: 'locked' });
+    expect(state.retiredIds).toContain(gone.id);
+  });
+
+  it('loads a state without events: statuses idle, owners and locks kept, retired IDs never reused', () => {
+    const { model: source } = setup();
+    const ws = source.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = source.createSession({ workspace: ws.id });
+    source.createSession({ workspace: ws.id, owner: a.id });
+    const gone = source.createSession({ workspace: ws.id });
+    source.closeSession({ session: gone.id });
+    source.setStatus({ session: a.id, state: 'blocked' });
+
+    const { model, events } = setup();
+    model.load(source.exportState());
+    expect(events).toEqual([]);
+    expect(model.listSessions().map((s) => s.status.state)).toEqual(['idle', 'idle']);
+    expect(model.listSessions()[1]).toMatchObject({ owner: a.id, userInput: 'locked' });
+    expect(model.getReported(a.id)).toBeNull();
+    expect(model.isIdTaken(gone.id)).toBe(true);
+    expect(model.resolveSession({ session: 'shell', workspace: 'w' }).id).toBe(a.id);
+    // New sessions continue normally after a load.
+    expect(model.createSession({ workspace: 'w' }).name).toBe('shell-3');
+  });
+
+  it('refuses to load into a model that has state', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    expect(() => model.load({ workspaces: [], sessions: [], retiredIds: [] })).toThrow(/empty model/);
+  });
+});

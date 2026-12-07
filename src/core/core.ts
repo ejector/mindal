@@ -1,3 +1,288 @@
-// startCore({dataDir, shellOverride, …}) wires Model + SessionHost + ApiServer + Persistence.
-// Implemented in Task 5.
-export {};
+// startCore({dataDir, shellOverride, …}) wires Model + SessionHost + Persistence and returns the
+// dispatch function shared by the window (IPC) and the agent API, and `shutdown()`.
+// The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
+// on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { Model, type ModelState, type Params } from './model';
+import { Persistence } from './persistence';
+import { MindalError, type EventMessage, type Session, type SessionId } from './protocol';
+import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
+import { SessionHost, type HostedSession, type SessionHostOptions } from './session-host';
+import { resolveShell, type ShellSpec } from './shell';
+import { captureLoginEnv } from './shell-env';
+import { installShellIntegration } from './shell-integration';
+import { keySequence } from './keys';
+
+/** History snapshots of sessions with new output are saved this often. */
+export const SNAPSHOT_INTERVAL_MS = 30_000;
+/** Line written into a restored session that gets no process. */
+export const RESTARTED_EXITED_LINE = 'Session exited: the app was restarted';
+/** Snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
+const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
+
+export interface CoreOptions {
+  /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
+  dataDir: string;
+  /** A shell command line used as is instead of the user's login shell (tests). */
+  shellOverride?: string | ShellSpec;
+  /** The API socket / named pipe path given to sessions; default `<dataDir>/mindal.sock`. */
+  socketPath?: string;
+  /** Home folder (the default workspace's cwd and the fallback cwd); default `os.homedir()`. */
+  home?: string;
+  /** Base environment of shell sessions; default `process.env`. */
+  shellEnv?: Record<string, string | undefined>;
+  /** Base environment of exec sessions; default: the login-shell environment, captured once. */
+  loginEnv?: Env | Promise<Env>;
+  backend?: PtyBackend;
+  /** Period of history snapshots for sessions with new output; default 30 s. */
+  snapshotIntervalMs?: number;
+  /** Debounce of state saves; default 200 ms. */
+  saveDebounceMs?: number;
+  /** Current time (the restart separator, the corrupt copy's name); overridable for tests. */
+  now?: () => Date;
+  /** Further SessionHost settings (readiness and kill timings in tests). */
+  host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs'>>;
+}
+
+export type Dispatch = (method: string, params?: Params) => Promise<unknown>;
+
+export interface Core {
+  readonly model: Model;
+  readonly host: SessionHost;
+  readonly persistence: Persistence;
+  readonly dataDir: string;
+  /** Folder of the `mindal` shim (first on every session's PATH). */
+  readonly binDir: string;
+  readonly socketPath: string;
+  /** The kept copy of a corrupted `state.json` (the app says so in the window), else null. */
+  readonly corruptStateCopy: string | null;
+  /** Runs a protocol method; rejects with a `MindalError` (`invalid_params` for an unknown method). */
+  dispatch: Dispatch;
+  /** Saves the history snapshots of all sessions now. */
+  saveSnapshots(): Promise<void>;
+  /** Saves the snapshots and the state, then kills every session. */
+  shutdown(): Promise<void>;
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** `── restarted · 2026-12-07 15:30 ──` in local time. */
+export function restartSeparator(date: Date): string {
+  const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `── restarted · ${stamp} ──`;
+}
+
+function optionalNumber(params: Params, key: string): number | undefined {
+  const value = params?.[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new MindalError('invalid_params', `${key} must be a non-negative number`);
+  }
+  return value;
+}
+
+function requiredText(params: Params, key: string): string {
+  const value = params?.[key];
+  if (typeof value !== 'string') throw new MindalError('invalid_params', `${key} must be a string`);
+  return value;
+}
+
+/** Starts the core in `options.dataDir`: restores the saved state, or creates the first-launch workspace. */
+export async function startCore(options: CoreOptions): Promise<Core> {
+  const dataDir = options.dataDir;
+  const home = options.home ?? homedir();
+  const now = options.now ?? (() => new Date());
+  const binDir = join(dataDir, 'bin');
+  const shellIntegrationDir = join(dataDir, 'shell-integration');
+  const socketPath = options.socketPath ?? join(dataDir, 'mindal.sock');
+  installShellIntegration(shellIntegrationDir);
+
+  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });
+  const persistence = new Persistence({
+    dataDir,
+    getState: () => model.exportState(),
+    debounceMs: options.saveDebounceMs,
+    now,
+  });
+  const host = new SessionHost({
+    ...options.host,
+    backend: options.backend ?? new NodePtyBackend(),
+    shell: resolveShell(options.shellOverride),
+    shellEnv: options.shellEnv,
+    loginEnv: options.loginEnv ?? captureLoginEnv(),
+    socket: socketPath,
+    binDir,
+    home,
+    shellIntegrationDir,
+    events: {
+      onCwd: (id, cwd) => model.setCwd(id, cwd),
+      onTitle: (id, title) => model.setTitle(id, title),
+      onExit: (id, code) => model.setExited(id, code),
+    },
+  });
+
+  /** Sessions with output since their last snapshot. */
+  const dirty = new Set<SessionId>();
+  const track = (session: HostedSession): void => {
+    session.onOutput(() => dirty.add(session.id));
+  };
+
+  const onEvent = (message: EventMessage): void => {
+    switch (message.event) {
+      case 'session.created':
+        track(host.start(message.data));
+        break;
+      case 'session.closed':
+        host.close(message.data.id);
+        dirty.delete(message.data.id);
+        persistence.deleteSnapshot(message.data.id);
+        break;
+    }
+    // Statuses are not saved; every other change is structural (or cwd/title/exit).
+    if (message.event !== 'session.status') persistence.scheduleSave();
+  };
+
+  // Startup: restore the saved state, or start like a first launch.
+  const loaded = persistence.load();
+  const corruptStateCopy = loaded.kind === 'corrupt' ? loaded.copy : null;
+  if (loaded.kind === 'corrupt') console.error(`Mindal: the saved state was corrupted (${loaded.reason}); a copy was kept at ${loaded.copy}`);
+  const unsubscribe = model.subscribe(onEvent);
+  if (loaded.kind === 'loaded') {
+    const restored = restoreState(loaded.state);
+    model.load(restored.state);
+    persistence.pruneSnapshots(restored.state.sessions.map((s) => s.id));
+    const separator = `\x1b[0m\r\n${restartSeparator(now())}\r\n`;
+    for (const s of restored.state.sessions) {
+      const prelude = (persistence.loadSnapshot(s.id) ?? '') + separator;
+      if (restored.newShell.has(s.id)) {
+        track(host.start(s, { prelude }));
+      } else {
+        host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
+      }
+    }
+    persistence.saveNow();
+  } else {
+    persistence.pruneSnapshots([]);
+    const ws = model.createWorkspace({ name: 'default', cwd: home });
+    model.createSession({ workspace: ws.id });
+    persistence.saveNow();
+  }
+
+  const saveSnapshot = async (id: SessionId): Promise<void> => {
+    const session = host.get(id);
+    if (!session) return;
+    dirty.delete(id);
+    await session.flush();
+    if (host.get(id) !== session) return; // closed meanwhile
+    persistence.saveSnapshot(id, session.serialize(SNAPSHOT_OPTIONS));
+  };
+  const saveSnapshots = async (ids: Iterable<SessionId> = host.ids()): Promise<void> => {
+    for (const id of [...ids]) {
+      try {
+        await saveSnapshot(id);
+      } catch (error) {
+        console.error(`Mindal: saving the history of ${id} failed:`, error);
+      }
+    }
+  };
+  const snapshotTimer = setInterval(() => void saveSnapshots(dirty), options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
+  snapshotTimer.unref();
+
+  const dispatch = createDispatch(model, host);
+
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = (): Promise<void> => {
+    shutdownPromise ??= (async () => {
+      clearInterval(snapshotTimer);
+      await saveSnapshots();
+      // Sessions stay `running` in the saved state, so they get a new shell after the restart.
+      unsubscribe();
+      persistence.saveNow();
+      persistence.dispose();
+      await host.dispose();
+    })();
+    return shutdownPromise;
+  };
+
+  return { model, host, persistence, dataDir, binDir, socketPath, corruptStateCopy, dispatch, saveSnapshots: () => saveSnapshots(), shutdown };
+}
+
+/**
+ * The state to load after a restart and which sessions get a new shell: shell sessions that were
+ * running (title cleared: the new shell sets its own). Exec sessions that were running become
+ * exited (their program is not restarted); sessions that had exited stay so. Owners and input
+ * locks are kept.
+ */
+function restoreState(saved: ModelState): { state: ModelState; newShell: Set<SessionId> } {
+  const newShell = new Set<SessionId>();
+  const sessions = saved.sessions.map((s) => {
+    if (s.state === 'running' && s.mode === 'shell') {
+      newShell.add(s.id);
+      return { ...s, title: '' };
+    }
+    return s.state === 'running' ? { ...s, state: 'exited' as const } : s;
+  });
+  return { state: { ...saved, sessions }, newShell };
+}
+
+/** The protocol methods served by the core (the API server and the IPC bridge call this). */
+function createDispatch(model: Model, host: SessionHost): Dispatch {
+  /** A session's running process host; `exited` when it has exited. */
+  const running = (session: Session): HostedSession => {
+    const hosted = host.get(session.id);
+    if (!hosted || hosted.state === 'exited' || session.state === 'exited') {
+      throw new MindalError('exited', `Session ${session.id} has exited`);
+    }
+    return hosted;
+  };
+
+  const handlers: Record<string, (params: Params) => unknown> = {
+    'app.ping': () => ({ pong: true }),
+    'workspace.list': () => model.listWorkspaces(),
+    'workspace.create': (p) => model.createWorkspace(p),
+    'workspace.rename': (p) => model.renameWorkspace(p),
+    'workspace.close': (p) => model.closeWorkspace(p),
+    'session.list': (p) => model.listSessions(p),
+    'session.create': (p) => model.createSession(p),
+    'session.rename': (p) => model.renameSession(p),
+    'session.close': (p) => model.closeSession(p),
+    'session.setStatus': (p) => model.setStatus(p),
+    'session.setUserInput': (p) => model.setUserInput(p),
+    'session.markSeen': (p) => model.markSeen(p),
+    'session.read': async (p) => {
+      const session = model.resolveSession(p);
+      const lines = optionalNumber(p, 'lines');
+      const hosted = host.get(session.id);
+      if (!hosted) return { text: '' };
+      await hosted.flush();
+      return { text: hosted.readText(lines === undefined ? undefined : Math.floor(lines)).join('\n') };
+    },
+    'session.write': async (p) => {
+      const session = model.resolveSession(p);
+      const text = requiredText(p, 'text');
+      const timeoutMs = optionalNumber(p, 'timeoutMs');
+      const hosted = running(session);
+      model.agentInput(session.id);
+      await hosted.write(text, { timeoutMs });
+      return { ok: true };
+    },
+    'session.press': async (p) => {
+      const session = model.resolveSession(p);
+      const key = requiredText(p, 'key');
+      keySequence(key); // an unknown key is rejected before anything changes
+      const hosted = running(session);
+      model.agentInput(session.id);
+      await hosted.press(key);
+      return { ok: true };
+    },
+  };
+
+  return async (method, params) => {
+    const handler = Object.hasOwn(handlers, method) ? handlers[method] : undefined;
+    if (!handler) throw new MindalError('invalid_params', `Unknown method: ${method}`);
+    return handler(params);
+  };
+}

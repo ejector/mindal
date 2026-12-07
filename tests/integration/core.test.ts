@@ -1,0 +1,301 @@
+// The headless core against real node-pty and a clean bash: first launch, dispatch, persistence,
+// restore after a restart, corrupt state, history snapshots, and the bundled run-core runner.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { RESTARTED_EXITED_LINE, startCore, type Core, type CoreOptions } from '../../src/core/core';
+import type { Session, Workspace } from '../../src/core/protocol';
+import { sanitizedEnv } from '../test-env';
+
+const posix = process.platform !== 'win32';
+const SHELL = '/bin/bash --noprofile --norc';
+const repoRoot = join(import.meta.dirname, '..', '..');
+// realpath: macOS reports /private/var/… for the temp folder.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-core-')));
+const home = join(root, 'home');
+mkdirSync(home);
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const fixedNow = new Date(2026, 11, 7, 15, 30, 0);
+const started: Core[] = [];
+let counter = 0;
+
+function newDataDir(): string {
+  const dir = join(root, `data-${++counter}`);
+  mkdirSync(dir);
+  return dir;
+}
+
+async function start(dataDir: string, extra: Partial<CoreOptions> = {}): Promise<Core> {
+  const core = await startCore({
+    dataDir,
+    home,
+    shellOverride: SHELL,
+    shellEnv: { ...sanitizedEnv(), PS1: '$ ' },
+    loginEnv: sanitizedEnv(),
+    now: () => fixedNow,
+    host: { killGraceMs: 300 },
+    ...extra,
+  });
+  started.push(core);
+  return core;
+}
+
+async function stop(core: Core): Promise<void> {
+  await core.shutdown();
+  started.splice(started.indexOf(core), 1);
+}
+
+afterEach(async () => {
+  for (const core of started.splice(0)) await core.shutdown();
+});
+
+async function call<T>(core: Core, method: string, params?: Record<string, unknown>): Promise<T> {
+  return (await core.dispatch(method, params)) as T;
+}
+
+async function read(core: Core, session: string): Promise<string> {
+  return (await call<{ text: string }>(core, 'session.read', { session })).text;
+}
+
+async function waitForText(core: Core, session: string, needle: string | RegExp, timeout = 10_000): Promise<string> {
+  return vi.waitFor(
+    async () => {
+      const text = await read(core, session);
+      const found = typeof needle === 'string' ? text.includes(needle) : needle.test(text);
+      if (!found) throw new Error(`"${String(needle)}" not in:\n${text}`);
+      return text;
+    },
+    { timeout, interval: 25 },
+  );
+}
+
+/** Types a command line through the agent API and presses Enter. */
+async function run(core: Core, session: string, command: string): Promise<void> {
+  await call(core, 'session.write', { session, text: command });
+  await call(core, 'session.press', { session, key: 'enter' });
+}
+
+async function waitForExit(core: Core, session: string): Promise<Session> {
+  return vi.waitFor(
+    () => {
+      const s = core.model.getSession(session);
+      if (s?.state !== 'exited') throw new Error(`${session} is still running`);
+      return s;
+    },
+    { timeout: 10_000, interval: 25 },
+  );
+}
+
+function savedState(dataDir: string): { workspaces: Workspace[]; sessions: Session[]; retiredIds: string[] } {
+  return JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'));
+}
+
+describe.runIf(posix)('core (real node-pty, clean bash)', () => {
+  it('starts like a first launch: workspace default in the home folder with a working shell, saved at once', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    expect(core.corruptStateCopy).toBeNull();
+    const [ws, ...others] = await call<Workspace[]>(core, 'workspace.list');
+    expect(others).toEqual([]);
+    expect(ws).toMatchObject({ name: 'default', cwd: home });
+    const [session] = await call<Session[]>(core, 'session.list');
+    expect(session).toMatchObject({ name: 'shell', cwd: home, mode: 'shell', owner: 'user', state: 'running' });
+    expect(savedState(dataDir).sessions.map((s) => s.id)).toEqual([session!.id]);
+    expect(existsSync(join(dataDir, 'shell-integration', 'bash', 'mindal.bash'))).toBe(true);
+
+    await run(core, session!.id, 'echo $((6*7))');
+    await waitForText(core, session!.id, /^42$/m);
+    expect(await call(core, 'app.ping')).toEqual({ pong: true });
+
+    await stop(core);
+    expect(readFileSync(join(dataDir, 'history', `${session!.id}.snap`), 'utf8')).toContain('42');
+    expect(savedState(dataDir).sessions[0]).toMatchObject({ id: session!.id, state: 'running' });
+  });
+
+  it('answers protocol errors without side effects', async () => {
+    const core = await start(newDataDir());
+    const [session] = await call<Session[]>(core, 'session.list');
+    const id = session!.id;
+    await expect(core.dispatch('nope.method')).rejects.toMatchObject({ code: 'invalid_params', message: 'Unknown method: nope.method' });
+    await expect(core.dispatch('toString')).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(core.dispatch('session.read', { session: 's_none' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(core.dispatch('session.write', { session: id })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    await call(core, 'session.setStatus', { session: id, state: 'done' });
+    await expect(core.dispatch('session.press', { session: id, key: 'nope' })).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(core.model.getSession(id)!.status.state).toBe('done');
+    expect(core.model.getReported(id)).toBe('done');
+    await call(core, 'session.press', { session: id, key: 'space' });
+    expect(core.model.getSession(id)!.status.state).toBe('idle');
+    expect(core.model.getReported(id)).toBeNull();
+
+    const exited = await call<Session>(core, 'session.create', { workspace: 'default', exec: "sh -c 'exit 0'" });
+    await waitForExit(core, exited.id);
+    await expect(core.dispatch('session.write', { session: exited.id, text: 'x' })).rejects.toMatchObject({ code: 'exited' });
+    await expect(core.dispatch('session.press', { session: exited.id, key: 'enter' })).rejects.toMatchObject({ code: 'exited' });
+    expect(await read(core, exited.id)).toContain('[Session exited (code 0)]');
+  });
+
+  it('restores shell, exec and exited sessions after a restart, with history, the separator and kept locks', async () => {
+    const dataDir = newDataDir();
+    const first = await start(dataDir);
+    const ws = await call<Workspace>(first, 'workspace.create', { name: 'w', cwd: root });
+    const shell = await call<Session>(first, 'session.create', { workspace: ws.id, name: 'main' });
+    const exec = await call<Session>(first, 'session.create', { workspace: ws.id, exec: "sh -c 'echo exec-out; sleep 30'" });
+    const done = await call<Session>(first, 'session.create', { workspace: ws.id, exec: "sh -c 'echo bye; exit 5'" });
+    const locked = await call<Session>(first, 'session.create', { workspace: ws.id, name: 'worker', owner: shell.id });
+    const closed = await call<Session>(first, 'session.create', { workspace: ws.id });
+    await call(first, 'session.close', { session: closed.id });
+    expect(locked.userInput).toBe('locked');
+
+    await run(first, shell.id, 'echo before-$((1+1))');
+    await waitForText(first, shell.id, /^before-2$/m);
+    await waitForText(first, exec.id, 'exec-out');
+    await waitForExit(first, done.id);
+    await call(first, 'session.setStatus', { session: shell.id, state: 'done' });
+    await stop(first);
+
+    const second = await start(dataDir);
+    expect(second.corruptStateCopy).toBeNull();
+    expect((await call<Workspace[]>(second, 'workspace.list')).map((w) => w.name)).toEqual(['default', 'w']);
+    const sessions = await call<Session[]>(second, 'session.list', { workspace: 'w' });
+    expect(sessions.map((s) => s.id)).toEqual([shell.id, exec.id, done.id, locked.id]);
+    expect(sessions.every((s) => s.status.state === 'idle')).toBe(true);
+    expect(second.model.isIdTaken(closed.id)).toBe(true);
+    expect(existsSync(join(dataDir, 'history', `${closed.id}.snap`))).toBe(false);
+
+    // The shell: old output, the separator, then a new working shell.
+    const separator = '── restarted · 2026-12-07 15:30 ──';
+    expect(sessions[0]).toMatchObject({ state: 'running', title: '' });
+    const shellText = await waitForText(second, shell.id, separator);
+    expect(shellText.indexOf('before-2')).toBeLessThan(shellText.indexOf(separator));
+    await run(second, shell.id, 'echo after-$((2+2))');
+    expect(await waitForText(second, shell.id, /^after-4$/m)).toContain(separator);
+
+    // The exec session that was running: not restarted.
+    expect(sessions[1]).toMatchObject({ state: 'exited', exitCode: null });
+    const execLines = (await read(second, exec.id)).split('\n');
+    expect(execLines).toContain('exec-out');
+    expect(execLines.slice(-2)).toEqual([separator, RESTARTED_EXITED_LINE]);
+    await expect(second.dispatch('session.write', { session: exec.id, text: 'x' })).rejects.toMatchObject({ code: 'exited' });
+
+    // The session that had exited: its exit line and code kept.
+    expect(sessions[2]).toMatchObject({ state: 'exited', exitCode: 5 });
+    const doneText = await read(second, done.id);
+    expect(doneText).toContain('[Session exited (code 5)]');
+    expect(doneText.endsWith(RESTARTED_EXITED_LINE)).toBe(true);
+
+    // Owner and lock kept; the locked session runs a new shell too.
+    expect(sessions[3]).toMatchObject({ owner: shell.id, userInput: 'locked', state: 'running' });
+    await waitForText(second, locked.id, separator);
+
+    // The restored state was saved at once: the exec session is exited on disk.
+    expect(savedState(dataDir).sessions.find((s) => s.id === exec.id)).toMatchObject({ state: 'exited' });
+  });
+
+  it('restores a snapshot taken with bracketed paste and the alternate screen on to a working new shell', async () => {
+    const dataDir = newDataDir();
+    const first = await start(dataDir);
+    const [session] = await call<Session[]>(first, 'session.list');
+    const id = session!.id;
+    // The command line itself must not contain the words checked below: they are printf arguments.
+    await run(first, id, `printf 'normal-%s\\n\\033[?2004h\\033[?1049halt-%s\\n' line line`);
+    await waitForText(first, id, /^alt-line$/m);
+    const hosted = first.host.get(id)!;
+    expect(hosted.terminal.buffer.active.type).toBe('alternate');
+    expect(hosted.terminal.modes.bracketedPasteMode).toBe(true);
+    await stop(first);
+
+    const snapshot = readFileSync(join(dataDir, 'history', `${id}.snap`), 'utf8');
+    expect(snapshot).toContain('normal-line');
+    expect(snapshot).not.toContain('alt-line');
+    expect(snapshot).not.toContain('\x1b[?2004h');
+    expect(snapshot).not.toContain('\x1b[?1049h');
+
+    const second = await start(dataDir);
+    const text = await waitForText(second, id, '── restarted ·');
+    expect(text).toContain('normal-line');
+    expect(text).not.toContain('alt-line');
+    expect(second.host.get(id)!.terminal.buffer.active.type).toBe('normal');
+    await run(second, id, 'echo $((6*7))');
+    await waitForText(second, id, /^42$/m);
+  });
+
+  it('keeps a corrupted state file aside and starts like a first launch', async () => {
+    const dataDir = newDataDir();
+    writeFileSync(join(dataDir, 'state.json'), '{"version": 1, "workspaces": [');
+    const core = await start(dataDir);
+    expect(core.corruptStateCopy).toBe(join(dataDir, 'state.json.corrupt-20261207-153000'));
+    expect(readFileSync(core.corruptStateCopy!, 'utf8')).toBe('{"version": 1, "workspaces": [');
+    expect((await call<Workspace[]>(core, 'workspace.list')).map((w) => w.name)).toEqual(['default']);
+    expect(savedState(dataDir).workspaces.map((w) => w.name)).toEqual(['default']);
+  });
+
+  it('saves snapshots periodically for sessions with new output and deletes them on close; saves structural changes debounced', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir, { snapshotIntervalMs: 100, saveDebounceMs: 50 });
+    const session = await call<Session>(core, 'session.create', { workspace: 'default', name: 'periodic' });
+    await vi.waitFor(() => expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('periodic'), { timeout: 5000 });
+    const file = join(dataDir, 'history', `${session.id}.snap`);
+    await run(core, session.id, 'echo periodic-$((3*3))');
+    await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toContain('periodic-9'), { timeout: 5000, interval: 50 });
+
+    await call(core, 'session.rename', { session: session.id, name: 'renamed' });
+    await vi.waitFor(() => expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('renamed'), { timeout: 5000 });
+    await call(core, 'session.close', { session: session.id });
+    expect(existsSync(file)).toBe(false);
+    await vi.waitFor(() => expect(savedState(dataDir).retiredIds).toContain(session.id), { timeout: 5000 });
+  });
+
+  it('saves the current history on demand', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    const [session] = await call<Session[]>(core, 'session.list');
+    await run(core, session!.id, 'echo demand-$((5*5))');
+    await waitForText(core, session!.id, /^demand-25$/m);
+    await core.saveSnapshots();
+    expect(readFileSync(join(dataDir, 'history', `${session!.id}.snap`), 'utf8')).toContain('demand-25');
+  });
+});
+
+describe.runIf(posix)('run-core (bundled)', () => {
+  it('starts the core in the given data folder, prints a ready line and saves on SIGTERM', async () => {
+    const dataDir = newDataDir();
+    const child = spawn(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], {
+      env: { ...sanitizedEnv(), MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
+    try {
+      const line = await new Promise<string>((resolve, reject) => {
+        createInterface({ input: child.stdout }).once('line', resolve);
+        void exited.then((code) => reject(new Error(`run-core exited with ${code}: ${stderr}`)));
+      });
+      const ready = JSON.parse(line);
+      expect(ready).toMatchObject({ ready: true, pid: child.pid, dataDir, socket: join(dataDir, 'mindal.sock'), corruptStateCopy: null });
+      const [session] = savedState(dataDir).sessions;
+      expect(session).toMatchObject({ name: 'shell', state: 'running' });
+      child.kill('SIGTERM');
+      expect(await exited).toBe(0);
+      expect(existsSync(join(dataDir, 'history', `${session!.id}.snap`))).toBe(true);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it('refuses to start without a data folder', async () => {
+    const env = sanitizedEnv();
+    const child = spawn(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    const code = await new Promise<number | null>((resolve) => child.on('exit', resolve));
+    expect(code).toBe(2);
+    expect(stderr).toMatch(/data folder is required/);
+  });
+});

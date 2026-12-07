@@ -583,3 +583,29 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     expect(s.state).toBe('running');
   });
 });
+
+describe('SessionHost restore', () => {
+  it('writes the prelude before the program output', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec('s_pre1'), { prelude: 'old output\r\n── restarted ──\r\n' });
+    backend.last().output('$ ');
+    await s.flush();
+    expect(s.readText()).toEqual(['old output', '── restarted ──', '$']);
+    await host.dispose();
+  });
+
+  it('adds an exited session without a process that shows its text and rejects agent input', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.restoreExited(shellSpec('s_ex1'), 'old\r\nSession exited: the app was restarted\r\n', 3);
+    await s.flush();
+    expect(backend.spawned).toHaveLength(0);
+    expect(s.state).toBe('exited');
+    expect(s.exitCode).toBe(3);
+    expect(s.readText()).toEqual(['old', 'Session exited: the app was restarted']);
+    await expect(s.write('x')).rejects.toMatchObject({ code: 'exited' });
+    await expect(s.press('enter')).rejects.toMatchObject({ code: 'exited' });
+    expect(events.onExit).not.toHaveBeenCalled();
+    host.close(s.id);
+    expect(host.get(s.id)).toBeUndefined();
+  });
+});
