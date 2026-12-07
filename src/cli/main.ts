@@ -12,10 +12,9 @@ import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
 import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
 import { hookShouldReport } from './hook-guard';
+import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
 import skillText from './skill.md?raw';
-
-type Env = Record<string, string | undefined>;
 
 export const EXIT = { ok: 0, error: 1, usage: 2, notFound: 3, notRunning: 4 } as const;
 
@@ -77,7 +76,7 @@ interface Context {
   args: Record<string, string>;
   options: Record<string, string | true | undefined>;
   json: boolean;
-  env: Env;
+  env: EnvVars;
   cwd: string;
   /** Prints one line to stdout (for streaming commands). */
   print: (line: string) => void;
@@ -619,7 +618,7 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
-  env: Env;
+  env: EnvVars;
   cwd: string;
 }
 

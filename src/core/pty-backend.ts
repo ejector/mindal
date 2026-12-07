@@ -29,7 +29,8 @@ export interface Disposable {
 /** One running PTY. Its output is always read, whether or not anyone listens. */
 export interface PtyProcess {
   readonly pid: number;
-  write(data: string): void;
+  /** A string is written as UTF-8; a Buffer as its bytes (binary mouse reports). */
+  write(data: string | Buffer): void;
   resize(cols: number, rows: number): void;
   onData(listener: (data: string) => void): Disposable;
   onExit(listener: (exit: PtyExit) => void): Disposable;
@@ -166,7 +167,7 @@ class NodePtyProcess implements PtyProcess {
     return this.pty.pid;
   }
 
-  write(data: string): void {
+  write(data: string | Buffer): void {
     this.pty.write(data);
   }
 

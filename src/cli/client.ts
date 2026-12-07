@@ -18,11 +18,10 @@ import {
   type Request,
   type Response,
 } from '../core/protocol';
+import type { EnvVars } from '../core/shell-env';
 
 /** The app's name: Electron's default `userData` is `<appData>/<name>`. */
 const APP_NAME = 'mindal';
-
-type Env = Record<string, string | undefined>;
 
 /** Mindal could not be reached (exit code 4). */
 export class NotRunningError extends Error {
@@ -53,19 +52,19 @@ export class ConnectionLostError extends Error {
  * (macOS `~/Library/Application Support`, Windows `%APPDATA%`, Linux `$XDG_CONFIG_HOME` or
  * `~/.config`).
  */
-export function defaultDataDir(platform: NodeJS.Platform = process.platform, env: Env = process.env, home = homedir()): string {
+export function defaultDataDir(platform: NodeJS.Platform = process.platform, env: EnvVars = process.env, home = homedir()): string {
   if (platform === 'darwin') return join(home, 'Library', 'Application Support', APP_NAME);
   if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), APP_NAME);
   return join(env.XDG_CONFIG_HOME || join(home, '.config'), APP_NAME);
 }
 
 /** The data folder the CLI talks to: `MINDAL_DATA_DIR` (resolved against `cwd`) or the default. */
-export function dataDirFrom(env: Env = process.env, cwd = process.cwd()): string {
+export function dataDirFrom(env: EnvVars = process.env, cwd = process.cwd()): string {
   return env.MINDAL_DATA_DIR ? resolve(cwd, env.MINDAL_DATA_DIR) : defaultDataDir(process.platform, env);
 }
 
 /** The socket to connect to; throws `NotRunningError` when there is none to find. */
-export function discoverSocket(env: Env = process.env, cwd = process.cwd()): string {
+export function discoverSocket(env: EnvVars = process.env, cwd = process.cwd()): string {
   if (env.MINDAL_SOCKET) return env.MINDAL_SOCKET;
   const file = join(dataDirFrom(env, cwd), SOCKET_PATH_FILE);
   let path: string;

@@ -76,9 +76,8 @@ function arrange(parent: HTMLElement, children: HTMLElement[]): void {
 }
 
 export class Sidebar {
+  /** A name being edited: renders wait until it is done (the field must survive them). */
   private editing: Editing | null = null;
-  /** A render requested while a name was being edited (the field must survive it). */
-  private deferred = false;
   private readonly list: HTMLDivElement;
   /**
    * The elements of every item, kept across renders: a render only changes their text, classes
@@ -171,11 +170,7 @@ export class Sidebar {
   }
 
   render(): void {
-    if (this.editing) {
-      this.deferred = true;
-      return;
-    }
-    this.deferred = false;
+    if (this.editing) return; // the edit's end renders
     const workspaces = this.state.workspaceList();
     const liveWorkspaces = new Set<WorkspaceId>();
     const liveSessions = new Set<SessionId>();

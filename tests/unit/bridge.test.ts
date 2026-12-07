@@ -13,12 +13,12 @@ import type { OutputMessage, SnapshotResult, WindowState } from '../../src/prelo
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
-  readonly written: string[] = [];
+  readonly written: Array<string | Buffer> = [];
   readonly sizes: Array<[number, number]> = [];
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(readonly options: PtySpawnOptions) {}
-  write(data: string): void {
+  write(data: string | Buffer): void {
     this.written.push(data);
   }
   resize(cols: number, rows: number): void {
@@ -140,6 +140,8 @@ describe('WindowBridge', () => {
     expect(snapshot.data).toContain('before-2');
     expect(snapshot.data).not.toContain('after-1');
     expect(snapshot).toMatchObject({ cols: 120, rows: 30 });
+    // Colour restores come first (the window may hold colours of an earlier snapshot).
+    expect(snapshot.data.startsWith('\x1b]104\x1b\\')).toBe(true);
 
     pty.output('after-2\r\n');
     pty.output('after-3\r\n');
@@ -162,6 +164,16 @@ describe('WindowBridge', () => {
     expect(snapshot.data).toContain('xy');
     bridge.flush();
     expect(output).toEqual([]);
+  });
+
+  it('starts a snapshot with the colours the program set before the window attached', async () => {
+    const { bridge, session, pty } = await setup();
+    pty.output('\x1b]11;#102030\x07\x1b]4;1;#00ff00\x07colourful');
+    const snapshot = (await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult;
+    const content = snapshot.data.indexOf('colourful');
+    expect(snapshot.data.indexOf('\x1b]11;rgb:1010/2020/3030\x1b\\')).toBeGreaterThan(-1);
+    expect(snapshot.data.indexOf('\x1b]11;rgb:1010/2020/3030\x1b\\')).toBeLessThan(content);
+    expect(snapshot.data.indexOf('\x1b]4;1;rgb:0000/ffff/0000\x1b\\')).toBeLessThan(content);
   });
 
   it('pauses sending while too much output is unacknowledged and resumes on ack', async () => {
@@ -208,6 +220,25 @@ describe('WindowBridge', () => {
     await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
+  it('writes binary input (X10 mouse reports) byte for byte', async () => {
+    const { bridge, session, pty } = await setup();
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[M \xa1\xff', binary: true });
+    expect(pty.written).toEqual([Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0xa1, 0xff])]);
+    await expect(bridge.invoke('session.input', { session: session.id, data: 'x', binary: 1 })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  it('opens http(s) and mailto links only', async () => {
+    const opened: string[] = [];
+    const { bridge } = await setup({ openExternal: (url) => void opened.push(url) });
+    for (const url of ['https://example.com/a?b=1', 'http://localhost:3000/', 'mailto:someone@example.com']) {
+      expect(await bridge.invoke('app.openLink', { url })).toEqual({ ok: true });
+    }
+    for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'vscode://x', 'not a url', 42]) {
+      await expect(bridge.invoke('app.openLink', { url })).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(opened).toEqual(['https://example.com/a?b=1', 'http://localhost:3000/', 'mailto:someone@example.com']);
+  });
+
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {
     const { core, backend, bridge, events, session, pty } = await setup();
     const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;
@@ -220,8 +251,14 @@ describe('WindowBridge', () => {
 
     expect(await bridge.invoke('session.input', { session: worker.id, data: 'x' })).toEqual({ ok: true });
     expect(await bridge.invoke('session.input', { session: worker.id, data: 'ls\r' })).toEqual({ ok: true });
+    expect(await bridge.invoke('session.input', { session: worker.id, data: '\x1b[M !!', binary: true })).toEqual({ ok: true });
     expect(core.model.getSession(worker.id)?.userInput).toBe('locked');
     expect(workerPty.written).toEqual([]);
+    // Focus reports still reach the program (it tracks focus with mode 1004).
+    await bridge.invoke('session.input', { session: worker.id, data: '\x1b[I' });
+    await bridge.invoke('session.input', { session: worker.id, data: '\x1b[O' });
+    expect(workerPty.written).toEqual(['\x1b[I', '\x1b[O']);
+    workerPty.written.length = 0;
 
     events.length = 0;
     expect(await bridge.invoke('session.input', { session: worker.id, data: '\r' })).toEqual({ ok: true });
@@ -297,5 +334,6 @@ describe('workspaceNameFor', () => {
     expect(workspaceNameFor('/tmp/two\nlines')).toBe('two lines');
     expect(workspaceNameFor('/tmp/a\tb\r')).toBe('a b');
     expect(workspaceNameFor('/tmp/\n\t')).toBe('folder');
+    expect(workspaceNameFor('/tmp/a\x1b[31mb\x9b')).toBe('a [31mb');
   });
 });

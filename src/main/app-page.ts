@@ -3,13 +3,12 @@
 // other page in the window; `ipc.ts` answers only this page. No Electron here (unit-tested).
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { EnvVars } from '../core/shell-env';
 
 export type AppPage = { kind: 'file'; path: string } | { kind: 'url'; url: string };
 
-type Env = Record<string, string | undefined>;
-
 /** The page to load; `mainDir` is the folder of the built main script (`out/main`). */
-export function appPage(isPackaged: boolean, env: Env, mainDir: string): AppPage {
+export function appPage(isPackaged: boolean, env: EnvVars, mainDir: string): AppPage {
   const devUrl = isPackaged ? undefined : env.ELECTRON_RENDERER_URL;
   return devUrl ? { kind: 'url', url: devUrl } : { kind: 'file', path: join(mainDir, '../renderer/index.html') };
 }

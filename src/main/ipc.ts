@@ -1,7 +1,7 @@
 // Bridges the window to the core over IPC: requests (`mindal:invoke`), acks, Model events and
 // session output. The logic is in `bridge.ts` (no Electron); this file wires it to a window.
 // Only the app's own page is answered: requests and acks from any other page or frame are ignored.
-import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { ipcMain, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { Core } from '../core/core';
 import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
@@ -39,6 +39,7 @@ export function setupIpc(options: IpcOptions): () => void {
       sendEvent: (message) => send(EVENT_CHANNEL, message),
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
+      openExternal: (url) => shell.openExternal(url),
       notice: options.notice,
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,

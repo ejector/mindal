@@ -233,11 +233,16 @@ describe('sessions', () => {
     expectError(() => model.createSession({ workspace: 'w', name: 's_ab12' }), 'invalid_params');
     expectError(() => model.createSession({ workspace: 'w', name: 'ws_ab12' }), 'invalid_params');
     expectError(() => model.createSession({ workspace: 'w', name: 'a\nb' }), 'invalid_params');
+    // Control characters (escape sequences) would reach the terminal of whoever lists the names.
+    expectError(() => model.createSession({ workspace: 'w', name: 'a\x1b]0;x\x07' }), 'invalid_params');
+    expectError(() => model.createSession({ workspace: 'w', name: 'a\x9bb' }), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: 'a\x7f' }), 'invalid_params');
     expectError(() => model.renameSession({ session: 'x', workspace: 'w', name: 's_ab12' }), 'invalid_params');
     expect(model.createSession({ workspace: 'w', exec: 's_ab12 --x' }).name).toBe('exec');
     // A default name follows the same rules (a saved state is checked against them on load).
     expect(model.createSession({ workspace: 'w', exec: '"/tmp/a\nb" --x' }).name).toBe('exec-2');
     expect(model.createSession({ workspace: 'w', exec: '"/tmp/ " --x' }).name).toBe('exec-3');
+    expect(model.createSession({ workspace: 'w', exec: '"/tmp/a\x1bb" --x' }).name).toBe('exec-4');
   });
 
   it('exec sessions have mode exec and the command', () => {

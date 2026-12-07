@@ -85,12 +85,14 @@ function looksLikeId(name: string): boolean {
 
 /**
  * Why a workspace or session name is not allowed, or null when it is: a name is not blank, is a
- * single line and does not look like an ID (lookup by ID would always win over it). Loading a
- * saved state applies the same rules.
+ * single line without control characters and does not look like an ID (lookup by ID would always
+ * win over it). Loading a saved state applies the same rules.
  */
 export function nameProblem(name: string): string | null {
   if (name.trim() === '') return 'name is required';
   if (/[\r\n\t]/.test(name)) return 'name must be a single line';
+  // Names are printed raw (CLI lists): no escape sequences into the reader's terminal.
+  if (/[\x00-\x1f\x7f-\x9f]/.test(name)) return 'name must not contain control characters';
   if (looksLikeId(name)) return `name must not look like an ID: ${name}`;
   return null;
 }

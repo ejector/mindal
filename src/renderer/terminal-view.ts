@@ -4,7 +4,8 @@
 // an agent locked shows the lock line below the terminal, which gives up that height (fewer rows)
 // while it is shown; the app's shortcuts pass through to the menu. Files dropped on the terminal
 // area type their quoted paths into the shown session, like typed input; a file dropped elsewhere
-// in the window does nothing (the window never opens it).
+// in the window does nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a
+// terminal hyperlink (OSC 8) opens it through main.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -57,6 +58,16 @@ export class TerminalView {
       scrollback: 10_000,
       allowProposedApi: true,
       theme: { ...TERMINAL_THEME },
+      // OSC 8 hyperlinks open with Cmd+click (Ctrl+click elsewhere), as in VS Code; main opens
+      // http(s) and mailto links only. Without a handler xterm.js asks with `confirm()` and the
+      // window denies the new window anyway.
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate: (event, url) => {
+          if (!(window.mindal.platform === 'darwin' ? event.metaKey : event.ctrlKey)) return;
+          void window.mindal.invoke('app.openLink', { url }).catch(() => {});
+        },
+      },
     });
     // Main's terminal answers the program's queries, shown or not, locked or not: this one answers none.
     swallowQueries(this.terminal.parser);
@@ -70,17 +81,20 @@ export class TerminalView {
     // so the app menu's accelerators see them.
     this.terminal.attachCustomKeyEventHandler((event) => !isAppShortcut(event, window.mindal.platform));
     this.terminal.onData((data) => this.input(data));
+    // X10 mouse reports (bytes over 127 that are not UTF-8): main writes them byte for byte.
+    this.terminal.onBinary((data) => this.input(data, true));
     this.terminal.onResize(({ cols, rows }) => {
       if (this.takingSnapshotSize) return;
       void window.mindal.invoke('session.resize', { session, cols, rows }).catch(() => {});
     });
   }
 
-  /** User input for the session (typed, pasted or a dropped file's path). */
-  input(data: string): void {
+  /** User input for the session (typed, pasted or a dropped file's path); `binary`: one byte per character. */
+  input(data: string, binary = false): void {
     // Main decides (it drops input to a locked session, and Enter unlocks it); the line shows it.
     if (this.options.isLocked(this.session) && flashesLockLine(data)) this.lockLine.flash();
-    void window.mindal.invoke('session.input', { session: this.session, data }).catch(() => {});
+    const params = binary ? { session: this.session, data, binary } : { session: this.session, data };
+    void window.mindal.invoke('session.input', params).catch(() => {});
   }
 
   /** The WebGL renderer, or xterm's DOM renderer when WebGL is not available (or its context is lost). */

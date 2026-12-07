@@ -21,7 +21,6 @@ const common = {
   sourcemap: true,
   logLevel: 'warning',
   external: ['electron', 'node-pty', '@xterm/headless', '@xterm/addon-serialize'],
-  loader: { '.md': 'text' },
   plugins: [rawPlugin],
 };
 

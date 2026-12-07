@@ -175,6 +175,34 @@ describe('setupClaude', () => {
     expect(readdirSync(dotfiles)).toEqual(['settings.json']);
   });
 
+  it('writes a dangling symlinked settings file at its target (relative to the link) and keeps the symlink', async () => {
+    if (process.platform === 'win32') return;
+    const { dir, env } = fresh();
+    mkdirSync(dir, { recursive: true });
+    const dotfiles = join(root, `dotfiles-${counter}`);
+    // The target and its folder do not exist yet; the link is relative to the link's folder.
+    symlinkSync(join('..', `dotfiles-${counter}`, 'claude', 'settings.json'), join(dir, 'settings.json'));
+    const result = await setupClaude({ env, cwd: root });
+    expect(lstatSync(join(dir, 'settings.json')).isSymbolicLink()).toBe(true);
+    const target = join(dotfiles, 'claude', 'settings.json');
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toMatchObject({ hooks: { Stop: [{ hooks: [{ command: hookCommand(result.shim, 'done') }] }] } });
+    expect(statSync(target).mode & 0o777).toBe(0o600);
+    expect(result.settings.backup).toBeNull();
+    expect(existsSync(join(dir, 'settings.json.mindal-backup'))).toBe(false);
+  });
+
+  it('does not write the backup through a symlink at the backup path', async () => {
+    if (process.platform === 'win32') return;
+    const { dir, env } = fresh();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'settings.json'), '{"theme": "dark"}\n');
+    const elsewhere = join(root, `elsewhere-${counter}`);
+    symlinkSync(elsewhere, join(dir, 'settings.json.mindal-backup'));
+    const result = await setupClaude({ env, cwd: root });
+    expect(result.settings).toMatchObject({ changed: true, backup: null });
+    expect(existsSync(elsewhere)).toBe(false);
+  });
+
   it('refuses a settings file that is not a JSON object and writes nothing', async () => {
     const { dir, env } = fresh();
     mkdirSync(dir, { recursive: true });

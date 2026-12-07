@@ -14,6 +14,12 @@ export const ACK_CHANNEL = 'mindal:ack';
 /** What the window sends for Enter (`session.input`): in a locked session it unlocks it and is not sent. */
 export const UNLOCK_KEY = '\r';
 
+/**
+ * Focus reports (`ESC[I`, `ESC[O`, mode 1004): the terminal sends them, the user does not type
+ * them. A locked session still gets them, and they do not flash the lock line.
+ */
+export const FOCUS_REPORTS: readonly string[] = ['\x1b[I', '\x1b[O'];
+
 /** A reply to `invoke`: errors travel as data, so their code survives IPC. */
 export type InvokeReply = { result: unknown } | { error: ErrorPayload };
 
