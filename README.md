@@ -130,14 +130,16 @@ npm run perf        # builds, then the performance check: 20 sessions, 10 printi
 Tests use temporary data and config folders and never touch a running Mindal or your
 `~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
-Ubuntu (E2E under `xvfb-run` with openbox) and Windows. The Windows job is informational: many tests use `/bin/bash`, so
-it is expected to fail, and it does not turn the workflow red (`continue-on-error`).
+Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). The Windows job is
+informational: it does not turn the workflow red (`continue-on-error`). On Windows the E2E shells write the
+typed commands to PowerShell's history (PSReadLine) of the user running the tests: it cannot be moved
+without a profile.
 
 ## Not verified yet
 
 Developed and tested on macOS with zsh and bash. The code also handles the following, but they
 have not been run:
 
-- Linux and Windows (the CI workflow has not run yet: the repository has no remote);
-- fish and PowerShell shell integration;
+- Linux and Windows by hand (CI runs the tests there; Windows Server 2025 with PowerShell 7);
+- fish shell integration, and PowerShell's outside CI's Windows E2E;
 - the Windows named pipe's access rules.
