@@ -111,7 +111,7 @@ src/
                         (`status set --hook`: the nested-claude check over `ps`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
-.github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu (xvfb-run),
+.github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu (xvfb-run + openbox),
                         Windows (only macOS verified)
 tests/
   unit/                 vitest, no processes or sockets
@@ -171,8 +171,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `HOME` =
   `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
   capture and the default workspace never use the user's home or startup files,
-  `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
-  `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
+  `MINDAL_TEST_SHELL='/bin/bash --noprofile'` with `PS1='$ '` set in the temp home's `.bashrc`
+  (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
+  prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
   to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
   the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;

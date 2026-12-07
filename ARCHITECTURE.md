@@ -620,6 +620,6 @@ its own files there too.
 | Perf | Playwright `_electron` (`npm run perf`, `tests/perf/playwright.config.ts`) | `tests/perf/` | the app with 20 sessions (the default shell plus 19 created through the CLI), 10 printing heavy output and one of them shown in the window: main's event-loop delay (`monitorEventLoopDelay`, minus its 1 ms interval), RSS, CPU and the app's total memory, idle and under load, printed as a table and written to `test-results/perf/`; the table's formatting is unit-tested (`report.ts`) |
 
 E2E screenshots go to `test-results/screenshots/`. CI (`.github/workflows/ci.yml`) runs
-typecheck, unit, integration and E2E on macOS, Ubuntu (E2E under `xvfb-run`, with zsh and Xvfb
-installed and AppArmor's user-namespace restriction lifted for Electron's sandbox) and Windows;
+typecheck, unit, integration and E2E on macOS, Ubuntu (E2E under `xvfb-run` with openbox, which closing the
+window needs to minimize it; zsh, Xvfb and openbox installed and AppArmor's user-namespace restriction lifted for Electron's sandbox) and Windows;
 only macOS is verified.
