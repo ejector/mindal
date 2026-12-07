@@ -1,0 +1,139 @@
+# Mindal architecture
+
+How Mindal is built. The product design and its reasoning are in
+[`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md); the
+implementation plan, task status and decisions are in
+[`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
+
+This document describes the target architecture of the first version and marks what is
+implemented. **Status:** project scaffold only (Task 1) — the build, the test setup, a node-pty
+smoke test and an Electron window with an empty sidebar and terminal area. Every other
+component below is a placeholder module until its task lands; each task updates this file.
+
+## Processes
+
+```text
+┌──────────────── renderer (window) ──────────────┐
+│  Sidebar        workspaces, sessions, statuses  │
+│  TerminalView   one xterm.js per session,       │
+│                 created when first opened       │
+└──────────────┬──────────────────────────────────┘
+               │ IPC (preload + contextBridge)
+┌──────────────┴──────── main ────────────────────┐
+│  Model          workspaces and sessions,        │
+│                 operations and events           │
+│  SessionHost    node-pty + @xterm/headless      │
+│                 per session                     │
+│  ApiServer      unix socket / named pipe        │
+│  Persistence    state and history on disk       │
+│  Lifecycle      tray, menu, quit                │
+└─────────────────────────────────────────────────┘
+        ▲
+        │ socket (NDJSON)
+   mindal CLI  ← called by agents and Claude Code hooks
+```
+
+- **main** (Electron main process) owns everything that matters: the Model, the PTYs, the
+  headless terminals, the API server and persistence. It runs the host-free core from
+  `src/core/` in-process.
+- **renderer** is a thin client. It stores nothing; after a crash or reload it re-reads the
+  state and re-attaches to sessions with snapshots.
+- **CLI** (`out/cli/mindal.js`) is a short-lived Node process (Electron as Node through the
+  `<dataDir>/bin/mindal` shim) that talks to main over the socket.
+- **run-core** (`out/core/run-core.js`) runs the same core and API server under plain Node,
+  without Electron, for integration tests, the scenario test and perf.
+
+## Components
+
+| Component | File(s) | Responsibility | Status |
+| --- | --- | --- | --- |
+| IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | placeholder (Task 2) |
+| Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | placeholder (Task 2) |
+| Protocol | `src/core/protocol.ts` | NDJSON framing (16 MiB line cap), request/response/event types, error codes | placeholder (Task 2) |
+| PtyBackend | `src/core/pty-backend.ts` | `spawn`, `write`, `resize`, `onData`, `onExit`, `kill`; the only node-pty import | placeholder (Task 3) |
+| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts | placeholder (Tasks 3–4) |
+| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7, exit | placeholder (Tasks 3–4) |
+| Persistence | `src/core/persistence.ts` | `state.json` (atomic), history snapshots, corrupt-file handling | placeholder (Task 5) |
+| Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires the pieces; the dispatch shared by IPC and the API server | placeholder (Task 5) |
+| ApiServer | `src/core/api-server.ts` | socket / named pipe, method dispatch, event subscriptions, waits | placeholder (Task 6) |
+| Main | `src/main/index.ts`, `src/main/window.ts` | data folder (`MINDAL_DATA_DIR`), the window | **implemented**: data folder override and the window |
+| IPC bridge | `src/main/ipc.ts`, `src/preload/index.ts` | renderer ⇄ core, output batching, flow control, attach | placeholder (Task 8); preload exposes `window.mindal.platform` |
+| Lifecycle | `src/main/tray.ts`, `src/main/menu.ts`, `src/main/cli-shim.ts` | tray, app menu and shortcuts, quit confirmation, CLI shim | placeholder (Tasks 6, 9, 10) |
+| Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: empty sidebar + terminal area layout |
+| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | placeholder (Tasks 7, 11) |
+
+## Model
+
+- Workspace: `{id, name, cwd, sessions: SessionId[]}`.
+- Session: `{id, workspace, name, cwd, mode: 'shell'|'exec', exec, owner: 'user'|SessionId,
+  userInput: 'locked'|'unlocked', state: 'running'|'exited', exitCode, title, status: {state, msg, at}}`.
+- Statuses: `working`, `blocked`, `done`, `error`, `idle`. `blocked`/`done` reset to `idle` when
+  the user opens the session (`markSeen`) and when an agent writes or presses a key. A
+  server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
+  backs `session wait --status`.
+- Operations: `workspace.list|create|rename|close`,
+  `session.list|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|wait`,
+  `events.subscribe`, `app.ping`.
+- Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
+  `session.status`; each carries the full object after the change.
+
+## Data flow
+
+- **Output:** PTY → SessionHost (always drained) → headless terminal (feeds `read`, snapshots,
+  OSC 0/2/7/133) and output listeners → IPC bridge batches per session every ~16 ms → the
+  session's xterm.js.
+- **User input:** xterm.js → IPC `session.input` → main checks the lock (Enter unlocks a locked
+  session and is not sent) → PTY.
+- **Agent input:** `mindal session write|press` → socket → the same Model/SessionHost
+  operations. `write` waits for the shell's first prompt, never presses Enter, and uses
+  bracketed paste for multi-line text only when the program enabled it.
+- **Attach:** the renderer requests `session.snapshot` (serialized headless terminal), writes it
+  into a fresh xterm.js, then applies live chunks by sequence number.
+- **Flow control:** a session's pending output over 4 MiB is dropped and the renderer gets
+  `resync` and fetches a new snapshot. The PTY is never throttled.
+
+## Agent API and protocol
+
+- Transport: `<dataDir>/mindal.sock` (mode `0600`; `/tmp/mindal-<uid>-<hash>.sock` if the path is
+  too long), Windows named pipe `\\.\pipe\mindal-<random>`; the path is written to
+  `<dataDir>/socket-path`. A stale socket is removed on start.
+- NDJSON: request `{id, method, params}` → `{id, result}` or `{id, error: {code, message}}`;
+  error codes `invalid_params`, `not_found`, `ambiguous`, `timeout`, `exited`, `internal`.
+  `events.subscribe` streams `{event, data}` lines on the same connection.
+- CLI: `mindal workspace …`, `session …`, `status set`, `events`, `skill show`, `setup claude`;
+  `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
+  4 not running.
+
+## Data folder
+
+`MINDAL_DATA_DIR` if set (main applies it to Electron's `userData` before `ready`), else
+Electron's `userData`. Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
+`bin/mindal` + `bin/mindal.cmd`, `mindal.sock`, `socket-path`.
+
+## Persistence and restore
+
+`state.json` (workspaces + sessions without statuses) is written atomically after every
+structural change, debounced 200 ms. History snapshots are saved on quit and every 30 s for
+sessions with new output. On startup each session gets its saved history, the
+`── restarted · <date> ──` separator and a new shell in its last cwd; exec and already exited
+sessions stay exited with `Session exited: the app was restarted`. A corrupted state file is
+copied aside and the app starts like a first launch, with a message.
+
+## Build
+
+- `electron-vite` builds main (`out/main/index.js`), preload (`out/preload/index.js`) and
+  renderer (`out/renderer/`), all CommonJS for Node targets; dependencies stay external.
+- `scripts/build-cli.mjs` (esbuild) bundles `src/cli/main.ts` → `out/cli/mindal.js` and
+  `src/core/run-core.ts` → `out/core/run-core.js`; node-pty and xterm headless stay external.
+- `scripts/postinstall.mjs` makes node-pty's `spawn-helper` executable on macOS/Linux.
+
+## Testing layers
+
+| Layer | Tool | Location | Covers now |
+| --- | --- | --- | --- |
+| Unit | vitest project `unit` | `tests/unit/` | postinstall script |
+| Integration | vitest project `integration` | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node |
+| E2E | Playwright `_electron` | `tests/e2e/` | the app launches with a temp `MINDAL_DATA_DIR` and shows its window |
+| Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
+
+E2E screenshots go to `test-results/screenshots/`.

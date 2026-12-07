@@ -1,0 +1,37 @@
+:root {
+  color-scheme: dark;
+  --sidebar-bg: #252526;
+  --terminal-bg: #1e1e1e;
+  --border: #333;
+  --text: #ccc;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--terminal-bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+}
+
+#app {
+  display: flex;
+  height: 100%;
+}
+
+#sidebar {
+  width: 240px;
+  flex: none;
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+#terminal-area {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
