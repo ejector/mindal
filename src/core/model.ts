@@ -2,13 +2,13 @@
 // The single source of truth shared by the window and the agent API. It holds state only:
 // processes are the SessionHost's job, which follows the model's events (e.g. `session.closed`)
 // and reports changes back (`setCwd`, `setTitle`, `setExited`).
-import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import {
   MindalError,
   STATUS_STATES,
+  type EventData,
   type EventMessage,
   type EventName,
   type Session,
@@ -28,8 +28,18 @@ export interface ModelOptions {
   now?: () => number;
   /** IDs used by earlier, already closed workspaces and sessions: never handed out again. */
   retiredIds?: Iterable<string>;
+  /**
+   * Called when an event listener throws. The error never reaches the operation's caller nor
+   * stops the other listeners; defaults to `console.error`.
+   */
+  onListenerError?: (error: unknown, message: EventMessage) => void;
 }
 
+/**
+ * An event listener. It must not throw to fail an operation: the change is already made when
+ * events go out. A thrown error is reported through `onListenerError` and otherwise ignored
+ * (e.g. the SessionHost reports a failed spawn with `setExited`).
+ */
 export type EventListener = (message: EventMessage) => void;
 
 const SEEN_RESETS: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
@@ -54,9 +64,26 @@ function requiredString(params: Params, key: string, what = key): string {
   return value;
 }
 
-function requiredName(params: Params, key = 'name'): string {
-  const name = requiredString(params, key).trim();
-  if (/[\r\n\t]/.test(name)) throw new MindalError('invalid_params', `${key} must be a single line`);
+/** True for a name that looks like a workspace or session ID: such names are not allowed. */
+function looksLikeId(name: string): boolean {
+  return isId('s', name) || isId('ws', name);
+}
+
+/**
+ * The trimmed `name` parameter, or undefined when it is absent or blank. A name must be a single
+ * line and must not look like an ID (lookup by ID would always win over it).
+ */
+function optionalName(params: Params): string | undefined {
+  const name = optionalString(params, 'name')?.trim();
+  if (name === undefined || name === '') return undefined;
+  if (/[\r\n\t]/.test(name)) throw new MindalError('invalid_params', 'name must be a single line');
+  if (looksLikeId(name)) throw new MindalError('invalid_params', `name must not look like an ID: ${name}`);
+  return name;
+}
+
+function requiredName(params: Params): string {
+  const name = optionalName(params);
+  if (name === undefined) throw new MindalError('invalid_params', 'name is required');
   return name;
 }
 
@@ -72,17 +99,18 @@ function optionalCwd(params: Params): string | undefined {
  * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`).
  */
 export function programName(command: string): string {
-  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const words = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
   const word = words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
   if (!word) return 'exec';
-  const unquoted = word.replace(/^(["'])(.*)\1$/, '$2');
+  const unquoted = word.replace(/"([^"]*)"|'([^']*)'/g, '$1$2');
   const base = unquoted.split(/[\\/]/).pop() ?? '';
   return base.replace(/\.(exe|cmd|bat|com)$/i, '') || 'exec';
 }
 
 // ---------------------------------------------------------------------------------------------
 
-export class Model extends EventEmitter {
+export class Model {
+  private readonly listeners = new Set<EventListener>();
   private readonly workspaces = new Map<WorkspaceId, Workspace>();
   private readonly sessions = new Map<SessionId, Session>();
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
@@ -90,18 +118,22 @@ export class Model extends EventEmitter {
   private readonly retired = new Set<string>();
   private readonly defaultCwd: string;
   private readonly now: () => number;
+  private readonly onListenerError: (error: unknown, message: EventMessage) => void;
 
   constructor(options: ModelOptions = {}) {
-    super();
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
+    this.onListenerError =
+      options.onListenerError ?? ((error, message) => console.error(`Model: a ${message.event} listener failed:`, error));
   }
 
   /** Subscribe to all model events; returns the unsubscribe function. */
   subscribe(listener: EventListener): () => void {
-    this.on('event', listener);
-    return () => this.off('event', listener);
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   /** True if the ID is used by a live or an earlier closed workspace or session. */
@@ -159,9 +191,11 @@ export class Model extends EventEmitter {
     const ref = requiredString(params, 'session');
     const wsRef = params?.workspace;
     const hasWorkspace = wsRef !== undefined && wsRef !== null && wsRef !== '';
+    if (hasWorkspace && typeof wsRef !== 'string') throw new MindalError('invalid_params', 'workspace must be a string');
     const byId = this.sessions.get(ref);
     if (byId) {
-      if (hasWorkspace && this.findWorkspace(wsRef).id !== byId.workspace) {
+      // The ID settles it: the workspace only has to be the session's own (by ID or name).
+      if (hasWorkspace && wsRef !== byId.workspace && this.workspaces.get(byId.workspace)?.name !== wsRef) {
         throw new MindalError('not_found', `Session ${ref} is not in workspace ${String(wsRef)}`);
       }
       return byId;
@@ -218,11 +252,12 @@ export class Model extends EventEmitter {
   /** `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. */
   closeWorkspace(params: Params): Workspace {
     const ws = this.findWorkspace(params?.workspace);
+    const closed = clone(ws); // `workspace.closed` carries the workspace as it was
     for (const id of [...ws.sessions]) this.removeSession(id, false);
     this.workspaces.delete(ws.id);
     this.retired.add(ws.id);
-    this.emitEvent('workspace.closed', ws);
-    return clone(ws);
+    this.emitEvent('workspace.closed', closed);
+    return closed;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -245,10 +280,8 @@ export class Model extends EventEmitter {
     const ws = this.findWorkspace(params?.workspace);
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
-    const nameParam = optionalString(params, 'name');
-    let baseName: string;
-    if (nameParam !== undefined && nameParam.trim() !== '') baseName = requiredName(params);
-    else baseName = exec ? programName(exec) : 'shell';
+    const defaultName = exec ? programName(exec) : 'shell';
+    const baseName = optionalName(params) ?? (looksLikeId(defaultName) ? 'exec' : defaultName);
     const cwd = optionalCwd(params) ?? ws.cwd;
     const ownerParam = optionalString(params, 'owner');
     const owner = ownerParam !== undefined && this.sessions.has(ownerParam) ? ownerParam : 'user';
@@ -402,7 +435,23 @@ export class Model extends EventEmitter {
 
   // -------------------------------------------------------------------------------------------
 
-  private emitEvent(event: EventName, data: Workspace | Session): void {
-    this.emit('event', { event, data: clone(data) } as EventMessage);
+  /**
+   * Sends the event to every listener. A listener that throws is reported and skipped: the
+   * operation is already done, so its caller and the other listeners are not affected.
+   */
+  private emitEvent<E extends EventName>(event: E, data: EventData<E>): void {
+    // TypeScript cannot relate the generic `E` to the `EventMessage` union: one cast here.
+    const message = { event, data: clone(data) } as EventMessage;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(message);
+      } catch (error) {
+        try {
+          this.onListenerError(error, message);
+        } catch {
+          // The reporter itself failed: nothing more can be done without breaking the operation.
+        }
+      }
+    }
   }
 }

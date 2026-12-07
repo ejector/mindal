@@ -17,7 +17,7 @@ describe('newId', () => {
   });
 
   it('grows the length when every short ID is taken', () => {
-    const id = newId('s', (c) => c.length <= 'ws_abcd'.length - 1);
+    const id = newId('s', (c) => /^s_[0-9a-z]{4}$/.test(c));
     expect(id).toMatch(/^s_[0-9a-z]{5}$/);
   });
 });

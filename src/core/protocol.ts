@@ -142,10 +142,8 @@ export interface ErrorResponse {
 
 export type Response = SuccessResponse | ErrorResponse;
 
-export interface EventMessage<E extends EventName = EventName> {
-  event: E;
-  data: EventData<E>;
-}
+/** An event and its data; a union over the event names, so checking `event` narrows `data`. */
+export type EventMessage<E extends EventName = EventName> = { [K in E]: { event: K; data: EventData<K> } }[E];
 
 export type Message = Request | Response | EventMessage;
 
@@ -191,9 +189,14 @@ export function isMethod(value: string): value is Method {
 /** The longest line (in bytes, without the newline) a peer may send. */
 export const MAX_LINE_BYTES = 16 * 1024 * 1024;
 
-/** One message as one line. JSON.stringify never emits a raw newline, so the framing is safe. */
+/**
+ * One message as one line. JSON.stringify never emits a raw newline, so the framing is safe.
+ * A `result` of `undefined` (a handler with no return value) is sent as `null`: JSON drops
+ * undefined keys, and a response without `result` is not recognized by the peer.
+ */
 export function encodeMessage(message: Message): string {
-  return `${JSON.stringify(message)}\n`;
+  const value = 'result' in message && message.result === undefined ? { ...message, result: null } : message;
+  return `${JSON.stringify(value)}\n`;
 }
 
 export type DecodeError =

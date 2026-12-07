@@ -54,6 +54,10 @@ describe('workspaces', () => {
     expectError(() => model.createWorkspace({ name: 5 }), 'invalid_params');
     expectError(() => model.createWorkspace({ name: 'a\nb' }), 'invalid_params');
     expectError(() => model.createWorkspace({ name: 'x', cwd: 'relative/dir' }), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: 'ws_ab12' }), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: 's_ab12' }), 'invalid_params');
+    model.createWorkspace({ name: 'w' });
+    expectError(() => model.renameWorkspace({ workspace: 'w', name: 'ws_ab12' }), 'invalid_params');
   });
 
   it('closing a workspace closes its sessions first', () => {
@@ -69,6 +73,9 @@ describe('workspaces', () => {
       ['session.closed', s2.id],
       ['workspace.closed', ws.id],
     ]);
+    // `workspace.closed` and the result carry the workspace as it was, with its sessions.
+    expect(closed.sessions).toEqual([s1.id, s2.id]);
+    expect(events.at(-1)!.data).toEqual(closed);
     expect(model.listSessions()).toEqual([]);
     expect(model.getSession(s1.id)).toBeUndefined();
   });
@@ -83,6 +90,57 @@ describe('workspaces', () => {
     expect(model.isIdTaken(ws.id)).toBe(true);
     expect(model.isIdTaken(s.id)).toBe(true);
     expect(model.retiredIds().sort()).toEqual(['ws_old1', ws.id, s.id].sort());
+  });
+});
+
+describe('events', () => {
+  it('a throwing listener does not break the operation or the other listeners', () => {
+    const errors: [unknown, string][] = [];
+    const model = new Model({ defaultCwd: HOME, onListenerError: (err, message) => errors.push([err, message.event]) });
+    const failure = new Error('spawn failed');
+    model.subscribe((e) => {
+      if (e.event === 'session.created' || e.event === 'session.closed') throw failure;
+    });
+    const seen: string[] = [];
+    model.subscribe((e) => {
+      // Checking `event` narrows `data`.
+      if (e.event === 'workspace.updated') seen.push(`${e.event}:${e.data.sessions.length}`);
+      else seen.push(e.event);
+    });
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.createSession({ workspace: 'w' });
+    expect(model.getSession(s.id)).toBeDefined();
+    model.closeWorkspace({ workspace: 'w' });
+    expect(model.listWorkspaces()).toEqual([]);
+    expect(model.listSessions()).toEqual([]);
+    expect(seen).toEqual([
+      'workspace.created',
+      'session.created',
+      'workspace.updated:1',
+      'session.created',
+      'workspace.updated:2',
+      'session.closed',
+      'session.closed',
+      'workspace.closed',
+    ]);
+    expect(errors).toEqual([
+      [failure, 'session.created'],
+      [failure, 'session.created'],
+      [failure, 'session.closed'],
+      [failure, 'session.closed'],
+    ]);
+  });
+
+  it('unsubscribes', () => {
+    const { model, events } = setup();
+    const seen: string[] = [];
+    const off = model.subscribe((e) => seen.push(e.event));
+    model.createWorkspace({ name: 'a' });
+    off();
+    model.createWorkspace({ name: 'b' });
+    expect(seen).toEqual(['workspace.created']);
+    expect(events).toHaveLength(2);
   });
 });
 
@@ -128,6 +186,18 @@ describe('sessions', () => {
       model.createSession({ workspace: 'a', name: 'worker' }),
     ].map((s) => s.name);
     expect(names).toEqual(['shell', 'shell-2', 'shell-3', 'shell', 'sh', 'sh-2', 'worker', 'worker-2']);
+  });
+
+  it('treats a blank name as not given and rejects names that look like IDs', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    expect(model.createSession({ workspace: 'w', name: '  ' }).name).toBe('shell');
+    expect(model.createSession({ workspace: 'w', name: ' x ' }).name).toBe('x');
+    expectError(() => model.createSession({ workspace: 'w', name: 's_ab12' }), 'invalid_params');
+    expectError(() => model.createSession({ workspace: 'w', name: 'ws_ab12' }), 'invalid_params');
+    expectError(() => model.createSession({ workspace: 'w', name: 'a\nb' }), 'invalid_params');
+    expectError(() => model.renameSession({ session: 'x', workspace: 'w', name: 's_ab12' }), 'invalid_params');
+    expect(model.createSession({ workspace: 'w', exec: 's_ab12 --x' }).name).toBe('exec');
   });
 
   it('exec sessions have mode exec and the command', () => {
@@ -234,6 +304,16 @@ describe('name resolution', () => {
     expectError(() => model.resolveSession({ session: 'worker' }), 'invalid_params');
     expectError(() => model.resolveSession({}), 'invalid_params');
     expectError(() => model.resolveSession(undefined), 'invalid_params');
+  });
+
+  it('accepts a session ID with its workspace name even when that name is shared', () => {
+    const { model } = setup();
+    const w = model.createWorkspace({ name: 'dup' });
+    model.createWorkspace({ name: 'dup' });
+    const s = model.createSession({ workspace: w.id });
+    expect(model.resolveSession({ session: s.id, workspace: 'dup' }).id).toBe(s.id);
+    expectError(() => model.resolveSession({ session: s.id, workspace: 'other' }), 'not_found');
+    expectError(() => model.resolveSession({ session: s.id, workspace: 3 }), 'invalid_params');
   });
 
   it('reports ambiguous session names', () => {
@@ -361,5 +441,7 @@ describe('programName', () => {
     expect(programName('C:\\tools\\pwsh.EXE')).toBe('pwsh');
     expect(programName('FOO=1 BAR=2 python3 x.py')).toBe('python3');
     expect(programName('FOO=1')).toBe('exec');
+    expect(programName('FOO="a b" claude')).toBe('claude');
+    expect(programName("FOO='a b' BAR=1 /bin/sh -c x")).toBe('sh');
   });
 });

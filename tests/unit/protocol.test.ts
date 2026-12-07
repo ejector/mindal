@@ -26,6 +26,13 @@ describe('encodeMessage', () => {
     expect(line.slice(0, -1)).not.toContain('\n');
     expect(JSON.parse(line)).toEqual({ id: 1, method: 'session.write', params: { text: 'a\nb' } });
   });
+
+  it('sends an undefined result as null, so the peer recognizes the response', () => {
+    const value = JSON.parse(encodeMessage({ id: 1, result: undefined }));
+    expect(value).toEqual({ id: 1, result: null });
+    expect(isResponse(value)).toBe(true);
+    expect(JSON.parse(encodeMessage({ id: 2, result: 0 }))).toEqual({ id: 2, result: 0 });
+  });
 });
 
 describe('NdjsonDecoder', () => {
