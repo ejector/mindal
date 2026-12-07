@@ -1,15 +1,22 @@
 # Typecheck, unit, integration and E2E tests on macOS, Linux and Windows.
 # Only macOS has been verified locally; the Linux and Windows jobs are unverified (see README).
+# The Windows job is informational: many tests use /bin/bash, so it is expected to fail, and
+# continue-on-error keeps it from turning the workflow red.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:

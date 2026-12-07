@@ -1,8 +1,9 @@
-// Performance check (`npm run perf`): the Electron app with 20 sessions created through the
-// CLI, 10 of them printing heavy output, one of those shown in the window. Main's event-loop
-// delay (`monitorEventLoopDelay`), RSS and CPU are measured in main while the sessions are idle
-// and while they print, and printed as a table. The numbers decide whether the SessionHost
-// (PTYs + headless terminals) can stay in Electron main or should move to a utility process.
+// Performance check (`npm run perf`): the Electron app with 20 sessions (the default shell plus
+// 19 created through the CLI), 10 of them printing heavy output, one of those shown in the
+// window. Main's event-loop delay (`monitorEventLoopDelay`), RSS and CPU are measured in main
+// while the sessions are idle and while they print, and printed as a table. The numbers decide
+// whether the SessionHost (PTYs + headless terminals) can stay in Electron main or should move to
+// a utility process.
 //
 // Environment: MINDAL_PERF_SECONDS (the heavy phase, default 30), MINDAL_PERF_IDLE_SECONDS
 // (default 10), MINDAL_PERF_COMMAND (the heavy output loop typed into each heavy session).
@@ -27,12 +28,21 @@ import { HEADER, formatTable, phaseRow, summarize, type PhaseSample } from './re
 
 const SESSIONS = 20;
 const HEAVY = 10;
-const HEAVY_SECONDS = Number(process.env.MINDAL_PERF_SECONDS ?? 30);
-const IDLE_SECONDS = Number(process.env.MINDAL_PERF_IDLE_SECONDS ?? 10);
+const HEAVY_SECONDS = secondsFromEnv('MINDAL_PERF_SECONDS', 30);
+const IDLE_SECONDS = secondsFromEnv('MINDAL_PERF_IDLE_SECONDS', 10);
 /** About 49 KB every 0.1 s per session (~0.4 MB/s; ~4 MB/s for the ten): a busy build log. */
 const HEAVY_COMMAND = process.env.MINDAL_PERF_COMMAND ?? 'while :; do seq 1 10000; sleep 0.1; done';
 
 let launched: LaunchedApp | null = null;
+
+/** A positive number of seconds from the environment, or the default when the variable is unset. */
+function secondsFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new Error(`${name} must be a positive number of seconds, got "${raw}"`);
+  return seconds;
+}
 
 test.afterEach(async () => {
   await launched?.close();
@@ -88,6 +98,13 @@ test('20 sessions, 10 with heavy output, one shown in the window', async () => {
   await sessionRow(window, shown.name).click();
   await expect.poll(() => selectedSession(window)).toBe(shown.id);
   await expectTerminalText(window, shown.id, /\$ $/);
+
+  // Every shell has printed its prompt, so the idle phase does not measure shells starting.
+  for (const session of sessions) {
+    await expect
+      .poll(async () => (await mindalJson<{ text: string }>(dataDir, ['session', 'read', session.id, '--lines', '1'])).text, { timeout: 30_000 })
+      .toMatch(/\$$/);
+  }
 
   const idle = summarize(`idle, ${SESSIONS} sessions`, await measurePhase(app, IDLE_SECONDS));
 
