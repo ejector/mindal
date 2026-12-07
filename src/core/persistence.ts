@@ -1,8 +1,9 @@
 // state.json (atomic, debounced writes), history snapshots and corrupt-file handling.
 // Data folder layout: `<dataDir>/state.json`, `<dataDir>/history/<sessionId>.snap`.
-import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
+import { atomicWrite } from './atomic-write';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
 import { nameProblem, type ModelState, type SavedSession } from './model';
@@ -28,21 +29,6 @@ export type LoadResult =
    */
   | { kind: 'corrupt'; copy: string; historyCopy: string | null; reason: string };
 
-/** Flushes a folder's entries (a rename) to disk; not possible on Windows, ignored on failure. */
-function fsyncDirSync(dir: string): void {
-  if (process.platform === 'win32') return;
-  try {
-    const fd = openSync(dir, 'r');
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Best effort: some file systems do not support it.
-  }
-}
-
 async function fsyncDir(dir: string): Promise<void> {
   if (process.platform === 'win32') return;
   try {
@@ -58,27 +44,12 @@ async function fsyncDir(dir: string): Promise<void> {
 }
 
 /**
- * Writes a file atomically: the data goes to `<path>.tmp`, is flushed to disk and then renamed
- * over `path`, so a crash leaves either the old or the new content. Files are readable by the
- * user only.
+ * Writes a file atomically (see `atomicWrite`), creating its folder: files are readable by the
+ * user only, new folders `0700`.
  */
 export function writeFileAtomic(path: string, data: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp`;
-  try {
-    const fd = openSync(tmp, 'w', 0o600);
-    try {
-      writeSync(fd, data);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, path);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
-  fsyncDirSync(dirname(path));
+  atomicWrite(path, data, 0o600);
 }
 
 let tmpCounter = 0;

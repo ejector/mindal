@@ -1,6 +1,6 @@
 // `status set --hook`: the nested-claude check over a process table.
 import { describe, expect, it } from 'vitest';
-import { claudeRunsInChain, hookShouldReport, isClaudeProcess, parseProcessTable, psColumn } from '../../src/cli/hook-guard';
+import { claudeRunsInChain, hookShouldReport, isClaudeProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
 
 /** A `ps` table from `[pid, ppid, command]` rows. */
 function ps(rows: Array<[number, number, string]>): string {
@@ -29,36 +29,72 @@ describe('isClaudeProcess', () => {
     expect(psColumn('darwin')).toBe('comm');
     expect(psColumn('linux')).toBe('args');
   });
+
+  it('knows Claude Code run by a JS runtime from its script', () => {
+    expect(isClaudeProcess('node /usr/local/bin/claude -p hi', 'args')).toBe(true);
+    expect(isClaudeProcess('/usr/bin/node --max-old-space-size=4096 /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js', 'args')).toBe(true);
+    expect(isClaudeProcess('bun /home/u/.npm/_npx/1/node_modules/.bin/claude', 'args')).toBe(true);
+    expect(isClaudeProcess('node /x/server.js claude', 'args')).toBe(false);
+    expect(isClaudeProcess('/usr/bin/python3 /usr/local/bin/claude', 'args')).toBe(false);
+    // macOS: `comm` is the runtime; the command line comes from `args`.
+    expect(isClaudeProcess('/opt/homebrew/bin/node', 'comm', 'node /opt/homebrew/bin/claude')).toBe(true);
+    expect(isClaudeProcess('/opt/homebrew/bin/node', 'comm', 'node /x/server.js')).toBe(false);
+    expect(isClaudeProcess('/opt/homebrew/bin/node', 'comm')).toBe(false);
+    expect(isJsRuntime('/opt/homebrew/bin/node', 'comm')).toBe(true);
+    expect(isJsRuntime('node /x.js', 'args')).toBe(true);
+    expect(isJsRuntime('/bin/zsh', 'comm')).toBe(false);
+  });
 });
 
 describe('claudeRunsInChain', () => {
-  // app 100 → session shell 200 → claude 300 → (versioned child 310) → Bash tool sh 400 →
-  // claude 500 → hook sh 600
+  // app 100 → session shell 200 → claude 300 (the agent, one process) → Bash tool zsh 400 →
+  // claude 500 → its hook sh 600. The agent's own hook: sh 700. A `claude` started by a `claude`
+  // directly (`claude rc` starts its sessions as `claude --print --sdk-url …`): 310 → hook sh 710.
+  // A tmux server started in the session re-parented to launchd: 900 → zsh 910 → claude 920 → sh 930.
   const table = parseProcessTable(
     ps([
       [1, 0, 'launchd'],
+      [5, 5, 'self-parented'],
+      [6, 5, 'sh'],
       [50, 1, 'claude'], // a claude above Mindal (Mindal started from Claude Code)
       [100, 50, 'Electron'],
       [200, 100, '/bin/zsh'],
-      [300, 200, '/Users/u/.local/bin/claude'],
+      [300, 200, '/Users/u/.local/share/claude/versions/2.1.337'],
       [310, 300, '/Users/u/.local/share/claude/versions/2.1.337'],
-      [400, 310, '/bin/zsh'],
+      [400, 300, '/bin/zsh'],
       [500, 400, 'claude'],
       [600, 500, 'sh'],
-      [700, 310, 'sh'],
+      [700, 300, 'sh'],
+      [710, 310, 'sh'],
+      [900, 1, 'tmux'],
+      [910, 900, '/bin/zsh'],
+      [920, 910, 'claude'],
+      [930, 920, 'sh'],
     ]),
   );
 
   it('counts separate claude runs up to the session root', () => {
     expect(claudeRunsInChain(table, 600, 'comm', 100)).toBe(2);
-    // The outer claude's own hook: the launcher and its versioned child count as one.
     expect(claudeRunsInChain(table, 700, 'comm', 100)).toBe(1);
+    // A claude started by a claude directly counts as the same run.
+    expect(claudeRunsInChain(table, 710, 'comm', 100)).toBe(1);
     expect(claudeRunsInChain(table, 200, 'comm', 100)).toBe(0);
+    expect(claudeRunsInChain(table, 100, 'comm', 100)).toBe(0);
   });
 
   it('stops at the app: a claude above Mindal does not count', () => {
-    expect(claudeRunsInChain(table, 700, 'comm', 100)).toBe(1);
     expect(claudeRunsInChain(table, 700, 'comm')).toBe(2); // without the app PID the walk goes to the top
+  });
+
+  it('is outside Mindal when the walk ends without meeting the app', () => {
+    expect(claudeRunsInChain(table, 930, 'comm', 100)).toBe('outside');
+    expect(claudeRunsInChain(table, 6, 'comm', 100)).toBe('outside');
+    expect(claudeRunsInChain(table, 930, 'comm')).toBe(1); // without the app PID nothing tells
+  });
+
+  it('lists the chain from the start up to the session root', () => {
+    const chain = sessionChain(table, 600, 100);
+    expect(Array.isArray(chain) && chain.map((info) => info.pid)).toEqual([600, 500, 400, 300, 200]);
   });
 
   it('returns null when the chain cannot be read', () => {
@@ -73,12 +109,16 @@ describe('hookShouldReport', () => {
     [300, 200, 'sh'],
     [400, 300, 'claude'],
     [500, 400, 'sh'],
+    [600, 1, 'tmux'],
+    [700, 600, 'sh'],
   ]);
   const env = { MINDAL_APP_PID: '100' };
 
-  it('is false only for a nested claude', () => {
+  it('is false only for a nested claude and outside Mindal', () => {
     expect(hookShouldReport({ env, platform: 'darwin', startPid: 500, readTable: () => table })).toBe(false);
     expect(hookShouldReport({ env, platform: 'darwin', startPid: 300, readTable: () => table })).toBe(true);
+    expect(hookShouldReport({ env, platform: 'darwin', startPid: 700, readTable: () => table })).toBe(false);
+    expect(hookShouldReport({ env: {}, platform: 'darwin', startPid: 700, readTable: () => table })).toBe(true);
   });
 
   it('reports when ps fails, the chain is broken, and always on Windows', () => {
@@ -88,8 +128,30 @@ describe('hookShouldReport', () => {
   });
 
   it('reads the args column on Linux', () => {
-    let asked = '';
-    hookShouldReport({ env, platform: 'linux', startPid: 500, readTable: (column) => ((asked = column), table) });
-    expect(asked).toBe('args');
+    const asked: string[] = [];
+    hookShouldReport({ env, platform: 'linux', startPid: 500, readTable: (column) => (asked.push(column), table) });
+    expect(asked).toEqual(['args']);
+  });
+
+  it('reads the command lines on macOS only for a JS runtime in the chain', () => {
+    const comm = ps([
+      [100, 1, 'Electron'],
+      [200, 100, '/bin/zsh'],
+      [300, 200, '/usr/local/bin/node'],
+      [400, 300, '/bin/zsh'],
+      [500, 400, '/usr/local/bin/node'],
+      [600, 500, 'sh'],
+    ]);
+    const args = ps([
+      [300, 200, 'node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js'],
+      [500, 400, 'node /usr/local/bin/claude -p hi'],
+    ]);
+    const asked: string[] = [];
+    const readTable = (column: 'comm' | 'args') => (asked.push(column), column === 'comm' ? comm : args);
+    expect(hookShouldReport({ env, platform: 'darwin', startPid: 600, readTable })).toBe(false);
+    expect(asked).toEqual(['comm', 'args']);
+    asked.length = 0;
+    expect(hookShouldReport({ env, platform: 'darwin', startPid: 200, readTable })).toBe(true);
+    expect(asked).toEqual(['comm']);
   });
 });

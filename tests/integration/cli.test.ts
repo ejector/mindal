@@ -1,43 +1,27 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
-const repoRoot = join(import.meta.dirname, '..', '..');
-const CLI = join(repoRoot, 'out', 'cli', 'mindal.js');
-const RUN_CORE = join(repoRoot, 'out', 'core', 'run-core.js');
 // Short root: the socket path must stay below the unix limit. realpath: macOS's /private/var.
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-cli-')));
+// The folders `startRunCore` uses.
 const home = join(root, 'home');
 const dataDir = join(root, 'data');
 const emptyDataDir = join(root, 'empty');
 for (const dir of [home, dataDir, emptyDataDir]) mkdirSync(dir);
 
-interface Result {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
-
 /** Runs the bundled CLI; `env` is added to a clean environment pointing at the test data folder. */
-function cli(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<Result> {
-  const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, ...options.env };
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI, ...args], { env, cwd: options.cwd ?? root, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-    child.on('error', reject);
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
-  });
+function cli(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<ProcessResult> {
+  return runProcess(process.execPath, [CLI, ...args], { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, ...options.env }, options.cwd ?? root);
 }
 
 /** Runs the CLI with --json, expects exit 0 and returns the parsed output. */
@@ -61,32 +45,14 @@ async function jsonError(args: string[]): Promise<{ exit: number | null; code: s
   return { exit: result.code, ...parsed.error };
 }
 
-let core: ChildProcess | undefined;
-let socket = '';
+let core: RunCore | undefined;
 
 beforeAll(async () => {
-  if (!posix) return;
-  const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc' };
-  delete env.ZDOTDIR;
-  delete env.BASH_ENV;
-  delete env.ENV;
-  const child = spawn(process.execPath, [RUN_CORE], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  core = child;
-  let stderr = '';
-  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-  const line = await new Promise<string>((resolve, reject) => {
-    createInterface({ input: child.stdout }).once('line', resolve);
-    child.once('exit', (code) => reject(new Error(`run-core exited with ${code}: ${stderr}`)));
-  });
-  socket = (JSON.parse(line) as { socket: string }).socket;
+  if (posix) core = await startRunCore(root);
 });
 
 afterAll(async () => {
-  if (core && core.exitCode === null) {
-    const exited = new Promise((resolve) => core!.once('exit', resolve));
-    core.kill('SIGTERM');
-    await exited;
-  }
+  await core?.stop();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -224,7 +190,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
   });
 
   it('finds the socket through MINDAL_SOCKET', async () => {
-    const listed = await json<Workspace[]>(['workspace', 'list'], { env: { MINDAL_DATA_DIR: emptyDataDir, MINDAL_SOCKET: socket } });
+    const listed = await json<Workspace[]>(['workspace', 'list'], { env: { MINDAL_DATA_DIR: emptyDataDir, MINDAL_SOCKET: core!.socket } });
     expect(listed.length).toBeGreaterThan(0);
   });
 

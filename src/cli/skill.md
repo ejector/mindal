@@ -67,7 +67,11 @@ Waiting:
 - Always wait with `--status done,blocked --timeout 540` (below the Bash tool's time limit). It
   prints the status reached: `done` (the agent finished its turn) or `blocked` (it needs the
   user, e.g. a permission prompt).
-- A timeout exits with code 1: the child is still working. Run the same wait command again.
+- A timeout exits with code 1. Before waiting again, look at the session:
+  `mindal session read "$S" --lines 20`. If the child shows a question or prompt (for example
+  Claude Code asking whether you trust the folder, common in a new folder or git worktree) or is
+  back at a shell prompt, do not wait again: tell the user which session needs them. Otherwise
+  the child is still working: run the same wait command again.
 - `wait` returns at once if the status was already reached since your last `write`/`press` into
   that session, so you never miss it.
 - After `blocked`: tell the user that the session needs them (name it), then wait with

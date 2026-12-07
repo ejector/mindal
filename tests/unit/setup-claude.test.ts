@@ -1,6 +1,6 @@
 // `mindal setup claude` into temp config folders: the skill, the hooks merge, idempotence, the
 // backup and the errors. Never the real ~/.claude.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -44,7 +44,11 @@ describe('hookCommand', () => {
     expect(hookCommand(SHIM, 'done')).toBe(`{ [ -z "$MINDAL_SESSION_ID" ] || '/data/bin/mindal' status set "$MINDAL_SESSION_ID" done --hook; } >/dev/null 2>&1; exit 0`);
     expect(hookCommand("/it's/mindal", 'idle')).toContain(`'/it'\\''s/mindal'`);
     expect(isMindalHandler({ type: 'command', command: hookCommand(SHIM, 'working') })).toBe(true);
+    expect(isMindalHandler({ type: 'command', command: hookCommand('C:/Users/u/AppData/Roaming/Mindal/bin/mindal', 'idle') })).toBe(true);
     expect(isMindalHandler({ type: 'command', command: 'echo hi' })).toBe(false);
+    // The user's own status hooks (as the skill teaches) are not Mindal's.
+    expect(isMindalHandler({ type: 'command', command: 'mindal status set "$MINDAL_SESSION_ID" blocked --msg "waiting"' })).toBe(false);
+    expect(isMindalHandler({ type: 'command', command: `'/data/bin/mindal' status set "$MINDAL_SESSION_ID" done` })).toBe(false);
     expect(isMindalHandler('x')).toBe(false);
   });
 });
@@ -74,6 +78,7 @@ describe('mergeHooks', () => {
 
   it('keeps other hooks and settings, replaces another shim path and drops duplicates', () => {
     const userHook = { type: 'command', command: 'say done' };
+    const userStatus = { type: 'command', command: 'mindal status set "$MINDAL_SESSION_ID" blocked --msg "waiting"' };
     const settings = {
       model: 'opus',
       hooks: {
@@ -83,6 +88,7 @@ describe('mergeHooks', () => {
           { hooks: [{ type: 'command', command: hookCommand(SHIM, 'done') }] },
         ],
         PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'check' }] }],
+        Notification: [{ hooks: [userStatus] }],
       },
     };
     const merged = mergeHooks(settings, SHIM) as typeof settings;
@@ -90,6 +96,7 @@ describe('mergeHooks', () => {
     expect(merged.hooks.PreToolUse).toEqual(settings.hooks.PreToolUse);
     expect(merged.hooks.Stop).toEqual([{ hooks: [userHook] }, { hooks: [{ type: 'command', command: hookCommand(SHIM, 'done') }] }]);
     expect(settings.hooks.Stop).toHaveLength(3); // the input is not changed
+    expect(merged.hooks.Notification![0]).toEqual({ hooks: [userStatus] });
   });
 
   it('rejects shapes it cannot merge', () => {
@@ -108,6 +115,8 @@ describe('setupClaude', () => {
     expect(skill).toBe(skillFile(first.shim));
     expect(skill).toMatch(/^---\nname: mindal\ndescription: .+\n/);
     expect(skill).toContain('mindal skill show');
+    expect(skill).toContain(`allowed-tools:\n  - Bash(mindal skill show)\n  - "Bash('${first.shim}' skill show)"\n`);
+    expect(skill).toContain(`run \`'${first.shim}' skill show\``);
     const settings = readSettings(dir);
     expect(Object.keys(settings.hooks)).toHaveLength(6);
     expect(settings.hooks.SessionEnd![0]!.hooks[0]!.command).toBe(hookCommand(first.shim, 'idle'));
@@ -146,6 +155,24 @@ describe('setupClaude', () => {
     expect(commands.filter((c) => c.includes('data2'))).toHaveLength(6);
     expect(commands.filter((c) => c.includes(`${join(root, 'data')}/`))).toHaveLength(0);
     expect(commands).toContain('afplay done.aiff');
+  });
+
+  it('writes a symlinked settings file at its target and keeps the symlink', async () => {
+    if (process.platform === 'win32') return;
+    const { dir, env } = fresh();
+    mkdirSync(dir, { recursive: true });
+    const dotfiles = join(root, `dotfiles-${counter}`);
+    mkdirSync(dotfiles);
+    const target = join(dotfiles, 'settings.json');
+    writeFileSync(target, '{"theme": "dark"}\n', { mode: 0o644 });
+    symlinkSync(target, join(dir, 'settings.json'));
+    const result = await setupClaude({ env, cwd: root });
+    expect(lstatSync(join(dir, 'settings.json')).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toMatchObject({ theme: 'dark', hooks: { Stop: [{ hooks: [{ command: hookCommand(result.shim, 'done') }] }] } });
+    expect(statSync(target).mode & 0o777).toBe(0o644);
+    expect(readFileSync(result.settings.backup!, 'utf8')).toBe('{"theme": "dark"}\n');
+    expect(lstatSync(result.settings.backup!).isSymbolicLink()).toBe(false);
+    expect(readdirSync(dotfiles)).toEqual(['settings.json']);
   });
 
   it('refuses a settings file that is not a JSON object and writes nothing', async () => {
