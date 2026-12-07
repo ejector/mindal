@@ -441,7 +441,7 @@ test('page menu commands: New Session, Next Session, Copy and Paste on the termi
 
 test('the page menu: hover switches lists, keys run items, Esc and presses outside close it', async () => {
   launched = await launchWithMenu();
-  const { window, dataDir } = launched;
+  const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
   const worker = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'worker']);
   await expect(window.locator('.session')).toHaveCount(2);
@@ -459,6 +459,9 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await expect(openList(window)).toHaveAttribute('aria-label', 'View');
   await menuEntry(window, 'Reload').hover();
   await expect(menuEntry(window, 'Reload')).toHaveClass(/active/);
+  const reloadId = await menuEntry(window, 'Reload').getAttribute('id');
+  expect(reloadId).toBeTruthy();
+  await expect(openList(window)).toHaveAttribute('aria-activedescendant', reloadId!);
   await screenshot(window, 'title-bar-menu-open');
 
   // Esc closes; the next typed text reaches the terminal; the bar drags again.
@@ -472,6 +475,7 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await menuTop(window, 'View').click();
   await window.keyboard.press('ArrowRight');
   await expect(openList(window)).toHaveAttribute('aria-label', 'Go');
+  await expect(openList(window)).not.toHaveAttribute('aria-activedescendant', /./);
   await window.keyboard.press('ArrowDown');
   await expect(menuEntry(window, 'Next Session')).toHaveClass(/active/);
   await window.keyboard.press('Enter');
@@ -495,13 +499,22 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
   await expectTyped(launched, worker.id, 'after-second-click');
 
-  // A press on the bar's empty part (the title) closes it; the keyboard goes back to the terminal.
+  // A press on the bar's empty part or on the title closes it; the keyboard goes back to the
+  // terminal.
+  await menuTop(window, 'Edit').click();
+  await expect(openList(window)).toBeVisible();
+  const title = (await box(window, '.titlebar-title'))!;
+  const emptyX = (title.x + title.width + (await contentAreaRight(window))) / 2;
+  await window.mouse.click(emptyX, title.y + title.height / 2);
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
+  await expectTyped(launched, worker.id, 'after-empty-bar');
   await menuTop(window, 'Edit').click();
   await expect(openList(window)).toBeVisible();
   await window.locator('.titlebar-title').click();
   await expect(openList(window)).toHaveCount(0);
   await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
-  await expectTyped(launched, worker.id, 'after-bar');
+  await expectTyped(launched, worker.id, 'after-title');
 
   // A press on a sidebar row closes it and does what the press does: selects that session.
   await menuTop(window, 'Go').click();
@@ -510,10 +523,43 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await expect(openList(window)).toHaveCount(0);
   await expect.poll(() => selectedSession(window)).toBe(shell);
 
-  // The window losing the focus closes it.
+  // The window losing the focus closes it: a second window takes the focus. Playwright pins the
+  // page's focus (focus emulation), so that is off while the focus moves for real.
+  // (`BrowserWindow.blur()` is not used: on macOS it moves the page's focus to its first button.)
   await menuTop(window, 'File').click();
   await expect(openList(window)).toBeVisible();
-  await window.evaluate(() => globalThis.dispatchEvent(new Event('blur')));
+  const cdp = await window.context().newCDPSession(window);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  await app.evaluate(({ BrowserWindow }) => {
+    const other = new BrowserWindow({ width: 200, height: 200 });
+    void other.loadURL('about:blank');
+    other.focus();
+  });
+  const blurred = await expect
+    .poll(() => window.evaluate(() => document.hasFocus()), { timeout: 3000 })
+    .toBe(false)
+    .then(() => true, () => false);
+  // Fallback where the OS does not move the focus (no window manager, e.g. a bare X server): the
+  // page gets the event the lost focus would send.
+  if (!blurred) await window.evaluate(() => globalThis.dispatchEvent(new Event('blur')));
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+  await app.evaluate(({ BrowserWindow }) => {
+    const [main, ...others] = BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id);
+    for (const other of others) other.destroy();
+    main!.focus();
+  });
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await cdp.detach();
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+  await expectTyped(launched, shell, 'after-blur');
+
+  // A resize of the window closes it (the list would stay where it was drawn).
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toBeVisible();
+  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w! - 40, h!), size);
   await expect(openList(window)).toHaveCount(0);
   await expect.poll(() => terminalFocused(window, shell)).toBe(true);
 });
@@ -564,10 +610,15 @@ test('a narrow window cuts the title after the page menu', async () => {
   expect(title.x + title.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-menu-narrow.png') });
 
-  // A list near the right edge stays inside the window.
+  // A list near the right edge stays inside the window. The lists are narrower than the room
+  // right of `Window` even at the window's minimum width (600 px), so the test widens them.
+  await window.addStyleTag({ content: '.titlebar-dropdown { min-width: 520px; }' });
+  const windowItem = (await menuTop(window, 'Window').boundingBox())!;
+  expect(windowItem.x + 520).toBeGreaterThan(600);
   await menuTop(window, 'Window').click();
   const list = (await openList(window).boundingBox())!;
   expect(list.x + list.width).toBeLessThanOrEqual(600);
+  expect(list.x).toBeLessThan(windowItem.x);
   await window.keyboard.press('Escape');
 });
 

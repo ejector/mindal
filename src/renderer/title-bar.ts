@@ -7,8 +7,9 @@
 // The page menu (Windows and Linux; on macOS with `MINDAL_TEST_PAGE_MENU=1`) is the installed app
 // menu as main describes it (`app.menu`); `MenuModel` keeps its state. The top-level items never
 // take the focus (the terminal keeps its focus and selection until a list opens); an open list
-// takes the keys. A press outside the list, or the window losing the focus, closes it. No key
-// opens the menu: Alt, Alt+letter and F10 stay the terminal program's.
+// takes the keys. A press outside the list, the window losing the focus or a resize of the
+// window closes it (as VS Code's menubar). No key opens the menu: Alt, Alt+letter and F10 stay
+// the terminal program's.
 import iconUrl from '../../resources/icon.png';
 import type { PageMenu } from '../preload/messages';
 import { MenuModel, type MenuAction } from './menu-model';
@@ -18,7 +19,8 @@ export interface MenuHandlers {
   run(id: string): void;
   /**
    * A list closed without running an item (Escape, a second click, a press outside it, the window
-   * losing the focus) and nothing else took the keyboard focus: give it back to the terminal.
+   * losing the focus or resized) and nothing else took the keyboard focus: give it back to the
+   * terminal.
    */
   closed(): void;
 }
@@ -116,8 +118,10 @@ class MenuView {
       // The terminal keeps its focus and its selection until a list opens.
       element.addEventListener('mousedown', (event) => event.preventDefault());
       element.addEventListener('click', () => this.apply(this.model.click(index)));
-      element.addEventListener('pointerenter', () => {
-        if (!this.model.isOpen || this.model.openIndex === index) return;
+      // Only a mouse hovers: a tap (touch, pen) fires `pointerenter` before its `click`, and
+      // switching here would make that click close the list it just opened.
+      element.addEventListener('pointerenter', (event) => {
+        if (event.pointerType !== 'mouse' || !this.model.isOpen || this.model.openIndex === index) return;
         this.model.hover(index);
         this.render();
       });
@@ -127,27 +131,37 @@ class MenuView {
     slot.replaceChildren(this.menubar);
 
     // A press anywhere but the open list and the top-level items closes the list. What the press
-    // lands on takes the focus as any press does (the terminal, a sidebar row); when nothing does
-    // (the empty bar), the focus goes back to the terminal.
+    // lands on takes the focus as any press does (the terminal, a sidebar row); a press on the bar
+    // itself (its empty part, the title, the icon) takes none and gives it back to the terminal.
     window.addEventListener('pointerdown', (event) => this.pressed(event), true);
-    window.addEventListener('blur', () => {
-      if (!this.model.isOpen) return;
-      this.model.close();
-      this.render();
-      this.handlers.closed();
-    });
+    bar.addEventListener('mousedown', (event) => event.preventDefault());
+    // The window losing the focus, or a resize (the list would stay where it was drawn).
+    window.addEventListener('blur', () => this.closeWithoutRun());
+    window.addEventListener('resize', () => this.closeWithoutRun());
   }
 
   private pressed(event: PointerEvent): void {
     if (!this.model.isOpen) return;
     const target = event.target instanceof Node ? event.target : null;
     if (target && (this.list?.contains(target) || this.menubar.contains(target))) return;
+    if (target && this.bar.contains(target)) {
+      this.closeWithoutRun();
+      return;
+    }
     this.model.close();
     this.render();
     // Checked after the press's own focus change (its mousedown runs in the same task).
     setTimeout(() => {
       if (!this.model.isOpen && this.focusIsNowhere()) this.handlers.closed();
     }, 0);
+  }
+
+  /** Closes an open list without running an item; the keyboard focus goes back to the terminal. */
+  private closeWithoutRun(): void {
+    if (!this.model.isOpen) return;
+    this.model.close();
+    this.render();
+    this.handlers.closed();
   }
 
   /** Whether no element outside the bar has the keyboard focus (the page's body has it). */
@@ -176,7 +190,12 @@ class MenuView {
       return;
     }
     if (this.list?.dataset.menu !== String(open)) this.drawList(open);
-    this.rows.forEach((row, index) => row.classList.toggle('active', index === this.model.activeItem));
+    const active = this.model.activeItem;
+    this.rows.forEach((row, index) => row.classList.toggle('active', index === active));
+    // Assistive technology follows the active item while the list keeps the focus.
+    const activeRow = active === null ? undefined : this.rows[active];
+    if (activeRow) this.list?.setAttribute('aria-activedescendant', activeRow.id);
+    else this.list?.removeAttribute('aria-activedescendant');
   }
 
   /** Draws the open menu's list below its top-level item and gives it the keyboard focus. */
@@ -192,6 +211,7 @@ class MenuView {
         return row;
       }
       row.className = 'titlebar-menu-entry';
+      row.id = `titlebar-menu-${open}-${index}`;
       row.setAttribute('role', 'menuitem');
       row.dataset.id = item.id;
       if (!item.enabled) {
