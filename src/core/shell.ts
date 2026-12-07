@@ -26,7 +26,7 @@ export function splitCommandLine(line: string): string[] {
   return words;
 }
 
-/** A shell override (`MINDAL_SHELL`, the `shellOverride` option) as a program and its exact arguments. */
+/** A shell override (a command line, or a program and its arguments) as a program and its exact arguments. */
 export function parseShellOverride(value: string | ShellSpec): ShellSpec {
   if (typeof value !== 'string') return { file: value.file, args: [...value.args] };
   const [file, ...args] = splitCommandLine(value.trim());

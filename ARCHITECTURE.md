@@ -111,8 +111,8 @@ task lands; each task updates this file.
   command (plain `<command>` for compound commands or leading `VAR=value`). Windows:
   `cmd.exe /d /s /c "<command>"`, exit 9009 reported as 127 with the same message.
 - **Environment:** shell sessions start from the process environment, exec sessions from the
-  login environment captured once (`<shell> -l -i -c 'env -0'` between random markers, 10 s
-  timeout, any failure → the process environment). Both are sanitized (no `CLAUDECODE`,
+  login environment captured once (`<shell> -l -i -c 'env -0'` between random markers, accepted
+  as soon as the closing marker arrives, 10 s timeout, any failure → the process environment). Both are sanitized (no `CLAUDECODE`,
   `CLAUDE_CODE_*`, `MINDAL_*`, `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`), then get
   `MINDAL_SOCKET`, `MINDAL_SESSION_ID`, `MINDAL_WORKSPACE_ID`, `MINDAL_BIN` (the shim folder),
   `TERM=xterm-256color`, `COLORTERM=truecolor` and the shim folder first on PATH.
@@ -120,14 +120,19 @@ task lands; each task updates this file.
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
   `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit` (the core forwards them to
-  the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks.
+  the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
+  walks back from the end and translates only the rows it returns.
 - **Missing cwd:** the session starts in the home folder after the line
   `Folder <cwd> no longer exists; started in <home>.` and reports the home folder as its cwd.
 - **Exit:** `[Session exited (code N)]` is written to the terminal and the output stream; a
   process killed by a signal exits with 128 + the signal number; a failed spawn writes
   `mindal: failed to start …` and exits with 1.
-- **Close:** SIGHUP to the PTY's process group, SIGKILL after 2 s if it is still running
-  (Windows: node-pty kill); the exit of a closed session is not reported.
+- **Close:** SIGHUP to the PTY's process group and to the process groups of all its
+  descendants (found by parent PID with `ps`; with job control each job has its own group), then
+  SIGKILL to the same groups after 2 s, even if the shell has exited by then (Windows: node-pty
+  kill); the exit, title and cwd of a closed session are not reported. An exec session closed
+  while it waits for the login environment never starts and counts as exited. Errors thrown by
+  the `SessionHostEvents` callbacks are caught and logged.
 
 ## Data flow
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isStrippedVariable, parseEnvNul, sanitizeEnv, sessionEnv } from '../../src/core/shell-env';
+import { captureLoginEnv, isStrippedVariable, parseEnvNul, sanitizeEnv, sessionEnv } from '../../src/core/shell-env';
 
 describe('sanitizeEnv', () => {
   it('removes Claude Code, Mindal and Electron variables and undefined values', () => {
@@ -59,5 +59,13 @@ describe('parseEnvNul', () => {
   it('returns null for output without entries', () => {
     expect(parseEnvNul('')).toBeNull();
     expect(parseEnvNul('garbage')).toBeNull();
+  });
+});
+
+describe('captureLoginEnv', () => {
+  it('falls back instead of rejecting when spawn throws synchronously', async () => {
+    // A NUL in the path makes child_process.spawn throw before starting anything.
+    const env = await captureLoginEnv({ shell: '/bin/sh\0bad', env: { PATH: '/bin', CLAUDECODE: '1' }, platform: 'linux' });
+    expect(env).toEqual({ PATH: '/bin' });
   });
 });

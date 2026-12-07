@@ -1,6 +1,6 @@
 // Capturing the login-shell environment with a real bash and a temp HOME (the user's own
 // profile files are never read).
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -41,6 +41,20 @@ describe.runIf(posix)('captureLoginEnv', () => {
     const env = await captureLoginEnv({ shell: '/bin/bash', env: { HOME: home, PATH: '/usr/bin:/bin', CLAUDECODE: '1' }, timeoutMs: 300 });
     expect(Date.now() - started).toBeLessThan(2000);
     expect(env).toEqual({ HOME: home, PATH: '/usr/bin:/bin' });
+  });
+
+  it('returns as soon as the environment is complete, even when an rc file left a process holding stdout', async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), 'mindal-loginenv-pid-')), 'pid');
+    roots.push(join(pidFile, '..'));
+    const home = homeWithProfile(`export LOGIN_PROBE=bg\nsleep 30 &\necho $! > '${pidFile}'\n`);
+    const started = Date.now();
+    const env = await captureLoginEnv({ shell: '/bin/bash', env: { ...sanitizedEnv(), HOME: home }, timeoutMs: 5000 });
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(env.LOGIN_PROBE).toBe('bg');
+    // The user's background process is left alone.
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    process.kill(pid, 'SIGKILL');
   });
 
   it('falls back when the shell does not exist', async () => {

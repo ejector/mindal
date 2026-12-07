@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { NodePtyBackend } from '../../src/core/pty-backend';
+import { descendantGroups, NodePtyBackend } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
 import { sanitizedEnv } from '../test-env';
 
@@ -149,6 +149,19 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     expect(events.exits).toEqual([]);
   });
 
+  it('close kills a foreground job of an interactive shell that ignores SIGHUP (own process group)', async () => {
+    const s = makeHost().start(shell());
+    s.input(`sh -c 'trap "" HUP; echo job=$$; while :; do sleep 0.1; done'\r`);
+    const line = await waitForLine(s, (l) => l.startsWith('job='));
+    const pid = Number(line.slice(4));
+    const groups = descendantGroups(s.pid!);
+    expect(groups.has(pid)).toBe(true); // job control: the job leads its own group
+    host.close(s.id);
+    await s.whenExited();
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+    expect(events.exits).toEqual([]);
+  });
+
   it('close escalates to SIGKILL when SIGHUP is ignored', async () => {
     const s = makeHost().start(exec(`sh -c 'trap "" HUP; echo ready; while :; do sleep 0.1; done'`));
     await waitForLine(s, (l) => l === 'ready');
@@ -156,5 +169,13 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     host.close(s.id);
     await s.whenExited();
     expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe('descendantGroups', () => {
+  it('collects the process groups of all descendants from ps output', () => {
+    const ps = ['  1     0     1', ' 10     1    10', ' 11    10    11', ' 12    11    11', ' 13    10    10', ' 20     1    20', ' 21    12    21', ''].join('\n');
+    expect([...descendantGroups(10, ps)].sort((a, b) => a - b)).toEqual([10, 11, 21]);
+    expect(descendantGroups(99, ps).size).toBe(0);
   });
 });
