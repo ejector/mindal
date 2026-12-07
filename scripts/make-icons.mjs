@@ -3,7 +3,9 @@
 //
 // - trayTemplate.png, trayTemplate@2x.png: macOS menu bar (black + alpha; macOS tints template images)
 // - tray.png, tray@2x.png: the tray on Windows and Linux (the glyph on a dark rounded square)
-// - icon.png: window and dock icon (512 px)
+// - icon.png: window icon on Windows and Linux (512 px, the rounded square fills the image)
+// - icon-mac.png: macOS dock icon (1024 px, Apple's icon grid: the rounded square takes the middle
+//   824 px with a soft shadow, so it is as large as the other apps' icons in the dock)
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -118,12 +120,35 @@ const colored = (x, y) => {
   return onGlyph(x, y, 0.1) ? [78, 201, 176, 255] : [32, 36, 40, 255];
 };
 
+// Apple's macOS icon grid on a 1024 px canvas: an 824 px rounded square, 100 px from each edge.
+const MAC_INSET = 100 / 1024;
+const MAC_SIDE = 824 / 1024;
+
+/** Distance from (x, y) to the rounded square with corner radius `r`; 0 inside. */
+function roundedSquareDistance(x, y, r) {
+  const cx = Math.max(r, Math.min(1 - r, x));
+  const cy = Math.max(r, Math.min(1 - r, y));
+  return Math.max(0, Math.hypot(x - cx, y - cy) - r);
+}
+
+/** The colored icon inside Apple's grid, over a soft shadow below it. */
+const macIcon = (x, y) => {
+  const u = (x - MAC_INSET) / MAC_SIDE;
+  const v = (y - MAC_INSET) / MAC_SIDE;
+  if (inRoundedSquare(u, v, 0.22)) return colored(u, v);
+  // The shadow: the square moved down 12 px, fading out over 28 px.
+  const d = roundedSquareDistance(u, v - 12 / 824, 0.22) * 824;
+  const fade = Math.max(0, 1 - d / 28);
+  return [0, 0, 0, Math.round(255 * 0.3 * fade * fade)];
+};
+
 const files = [
   ['trayTemplate.png', 16, template],
   ['trayTemplate@2x.png', 32, template],
   ['tray.png', 16, colored],
   ['tray@2x.png', 32, colored],
   ['icon.png', 512, colored],
+  ['icon-mac.png', 1024, macIcon],
 ];
 for (const [name, size, shade] of files) {
   writeFileSync(join(outDir, name), png(size, render(size, shade)));
