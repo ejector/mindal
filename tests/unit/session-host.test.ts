@@ -3,7 +3,8 @@
 import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
-import { parseOsc7, SessionHost, type SessionHostEvents, type SessionSpec } from '../../src/core/session-host';
+import { MindalError } from '../../src/core/protocol';
+import { parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -53,7 +54,13 @@ class FakeBackend implements PtyBackend {
 }
 
 function makeHost(
-  options: { loginEnv?: Env | Promise<Env>; events?: SessionHostEvents; killGraceMs?: number; platform?: NodeJS.Platform } = {},
+  options: {
+    loginEnv?: Env | Promise<Env>;
+    events?: SessionHostEvents;
+    killGraceMs?: number;
+    platform?: NodeJS.Platform;
+    extra?: Partial<SessionHostOptions>;
+  } = {},
 ) {
   const backend = new FakeBackend();
   const events = {
@@ -72,6 +79,7 @@ function makeHost(
     home: homedir(),
     killGraceMs: options.killGraceMs ?? 50,
     ...(options.platform ? { platform: options.platform } : {}),
+    ...options.extra,
     events,
   });
   return { backend, host, events };
@@ -326,5 +334,167 @@ describe('parseOsc7', () => {
     expect(parseOsc7('file:///C:/Users/me', 'win32')).toBe('C:/Users/me');
     expect(parseOsc7('http://x/y', 'linux')).toBeNull();
     expect(parseOsc7('file://host/%E0%A4%A', 'linux')).toBeNull();
+  });
+});
+
+describe('SessionHost readiness, write and press (fake PTY)', () => {
+  const quick = { readyQuietMs: 60, integratedReadyQuietMs: 200 };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const codeOf = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (error) {
+      return error instanceof MindalError ? error.code : `not a MindalError: ${String(error)}`;
+    }
+    return 'resolved';
+  };
+
+  it('without integration a shell is ready after a quiet period following its first output', async () => {
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    await sleep(120);
+    expect(s.ready).toBe(false); // no output yet
+    backend.last().output('starting...');
+    await sleep(30);
+    backend.last().output('more');
+    await sleep(40);
+    expect(s.ready).toBe(false); // the quiet period restarts with each chunk
+    await sleep(60);
+    expect(s.ready).toBe(true);
+  });
+
+  it('an OSC 133 A prompt mark makes the session ready at once', async () => {
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
+    const s = host.start(shellSpec());
+    backend.last().output('banner\r\n\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(s.ready).toBe(true);
+  });
+
+  it('an injected shell waits for its prompt mark, with a longer quiet fallback', async () => {
+    const dir = '/data/shell-integration';
+    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shell: { file: '/bin/zsh', args: ['-l'] } } });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
+    p.output('loading rc files');
+    await sleep(100);
+    expect(s.ready).toBe(false); // past readyQuietMs, before integratedReadyQuietMs
+    await sleep(150);
+    expect(s.ready).toBe(true);
+  });
+
+  it('a shell the integration does not support keeps the short quiet period', async () => {
+    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shell: { file: '/bin/dash', args: [] } } });
+    const s = host.start(shellSpec());
+    expect(backend.last().options.file).toBe('/bin/dash');
+    backend.last().output('$ ');
+    await sleep(120);
+    expect(s.ready).toBe(true);
+  });
+
+  it('exec sessions are ready after the quiet period even when they print nothing', async () => {
+    const { host } = makeHost({ loginEnv: {}, extra: quick });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat' });
+    await vi.waitFor(() => expect(s.state).toBe('running'));
+    expect(s.ready).toBe(false);
+    await vi.waitFor(() => expect(s.ready).toBe(true), { timeout: 1000 });
+  });
+
+  it('write waits for readiness, then types the text without Enter', async () => {
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const written = s.write('echo hi');
+    await sleep(20);
+    expect(p.written).toEqual([]);
+    p.output('\x1b]133;A\x07$ ');
+    await written;
+    expect(p.written).toEqual(['echo hi']);
+    await s.write('second'); // ready: at once
+    expect(p.written).toEqual(['echo hi', 'second']);
+  });
+
+  it('a press queued after a waiting write is sent after the text', async () => {
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const both = Promise.all([s.write('ls'), s.press('enter')]);
+    await sleep(20);
+    expect(p.written).toEqual([]);
+    p.output('\x1b]133;A\x07$ ');
+    await both;
+    expect(p.written).toEqual(['ls', '\r']);
+  });
+
+  it('press does not wait for readiness', async () => {
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
+    const s = host.start(shellSpec());
+    await s.press('ctrl+c');
+    expect(backend.last().written).toEqual(['\x03']);
+  });
+
+  it('sends multi-line text as a bracketed paste only when the program enabled it', async () => {
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b]133;A\x07$ ');
+    await s.write('a\nb');
+    expect(p.written.pop()).toBe('a\nb'); // raw: mode off
+    p.output('\x1b[?2004h');
+    await s.write('one line');
+    expect(p.written.pop()).toBe('one line'); // single line: raw
+    await s.write('a\nb\r\nc\x1b[201~d');
+    expect(p.written.pop()).toBe('\x1b[200~a\rb\rcd\x1b[201~');
+    p.output('\x1b[?2004l');
+    await s.write('x\ny');
+    expect(p.written.pop()).toBe('x\ny');
+  });
+
+  it('press sends key sequences and follows the cursor-key mode', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    await s.press('up');
+    await s.press('Home');
+    p.output('\x1b[?1h'); // DECCKM on (full-screen programs)
+    await s.press('up');
+    await s.press('end');
+    await s.press('tab');
+    expect(p.written).toEqual(['\x1b[A', '\x1b[H', '\x1bOA', '\x1bOF', '\t']);
+    expect(await codeOf(s.press('hyper+x'))).toBe('invalid_params');
+  });
+
+  it('write times out when the session never becomes ready', async () => {
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
+    const s = host.start(shellSpec());
+    const result = s.write('late', { timeoutMs: 50 });
+    expect(await codeOf(result)).toBe('timeout');
+    await expect(result).rejects.toThrow(/did not become ready within 0\.1 s/);
+    expect(backend.last().written).toEqual([]);
+  });
+
+  it('write and press reject `exited` for an exited session, also when it exits while waiting', async () => {
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
+    const s = host.start(shellSpec());
+    const waiting = s.write('never');
+    const pressed = s.press('enter');
+    backend.last().exit({ exitCode: 0 });
+    expect(await codeOf(waiting)).toBe('exited');
+    expect(await codeOf(pressed)).toBe('exited');
+    expect(await codeOf(s.write('x'))).toBe('exited');
+    expect(await codeOf(s.press('enter'))).toBe('exited');
+    expect(backend.last().written).toEqual([]);
+  });
+
+  it('press into an exec session still waiting for the login env is sent once it starts', async () => {
+    let resolveEnv!: (env: Env) => void;
+    const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat' });
+    const pressed = s.press('enter');
+    resolveEnv({});
+    await pressed;
+    expect(backend.last().written).toEqual(['\r']);
+    expect(s.state).toBe('running');
   });
 });

@@ -6,9 +6,10 @@ implementation plan, task status and decisions are in
 [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
 
 This document describes the target architecture of the first version and marks what is
-implemented. **Status:** Tasks 1–3 — the build, the test setup, a node-pty smoke test, an
-Electron window with an empty sidebar and terminal area, the core IDs, Model and Protocol, and
-the PTY backend, shell selection, session environments and the SessionHost.
+implemented. **Status:** Tasks 1–4 — the build, the test setup, a node-pty smoke test, an
+Electron window with an empty sidebar and terminal area, the core IDs, Model and Protocol, the
+PTY backend, shell selection, session environments, the SessionHost, the shell-integration
+scripts, readiness, `write` and `press`.
 The components not marked implemented in the table below are placeholder modules until their
 task lands; each task updates this file.
 
@@ -53,8 +54,8 @@ task lands; each task updates this file.
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | **implemented** (state only; processes follow its events) |
 | Protocol | `src/core/protocol.ts` | NDJSON framing (16 MiB line cap), request/response/event types, error codes, the wire shapes of workspaces and sessions | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`); the only node-pty import | **implemented** |
-| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts | **implemented** except the integration scripts (Task 4) |
-| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7, exit | **implemented**: spawn, output, `readText`, `serialize`, OSC 0/2/7, resize, exit, kill; readiness and write/press in Task 4 |
+| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
+| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133, exit | **implemented** |
 | Persistence | `src/core/persistence.ts` | `state.json` (atomic), history snapshots, corrupt-file handling | placeholder (Task 5) |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires the pieces; the dispatch shared by IPC and the API server | placeholder (Task 5) |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, method dispatch, event subscriptions, waits | placeholder (Task 6) |
@@ -122,6 +123,36 @@ task lands; each task updates this file.
   `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit` (the core forwards them to
   the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns.
+- **Shell integration** (`src/core/shell-integration/`, injected by `shellIntegration()` in
+  `shell.ts`): the scripts are bundled as text (`?raw` imports) and written to a folder by
+  `installShellIntegration(dir)`; the SessionHost injects them into shell sessions when it is
+  given that folder (`shellIntegrationDir`). zsh: `ZDOTDIR` → `<dir>/zsh`, whose `.zshenv`,
+  `.zprofile` and `.zshrc` load the user's files from their ZDOTDIR (`MINDAL_USER_ZDOTDIR`,
+  empty: HOME) and put ZDOTDIR back in `.zshrc` (so the user's `.zlogin` and child shells are
+  normal). bash: `--rcfile <dir>/bash/mindal.bash` instead of `-l`; the script loads
+  `/etc/profile` + the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` for a login
+  shell (`MINDAL_SHELL_LOGIN`), else `~/.bashrc`, honouring `--noprofile` / `--norc`. fish:
+  `<dir>/fish` first on `XDG_DATA_DIRS` (a vendor conf file that restores the variable).
+  PowerShell: `-NoExit -Command` that runs the script's text as a script block (not subject to
+  the execution policy). Only plain interactive starts are injected (other arguments, e.g. `-c`
+  or a script, leave the shell alone). Every script emits OSC 133 `A` (prompt start), `B`
+  (prompt end), `C` (command output start; not PowerShell), `D;<exit>` (command end) and OSC 7
+  (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
+  user's startup files and at every prompt. fish and PowerShell are unverified.
+- **Readiness** (what `write` waits for): the first OSC 133 `A` since the process started (from
+  any shell, injected or not); otherwise a quiet period without program output — 1 s after the
+  first output for shells without integration, 5 s for shells with injected integration (rc files
+  that break the integration), and for exec sessions counted from the spawn as well, so a program
+  that prints nothing is ready after 1 s. Once ready, a session stays ready.
+- **Agent input:** `write(text, {timeoutMs = 10 000})` waits for readiness (`timeout` /
+  `exited` errors), never adds Enter, and wraps text with a line break in `ESC[200~ … ESC[201~`
+  (line breaks as CR, paste markers inside the text removed) only when the program enabled
+  bracketed-paste mode (raw otherwise). `press(key)` sends `keys.ts` sequences (`enter`, `tab`,
+  `esc`, `backspace`, `delete`, arrows, `home`, `end`, `pgup`, `pgdn`, `space`, `ctrl+<letter>`;
+  arrows and Home/End as `ESC O x` in application cursor mode; unknown → `invalid_params`) without
+  waiting for readiness. Agent input runs in order per session: a `press` never overtakes a
+  `write` still waiting. Both reject `exited` for an exited session. User keystrokes (`input`)
+  bypass all of this.
 - **Missing cwd:** the session starts in the home folder after the line
   `Folder <cwd> no longer exists; started in <home>.` and reports the home folder as its cwd.
 - **Exit:** `[Session exited (code N)]` is written to the terminal and the output stream; a
@@ -169,7 +200,8 @@ task lands; each task updates this file.
 `MINDAL_DATA_DIR` if set (resolved to an absolute path against the current folder; main applies
 it to Electron's `userData` before `ready`, and the CLI uses the same rule), else
 Electron's `userData`. Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
-`bin/mindal` + `bin/mindal.cmd`, `mindal.sock`, `socket-path`.
+`bin/mindal` + `bin/mindal.cmd`, `shell-integration/` (the scripts, rewritten at startup when
+they differ), `mindal.sock`, `socket-path`.
 
 ## Persistence and restore
 
@@ -186,14 +218,16 @@ copied aside and the app starts like a first launch, with a message.
   renderer (`out/renderer/`), all CommonJS for Node targets; dependencies stay external.
 - `scripts/build-cli.mjs` (esbuild) bundles `src/cli/main.ts` → `out/cli/mindal.js` and
   `src/core/run-core.ts` → `out/core/run-core.js`; node-pty and xterm headless stay external.
+  `?raw` imports (the shell-integration scripts) are text in all builds: natively in Vite and
+  vitest, through a small plugin in `build-cli.mjs`.
 - `scripts/postinstall.mjs` makes node-pty's `spawn-helper` executable on macOS/Linux.
 
 ## Testing layers
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | postinstall script, IDs, Model, Protocol, shell selection and exec plans, session environments, SessionHost with a fake PTY |
-| Integration | vitest project `integration` | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; login-env capture with a temp HOME |
+| Unit | vitest project `unit` | `tests/unit/` | postinstall script, IDs, Model, Protocol, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
+| Integration | vitest project `integration` | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME |
 | E2E | Playwright `_electron` | `tests/e2e/` | the app launches with a temp `MINDAL_DATA_DIR` and shows its window |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 

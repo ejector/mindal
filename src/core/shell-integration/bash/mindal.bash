@@ -1,0 +1,109 @@
+# Mindal shell integration for bash. Mindal starts bash with `--rcfile` pointing here instead of
+# `-l`, so this file first loads the user's startup files the way bash would have, then adds
+# OSC 133 prompt marks (A prompt start, B command start, C command output start, D;<exit code>
+# command end), OSC 7 with the current folder, and puts the folder with the `mindal` CLI first on
+# PATH after the user's startup files ran. Works with bash 3.2 (macOS) and later.
+__mindal_login=${MINDAL_SHELL_LOGIN-}
+__mindal_noprofile=${MINDAL_SHELL_NOPROFILE-}
+__mindal_norc=${MINDAL_SHELL_NORC-}
+unset MINDAL_SHELL_LOGIN MINDAL_SHELL_NOPROFILE MINDAL_SHELL_NORC
+if [ -n "$__mindal_login" ]; then
+  if [ -z "$__mindal_noprofile" ]; then
+    # What `bash -l` reads: /etc/profile, then the first of these that exists.
+    if [ -r /etc/profile ]; then . /etc/profile; fi
+    if [ -r ~/.bash_profile ]; then . ~/.bash_profile
+    elif [ -r ~/.bash_login ]; then . ~/.bash_login
+    elif [ -r ~/.profile ]; then . ~/.profile
+    fi
+  fi
+elif [ -z "$__mindal_norc" ]; then
+  if [ -r ~/.bashrc ]; then . ~/.bashrc; fi
+fi
+unset __mindal_login __mindal_noprofile __mindal_norc
+
+if [ -z "${__mindal_loaded-}" ]; then
+  __mindal_loaded=1
+  __mindal_ran=0
+  __mindal_at_prompt=0
+  __mindal_ec=0
+
+  # Puts $MINDAL_BIN first on PATH (startup files and path_helper may have reordered PATH).
+  __mindal_fix_path() {
+    if [ -n "${MINDAL_BIN-}" ]; then
+      local p=":$PATH:"
+      while :; do
+        case "$p" in
+          *":$MINDAL_BIN:"*) p=${p/":$MINDAL_BIN:"/:} ;;
+          *) break ;;
+        esac
+      done
+      p=${p#:}
+      p=${p%:}
+      PATH="$MINDAL_BIN${p:+:$p}"
+    fi
+  }
+
+  # Percent-encodes a path for a file:// URL into __mindal_reply.
+  __mindal_urlencode() {
+    local LC_ALL=C s=$1 out= c n i
+    case "$s" in
+      *[!A-Za-z0-9/._~-]*) ;;
+      *) __mindal_reply=$s; return ;;
+    esac
+    for (( i = 0; i < ${#s}; i++ )); do
+      c=${s:i:1}
+      case "$c" in
+        [A-Za-z0-9/._~-]) out=$out$c ;;
+        *)
+          printf -v n '%d' "'$c"
+          printf -v c '%%%02X' $(( (n + 256) % 256 ))
+          out=$out$c
+          ;;
+      esac
+    done
+    __mindal_reply=$out
+  }
+
+  # Runs first in PROMPT_COMMAND: reports the end of the last command with its exit code.
+  __mindal_prompt_start() {
+    __mindal_ec=$?
+    if [ "$__mindal_ran" = 1 ]; then
+      printf '\033]133;D;%s\007' "$__mindal_ec"
+    fi
+    __mindal_ran=0
+    return $__mindal_ec
+  }
+
+  # Runs last in PROMPT_COMMAND: the current folder, then the prompt start; B ends the prompt.
+  __mindal_prompt_end() {
+    __mindal_fix_path
+    __mindal_urlencode "$PWD"
+    printf '\033]7;file://%s%s\007' "${HOSTNAME-}" "$__mindal_reply"
+    case "$PS1" in
+      *'\[\033]133;B\007\]'*) ;;
+      *) PS1=$PS1'\[\033]133;B\007\]' ;;
+    esac
+    printf '\033]133;A\007'
+    __mindal_at_prompt=1
+    return $__mindal_ec
+  }
+
+  # DEBUG trap: the first command after a prompt starts the command's output. bash does not run
+  # the trap for a line that is only a compound command such as `( … )`: then C and D are missing.
+  __mindal_preexec() {
+    if [ "$__mindal_at_prompt" = 1 ]; then
+      __mindal_at_prompt=0
+      if [ "$BASH_COMMAND" != __mindal_prompt_start ] && [ -z "${COMP_LINE-}" ]; then
+        __mindal_ran=1
+        printf '\033]133;C\007'
+      fi
+    fi
+  }
+
+  PROMPT_COMMAND=$'__mindal_prompt_start\n'"${PROMPT_COMMAND-}"$'\n__mindal_prompt_end'
+  # Keep a DEBUG trap the user's files set (e.g. bash-preexec): then C and D are not reported.
+  if [ -z "$(trap -p DEBUG)" ]; then
+    trap '__mindal_preexec' DEBUG
+  fi
+  __mindal_fix_path
+fi

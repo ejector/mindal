@@ -1,0 +1,105 @@
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { installShellIntegration, SHELL_INTEGRATION_FILES } from '../../src/core/shell-integration';
+import { shellIntegration, shellKind } from '../../src/core/shell';
+
+const root = mkdtempSync(join(tmpdir(), 'mindal-si-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe('installShellIntegration', () => {
+  it('writes every script and rewrites only files that differ', () => {
+    const dir = join(root, 'install');
+    installShellIntegration(dir);
+    for (const [relative, content] of Object.entries(SHELL_INTEGRATION_FILES)) {
+      expect(readFileSync(join(dir, relative), 'utf8')).toBe(content);
+    }
+    expect(Object.keys(SHELL_INTEGRATION_FILES)).toEqual(
+      expect.arrayContaining(['zsh/.zshenv', 'zsh/.zprofile', 'zsh/.zshrc', 'zsh/mindal.zsh', 'bash/mindal.bash', 'fish/fish/vendor_conf.d/mindal.fish', 'pwsh/mindal.ps1']),
+    );
+    const bash = join(dir, 'bash/mindal.bash');
+    const before = statSync(bash).mtimeMs;
+    writeFileSync(join(dir, 'zsh/.zshrc'), 'stale');
+    installShellIntegration(dir);
+    expect(readFileSync(join(dir, 'zsh/.zshrc'), 'utf8')).toBe(SHELL_INTEGRATION_FILES['zsh/.zshrc']);
+    expect(statSync(bash).mtimeMs).toBe(before);
+  });
+
+  it('every script emits the prompt mark and re-adds MINDAL_BIN to PATH', () => {
+    for (const relative of ['zsh/mindal.zsh', 'bash/mindal.bash', 'fish/fish/vendor_conf.d/mindal.fish', 'pwsh/mindal.ps1']) {
+      const script = SHELL_INTEGRATION_FILES[relative]!;
+      expect(script, relative).toMatch(/133;A/);
+      expect(script, relative).toMatch(/\]7;file:\/\//);
+      expect(script, relative).toContain('MINDAL_BIN');
+    }
+  });
+});
+
+describe('shellKind', () => {
+  it('recognizes the supported shells by file name', () => {
+    expect(shellKind('/bin/zsh')).toBe('zsh');
+    expect(shellKind('/usr/local/bin/bash')).toBe('bash');
+    expect(shellKind('/opt/homebrew/bin/fish')).toBe('fish');
+    expect(shellKind('C:\\Program Files\\PowerShell\\7\\pwsh.exe')).toBe('pwsh');
+    expect(shellKind('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')).toBe('pwsh');
+    expect(shellKind('/bin/sh')).toBeNull();
+    expect(shellKind('/bin/dash')).toBeNull();
+  });
+});
+
+describe('shellIntegration', () => {
+  const dir = '/data/si';
+  const env = { PATH: '/usr/bin', HOME: '/home/u' };
+
+  it('zsh: ZDOTDIR points to the shim folder; the user ZDOTDIR is kept for the shim', () => {
+    const plain = shellIntegration({ file: '/bin/zsh', args: ['-l'] }, env, dir, 'darwin');
+    expect(plain).toEqual({ file: '/bin/zsh', args: ['-l'], env: { ...env, ZDOTDIR: '/data/si/zsh' }, injected: true });
+    const custom = shellIntegration({ file: '/bin/zsh', args: [] }, { ...env, ZDOTDIR: '/home/u/.config/zsh' }, dir, 'darwin');
+    expect(custom.env).toMatchObject({ ZDOTDIR: '/data/si/zsh', MINDAL_USER_ZDOTDIR: '/home/u/.config/zsh' });
+  });
+
+  it('bash: --rcfile instead of -l, with flags for login, --noprofile and --norc', () => {
+    const login = shellIntegration({ file: '/bin/bash', args: ['-l'] }, env, dir, 'linux');
+    expect(login.args).toEqual(['--rcfile', '/data/si/bash/mindal.bash']);
+    expect(login.env).toEqual({ ...env, MINDAL_SHELL_LOGIN: '1' });
+    const clean = shellIntegration({ file: '/bin/bash', args: ['--noprofile', '--norc'] }, env, dir, 'linux');
+    expect(clean.args).toEqual(['--rcfile', '/data/si/bash/mindal.bash']);
+    expect(clean.env).toEqual({ ...env, MINDAL_SHELL_NOPROFILE: '1', MINDAL_SHELL_NORC: '1' });
+    expect(clean.injected).toBe(true);
+  });
+
+  it('fish: its folder first on XDG_DATA_DIRS, the user value kept', () => {
+    const unset = shellIntegration({ file: '/usr/bin/fish', args: ['-l'] }, env, dir, 'linux');
+    expect(unset.env).toMatchObject({ XDG_DATA_DIRS: '/data/si/fish:/usr/local/share:/usr/share', MINDAL_USER_XDG_DATA_DIRS: '' });
+    const set = shellIntegration({ file: '/usr/bin/fish', args: [] }, { ...env, XDG_DATA_DIRS: '/x:/y' }, dir, 'linux');
+    expect(set.env).toMatchObject({ XDG_DATA_DIRS: '/data/si/fish:/x:/y', MINDAL_USER_XDG_DATA_DIRS: '/x:/y' });
+  });
+
+  it('PowerShell: -NoExit -Command loading the script', () => {
+    const result = shellIntegration({ file: 'C:\\pwsh\\pwsh.exe', args: ['-NoLogo'] }, { Path: 'C:\\x' }, "C:\\Users\\o'k\\si", 'win32');
+    expect(result.injected).toBe(true);
+    expect(result.args.slice(0, 3)).toEqual(['-NoLogo', '-NoExit', '-Command']);
+    expect(result.args[3]).toContain("ReadAllText('C:\\Users\\o''k\\si\\pwsh\\mindal.ps1')");
+  });
+
+  it('leaves unsupported shells and non-interactive arguments alone', () => {
+    for (const shell of [
+      { file: '/bin/sh', args: ['-l'] },
+      { file: '/bin/zsh', args: ['-f'] },
+      { file: '/bin/bash', args: ['-c', 'echo'] },
+      { file: '/bin/bash', args: ['script.sh'] },
+      { file: '/usr/bin/fish', args: ['--no-config'] },
+      { file: 'pwsh.exe', args: ['-Command', 'x'] },
+    ]) {
+      const result = shellIntegration(shell, env, dir, 'linux');
+      expect(result, shell.file + ' ' + shell.args.join(' ')).toEqual({ file: shell.file, args: shell.args, env, injected: false });
+    }
+  });
+
+  it('does not modify the given environment', () => {
+    const given = { ...env };
+    shellIntegration({ file: '/bin/bash', args: ['-l'] }, given, dir, 'linux');
+    expect(given).toEqual(env);
+  });
+});

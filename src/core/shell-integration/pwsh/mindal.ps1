@@ -1,0 +1,39 @@
+# Mindal shell integration for PowerShell (pwsh and Windows PowerShell). Mindal starts the shell
+# with `-NoExit -Command` loading this file after the user's profiles. Adds OSC 133 prompt marks
+# (A prompt start, B command start, D;<exit code> command end), OSC 7 with the current folder,
+# and puts the folder with the `mindal` CLI first on PATH.
+if (-not $global:__MindalLoaded) {
+    $global:__MindalLoaded = $true
+    $global:__MindalLastHistoryId = $null
+    $global:__MindalOriginalPrompt = $function:prompt
+
+    if ($env:MINDAL_BIN) {
+        $sep = [IO.Path]::PathSeparator
+        $rest = @($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -and $_ -ne $env:MINDAL_BIN })
+        $env:PATH = (@($env:MINDAL_BIN) + $rest) -join $sep
+    }
+
+    function global:prompt {
+        $ok = $global:?
+        $code = $global:LASTEXITCODE
+        $esc = [char]27
+        $bel = [char]7
+        $out = ''
+        $last = Get-History -Count 1
+        if ($last -and $last.Id -ne $global:__MindalLastHistoryId) {
+            $global:__MindalLastHistoryId = $last.Id
+            $exit = if ($ok) { 0 } elseif ($code) { $code } else { 1 }
+            $out += "$esc]133;D;$exit$bel"
+        }
+        if ($PWD.Provider.Name -eq 'FileSystem') {
+            $path = $PWD.ProviderPath -replace '\\', '/'
+            if (-not $path.StartsWith('/')) { $path = '/' + $path }
+            $encoded = ($path -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
+            $out += "$esc]7;file://$([Environment]::MachineName)$encoded$bel"
+        }
+        $out += "$esc]133;A$bel"
+        $text = if ($global:__MindalOriginalPrompt) { & $global:__MindalOriginalPrompt } else { "PS $($PWD.Path)> " }
+        $global:LASTEXITCODE = $code
+        return "$out$text$esc]133;B$bel"
+    }
+}
