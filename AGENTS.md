@@ -12,6 +12,7 @@ read them and wait for their statuses, which the sidebar shows.
 
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
+- Title bar (page-drawn bar and menu) plan and decisions: [`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -94,18 +95,24 @@ src/
                         app-page.ts (the window's only page, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
-                        values), menu.ts (app menu template, no Electron values),
-                        cli-shim.ts (the app's shim: Electron as Node),
+                        values), menu.ts (app menu template, the page menu's description,
+                        item lookup and role actions, no Electron values), title-bar.ts
+                        (window frame per OS, whether the page draws the menu, no Electron
+                        values), cli-shim.ts (the app's shim: Electron as Node),
                         resources.ts (paths of the icons in `resources/`)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
-                        messages.ts the IPC channels and payloads, commands.ts the menu
-                        commands and the per-OS shortcut table (shared with main and renderer)
+                        messages.ts the IPC channels and payloads, the title bar's constants
+                        and the `PageMenu` types, commands.ts the menu commands and the
+                        per-OS shortcut table (shared with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, no DOM), drop.ts (dropped files' paths
-                        quoted for the shell, no DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, styles.css (own tsconfig with DOM types)
+                        quoted for the shell, no DOM), title.ts (bar and OS window titles,
+                        no DOM), menu-model.ts (the page menu's state, no DOM),
+                        title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
+                        terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
+                        types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill + hooks), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`)
@@ -164,8 +171,10 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
-  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`); the menu template (`src/main/menu.ts`)
-  without Electron, and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
+  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`); the menu
+  template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
+  `MenuLike` data with Electron's role labels filled in) without Electron, the window options
+  per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
 - E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `HOME` =
@@ -183,6 +192,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `MINDAL_TEST_AUTO_CONFIRM`; after `forcefullyCrashRenderer()` Playwright's page stays
   "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
   `sendInputEvent`, `capturePage`).
+- Title bar E2E (`tests/e2e/title-bar.spec.ts`): `MINDAL_TEST_PAGE_MENU=1` makes the page draw
+  the app menu on macOS too (off macOS it changes nothing), so the page menu's tests and
+  screenshots run on every OS. Window options have no getters: check them through what they
+  produce (`navigator.windowControlsOverlay`, `getWindowButtonPosition()`). Copy/paste tests
+  save the clipboard's text in main and restore it. The native menu's accelerators are checked
+  off macOS only, with keys sent from main by `webContents.sendInputEvent` (Playwright's CDP
+  keys never reach accelerators; on macOS synthesized keys do not reach the app menu's key
+  equivalents either); those tests and the window-buttons checks run only in CI.
 
 ## How to verify a change
 

@@ -127,8 +127,8 @@ The page draws a `<header id="titlebar">` above `#app`. Main makes room for it (
 - [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots
 
 ### Task 5: Docs
-- [ ] `ARCHITECTURE.md`: the title bar, the page menu and its data flow, `app.menu` / `app.runMenuItem` / `app.windowState`, `WINDOW_STATE_CHANNEL`, the window title
-- [ ] `AGENTS.md`: source layout (`src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `menu-model.ts`, `title.ts`), `MINDAL_TEST_PAGE_MENU` in the E2E notes
+- [x] `ARCHITECTURE.md`: the title bar, the page menu and its data flow, `app.menu` / `app.runMenuItem` / `app.windowState`, `WINDOW_STATE_CHANNEL`, the window title
+- [x] `AGENTS.md`: source layout (`src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `menu-model.ts`, `title.ts`), `MINDAL_TEST_PAGE_MENU` in the E2E notes
 
 ## Decisions
 
