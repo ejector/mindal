@@ -9,7 +9,10 @@ import {
   TITLE_BAR_COLOR,
   TITLE_BAR_HEIGHT,
   TRAFFIC_LIGHT_GAP,
-  type WindowState, type WindowStateMessage } from '../preload/messages';
+  type PageMenu,
+  type WindowState,
+  type WindowStateMessage,
+} from '../preload/messages';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
@@ -219,6 +222,18 @@ api.onWindowState((message) => {
 });
 void run<WindowStateMessage>('app.windowState').then((message) => {
   if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
+});
+// The page menu (Windows and Linux): main describes the installed app menu, or null on macOS.
+// An item runs with the terminal focused, so Copy and Paste act on it.
+void run<PageMenu | null>('app.menu').then((menu) => {
+  if (!menu) return;
+  titleBar.setMenu(menu, {
+    run: (id) => {
+      terminals.focus();
+      void run('app.runMenuItem', { id });
+    },
+    closed: () => terminals.focus(),
+  });
 });
 // The shortcuts are handled here, before the terminal or a text field sees them; cancelling the
 // key keeps the menu's accelerator from running the command a second time.

@@ -1,21 +1,28 @@
 // The title bar the page draws: the window frame per OS (Electron's window buttons over the bar
 // off macOS, centred traffic lights on macOS, no native menu bar), the title following the
-// selection, renames and closes, the drag regions, a narrow window, the notice bar below it.
+// selection, renames and closes, the drag regions, a narrow window, the notice bar below it; the
+// page menu (on macOS through `MINDAL_TEST_PAGE_MENU=1`) and, off macOS, the native menu's
+// accelerators with its menu bar hidden.
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
+import { pageMenu, type MenuLike } from '../../src/main/menu';
 import { titleBarOptions } from '../../src/main/title-bar';
 import { TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_GAP, TRAFFIC_LIGHT_X } from '../../src/preload/messages';
 import {
+  expectTerminalText,
   launchApp,
   mindal,
   mindalJson,
   readySelectedSession,
   screenshot,
   screenshotDir,
+  selectedSession,
   sessionRow,
   tempDir,
+  terminalText,
+  typeCommand,
   type LaunchedApp,
 } from './helpers';
 
@@ -252,4 +259,382 @@ test('the notice bar sits below the title bar and Dismiss closes it', async () =
   await screenshot(window, 'title-bar-notice');
   await notice.locator('.notice-dismiss').click();
   await expect(notice).toHaveCount(0);
+});
+
+// The page menu: drawn off macOS, and on macOS with the test switch.
+
+/** Launches the app with the page menu drawn on every OS. */
+function launchWithMenu(env: Record<string, string> = {}): Promise<LaunchedApp> {
+  return launchApp({ env: { MINDAL_TEST_PAGE_MENU: '1', ...env } });
+}
+
+/** A top-level item of the page menu, by its label. */
+function menuTop(window: Page, label: string) {
+  return window.locator('.titlebar-menu-top', { hasText: new RegExp(`^${label}$`) });
+}
+
+/** The open list. */
+function openList(window: Page) {
+  return window.locator('.titlebar-dropdown');
+}
+
+/** An item of the open list, by its label. */
+function menuEntry(window: Page, label: string) {
+  return openList(window).locator('.titlebar-menu-entry', {
+    has: window.locator('.titlebar-menu-label', { hasText: new RegExp(`^${label}$`) }),
+  });
+}
+
+/** Opens a top-level menu and clicks one of its items. */
+async function runMenu(window: Page, top: string, entry: string): Promise<void> {
+  await menuTop(window, top).click();
+  await expect(openList(window)).toHaveAttribute('aria-label', top);
+  await menuEntry(window, entry).click();
+  await expect(openList(window)).toHaveCount(0);
+}
+
+/** Whether the keyboard focus is in the terminal of `session`. */
+function terminalFocused(window: Page, session: string): Promise<boolean> {
+  return window.evaluate(
+    (id) => document.activeElement?.closest('.terminal-view')?.getAttribute('data-session') === id,
+    session,
+  );
+}
+
+/** Types a command into the focused terminal and waits for its output there. */
+async function expectTyped(launch: LaunchedApp, session: string, word: string): Promise<void> {
+  await typeCommand(launch, `echo ${word}-$((40+2))`);
+  await expectTerminalText(launch.window, session, new RegExp(`^${word}-42$`, 'm'));
+}
+
+/** The installed app menu in main, as the plain data `pageMenu()` reads. */
+function installedMenu(app: ElectronApplication): Promise<MenuLike[]> {
+  return app.evaluate(({ Menu }) => {
+    const plain = (items: Electron.MenuItem[]): MenuLike[] =>
+      items.map((item) => ({
+        label: item.label,
+        role: item.role ?? null,
+        type: item.type,
+        id: item.id ?? null,
+        accelerator: item.accelerator ?? null,
+        visible: item.visible,
+        enabled: item.enabled,
+        submenu: item.submenu ? { items: plain(item.submenu.items) } : null,
+      }));
+    return plain(Menu.getApplicationMenu()?.items ?? []);
+  });
+}
+
+/** Saves the clipboard's text in main; the returned function puts it back. */
+async function saveClipboard(app: ElectronApplication): Promise<() => Promise<void>> {
+  const saved = await app.evaluate(({ clipboard }) => clipboard.readText());
+  return async () => {
+    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
+  };
+}
+
+function clipboardText(app: ElectronApplication): Promise<string> {
+  return app.evaluate(({ clipboard }) => clipboard.readText());
+}
+
+/** The first row of what a session's terminal shows. */
+async function firstRow(window: Page, session: string): Promise<string | undefined> {
+  return (await terminalText(window, session)).split('\n')[0];
+}
+
+/**
+ * Prints `word` alone on the terminal's first row and selects it with a double-click there (the
+ * WebGL renderer draws no DOM text, but the first cell's place is known).
+ */
+async function selectFirstWord(launch: LaunchedApp, session: string, word: string): Promise<void> {
+  const { window } = launch;
+  await typeCommand(launch, `clear; echo ${word}`);
+  await expect.poll(() => firstRow(window, session)).toBe(word);
+  const screen = (await box(window, `.terminal-view[data-session="${session}"] .xterm-screen`))!;
+  await window.mouse.dblclick(screen.x + 4, screen.y + 6);
+}
+
+/** Keys with modifiers sent from main (`webContents.sendInputEvent`), as the OS's would come. */
+function sendChord(app: ElectronApplication, keyCode: string, modifiers: string[]): Promise<void> {
+  return app.evaluate(
+    ({ BrowserWindow }, { key, mods }) => {
+      const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+      const modifiers = mods as Electron.KeyboardInputEvent['modifiers'];
+      contents.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers });
+    },
+    { key: keyCode, mods: modifiers },
+  );
+}
+
+test('the page menu is the installed app menu: File Edit View Go Window', async () => {
+  launched = await launchWithMenu();
+  const { app, window } = launched;
+  await readySelectedSession(launched);
+  const expected = pageMenu(await installedMenu(app));
+  expect(expected.map((top) => top.label)).toEqual(['File', 'Edit', 'View', 'Go', 'Window']);
+  const described = await window.evaluate(() =>
+    (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.menu'),
+  );
+  expect(described).toEqual(expected);
+  await expect(window.locator('.titlebar-menu-top')).toHaveText(['File', 'Edit', 'View', 'Go', 'Window']);
+  await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-menu.png') });
+
+  // Every list shows its items, separators, labels, accelerators and disabled items in order.
+  for (const top of expected) {
+    await menuTop(window, top.label).click();
+    await expect(openList(window)).toHaveAttribute('aria-label', top.label);
+    const shown = await openList(window).evaluate((list) =>
+      [...list.children].map((row) =>
+        row.classList.contains('titlebar-menu-separator')
+          ? { kind: 'separator' }
+          : {
+              kind: 'item',
+              id: (row as HTMLElement).dataset.id,
+              label: row.querySelector('.titlebar-menu-label')?.textContent,
+              accelerator: row.querySelector('.titlebar-menu-accelerator')?.textContent || null,
+              enabled: row.getAttribute('aria-disabled') !== 'true',
+            },
+      ),
+    );
+    expect(shown).toEqual(top.items);
+    await screenshot(window, `title-bar-menu-${top.label.toLowerCase()}`);
+    await window.keyboard.press('Escape');
+    await expect(openList(window)).toHaveCount(0);
+  }
+});
+
+test('page menu commands: New Session, Next Session, Copy and Paste on the terminal', async () => {
+  launched = await launchWithMenu();
+  const { app, window } = launched;
+  const shell = await readySelectedSession(launched);
+
+  // File → New Session: a new session, selected, with the keyboard.
+  await runMenu(window, 'File', 'New Session');
+  await expect(window.locator('.session')).toHaveCount(2);
+  const created = (await selectedSession(window))!;
+  expect(created).not.toBe(shell);
+  await expectTerminalText(window, created, /\$ $/);
+  await expect.poll(() => terminalFocused(window, created)).toBe(true);
+  await expectTyped(launched, created, 'new');
+
+  // Go → Next Session: from the new (last) session around to the first.
+  await runMenu(window, 'Go', 'Next Session');
+  await expect.poll(() => selectedSession(window)).toBe(shell);
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+
+  // Edit → Copy copies the terminal's selection; Edit → Paste types it into the terminal.
+  const restore = await saveClipboard(app);
+  try {
+    await app.evaluate(({ clipboard }) => clipboard.writeText('before-copy'));
+    await selectFirstWord(launched, shell, 'copyme42');
+    await runMenu(window, 'Edit', 'Copy');
+    await expect.poll(() => clipboardText(app)).toBe('copyme42');
+    await typeCommand(launched, 'clear');
+    await expect.poll(() => firstRow(window, shell)).toBe('$ ');
+    await runMenu(window, 'Edit', 'Paste');
+    await expectTerminalText(window, shell, /^\$ copyme42$/m);
+  } finally {
+    await restore();
+  }
+});
+
+test('the page menu: hover switches lists, keys run items, Esc and presses outside close it', async () => {
+  launched = await launchWithMenu();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const worker = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'worker']);
+  await expect(window.locator('.session')).toHaveCount(2);
+
+  // Opening a list: the whole bar stops dragging; hovering another top-level item switches.
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toHaveAttribute('aria-label', 'File');
+  await expect(menuTop(window, 'File')).toHaveClass(/open/);
+  expect(await appRegion(window, '#titlebar')).toBe('no-drag');
+  expect(await appRegion(window, '.titlebar-title')).toBe('no-drag');
+  await menuTop(window, 'Edit').hover();
+  await expect(openList(window)).toHaveAttribute('aria-label', 'Edit');
+  await expect(menuTop(window, 'File')).not.toHaveClass(/open/);
+  await menuTop(window, 'View').hover();
+  await expect(openList(window)).toHaveAttribute('aria-label', 'View');
+  await menuEntry(window, 'Reload').hover();
+  await expect(menuEntry(window, 'Reload')).toHaveClass(/active/);
+  await screenshot(window, 'title-bar-menu-open');
+
+  // Esc closes; the next typed text reaches the terminal; the bar drags again.
+  await window.keyboard.press('Escape');
+  await expect(openList(window)).toHaveCount(0);
+  expect(await appRegion(window, '#titlebar')).toBe('drag');
+  expect(await appRegion(window, '.titlebar-title')).toBe('drag');
+  await expectTyped(launched, shell, 'after-escape');
+
+  // Left/Right switch menus; Down/Enter run an item (Go → Next Session).
+  await menuTop(window, 'View').click();
+  await window.keyboard.press('ArrowRight');
+  await expect(openList(window)).toHaveAttribute('aria-label', 'Go');
+  await window.keyboard.press('ArrowDown');
+  await expect(menuEntry(window, 'Next Session')).toHaveClass(/active/);
+  await window.keyboard.press('Enter');
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => selectedSession(window)).toBe(worker.id);
+  await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
+  await expectTerminalText(window, worker.id, /\$ $/);
+
+  // A press on the terminal closes the list; typing goes to the terminal.
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toBeVisible();
+  await window.locator(`.terminal-view[data-session="${worker.id}"] .xterm-screen`).click();
+  await expect(openList(window)).toHaveCount(0);
+  await expectTyped(launched, worker.id, 'after-click');
+
+  // A second click on File closes it; the keyboard is back in the terminal.
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toBeVisible();
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
+  await expectTyped(launched, worker.id, 'after-second-click');
+
+  // A press on the bar's empty part (the title) closes it; the keyboard goes back to the terminal.
+  await menuTop(window, 'Edit').click();
+  await expect(openList(window)).toBeVisible();
+  await window.locator('.titlebar-title').click();
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
+  await expectTyped(launched, worker.id, 'after-bar');
+
+  // A press on a sidebar row closes it and does what the press does: selects that session.
+  await menuTop(window, 'Go').click();
+  await expect(openList(window)).toBeVisible();
+  await sessionRow(window, 'shell').click();
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => selectedSession(window)).toBe(shell);
+
+  // The window losing the focus closes it.
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toBeVisible();
+  await window.evaluate(() => globalThis.dispatchEvent(new Event('blur')));
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+});
+
+test('no key opens the page menu: Alt, F10 and Alt+F reach the terminal', async () => {
+  launched = await launchWithMenu();
+  const { app, window } = launched;
+  const shell = await readySelectedSession(launched);
+  await typeCommand(launched, 'cat -v');
+
+  await window.keyboard.press('Alt');
+  await window.keyboard.press('F10');
+  await sendKey(app, 'Alt');
+  await sendKey(app, 'F10');
+  await keyRoundTrip(app, window);
+  await expect(openList(window)).toHaveCount(0);
+  await expect(window.locator('#titlebar')).not.toHaveClass(/menu-open/);
+
+  await window.keyboard.press('Alt+f');
+  await expect(openList(window)).toHaveCount(0);
+  await window.keyboard.press('Enter');
+  // Two F10s (one from the page's keyboard, one from main), then Alt+F: ESC f off macOS. On
+  // macOS Option+F is a character of the keyboard layout, which Playwright's key does not carry
+  // (xterm.js sends nothing for it, as without the menu).
+  const altF = offMac ? '\\^\\[f' : '';
+  await expectTerminalText(window, shell, new RegExp(`^\\^\\[\\[21~\\^\\[\\[21~${altF}$`, 'm'));
+  await window.keyboard.press('Control+c');
+});
+
+test('a narrow window cuts the title after the page menu', async () => {
+  launched = await launchWithMenu();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const long = 'a-session-with-a-very-long-name-that-does-not-fit-in-a-narrow-window-at-all-even-without-the-workspace';
+  expect((await mindal(dataDir, ['session', 'rename', shell, long])).code).toBe(0);
+  await expect(window.locator('.titlebar-title')).toHaveText(`${long} — default`);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
+  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+
+  const cut = await window.locator('.titlebar-title').evaluate((el) => ({
+    overflow: el.scrollWidth > el.clientWidth,
+    ellipsis: getComputedStyle(el).textOverflow,
+  }));
+  expect(cut).toEqual({ overflow: true, ellipsis: 'ellipsis' });
+  const title = (await box(window, '.titlebar-title'))!;
+  const lastMenu = (await menuTop(window, 'Window').boundingBox())!;
+  expect(title.x).toBeGreaterThanOrEqual(lastMenu.x + lastMenu.width - 0.5);
+  expect(title.x + title.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
+  await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-menu-narrow.png') });
+
+  // A list near the right edge stays inside the window.
+  await menuTop(window, 'Window').click();
+  const list = (await openList(window).boundingBox())!;
+  expect(list.x + list.width).toBeLessThanOrEqual(600);
+  await window.keyboard.press('Escape');
+});
+
+// Off macOS the native menu bar is hidden, but the installed menu's accelerators still run for
+// keys the page leaves unhandled. Keys sent from main (`sendInputEvent`) go that way, unlike
+// Playwright's (CDP) keys, which never reach the accelerators.
+
+test('the native menu\'s accelerators run with the menu bar hidden: quit, full screen, copy, paste', async () => {
+  test.skip(!offMac, 'Windows and Linux: the native menu bar is hidden there');
+  launched = await launchApp({ env: { MINDAL_TEST_AUTO_CONFIRM: '' } });
+  const { app, window } = launched;
+  const shell = await readySelectedSession(launched);
+  expect(await menuBarVisible(app)).toBe(false);
+
+  // Ctrl+Shift+Q asks the quit question (the native dialog replaced in main); Cancel. Afterwards
+  // the question answers Quit, so the test's own close goes through.
+  type QuitStub = { asked?: string[]; cancel?: boolean };
+  await app.evaluate(({ dialog }) => {
+    const g = globalThis as QuitStub;
+    g.asked = [];
+    g.cancel = true;
+    dialog.showMessageBox = ((...args: unknown[]) => {
+      const options = args.at(-1) as Electron.MessageBoxOptions;
+      g.asked!.push(options.message);
+      return Promise.resolve({ response: g.cancel ? 1 : 0, checkboxChecked: false });
+    }) as typeof dialog.showMessageBox;
+  });
+  try {
+    await sendChord(app, 'Q', ['control', 'shift']);
+    await expect.poll(() => app.evaluate(() => (globalThis as QuitStub).asked)).toEqual(['1 session is running. Quit?']);
+    expect((await mindal(launched.dataDir, ['session', 'list'])).code).toBe(0);
+  } finally {
+    await app.evaluate(() => {
+      (globalThis as QuitStub).cancel = false;
+    });
+  }
+
+  // Ctrl+Shift+C copies the terminal's selection; Ctrl+Shift+V pastes it.
+  const restore = await saveClipboard(app);
+  try {
+    await app.evaluate(({ clipboard }) => clipboard.writeText('before-copy'));
+    await selectFirstWord(launched, shell, 'copyme42');
+    await sendChord(app, 'C', ['control', 'shift']);
+    await expect.poll(() => clipboardText(app)).toBe('copyme42');
+    await typeCommand(launched, 'clear');
+    await expect.poll(() => firstRow(window, shell)).toBe('$ ');
+    await sendChord(app, 'V', ['control', 'shift']);
+    await expectTerminalText(window, shell, /^\$ copyme42$/m);
+    await window.keyboard.press('Control+u');
+  } finally {
+    await restore();
+  }
+
+  // F11 with the terminal focused is the program's key: it does not toggle full screen.
+  const fullScreen = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen());
+  await typeCommand(launched, 'cat -v');
+  await sendKey(app, 'F11');
+  await window.keyboard.press('Enter');
+  await expectTerminalText(window, shell, /^\^\[\[23~$/m);
+  expect(await fullScreen()).toBe(false);
+  await window.keyboard.press('Control+c');
+
+  // F11 with a sidebar row focused toggles full screen through the native menu's accelerator.
+  await window.locator('.workspace-name', { hasText: /^default$/ }).click();
+  await expect.poll(() => window.evaluate(() => document.activeElement?.closest('#sidebar') !== null)).toBe(true);
+  await sendKey(app, 'F11');
+  await expect.poll(fullScreen, { timeout: 10_000 }).toBe(true);
+  await sendKey(app, 'F11');
+  await expect.poll(fullScreen, { timeout: 10_000 }).toBe(false);
 });

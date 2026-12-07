@@ -124,6 +124,101 @@ body {
   -webkit-app-region: drag;
 }
 
+/* While a list is open nothing in the bar drags: a press on the bar must reach the page, which
+   closes the list (a drag region swallows presses). */
+#titlebar.menu-open,
+#titlebar.menu-open * {
+  -webkit-app-region: no-drag;
+}
+
+/* The page menu (Windows, Linux): plain top-level labels, highlighted on hover and while open,
+   like VS Code's custom menu. */
+.titlebar-menubar {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.titlebar-menu-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: default;
+  outline: none;
+}
+
+.titlebar-menu-top:hover,
+.titlebar-menu-top.open {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* The open list: a dark dropdown below its top-level item, above the sidebar and the terminal. */
+.titlebar-dropdown {
+  position: fixed;
+  z-index: 1000;
+  min-width: 220px;
+  max-height: calc(100vh - var(--titlebar-height) - 8px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 4px;
+  background: var(--sidebar-bg);
+  border: 1px solid #454545;
+  border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-menu-entry {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  height: 24px;
+  padding: 0 10px 0 22px;
+  border-radius: 3px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.titlebar-menu-entry.active {
+  background: var(--selected-focus);
+  color: #fff;
+}
+
+.titlebar-menu-entry.disabled {
+  color: #6b6b6b;
+}
+
+.titlebar-menu-label {
+  flex: 1;
+}
+
+.titlebar-menu-accelerator {
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.titlebar-menu-entry.active .titlebar-menu-accelerator {
+  color: #ddd;
+}
+
+.titlebar-menu-entry.disabled .titlebar-menu-accelerator {
+  color: #555;
+}
+
+.titlebar-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: #454545;
+}
+
 /* Sidebar */
 
 #sidebar {
