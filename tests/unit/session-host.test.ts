@@ -1,0 +1,248 @@
+// SessionHost with a fake PTY backend: the bookkeeping around the process (output, OSC, exit,
+// kill, environment). The same behaviour against real node-pty is in tests/integration.
+import { homedir, tmpdir } from 'node:os';
+import { describe, expect, it, vi } from 'vitest';
+import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
+import { parseOsc7, SessionHost, type SessionHostEvents, type SessionSpec } from '../../src/core/session-host';
+
+class FakePty implements PtyProcess {
+  readonly pid = 4242;
+  readonly written: string[] = [];
+  readonly signals: string[] = [];
+  readonly sizes: Array<[number, number]> = [];
+  private dataListeners: Array<(d: string) => void> = [];
+  private exitListeners: Array<(e: PtyExit) => void> = [];
+  constructor(readonly options: PtySpawnOptions) {}
+  write(data: string): void {
+    this.written.push(data);
+  }
+  resize(cols: number, rows: number): void {
+    this.sizes.push([cols, rows]);
+  }
+  onData(listener: (data: string) => void): Disposable {
+    this.dataListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  onExit(listener: (exit: PtyExit) => void): Disposable {
+    this.exitListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  kill(signal?: NodeJS.Signals): void {
+    this.signals.push(signal ?? 'SIGHUP');
+  }
+  output(data: string): void {
+    for (const l of this.dataListeners) l(data);
+  }
+  exit(exit: PtyExit): void {
+    for (const l of this.exitListeners) l(exit);
+  }
+}
+
+class FakeBackend implements PtyBackend {
+  readonly spawned: FakePty[] = [];
+  fail: Error | null = null;
+  spawn(options: PtySpawnOptions): PtyProcess {
+    if (this.fail) throw this.fail;
+    const p = new FakePty(options);
+    this.spawned.push(p);
+    return p;
+  }
+  last(): FakePty {
+    return this.spawned[this.spawned.length - 1]!;
+  }
+}
+
+function makeHost(options: { loginEnv?: Env | Promise<Env>; events?: SessionHostEvents; killGraceMs?: number } = {}) {
+  const backend = new FakeBackend();
+  const events = {
+    onCwd: vi.fn(),
+    onTitle: vi.fn(),
+    onExit: vi.fn(),
+    ...options.events,
+  };
+  const host = new SessionHost({
+    backend,
+    shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] },
+    shellEnv: { PATH: '/usr/bin:/bin', HOME: '/home/u', CLAUDECODE: '1', MINDAL_SOCKET: '/parent.sock' },
+    loginEnv: options.loginEnv ?? { PATH: '/login/bin:/usr/bin', LOGIN: 'yes', CLAUDE_CODE_SSE_PORT: '1' },
+    socket: '/data/mindal.sock',
+    binDir: '/data/bin',
+    home: homedir(),
+    killGraceMs: options.killGraceMs ?? 50,
+    events,
+  });
+  return { backend, host, events };
+}
+
+const shellSpec = (id = 's_aaaa', cwd = tmpdir()): SessionSpec => ({ id, workspace: 'ws_bbbb', cwd, mode: 'shell', exec: null });
+
+describe('SessionHost (fake PTY)', () => {
+  it('spawns the shell with the session environment and default size', () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    expect(p.options.file).toBe('/bin/bash');
+    expect(p.options.args).toEqual(['--noprofile', '--norc']);
+    expect(p.options.cwd).toBe(tmpdir());
+    expect([p.options.cols, p.options.rows]).toEqual([120, 30]);
+    expect(p.options.env).toMatchObject({
+      MINDAL_SESSION_ID: 's_aaaa',
+      MINDAL_WORKSPACE_ID: 'ws_bbbb',
+      MINDAL_SOCKET: '/data/mindal.sock',
+      MINDAL_BIN: '/data/bin',
+      PATH: '/data/bin:/usr/bin:/bin',
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+    });
+    expect(p.options.env.CLAUDECODE).toBeUndefined();
+    expect(s.state).toBe('running');
+    expect(() => host.start(shellSpec())).toThrow(/already started/);
+  });
+
+  it('feeds output to the headless terminal and listeners; reports OSC 0/2 title and OSC 7 cwd', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const chunks: string[] = [];
+    s.onOutput((d) => chunks.push(d));
+    backend.last().output('hello\r\n\x1b]0;first\x07\x1b]2;second\x07\x1b]7;file://host/tmp/a%20b\x07world\r\n');
+    await s.flush();
+    expect(chunks.join('')).toContain('hello');
+    expect(s.readText()).toEqual(['hello', 'world']);
+    expect(events.onTitle).toHaveBeenNthCalledWith(1, 's_aaaa', 'first');
+    expect(events.onTitle).toHaveBeenNthCalledWith(2, 's_aaaa', 'second');
+    expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', '/tmp/a b');
+    expect(s.serialize()).toContain('hello');
+  });
+
+  it('readText joins wrapped rows, trims trailing blanks and returns the last N lines', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    s.resize(10, 5);
+    expect(backend.last().sizes).toEqual([[10, 5]]);
+    backend.last().output('one\r\n0123456789abcdef\r\nthree   \r\n\r\n');
+    await s.flush();
+    expect(s.readText()).toEqual(['one', '0123456789abcdef', 'three']);
+    expect(s.readText(2)).toEqual(['0123456789abcdef', 'three']);
+    expect(s.readText(0)).toEqual([]);
+  });
+
+  it('passes user input to a running process only', () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    s.input('ls\r');
+    expect(backend.last().written).toEqual(['ls\r']);
+    backend.last().exit({ exitCode: 0 });
+    s.input('more');
+    expect(backend.last().written).toEqual(['ls\r']);
+  });
+
+  it('writes the exit line and reports the exit code (signals as 128 + n)', async () => {
+    const { backend, host, events } = makeHost();
+    const a = host.start(shellSpec('s_a001'));
+    const chunks: string[] = [];
+    a.onOutput((d) => chunks.push(d));
+    backend.last().exit({ exitCode: 3 });
+    await a.flush();
+    expect(a.state).toBe('exited');
+    expect(a.exitCode).toBe(3);
+    expect(chunks.join('')).toContain('[Session exited (code 3)]');
+    expect(a.readText()).toContain('[Session exited (code 3)]');
+    expect(events.onExit).toHaveBeenCalledWith('s_a001', 3);
+
+    const b = host.start(shellSpec('s_a002'));
+    backend.last().exit({ exitCode: 0, signal: 9 });
+    expect(b.exitCode).toBe(137);
+    expect(events.onExit).toHaveBeenCalledWith('s_a002', 137);
+  });
+
+  it('starts in the home folder with a notice when the cwd is missing', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
+    await s.flush();
+    expect(backend.last().options.cwd).toBe(homedir());
+    expect(s.readText()[0]).toBe(`Folder /no/such/folder no longer exists; started in ${homedir()}.`);
+    expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', homedir());
+  });
+
+  it('runs exec sessions with the captured login env once it is available', async () => {
+    let resolveEnv!: (env: Env) => void;
+    const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: `sh -c 'exit 3'` });
+    expect(s.state).toBe('starting');
+    expect(backend.spawned).toHaveLength(0);
+    resolveEnv({ PATH: '/login/bin', LOGIN: 'yes', CLAUDECODE: '1' });
+    await vi.waitFor(() => expect(backend.spawned).toHaveLength(1));
+    const p = backend.last();
+    expect(p.options.file).toBe(process.platform === 'win32' ? expect.any(String) : '/bin/sh');
+    expect(p.options.env).toMatchObject({ LOGIN: 'yes', PATH: '/data/bin:/login/bin', MINDAL_SESSION_ID: 's_eeee' });
+    expect(p.options.env.CLAUDECODE).toBeUndefined();
+    expect(s.state).toBe('running');
+  });
+
+  it('a session closed before its exec process spawned never starts', async () => {
+    let resolveEnv!: (env: Env) => void;
+    const { backend, host, events } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
+    host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    host.close('s_eeee');
+    resolveEnv({});
+    await new Promise((r) => setTimeout(r, 10));
+    expect(backend.spawned).toHaveLength(0);
+    expect(host.get('s_eeee')).toBeUndefined();
+    expect(events.onExit).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed spawn as an exit with code 1 and a notice', async () => {
+    const { backend, host, events } = makeHost();
+    backend.fail = new Error('posix_spawn failed');
+    const s = host.start(shellSpec());
+    await s.flush();
+    expect(s.state).toBe('exited');
+    expect(s.readText().join('\n')).toContain('mindal: failed to start /bin/bash: posix_spawn failed');
+    expect(events.onExit).toHaveBeenCalledWith('s_aaaa', 1);
+  });
+
+  it('close sends SIGHUP, then SIGKILL after the grace period, and does not report the exit', async () => {
+    const { backend, host, events } = makeHost({ killGraceMs: 30 });
+    host.start(shellSpec());
+    const p = backend.last();
+    host.close('s_aaaa');
+    expect(host.get('s_aaaa')).toBeUndefined();
+    expect(p.signals).toEqual(['SIGHUP']);
+    await vi.waitFor(() => expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']));
+    p.exit({ exitCode: 0, signal: 9 });
+    expect(events.onExit).not.toHaveBeenCalled();
+  });
+
+  it('close does not escalate when the process exits after SIGHUP', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 30 });
+    host.start(shellSpec());
+    const p = backend.last();
+    host.close('s_aaaa');
+    p.exit({ exitCode: 0, signal: 1 });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(p.signals).toEqual(['SIGHUP']);
+  });
+
+  it('dispose kills all sessions and resolves when they are gone', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 30 });
+    host.start(shellSpec('s_a001'));
+    host.start(shellSpec('s_a002'));
+    const done = host.dispose();
+    for (const p of backend.spawned) {
+      expect(p.signals).toEqual(['SIGHUP']);
+      p.exit({ exitCode: 0, signal: 1 });
+    }
+    await done;
+    expect(host.ids()).toEqual([]);
+  });
+});
+
+describe('parseOsc7', () => {
+  it('decodes file URLs', () => {
+    expect(parseOsc7('file://myhost/Users/me/my%20dir', 'darwin')).toBe('/Users/me/my dir');
+    expect(parseOsc7('file:///tmp', 'linux')).toBe('/tmp');
+    expect(parseOsc7('file:///C:/Users/me', 'win32')).toBe('C:/Users/me');
+    expect(parseOsc7('http://x/y', 'linux')).toBeNull();
+    expect(parseOsc7('file://host/%E0%A4%A', 'linux')).toBeNull();
+  });
+});

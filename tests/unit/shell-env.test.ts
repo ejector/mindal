@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest';
+import { isStrippedVariable, parseEnvNul, sanitizeEnv, sessionEnv } from '../../src/core/shell-env';
+
+describe('sanitizeEnv', () => {
+  it('removes Claude Code, Mindal and Electron variables and undefined values', () => {
+    const env = sanitizeEnv({
+      HOME: '/home/u',
+      CLAUDECODE: '1',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+      CLAUDE_CONFIG_DIR: '/keep',
+      MINDAL_SOCKET: '/old.sock',
+      MINDAL_SESSION_ID: 's_old',
+      ELECTRON_RUN_AS_NODE: '1',
+      ELECTRON_RENDERER_URL: 'http://localhost',
+      EMPTY: undefined,
+    });
+    expect(env).toEqual({ HOME: '/home/u', CLAUDE_CONFIG_DIR: '/keep' });
+  });
+
+  it('isStrippedVariable', () => {
+    expect(isStrippedVariable('CLAUDECODE')).toBe(true);
+    expect(isStrippedVariable('CLAUDE_CODE_X')).toBe(true);
+    expect(isStrippedVariable('MINDAL_ANYTHING')).toBe(true);
+    expect(isStrippedVariable('CLAUDE')).toBe(false);
+    expect(isStrippedVariable('PATH')).toBe(false);
+  });
+});
+
+describe('sessionEnv', () => {
+  const ids = { sessionId: 's_ab12', workspaceId: 'ws_cd34', socket: '/data/mindal.sock', binDir: '/data/bin' };
+
+  it('adds the Mindal variables, terminal type and the bin folder first on PATH', () => {
+    const env = sessionEnv({ ...ids, base: { PATH: '/usr/bin:/data/bin:/bin', CLAUDECODE: '1', MINDAL_SOCKET: '/x' }, platform: 'darwin' });
+    expect(env).toMatchObject({
+      MINDAL_SOCKET: '/data/mindal.sock',
+      MINDAL_SESSION_ID: 's_ab12',
+      MINDAL_WORKSPACE_ID: 'ws_cd34',
+      MINDAL_BIN: '/data/bin',
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      PATH: '/data/bin:/usr/bin:/bin',
+    });
+    expect(env.CLAUDECODE).toBeUndefined();
+  });
+
+  it('works without a PATH and keeps the Windows spelling of Path', () => {
+    expect(sessionEnv({ ...ids, base: {}, platform: 'linux' }).PATH).toBe('/data/bin');
+    const win = sessionEnv({ ...ids, binDir: 'C:\\data\\bin', base: { Path: 'C:\\Windows' }, platform: 'win32' });
+    expect(win.Path).toBe('C:\\data\\bin;C:\\Windows');
+    expect(win.PATH).toBeUndefined();
+  });
+});
+
+describe('parseEnvNul', () => {
+  it('parses NUL-separated entries, values may contain = and newlines', () => {
+    expect(parseEnvNul('A=1\0B=x=y\0C=line1\nline2\0')).toEqual({ A: '1', B: 'x=y', C: 'line1\nline2' });
+  });
+
+  it('returns null for output without entries', () => {
+    expect(parseEnvNul('')).toBeNull();
+    expect(parseEnvNul('garbage')).toBeNull();
+  });
+});
