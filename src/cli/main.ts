@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
 import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
+import { hookShouldReport } from './hook-guard';
 import { setupClaude } from './setup-claude';
 import skillText from './skill.md?raw';
 
@@ -368,14 +369,24 @@ export const COMMANDS: Command[] = [
     noun: 'status',
     verb: 'set',
     summary: "Set a session's status (shown in the sidebar)",
-    details: [`States: ${STATUS_STATES.join(', ')}.`, ...SESSION_REF_DETAILS],
+    details: [
+      `States: ${STATUS_STATES.join(', ')}.`,
+      '--hook is for Claude Code hooks (`mindal setup claude` installs them): the status is left',
+      'alone when the hook belongs to a claude started by another claude in the session.',
+      ...SESSION_REF_DETAILS,
+    ],
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
-    options: [SESSION_WORKSPACE, { name: 'msg', value: 'text', help: 'a short message shown with the status' }],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'msg', value: 'text', help: 'a short message shown with the status' },
+      { name: 'hook', help: 'called from a Claude Code hook: do nothing for a nested claude' },
+    ],
     run: async (ctx) => {
       checkStatus(ctx.args.state!, 'mindal status set');
       const params: Record<string, unknown> = { ...sessionRef(ctx), state: ctx.args.state };
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
+      if (ctx.options.hook === true && !hookShouldReport({ env: ctx.env })) return { json: { skipped: true }, text: null };
       return silent(await ctx.call('session.setStatus', params));
     },
   },
@@ -406,10 +417,16 @@ export const COMMANDS: Command[] = [
     noun: 'setup',
     verb: 'claude',
     summary: 'Install the Mindal skill and status hooks into Claude Code',
+    details: [
+      'Writes the skill to <config>/skills/mindal/SKILL.md and adds status hooks to',
+      '<config>/settings.json, keeping the other settings (the original is copied once to',
+      'settings.json.mindal-backup). <config> is $CLAUDE_CONFIG_DIR or ~/.claude.',
+      'Running it again changes nothing. Works without a running Mindal.',
+    ],
     args: [],
     options: [],
-    run: async () => {
-      const result = await setupClaude();
+    run: async (ctx) => {
+      const result = await setupClaude({ env: ctx.env, cwd: ctx.cwd });
       return { json: result, text: result.message };
     },
   },

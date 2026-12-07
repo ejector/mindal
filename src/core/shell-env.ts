@@ -38,12 +38,16 @@ export interface SessionEnvOptions {
   socket: string;
   /** The folder with the `mindal` shim; put first on PATH. */
   binDir: string;
+  /** The PID of the process that spawns sessions (`MINDAL_APP_PID`); defaults to this process. */
+  appPid?: number;
   platform?: NodeJS.Platform;
 }
 
 /**
  * The environment of a session: the sanitized base plus `MINDAL_SOCKET`, `MINDAL_SESSION_ID`,
- * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `TERM`, `COLORTERM` and PATH with the bin folder first.
+ * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `MINDAL_APP_PID`, `TERM`, `COLORTERM` and PATH with the bin
+ * folder first. `MINDAL_APP_PID` is where `mindal status set --hook` stops walking up the process
+ * tree (the session's root process is its child).
  */
 export function sessionEnv(options: SessionEnvOptions): Env {
   const platform = options.platform ?? process.platform;
@@ -56,6 +60,7 @@ export function sessionEnv(options: SessionEnvOptions): Env {
   env.MINDAL_SESSION_ID = options.sessionId;
   env.MINDAL_WORKSPACE_ID = options.workspaceId;
   env.MINDAL_BIN = options.binDir;
+  env.MINDAL_APP_PID = String(options.appPid ?? process.pid);
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
   return env;

@@ -71,6 +71,11 @@ describe('parseArgs', () => {
     expect(usage(['session', 'read', '--bogus', '--workspace', '--json']).json).toBe(false);
   });
 
+  it('takes --hook on status set as a flag', () => {
+    expect(command(['status', 'set', 's_ab12', 'done', '--hook']).options).toEqual({ hook: true });
+    expect(usage(['status', 'set', 's_ab12', 'done', '--hook=1']).message).toBe('--hook takes no value');
+  });
+
   it('knows the commands without a verb', () => {
     expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
   });
@@ -253,7 +258,37 @@ describe('runCli without a server', () => {
     expect(skill.code).toBe(0);
     expect(skill.stdout).toContain('Mindal');
     expect(JSON.parse((await run(['skill', 'show', '--json'])).stdout).text).toContain('Mindal');
-    expect((await run(['setup', 'claude'])).code).toBe(0);
-    expect(JSON.parse((await run(['setup', 'claude', '--json'])).stdout)).toHaveProperty('installed');
+    const env = { MINDAL_DATA_DIR: join(root, 'empty'), CLAUDE_CONFIG_DIR: join(root, 'claude-config') };
+    const setup = await run(['setup', 'claude'], env);
+    expect(setup).toMatchObject({ code: 0, stderr: '' });
+    expect(setup.stdout).toContain(`Installed Mindal into Claude Code (${join(root, 'claude-config')})`);
+    expect(JSON.parse((await run(['setup', 'claude', '--json'], env)).stdout)).toMatchObject({ installed: true, changed: false });
+  });
+
+  it('fails setup claude with exit 1 for a settings file it cannot merge', async () => {
+    const config = join(root, 'claude-bad');
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, 'settings.json'), 'not json');
+    const result = await run(['setup', 'claude'], { MINDAL_DATA_DIR: join(root, 'empty'), CLAUDE_CONFIG_DIR: config });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^mindal: .*settings\.json is not valid JSON/);
+  });
+
+  it('prints the skill with the rules agents need', async () => {
+    const text = (await run(['skill', 'show'])).stdout;
+    for (const needle of [
+      '--workspace',
+      "mindal session write \"$S\" 'claude \"",
+      'mindal session press "$S" enter',
+      '--status done,blocked --timeout 540',
+      '--status working,done',
+      'NEVER presses Enter',
+      'mindal session read',
+      'mindal status set',
+      '--json',
+      '| 4 | Mindal is not running |',
+    ]) {
+      expect(text).toContain(needle);
+    }
   });
 });

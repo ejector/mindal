@@ -36,11 +36,13 @@ describe('sessionEnv', () => {
       MINDAL_SESSION_ID: 's_ab12',
       MINDAL_WORKSPACE_ID: 'ws_cd34',
       MINDAL_BIN: '/data/bin',
+      MINDAL_APP_PID: String(process.pid),
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
       PATH: '/data/bin:/usr/bin:/bin',
     });
     expect(env.CLAUDECODE).toBeUndefined();
+    expect(sessionEnv({ ...ids, base: {}, appPid: 42 }).MINDAL_APP_PID).toBe('42');
   });
 
   it('works without a PATH and keeps the Windows spelling of Path', () => {

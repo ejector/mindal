@@ -96,7 +96,9 @@ src/
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, no DOM), sidebar.ts, terminal-view.ts,
                         lock-line.ts, styles.css (own tsconfig with DOM types)
-  cli/                  main.ts (parser, commands), client.ts, setup-claude.ts, skill.md
+  cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
+                        setup-claude.ts (`mindal setup claude`: skill + hooks), hook-guard.ts
+                        (`status set --hook`: the nested-claude check over `ps`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 tests/
@@ -107,9 +109,11 @@ tests/
   e2e/                  Playwright `_electron` (`*.spec.ts`)
   perf/                 performance check
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts
+  run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
+                        bundled CLI against it
 ```
 
-Many modules are still placeholders; the plan says which task implements each one.
+The plan says which task implements each module; `ARCHITECTURE.md` marks what is implemented.
 
 ## Notes on tooling
 
@@ -135,6 +139,13 @@ Many modules are still placeholders; the plan says which task implements each on
   CLI checks its arguments before it connects. CLI integration tests run `out/cli/mindal.js`
   with `sanitizedEnv()` plus `MINDAL_DATA_DIR` of a temp folder served by the bundled run-core
   (`tests/integration/cli.test.ts`).
+- `setup claude` tests always set `CLAUDE_CONFIG_DIR` to a temp folder (`runCli` and
+  `setupClaude` read it from the env they are given). Hook commands are tested as Claude Code
+  runs them (`sh -c <command>`), with `MINDAL_APP_PID` set to the test's PID so the nested-claude
+  walk stops there. A fake `claude` is a symlink to `/bin/bash` named `claude` (`ps` shows that
+  name); keep a shell between two fake `claude` processes, or they count as one.
+- Tests that need a Mindal process without Electron use `startRunCore()` from
+  `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
