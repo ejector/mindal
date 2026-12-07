@@ -271,7 +271,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 ## Data flow
 
 - **Output:** PTY → SessionHost (always drained) → headless terminal (feeds `read`, snapshots,
-  OSC 0/2/7/133) and output listeners → IPC bridge batches per attached session every ~16 ms →
+  OSC 0/2/7/133) and output listeners → IPC bridge batches per attached session (at most every
+  ~16 ms; after a quiet period within ~2 ms) →
   the session's xterm.js.
 - **User input:** xterm.js → IPC `session.input` → PTY. Main checks the lock: input to a locked
   session is dropped, except focus reports (`ESC[I`, `ESC[O`), and Enter (`\r`) unlocks it
@@ -447,8 +448,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (in an empty write's callback, so batches of an earlier attach still queued are parsed first),
   and fits the window's size once the snapshot is parsed. A snapshot still being taken when its
   session closes or the window reloads fails with `not_found`.
-- **Batching and flow control:** chunks are collected per attached session and flushed every
-  16 ms as one batch, but only while the window's unacknowledged output is under 1 MiB; the
+- **Batching and flow control:** chunks are collected per attached session and flushed at most
+  every 16 ms as one batch; output that comes after a quiet period (no flush for 16 ms) is
+  flushed after 2 ms, so an echo or a TUI's redraw (Claude Code's fullscreen mode scrolled with
+  the wheel) is not held back by a random part of the period. Sending goes on only while the window's unacknowledged output is under 1 MiB; the
   renderer acknowledges each batch once xterm.js has parsed it, but not a batch written before
   its latest snapshot request (a snapshot restarts main's count at 0, and IPC delivers an ack
   sent before the request ahead of it). Output the window cannot keep

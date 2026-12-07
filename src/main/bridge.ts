@@ -14,8 +14,10 @@
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
 //   renderer drops what the snapshot already shows and never misses a chunk after it. Output is
-//   collected per session and flushed every ~16 ms while the window has acknowledged enough of
-//   what it was sent; output the window cannot keep up with piles up, and past 4 MiB it is
+//   collected per session and flushed at most every ~16 ms while the window has acknowledged
+//   enough of what it was sent; output after a quiet period goes out after ~2 ms instead, so an
+//   echo or a program's redraw (a TUI scrolled with the wheel) reaches the window at once and not
+//   a random part of a frame later. Output the window cannot keep up with piles up, and past 4 MiB it is
 //   dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
@@ -33,8 +35,13 @@ import {
   type WindowStateMessage,
 } from '../preload/messages';
 
-/** Output is flushed to the window this often. */
+/** Output is flushed to the window at most this often. */
 export const OUTPUT_FLUSH_MS = 16;
+/**
+ * Output after a quiet period (no flush for `OUTPUT_FLUSH_MS`) is flushed this soon: long enough
+ * for the PTY reads of one program write to go out together, short enough not to delay a frame.
+ */
+export const OUTPUT_QUIET_FLUSH_MS = 2;
 /** A session's pending output above this many characters is dropped and the window resyncs. */
 export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 /** Output sent but not yet acknowledged (parsed by the window's terminal) above which sending pauses. */
@@ -59,6 +66,7 @@ export interface BridgeOptions {
   /** The window's state for the title bar. */
   windowState?: () => WindowStateMessage;
   flushMs?: number;
+  quietFlushMs?: number;
   maxPendingChars?: number;
   maxUnackedChars?: number;
 }
@@ -135,8 +143,11 @@ export class WindowBridge {
   private readonly attached = new Map<SessionId, Attachment>();
   private readonly unsubscribeModel: () => void;
   private flushTimer: NodeJS.Timeout | null = null;
+  /** When output was last sent (`performance.now()`). */
+  private lastFlushAt = -Infinity;
   private disposed = false;
   private readonly flushMs: number;
+  private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
   private readonly maxUnackedChars: number;
 
@@ -144,6 +155,7 @@ export class WindowBridge {
     this.options = options;
     this.core = options.core;
     this.flushMs = options.flushMs ?? OUTPUT_FLUSH_MS;
+    this.quietFlushMs = options.quietFlushMs ?? OUTPUT_QUIET_FLUSH_MS;
     this.maxPendingChars = options.maxPendingChars ?? MAX_PENDING_CHARS;
     this.maxUnackedChars = options.maxUnackedChars ?? MAX_UNACKED_CHARS;
     this.unsubscribeModel = this.core.model.subscribe((message) => this.onModelEvent(message));
@@ -361,10 +373,12 @@ export class WindowBridge {
 
   private scheduleFlush(): void {
     if (this.flushTimer || this.disposed) return;
+    // Busy: the rest of the flush period. Quiet: almost at once (see `OUTPUT_QUIET_FLUSH_MS`).
+    const delay = Math.max(this.quietFlushMs, this.flushMs - (performance.now() - this.lastFlushAt));
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       this.flush();
-    }, this.flushMs);
+    }, delay);
   }
 
   private clearFlushTimer(): void {
@@ -382,6 +396,7 @@ export class WindowBridge {
       a.pending = [];
       a.pendingChars = 0;
       a.unacked += data.length;
+      this.lastFlushAt = performance.now();
       this.options.sendOutput({ kind: 'data', session: id, data, firstSeq: first, lastSeq: last });
     }
   }
