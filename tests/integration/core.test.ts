@@ -235,6 +235,28 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     expect(savedState(dataDir).workspaces.map((w) => w.name)).toEqual(['default']);
   });
 
+  it('keeps the history of a corrupted state next to its copy', async () => {
+    const dataDir = newDataDir();
+    mkdirSync(join(dataDir, 'history'));
+    writeFileSync(join(dataDir, 'history', 's_old1.snap'), 'old output');
+    writeFileSync(join(dataDir, 'state.json'), 'not json');
+    const core = await start(dataDir);
+    expect(core.corruptStateCopy).toBe(join(dataDir, 'state.json.corrupt-20261207-153000'));
+    expect(readFileSync(join(dataDir, 'history.corrupt-20261207-153000', 's_old1.snap'), 'utf8')).toBe('old output');
+  });
+
+  it('kills the sessions at shutdown even when saving the state fails, and reports the failure', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    const [session] = await call<Session[]>(core, 'session.list');
+    const pid = core.host.get(session!.id)!.pid!;
+    mkdirSync(join(dataDir, 'state.json.tmp')); // a folder where the temp file must go: the write fails
+    await expect(core.shutdown()).rejects.toThrow();
+    started.splice(started.indexOf(core), 1);
+    expect(core.host.ids()).toEqual([]);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+  });
+
   it('saves snapshots periodically for sessions with new output and deletes them on close; saves structural changes debounced', async () => {
     const dataDir = newDataDir();
     const core = await start(dataDir, { snapshotIntervalMs: 100, saveDebounceMs: 50 });
@@ -265,8 +287,14 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
 describe.runIf(posix)('run-core (bundled)', () => {
   it('starts the core in the given data folder, prints a ready line and saves on SIGTERM', async () => {
     const dataDir = newDataDir();
+    // The core captures the login environment at startup: a temp HOME and bash keep it away from
+    // the developer's own shell and rc files.
+    const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL };
+    delete env.ZDOTDIR;
+    delete env.BASH_ENV;
+    delete env.ENV;
     const child = spawn(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], {
-      env: { ...sanitizedEnv(), MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL },
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';

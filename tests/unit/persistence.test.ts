@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Model, type ModelState } from '../../src/core/model';
-import { fileTimestamp, parseSavedState, Persistence, writeFileAtomic } from '../../src/core/persistence';
+import { fileTimestamp, parseSavedState, Persistence, writeFileAtomic, writeFileAtomicAsync } from '../../src/core/persistence';
 
 let dir: string;
 beforeEach(() => {
@@ -48,6 +48,18 @@ describe('writeFileAtomic', () => {
     expect(readFileSync(join(target, 'keep'), 'utf8')).toBe('x');
     expect(existsSync(`${target}.tmp`)).toBe(false);
   });
+
+  it('has an async variant whose overlapping writes each use their own temp file', async () => {
+    const file = join(dir, 'sub', 'f.snap');
+    await Promise.all([writeFileAtomicAsync(file, 'one'), writeFileAtomicAsync(file, 'two')]);
+    expect(['one', 'two']).toContain(readFileSync(file, 'utf8'));
+    expect(readdirSync(join(dir, 'sub'))).toEqual(['f.snap']);
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
+    const target = join(dir, 'target');
+    mkdirSync(target);
+    await expect(writeFileAtomicAsync(target, 'new')).rejects.toThrow();
+    expect(readdirSync(dir).sort()).toEqual(['sub', 'target']);
+  });
 });
 
 describe('Persistence state', () => {
@@ -76,20 +88,17 @@ describe('Persistence state', () => {
     vi.advanceTimersByTime(100);
     persistence.scheduleSave();
     expect(getState).not.toHaveBeenCalled();
-    expect(persistence.savePending).toBe(true);
     vi.advanceTimersByTime(100);
     expect(getState).toHaveBeenCalledTimes(1);
     expect(existsSync(persistence.statePath)).toBe(true);
-    expect(persistence.savePending).toBe(false);
   });
 
-  it('flush writes a waiting save at once; dispose drops it', () => {
+  it('saveNow cancels a waiting save; dispose drops it', () => {
     vi.useFakeTimers();
     const { persistence, getState } = makePersistence();
-    persistence.flush();
-    expect(getState).not.toHaveBeenCalled();
     persistence.scheduleSave();
-    persistence.flush();
+    persistence.saveNow();
+    vi.advanceTimersByTime(1000);
     expect(getState).toHaveBeenCalledTimes(1);
     persistence.scheduleSave();
     persistence.dispose();
@@ -107,9 +116,22 @@ describe('Persistence state', () => {
     expect(result.copy).toBe(join(dir, 'state.json.corrupt-20261207-153012'));
     expect(readFileSync(result.copy, 'utf8')).toBe('{"version": 1, "workspaces": [');
     expect(result.reason).toMatch(/invalid JSON/);
+    expect(result.historyCopy).toBeNull();
     // A second corrupt load in the same second gets its own copy.
     const again = persistence.load();
     expect(again.kind === 'corrupt' && again.copy).toBe(join(dir, 'state.json.corrupt-20261207-153012-2'));
+  });
+
+  it('moves the history of a corrupted state aside next to its copy', async () => {
+    const now = new Date(2026, 11, 7, 15, 30, 12);
+    const { persistence } = makePersistence(sampleState, { now: () => now });
+    await persistence.saveSnapshot('s_aaaa', 'old output');
+    writeFileSync(persistence.statePath, 'not json');
+    const result = persistence.load();
+    if (result.kind !== 'corrupt') throw new Error('not corrupt');
+    expect(result.historyCopy).toBe(join(dir, 'history.corrupt-20261207-153012'));
+    expect(readFileSync(join(result.historyCopy!, 's_aaaa.snap'), 'utf8')).toBe('old output');
+    expect(existsSync(persistence.historyDir)).toBe(false);
   });
 
   it('treats a state with a wrong shape or inconsistent references as corrupt', () => {
@@ -123,6 +145,22 @@ describe('Persistence state', () => {
       { ...good, sessions: [{ ...good.sessions[0], mode: 'weird' }, good.sessions[1]] },
       { ...good, workspaces: [{ ...good.workspaces[0], sessions: [good.sessions[0].id] }] },
       { ...good, workspaces: [{ ...good.workspaces[0], sessions: [...good.workspaces[0].sessions, 's_none'] }] },
+      // IDs are used in file names: only real ID shapes are accepted.
+      { ...good, workspaces: [{ ...good.workspaces[0], id: '../x' }], sessions: good.sessions.map((s: object) => ({ ...s, workspace: '../x' })) },
+      {
+        ...good,
+        workspaces: [{ ...good.workspaces[0], sessions: ['../../x', good.sessions[1].id] }],
+        sessions: [{ ...good.sessions[0], id: '../../x' }, good.sessions[1]],
+      },
+      { ...good, retiredIds: ['../x'] },
+      { ...good, sessions: [{ ...good.sessions[0], owner: '../x' }, good.sessions[1]] },
+      // The Model's own rules: names, absolute cwds, session names unique per workspace.
+      { ...good, workspaces: [{ ...good.workspaces[0], name: 'two\nlines' }] },
+      { ...good, workspaces: [{ ...good.workspaces[0], name: 'ws_abcd' }] },
+      { ...good, workspaces: [{ ...good.workspaces[0], cwd: 'relative' }] },
+      { ...good, sessions: [{ ...good.sessions[0], name: '  ' }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], cwd: 'relative/dir' }, good.sessions[1]] },
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], name: good.sessions[0].name }] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -140,12 +178,13 @@ describe('Persistence state', () => {
 });
 
 describe('Persistence history snapshots', () => {
-  it('saves, loads, deletes and prunes snapshots', () => {
+  it('saves, loads, deletes and prunes snapshots', async () => {
     const { persistence } = makePersistence();
     expect(persistence.loadSnapshot('s_aaaa')).toBeNull();
-    persistence.saveSnapshot('s_aaaa', 'hello\r\n');
-    persistence.saveSnapshot('s_bbbb', 'bye');
+    await persistence.saveSnapshot('s_aaaa', 'hello\r\n');
+    await persistence.saveSnapshot('s_bbbb', 'bye');
     writeFileSync(join(persistence.historyDir, 's_cccc.snap.tmp'), 'leftover');
+    writeFileSync(join(persistence.historyDir, 's_aaaa.snap.123-4.tmp'), 'leftover');
     expect(persistence.loadSnapshot('s_aaaa')).toBe('hello\r\n');
     expect(persistence.snapshotPath('s_aaaa')).toBe(join(dir, 'history', 's_aaaa.snap'));
     persistence.pruneSnapshots(['s_aaaa']);

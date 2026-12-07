@@ -190,9 +190,11 @@ shell; exec sessions use the login environment captured once; `MINDAL_SOCKET` =
 - Startup: restore the saved state (below), or on a missing or corrupted `state.json` create
   workspace `default` in the home folder with one shell session; the state is saved at once.
   `core.corruptStateCopy` is the kept copy of a corrupted file (else null). Snapshot files of
-  sessions not in the state are pruned.
-- History: every 30 s the sessions with output since their last snapshot are serialized;
-  `saveSnapshots()` saves all on demand.
+  sessions not in the state are pruned (on a restore or a first launch; a corrupted state's
+  history was moved aside with it). If startup fails after sessions started, they are killed
+  before `startCore` rejects.
+- History: every 30 s the sessions with output since their last snapshot are serialized and
+  written asynchronously, one after another; `saveSnapshots()` saves all on demand.
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
   `session.list|create|rename|close|setStatus|setUserInput|markSeen` → the Model (results are
   the objects); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
@@ -201,7 +203,8 @@ shell; exec sessions use the login environment captured once; `MINDAL_SOCKET` =
   `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
   (`session.wait` and `events.subscribe` come with the API server in Task 6).
 - `shutdown()`: saves every snapshot, then the state (running sessions stay `running` on disk
-  so they get a new shell after the restart), then kills every session.
+  so they get a new shell after the restart), then kills every session; the sessions are killed
+  even when saving fails, and the failure then rejects `shutdown()`.
 
 `run-core` (`src/core/run-core.ts`, bundled to `out/core/run-core.js`): `node
 out/core/run-core.js --data-dir <dir> [--shell "<command line>"]` (or `MINDAL_DATA_DIR`,
@@ -250,17 +253,23 @@ they differ), `mindal.sock`, `socket-path`.
 ## Persistence and restore
 
 - `state.json` = `{version: 1, workspaces, sessions (without status), retiredIds}`, written
-  atomically (`state.json.tmp` + rename, files `0600`, folders `0700`) after every change except
+  atomically (`state.json.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
+  `0700`) after every change except
   statuses, debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
   from being reused after a restart.
-- Loading checks the shape and the cross-references (every session listed by its workspace and
-  vice versa); invalid JSON or any failed check counts as corrupted: the file is copied to
-  `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken) and the core starts
-  like a first launch. A state with no workspaces is restored as it is (empty).
+- Loading checks the shape, the Model's rules (`ws_…`/`s_…` ID shapes, also for `retiredIds`
+  and owners; names not blank, single line, not ID-like; session names unique per workspace;
+  absolute cwds) and the cross-references (every session listed by its workspace and vice
+  versa); invalid JSON or any failed check counts as corrupted: the file is copied to
+  `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`
+  folder is moved to `history.corrupt-<same suffix>` and the core starts like a first launch. A
+  state with no workspaces is restored as it is (empty).
 - History: `history/<id>.snap` = `serialize({excludeModes: true, excludeAltBuffer: true})` of
   the headless terminal (a restored shell must not inherit the old program's modes or alternate
-  screen; live window attach uses the full `serialize()`), written atomically on shutdown, on
-  demand and every 30 s for sessions with new output; deleted when the session closes.
+  screen; live window attach uses the full `serialize()`), written atomically without blocking
+  the event loop (own temp file `<id>.snap.<pid>-<n>.tmp` per write, fsync, rename) on shutdown,
+  on demand and every 30 s for sessions with new output; deleted when the session closes (also
+  when it closes while its snapshot is being written).
 - Restore per session: a new headless terminal gets the snapshot, `ESC[0m`, then
   `\r\n── restarted · <YYYY-MM-DD HH:mm> ──\r\n` (local time). Shell sessions that were running
   get a new shell in their last cwd (home fallback), title cleared. Exec sessions that were

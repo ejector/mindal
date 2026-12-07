@@ -76,6 +76,7 @@ src/
     keys.ts             key names → byte sequences
     api-server.ts       unix socket / named pipe server
     persistence.ts      state.json, history snapshots
+    local-time.ts       local date/time parts for the restart separator and file names
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts, tray.ts, menu.ts, cli-shim.ts
