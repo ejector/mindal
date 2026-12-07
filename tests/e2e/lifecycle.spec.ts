@@ -10,6 +10,7 @@ import {
   launchApp,
   mindal,
   mindalJson,
+  PROMPT_AT_END,
   readySelectedSession,
   screenshot,
   screenshotDir,
@@ -20,7 +21,11 @@ import {
   typeCommand,
   workspaceGroup,
   type LaunchedApp,
+  windows,
 } from './helpers';
+
+/** An exec session's command that runs for ten minutes (exec sessions run in cmd.exe on Windows). */
+const LONG_RUNNING = windows ? 'ping -n 600 127.0.0.1' : 'sleep 600';
 
 let launched: LaunchedApp | null = null;
 const extraDirs: string[] = [];
@@ -127,7 +132,7 @@ test('quitting with running sessions asks first; Cancel keeps everything running
   launched = await launchApp({ dataDir, env: { MINDAL_TEST_AUTO_CONFIRM: '' } });
   const { app } = launched;
   await readySelectedSession(launched);
-  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--exec', 'sleep 600']);
+  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--exec', LONG_RUNNING]);
   const question = '2 sessions are running. Quit? [Quit/Cancel]';
   const quit = () => app.evaluate(({ app: electronApp }) => electronApp.quit());
 
@@ -198,7 +203,7 @@ test('quitting and starting again restores workspaces, sessions, output and lock
   // A second workspace, an exec session still running at the quit, and a session an agent locked.
   const demo = await mindalJson<Workspace>(dataDir, ['workspace', 'new', 'demo']);
   const exec = await mindalJson<Session>(dataDir, [
-    'session', 'new', '--workspace', 'demo', '--name', 'server', '--exec', "sh -c 'echo exec-output; sleep 600'",
+    'session', 'new', '--workspace', 'demo', '--name', 'server', '--exec', windows ? `echo exec-output& ${LONG_RUNNING} >nul` : "sh -c 'echo exec-output; sleep 600'",
   ]);
   const worker = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'demo', '--name', 'worker'], {
     MINDAL_SESSION_ID: shell,
@@ -227,7 +232,7 @@ test('quitting and starting again restores workspaces, sessions, output and lock
   // The shell: its previous output, the separator, and a new shell that works.
   expect(await selectedSession(window)).toBe(shell);
   await expectTerminalText(window, shell, SEPARATOR);
-  await expectTerminalText(window, shell, /\$ $/);
+  await expectTerminalText(window, shell, PROMPT_AT_END);
   const restored = await terminalText(window, shell);
   expect(restored).toMatch(/^before-restart$/m);
   expect(restored.indexOf('before-restart')).toBeLessThan(restored.search(SEPARATOR));
@@ -303,7 +308,7 @@ test('a crashed window reloads; sessions keep running with their output', async 
   // snapshot of main's terminal, which kept running).
   await expect.poll(() => reloadedTerminalText(app, shell), { timeout: 15_000 }).toMatch(/^before-crash$/m);
   expect(await inWindow<string | null>(app, 'window.mindalDebug.selected()')).toBe(shell);
-  await expect.poll(() => reloadedTerminalText(app, shell)).toMatch(/\$ $/);
+  await expect.poll(() => reloadedTerminalText(app, shell)).toMatch(PROMPT_AT_END);
   await typeInWindow(app, 'echo after-crash');
   await expect.poll(() => reloadedTerminalText(app, shell)).toMatch(/^after-crash$/m);
   // Both sessions are still the same running sessions; the sidebar lists them.
@@ -324,7 +329,7 @@ test('a reloaded window shows the sessions with their output again and goes on w
   await expectTerminalText(window, shell, /^before-reload$/m);
   await window.reload();
   await expectTerminalText(window, shell, /^before-reload$/m);
-  await expectTerminalText(window, shell, /\$ $/);
+  await expectTerminalText(window, shell, PROMPT_AT_END);
   await window.locator('.terminal-view:not([hidden]) .xterm-helper-textarea').focus();
   await typeCommand(launched, 'echo after-reload');
   await expectTerminalText(window, shell, /^after-reload$/m);

@@ -620,11 +620,17 @@ export class SessionHost {
    */
   start(spec: SessionSpec, options: { prelude?: string } = {}): HostedSession {
     const session = this.create(spec);
-    if (options.prelude) session.notice(options.prelude);
+    // Text in the terminal before the process starts, which ConPTY must not clear (Windows).
+    let shown = false;
+    if (options.prelude) {
+      session.notice(options.prelude);
+      shown = true;
+    }
 
     let cwd = spec.cwd;
     if (!isDirectory(cwd)) {
       session.notice(`Folder ${cwd} no longer exists; started in ${this.home}.\r\n`);
+      shown = true;
       cwd = this.home;
       this.report('onCwd', spec.id, cwd);
     }
@@ -633,15 +639,22 @@ export class SessionHost {
       const command = spec.exec;
       void Promise.resolve(this.options.loginEnv)
         .catch(() => process.env)
-        .then((base) => this.spawn(session, spec, cwd, base, command))
+        .then((base) => this.spawn(session, spec, cwd, base, command, shown))
         .catch((error: unknown) => console.error(`SessionHost: starting ${spec.id} failed:`, error));
     } else {
-      this.spawn(session, spec, cwd, this.options.shellEnv ?? process.env, null);
+      this.spawn(session, spec, cwd, this.options.shellEnv ?? process.env, null, shown);
     }
     return session;
   }
 
-  private spawn(session: HostedSession, spec: SessionSpec, cwd: string, base: Record<string, string | undefined>, command: string | null): void {
+  private spawn(
+    session: HostedSession,
+    spec: SessionSpec,
+    cwd: string,
+    base: Record<string, string | undefined>,
+    command: string | null,
+    inheritCursor: boolean,
+  ): void {
     if (session.killed || this.sessions.get(spec.id) !== session) {
       session.abort();
       return;
@@ -672,7 +685,7 @@ export class SessionHost {
     }
     let pty: PtyProcess;
     try {
-      pty = this.options.backend.spawn({ file, args, cwd, env: spawnEnv, cols: session.cols, rows: session.rows });
+      pty = this.options.backend.spawn({ file, args, cwd, env: spawnEnv, cols: session.cols, rows: session.rows, inheritCursor });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       session.notice(`mindal: failed to start ${command ?? file}: ${message}\r\n`);
