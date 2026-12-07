@@ -18,15 +18,14 @@
 // Claude's context, and exit 2 would block the prompt or keep Claude from stopping. The hooks fire
 // in every Claude Code session on the machine; outside Mindal `MINDAL_SESSION_ID` is empty and
 // they do nothing.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
 import { isObject } from '../core/protocol';
 import { shQuote } from '../core/shell';
+import type { EnvVars } from '../core/shell-env';
 import { dataDirFrom } from './client';
-
-type Env = Record<string, string | undefined>;
 
 export type HookState = 'working' | 'blocked' | 'done' | 'idle';
 
@@ -99,7 +98,7 @@ export function skillFile(shim: string): string {
 }
 
 export interface SetupClaudeOptions {
-  env?: Env;
+  env?: EnvVars;
   cwd?: string;
   platform?: NodeJS.Platform;
 }
@@ -117,13 +116,13 @@ export interface SetupClaudeResult {
 }
 
 /** The Claude Code config folder: `CLAUDE_CONFIG_DIR` (resolved against `cwd`) or `~/.claude`. */
-export function claudeConfigDir(env: Env = process.env, cwd = process.cwd()): string {
+export function claudeConfigDir(env: EnvVars = process.env, cwd = process.cwd()): string {
   if (env.CLAUDE_CONFIG_DIR) return resolve(cwd, env.CLAUDE_CONFIG_DIR);
   return join(env.HOME || homedir(), '.claude');
 }
 
 /** The shim the hooks call: `$MINDAL_BIN/mindal` in a session, else `<dataDir>/bin/mindal`. */
-export function shimPath(env: Env = process.env, cwd = process.cwd(), platform: NodeJS.Platform = process.platform): string {
+export function shimPath(env: EnvVars = process.env, cwd = process.cwd(), platform: NodeJS.Platform = process.platform): string {
   const path = env.MINDAL_BIN ? join(env.MINDAL_BIN, 'mindal') : join(dataDirFrom(env, cwd), 'bin', 'mindal');
   // Claude Code runs hook commands with Git Bash on Windows, which takes forward slashes (unverified).
   return platform === 'win32' ? path.replace(/\\/g, '/') : path;
@@ -181,6 +180,26 @@ export function mergeHooks(settings: Record<string, unknown>, shim: string): Rec
   return { ...settings, hooks: merged };
 }
 
+/**
+ * The file to write for `path`: the end of its symlink chain when it is a symlink (whether or not
+ * that target exists), else `path` itself.
+ */
+function writeTarget(path: string): string {
+  let current = path;
+  for (let hops = 0; hops < 40; hops++) {
+    let link: string;
+    try {
+      if (!lstatSync(current).isSymbolicLink()) return current;
+      link = readlinkSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return current;
+      throw error;
+    }
+    current = resolve(dirname(current), link);
+  }
+  throw new SettingsError(`${path}: too many levels of symbolic links`);
+}
+
 function readIfExists(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
@@ -228,12 +247,18 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
 
   let backup: string | null = null;
   if (settingsChanged) {
-    // A symlinked settings.json (a dotfiles repo) is written at its target and stays a symlink.
-    const target = original !== null ? realpathSync(settingsPath) : settingsPath;
+    // A symlinked settings.json (a dotfiles repo) is written at its target and stays a symlink,
+    // also when the target does not exist yet.
+    const target = writeTarget(settingsPath);
     const backupPath = `${settingsPath}${BACKUP_SUFFIX}`;
-    if (original !== null && !existsSync(backupPath)) {
-      copyFileSync(target, backupPath);
-      backup = backupPath;
+    if (original !== null) {
+      try {
+        // EXCL: never over an existing backup, nor through a symlink at the backup path.
+        copyFileSync(target, backupPath, constants.COPYFILE_EXCL);
+        backup = backupPath;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; // backed up before
+      }
     }
     const mode = original !== null ? statSync(target).mode & 0o777 : 0o600;
     mkdirSync(dirname(target), { recursive: true });

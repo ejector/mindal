@@ -8,7 +8,7 @@ import { parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
-  readonly written: string[] = [];
+  readonly written: Array<string | Buffer> = [];
   readonly signals: string[] = [];
   readonly sizes: Array<[number, number]> = [];
   /** When set, `kill` records the signal and then throws it synchronously. */
@@ -16,7 +16,7 @@ class FakePty implements PtyProcess {
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(readonly options: PtySpawnOptions) {}
-  write(data: string): void {
+  write(data: string | Buffer): void {
     this.written.push(data);
   }
   resize(cols: number, rows: number): void {
@@ -154,6 +154,26 @@ describe('SessionHost (fake PTY)', () => {
     s.notice('\x1b[6n');
     await s.flush();
     expect(p.written).toEqual([]);
+  });
+
+  it('answers a query split across PTY chunks exactly once', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    for (const chunk of ['\x1b[6', 'n', '\x1b]11;', '?\x07']) {
+      p.output(chunk);
+      await s.flush();
+    }
+    expect(p.written).toEqual(['\x1b[1;1R', '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\']);
+  });
+
+  it('keeps the colours the program set for the window, not in the serialized terminal', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    backend.last().output('\x1b]11;#102030\x07hi');
+    await s.flush();
+    expect(s.colorSequences()).toContain('\x1b]11;rgb:1010/2020/3030\x1b\\');
+    expect(s.serialize()).not.toContain('\x1b]11');
   });
 
   it('readText joins wrapped rows, trims trailing blanks and returns the last N lines', async () => {

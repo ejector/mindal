@@ -12,8 +12,7 @@
 // If the chain cannot be read, the hook reports; on Windows it always reports (unverified there).
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
-
-type Env = Record<string, string | undefined>;
+import type { EnvVars } from '../core/shell-env';
 
 export interface ProcessInfo {
   pid: number;
@@ -112,7 +111,7 @@ export function countClaudeRuns(chain: ProcessInfo[], column: 'comm' | 'args'): 
 }
 
 export interface HookGuardOptions {
-  env?: Env;
+  env?: EnvVars;
   platform?: NodeJS.Platform;
   /** The hook process's parent (the shell Claude Code ran the hook command in). */
   startPid?: number;

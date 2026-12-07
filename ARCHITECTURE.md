@@ -148,7 +148,10 @@ and the corrupted-state message; the performance check and the CI workflow.
   and OSC 104/110/111/112 restores (replies `rgb:rrrr/gggg/bbbb`, ended with ST, as xterm.js
   does). The window's xterm.js answers none (`swallowQueries`: its parser handlers drop those
   queries; a colour sequence that also sets a colour is dropped whole), so each query gets
-  exactly one reply.
+  exactly one reply. The colours the program set reach the window with its snapshot:
+  `HostedSession.colorSequences()` (OSC 104/110/111/112 restores, then OSC 4/10/11/12 sets of
+  the colours that differ from the defaults) goes before the serialized terminal, which holds no
+  colours; history snapshots do not get them.
 - **Shell integration** (`src/core/shell-integration/`, injected by `shellIntegration()` in
   `shell.ts`): the scripts are bundled as text (`?raw` imports) and written to a folder by
   `installShellIntegration(dir)`; the SessionHost injects them into shell sessions when it is
@@ -265,7 +268,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   OSC 0/2/7/133) and output listeners → IPC bridge batches per attached session every ~16 ms →
   the session's xterm.js.
 - **User input:** xterm.js → IPC `session.input` → PTY. Main checks the lock: input to a locked
-  session is dropped, and Enter (`\r`) unlocks it (`setUserInput unlocked`) and is not sent.
+  session is dropped, except focus reports (`ESC[I`, `ESC[O`), and Enter (`\r`) unlocks it
+  (`setUserInput unlocked`) and is not sent. xterm.js's `onBinary` (X10 mouse reports) goes with
+  `binary: true` and is written as bytes (`Buffer.from(data, 'latin1')`, as VS Code does).
 - **Query replies:** headless terminal → PTY, in main, never through the window or the lock.
 - **Agent input:** `mindal session write|press` → socket → the same Model/SessionHost
   operations. `write` waits for the shell's first prompt, never presses Enter, and uses
@@ -339,9 +344,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   denies new windows. Loads from main and reloads (View → Reload, the crash reload) are not
   affected.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
-  (`{workspaces, sessions, notice}`), `app.dismissNotice` → `{ok}`, `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
-  `session.resize {session, workspace?, cols, rows}` → `{ok}` (`cols`/`rows` at least 1), `session.input {session, data}` → `{ok}` (a
-  locked session drops the input; Enter unlocks it, unsent), `workspace.new`
+  (`{workspaces, sessions, notice}`), `app.dismissNotice` → `{ok}`, `app.openLink {url}` → `{ok}`
+  (http, https and mailto only, through Electron's `shell.openExternal`), `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
+  `session.resize {session, workspace?, cols, rows}` → `{ok}` (`cols`/`rows` at least 1), `session.input {session, data, binary?}` → `{ok}` (a
+  locked session drops the input, focus reports aside; Enter unlocks it, unsent; `binary` input is written byte for byte), `workspace.new`
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the
   folder's basename with one shell session, `{workspace, session}`; null when cancelled), and
   passes everything else to the core's dispatch (the agent API's methods; `session.wait` and
@@ -387,7 +393,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   from `window.mindal.pathForFile` (Electron's `webUtils.getPathForFile`), quoted for the
   default shell by `drop.ts` (as is when plain, else single quotes; PowerShell's `''` on
   Windows), separated by spaces, no Enter. File drags are cancelled everywhere else in the
-  window. Failed actions show a message at the bottom of the window for 5 s.
+  window. A terminal hyperlink (OSC 8) opens with ⌘-click (Ctrl+click on Windows and Linux),
+  like VS Code's terminal, through `app.openLink` (xterm.js's `linkHandler`; without it xterm.js
+  would ask with `confirm()`). Failed actions show a message at the bottom of the window for 5 s.
 - **Lock line** (`lock-line.ts`): a locked session's view shows `Session locked by an agent.
   Press Enter to unlock` below its terminal, which gives up the line's height while it is shown
   (fewer rows, the PTY resized; the full height comes back on unlock); input the terminal produces while
@@ -409,7 +417,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   cancels it (Electron gives menu accelerators only the keys a page leaves unhandled, so the
   command runs once); the menu items carry the same accelerators and send the command when
   clicked. xterm.js's custom key handler lets the app's keys through (on macOS every ⌘ key)
-  instead of sending them to the program.
+  instead of sending them to the program. A letter key matches by the character the keyboard
+  layout gives (`KeyboardEvent.key`: AZERTY's ⌘Z is not ⌘W), by the physical key (`code`) only
+  when the layout gives a letter of another script (Cyrillic); digits, brackets and Tab match
+  the physical key.
 - **Sidebar keyboard:** clicking a workspace row or the list's empty space focuses the sidebar
   list; Up/Down move a cursor over workspaces and sessions (a session is selected as the cursor
   reaches it, the terminal keeps its place), Enter on macOS / F2 on Windows and Linux renames
@@ -512,8 +523,9 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   handlers by the end of the command it writes (`…/mindal' status set "$MINDAL_SESSION_ID"
   <state> --hook; } >/dev/null 2>&1; exit 0`), so a second run changes nothing, a handler with
   another shim path is replaced and the user's own `status set` hooks are kept; it writes
-  atomically (at a symlink's target, so the symlink stays; keeping the file's mode, `0600` for a
-  new file), copies the original once to `settings.json.mindal-backup`, and refuses (exit 1,
+  atomically (at a symlink's target, so the symlink stays, also when the target does not exist
+  yet; keeping the file's mode, `0600` for a new file), copies the original once to
+  `settings.json.mindal-backup` (never over an existing file or through a symlink there), and refuses (exit 1,
   nothing written) a file that is not a JSON object or whose `hooks` it cannot merge.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -o pid=,ppid=,comm=` (`args=` on
   Linux) and walks from its parent up to the session's root process (whose parent is
@@ -562,7 +574,7 @@ its own files there too.
   and with the 200 ms debounce a burst of changes (a `cd` per OSC 7 cwd update) writes at most
   five times a second.
 - Loading checks the shape, the Model's rules (`ws_…`/`s_…` ID shapes, also for `retiredIds`
-  and owners; names not blank, single line, not ID-like; session names unique per workspace;
+  and owners; names not blank, single line, no control characters, not ID-like; session names unique per workspace;
   absolute cwds) and the cross-references (every session listed by its workspace and vice
   versa); invalid JSON or any failed check counts as corrupted: the file is copied to
   `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`

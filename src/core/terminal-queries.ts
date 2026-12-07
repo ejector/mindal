@@ -3,7 +3,8 @@
 // (DECRQM, DECRQSS) on its own, and the colour queries (OSC 4, 10, 11, 12) through
 // `answerColorQueries`, with the window's colours. So a query gets its reply whether or not the
 // window shows the session and whether or not an agent locked it. The window's xterm.js swallows
-// the same queries (`swallowQueries`), so a shown session gets exactly one reply.
+// the same queries (`swallowQueries`), so a shown session gets exactly one reply. Colours a
+// program set reach the window with its snapshot (`TerminalColors.windowSequences`).
 // No Node APIs and no xterm imports: the renderer imports this module too.
 
 /** The window's terminal colours; main reports them for OSC 10/11/12 queries. */
@@ -93,6 +94,10 @@ export function parseColorSpec(spec: string): Rgb | undefined {
   return undefined;
 }
 
+function sameRgb(a: Rgb, b: Rgb): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
 /** The reply form of a colour: `rgb:rrrr/gggg/bbbb`, as xterm.js reports it. */
 export function rgbReply(color: Rgb): string {
   return 'rgb:' + color.map((c) => c.toString(16).padStart(2, '0').repeat(2)).join('/');
@@ -145,6 +150,23 @@ export class TerminalColors {
   /** OSC 110/111/112: restores the foreground, background or cursor colour. */
   restoreDynamic(which: Special): void {
     this.special[which] = defaultSpecial()[which]!;
+  }
+
+  /**
+   * The sequences that give the window's terminal these colours: restores of every colour (OSC 104,
+   * 110, 111, 112: a resynced window may hold older ones), then sets of the colours that differ from
+   * the defaults. A window snapshot starts with them, as addon-serialize writes no colours.
+   */
+  windowSequences(): string {
+    let out = `\x1b]104${ST}\x1b]110${ST}\x1b]111${ST}\x1b]112${ST}`;
+    const palette = defaultPalette();
+    const changed = this.palette.flatMap((color, i) => (sameRgb(color, palette[i]!) ? [] : [`${i};${rgbReply(color)}`]));
+    if (changed.length > 0) out += `\x1b]4;${changed.join(';')}${ST}`;
+    const special = defaultSpecial();
+    this.special.forEach((color, i) => {
+      if (!sameRgb(color, special[i]!)) out += `\x1b]${10 + i};${rgbReply(color)}${ST}`;
+    });
+    return out;
   }
 
   private set(colors: Rgb[], index: number, spec: string): void {

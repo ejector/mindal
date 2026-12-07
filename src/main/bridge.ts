@@ -2,10 +2,12 @@
 // renderer's requests and acks and sends its messages to the window. One bridge per window.
 //
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
-//   methods `app.state`, `app.dismissNotice`, `session.snapshot`, `session.resize`,
-//   `session.input` and `workspace.new` (folder picker). `session.input` honours the agent lock:
-//   a locked session drops the user's input, and Enter unlocks it. `app.state` carries the app's
-//   notice (a corrupted state was reset) until the user dismisses it in any window.
+//   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
+//   `session.resize`, `session.input` and `workspace.new` (folder picker). `session.input`
+//   honours the agent lock: a locked session drops the user's input (focus reports aside), and
+//   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
+//   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
+//   hyperlink) with the system's handler.
 // - Events: every Model event is forwarded as it happens.
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -19,7 +21,7 @@ import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
-import { UNLOCK_KEY, type OutputMessage, type SnapshotResult, type WindowState } from '../preload/messages';
+import { FOCUS_REPORTS, UNLOCK_KEY, type OutputMessage, type SnapshotResult, type WindowState } from '../preload/messages';
 
 /** Output is flushed to the window this often. */
 export const OUTPUT_FLUSH_MS = 16;
@@ -36,6 +38,8 @@ export interface BridgeOptions {
   sendOutput: (message: OutputMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
   pickFolder: () => Promise<string | null>;
+  /** Opens a link with the system's handler (Electron's `shell.openExternal`); checked before. */
+  openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
   notice?: AppNotice;
   flushMs?: number;
@@ -77,15 +81,27 @@ function requiredNumber(params: Params, key: string): number {
   return value;
 }
 
+/** The link schemes `app.openLink` opens (as VS Code's terminal: web pages and mail). */
+const LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
+
+/** Whether `url` is a link the window may open: an http, https or mailto URL. */
+export function isOpenableLink(url: string): boolean {
+  try {
+    return LINK_SCHEMES.has(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
 /** Name of a workspace made from a folder whose name cannot be used at all. */
 const FALLBACK_WORKSPACE_NAME = 'folder';
 
 /**
  * The name of a workspace made from a folder: its basename (the path itself for a root), with
- * line breaks and tabs replaced by spaces. Never a name the Model rejects.
+ * control characters (line breaks, tabs, escapes) replaced by spaces. Never a name the Model rejects.
  */
 export function workspaceNameFor(folder: string): string {
-  const name = (basename(folder) || folder).replace(/[\r\n\t]/g, ' ').trim();
+  const name = (basename(folder) || folder).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').trim();
   if (name === '') return FALLBACK_WORKSPACE_NAME;
   // A folder named like an ID (`s_ab12`) would never resolve by name.
   return nameProblem(name) ? `${name} folder` : name;
@@ -126,6 +142,8 @@ export class WindowBridge {
       case 'app.dismissNotice':
         this.options.notice?.dismiss();
         return { ok: true };
+      case 'app.openLink':
+        return this.openLink(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -227,7 +245,8 @@ export class WindowBridge {
       // before it, and before it parses any later one: serializing here gives exactly `seq`.
       hosted.terminal.write('', () => {
         if (!attachment.cancels.delete(cancel)) return; // cancelled
-        resolve({ data: hosted.serialize(), seq, cols: hosted.cols, rows: hosted.rows });
+        // The colours the program set come first: the serialized terminal does not hold them.
+        resolve({ data: hosted.colorSequences() + hosted.serialize(), seq, cols: hosted.cols, rows: hosted.rows });
         if (this.attached.get(session.id) === attachment && attachment.pending.length > 0) this.scheduleFlush();
       });
     });
@@ -241,17 +260,35 @@ export class WindowBridge {
 
   /**
    * User keystrokes: straight to the program, unless an agent locked the session. In a locked
-   * session the input is dropped, except Enter, which unlocks the session and is not sent either.
+   * session the input is dropped, except Enter, which unlocks the session and is not sent either,
+   * and focus reports, which the terminal sends (a program tracking focus stays right). `binary`
+   * input (xterm.js `onBinary`: X10 mouse reports) is one byte per character, written as such.
    */
   private input(params: Params): { ok: true } {
     const session = this.core.model.resolveSession(params);
     const data = params?.data;
     if (typeof data !== 'string') throw new MindalError('invalid_params', 'data must be a string');
+    const binary = params?.binary ?? false;
+    if (typeof binary !== 'boolean') throw new MindalError('invalid_params', 'binary must be a boolean');
     if (session.userInput === 'locked') {
+      if (binary) return { ok: true };
       if (data === UNLOCK_KEY) this.core.model.setUserInput({ session: session.id, userInput: 'unlocked' });
+      else if (FOCUS_REPORTS.includes(data)) this.hostedSession(session).input(data);
       return { ok: true };
     }
-    this.hostedSession(session).input(data);
+    // Like VS Code: the bytes of a binary string are its characters' low bytes.
+    this.hostedSession(session).input(binary ? Buffer.from(data, 'latin1') : data);
+    return { ok: true };
+  }
+
+  /** A terminal hyperlink the user opened: http(s) and mailto only. */
+  private async openLink(params: Params): Promise<{ ok: true }> {
+    const url = params?.url;
+    if (typeof url !== 'string' || !isOpenableLink(url)) {
+      throw new MindalError('invalid_params', 'url must be an http, https or mailto link');
+    }
+    if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
+    await this.options.openExternal(url);
     return { ok: true };
   }
 

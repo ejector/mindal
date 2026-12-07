@@ -8,6 +8,9 @@ import { basename, delimiter } from 'node:path';
 import type { Env } from './pty-backend';
 import { pathKey, userShell } from './shell';
 
+/** A process environment as given (`process.env`, a test's env): values may be undefined. */
+export type EnvVars = Record<string, string | undefined>;
+
 /** True for a variable that must never reach a session (and is dropped from the login env). */
 export function isStrippedVariable(key: string): boolean {
   return (

@@ -1,5 +1,6 @@
 // Terminal query replies: main's headless terminal answers each query once (colours included),
-// and a terminal with `swallowQueries` (the window's xterm.js) answers none.
+// and a terminal with `swallowQueries` (the window's xterm.js) answers none; the colours a program
+// set, as sequences for the window's snapshot.
 import * as headlessModule from '@xterm/headless';
 import { describe, expect, it } from 'vitest';
 import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries, TERMINAL_THEME } from '../../src/core/terminal-queries';
@@ -7,7 +8,8 @@ import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries, TERMINAL_
 type HeadlessExports = typeof import('@xterm/headless');
 const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;
 
-const QUERIES = [
+/** The queries xterm.js answers on its own (the headless terminal too). */
+const CSI_DCS_QUERIES = [
   '\x1b[c', // DA1
   '\x1b[>c', // DA2
   '\x1b[5n', // DSR status
@@ -16,6 +18,10 @@ const QUERIES = [
   '\x1b[4$p', // DECRQM, ANSI mode
   '\x1b[?25$p', // DECRQM, DEC mode
   '\x1bP$qr\x1b\\', // DECRQSS
+];
+
+const QUERIES = [
+  ...CSI_DCS_QUERIES,
   '\x1b]10;?\x07',
   '\x1b]11;?\x1b\\',
   '\x1b]12;?\x07',
@@ -69,11 +75,12 @@ describe('terminal queries', () => {
     ]);
   });
 
-  it("the window's terminal answers no query", async () => {
+  // The headless terminal never answers colour queries itself, so the OSC side of `swallowQueries`
+  // is checked on its handlers (the next test).
+  it("the window's terminal answers no CSI or DCS query", async () => {
     const t = terminal();
     swallowQueries(t.term.parser);
-    for (const query of QUERIES) await t.write(query);
-    await t.write('\x1b]10;?;?\x07\x1b]4;1;#000;2;?\x07');
+    for (const query of CSI_DCS_QUERIES) await t.write(query);
     expect(t.replies).toEqual([]);
   });
 
@@ -90,6 +97,20 @@ describe('terminal queries', () => {
     expect(osc.get(12)!('#000000;?')).toBe(false); // OSC 12 has no slot after it
     expect(osc.get(4)!('1;#000000')).toBe(false);
     expect(osc.get(4)!('1;#000000;2;?')).toBe(true);
+  });
+
+  it('gives the window the colours the program set: restores first, then the changed colours', async () => {
+    const t = terminal();
+    const colors = answerColorQueries(t.term.parser, () => {});
+    const restores = '\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\';
+    expect(colors.windowSequences()).toBe(restores);
+    await t.write('\x1b]11;#102030\x07\x1b]4;1;#abc;200;rgb:ff/00/d7\x07\x1b]12;#fff\x07');
+    // 200 is set to its default colour: not repeated.
+    expect(colors.windowSequences()).toBe(
+      restores + '\x1b]4;1;rgb:a0a0/b0b0/c0c0\x1b\\' + '\x1b]11;rgb:1010/2020/3030\x1b\\' + '\x1b]12;rgb:f0f0/f0f0/f0f0\x1b\\',
+    );
+    await t.write('\x1b]104\x07\x1b]111\x07');
+    expect(colors.windowSequences()).toBe(restores + '\x1b]12;rgb:f0f0/f0f0/f0f0\x1b\\');
   });
 
   it('parses colour specs like xterm.js and reports them in 16 bits', () => {

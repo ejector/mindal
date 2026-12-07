@@ -5,7 +5,7 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: which input flashes the lock line.
 import { acceleratorFor, appAccelerators, SHORTCUTS, type AppCommand } from '../preload/commands';
-import { UNLOCK_KEY } from '../preload/messages';
+import { FOCUS_REPORTS, UNLOCK_KEY } from '../preload/messages';
 
 /** The parts of a `KeyboardEvent` the matcher reads. */
 export interface KeyLike {
@@ -24,6 +24,8 @@ interface ParsedAccelerator {
   meta: boolean;
   /** `KeyboardEvent.code` of the key (physical key, so Shift+] still matches `BracketRight`). */
   code: string;
+  /** For a letter key: the lowercase letter, matched against the layout's character (`key`). */
+  letter?: string;
 }
 
 const NAMED_CODES: Record<string, string> = {
@@ -40,8 +42,11 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
   const key = parts.pop() ?? '';
   const mods = new Set(parts.map((p) => p.toLowerCase()));
   let code: string;
-  if (/^[A-Z]$/i.test(key)) code = `Key${key.toUpperCase()}`;
-  else if (/^[0-9]$/.test(key)) code = `Digit${key}`;
+  let letter: string | undefined;
+  if (/^[A-Z]$/i.test(key)) {
+    code = `Key${key.toUpperCase()}`;
+    letter = key.toLowerCase();
+  } else if (/^[0-9]$/.test(key)) code = `Digit${key}`;
   else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) code = key;
   else code = NAMED_CODES[key] ?? key;
   return {
@@ -50,14 +55,28 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
     alt: mods.has('alt') || mods.has('option'),
     meta: mods.has('cmd') || mods.has('command') || mods.has('super') || mods.has('meta'),
     code,
+    ...(letter === undefined ? {} : { letter }),
   };
+}
+
+/**
+ * Whether the event's key is the accelerator's key. A letter matches the character the layout
+ * gives (AZERTY's Cmd+Z is on the `KeyW` key, Dvorak's Cmd+, on `KeyW` is no letter), and the
+ * physical key only when the layout gives a letter of another script (Cyrillic: Cmd+Ц is Cmd+W).
+ * Digits, brackets and Tab match the physical key.
+ */
+function matchesKey(event: KeyLike, a: ParsedAccelerator): boolean {
+  if (a.letter === undefined) return event.code === a.code;
+  const key = event.key.toLowerCase();
+  if (/^[a-z]$/.test(key)) return key === a.letter;
+  return /^\p{L}$/u.test(key) && event.code === a.code;
 }
 
 /** True when the event is exactly this accelerator (same modifiers, same key). */
 export function matchesAccelerator(event: KeyLike, accelerator: string): boolean {
   const a = parseAccelerator(accelerator);
   return (
-    event.code === a.code &&
+    matchesKey(event, a) &&
     event.ctrlKey === a.ctrl &&
     event.shiftKey === a.shift &&
     event.altKey === a.alt &&
@@ -88,10 +107,7 @@ export function isRenameKey(event: KeyLike, platform: string): boolean {
   return platform === 'darwin' ? event.key === 'Enter' : event.key === 'F2';
 }
 
-/** Focus reports (`ESC[I`, `ESC[O`) are sent by the terminal itself, not typed: they do not flash the lock line. */
-const FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O']);
-
 /** Whether input the terminal produced in a locked session flashes the lock line (Enter unlocks instead). */
 export function flashesLockLine(data: string): boolean {
-  return data !== UNLOCK_KEY && !FOCUS_REPORTS.has(data);
+  return data !== UNLOCK_KEY && !FOCUS_REPORTS.includes(data);
 }

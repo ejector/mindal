@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { sanitizedEnv } from '../test-env';
 
 const script = join(import.meta.dirname, '..', '..', 'scripts', 'postinstall.mjs');
 const dirs: string[] = [];
@@ -24,18 +25,20 @@ describe.skipIf(process.platform === 'win32')('postinstall', () => {
       return helper;
     });
 
-    const result = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [script, root], { encoding: 'utf8', env: sanitizedEnv() });
     expect(result.status, result.stderr).toBe(0);
     for (const helper of helpers) expect(statSync(helper).mode & 0o777).toBe(0o755);
 
-    const again = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    const again = spawnSync(process.execPath, [script, root], { encoding: 'utf8', env: sanitizedEnv() });
     expect(again.status).toBe(0);
     expect(again.stdout).toBe('');
   });
 
   it('does nothing when node-pty is missing', () => {
-    const root = join(tmpdir(), 'mindal-postinstall-missing');
-    const result = spawnSync(process.execPath, [script, root], { encoding: 'utf8' });
+    const parent = mkdtempSync(join(tmpdir(), 'mindal-postinstall-'));
+    dirs.push(parent);
+    const root = join(parent, 'missing'); // never created
+    const result = spawnSync(process.execPath, [script, root], { encoding: 'utf8', env: sanitizedEnv() });
     expect(result.status).toBe(0);
   });
 });

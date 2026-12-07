@@ -14,7 +14,7 @@ import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
 import { execPlan, shellIntegration, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
-import { answerColorQueries } from './terminal-queries';
+import { answerColorQueries, type TerminalColors } from './terminal-queries';
 
 // Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
 type HeadlessExports = typeof import('@xterm/headless');
@@ -134,6 +134,8 @@ export class HostedSession {
   readonly id: SessionId;
   readonly terminal: HeadlessTerminal;
   private readonly serializer: InstanceType<typeof SerializeAddon>;
+  /** The colours the program set (OSC 4/10/11/12), which the serializer does not write. */
+  private readonly colors: TerminalColors;
   private readonly listeners = new Set<OutputListener>();
   private pty: PtyProcess | null = null;
   private _state: 'starting' | 'running' | 'exited' = 'starting';
@@ -177,7 +179,7 @@ export class HostedSession {
     // Replies to the program's queries (cursor position, device attributes, colours) come from here,
     // locked or not, shown or not; the window's xterm.js answers none (terminal-queries.ts).
     this.terminal.onData((data) => this.input(data));
-    answerColorQueries(this.terminal.parser, (data) => this.input(data));
+    this.colors = answerColorQueries(this.terminal.parser, (data) => this.input(data));
     // A closed session still parses output during the kill grace period: report nothing then.
     this.terminal.onTitleChange((title) => {
       if (!this.killRequested) host.report('onTitle', this.id, title);
@@ -415,8 +417,11 @@ export class HostedSession {
     for (const resolve of this.exitWaiters.splice(0)) resolve();
   }
 
-  /** Raw input to the program (user keystrokes); ignored unless the process is running. */
-  input(data: string): void {
+  /**
+   * Raw input to the program (user keystrokes; a Buffer for bytes that are not UTF-8, such as X10
+   * mouse reports); ignored unless the process is running.
+   */
+  input(data: string | Buffer): void {
     if (this._state === 'running' && this.pty) this.pty.write(data);
   }
 
@@ -466,6 +471,14 @@ export class HostedSession {
   /** The serialized headless terminal (for window attach and history snapshots). */
   serialize(options?: ISerializeOptions): string {
     return this.serializer.serialize(options);
+  }
+
+  /**
+   * The sequences that give the window's terminal the colours the program set (see
+   * `TerminalColors.windowSequences`); the window's snapshot starts with them, history snapshots don't.
+   */
+  colorSequences(): string {
+    return this.colors.windowSequences();
   }
 
   /**
