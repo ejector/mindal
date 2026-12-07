@@ -7,16 +7,18 @@
 // Quitting saves the history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray } from 'electron';
+import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
+import type { PageMenu } from '../preload/messages';
 import { appPage } from './app-page';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
 import { corruptStateNotice, quitConfirmMessage } from './lifecycle';
-import { menuTemplate } from './menu';
+import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
+import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
 import { createMainWindow } from './window';
 
@@ -87,6 +89,32 @@ function sendCommand(command: AppCommand): void {
   if (target && !target.isDestroyed()) target.webContents.send(COMMAND_CHANNEL, command);
 }
 
+/** The app menu as the page draws it: off macOS (or with `MINDAL_TEST_PAGE_MENU=1`), else null. */
+function appMenu(): PageMenu | null {
+  return pageDrawsMenu(process.platform, process.env) ? pageMenu(Menu.getApplicationMenu()?.items ?? []) : null;
+}
+
+/**
+ * Runs the installed app menu's item with a page id for `contents` and its window, as the native
+ * menu does: a role through `roleAction()` (on macOS `MenuItem.click()` does not run most roles),
+ * any other item through its click. False when the page draws no menu (macOS) or there is no such
+ * (enabled) item.
+ */
+function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | null): boolean {
+  if (!pageDrawsMenu(process.platform, process.env)) return false;
+  const item = findMenuItem(Menu.getApplicationMenu()?.items ?? [], id);
+  if (!item) return false;
+  const action = roleAction(item.role);
+  if (action) {
+    applyRoleAction(action, { contents, window, app });
+  } else {
+    // `click(event, focusedWindow, focusedWebContents)`: Electron types it as a bare `Function`.
+    const clickable = item as unknown as { click(event: unknown, window?: BrowserWindow, contents?: WebContents): void };
+    clickable.click(undefined, window ?? undefined, contents);
+  }
+  return true;
+}
+
 /** A failed start: says why, stops what already started and exits 1. */
 async function failStart(error: unknown): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
@@ -131,6 +159,9 @@ async function start(): Promise<void> {
       pickFolder,
       notice,
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
+      appMenu,
+      runMenuItem,
+      windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),

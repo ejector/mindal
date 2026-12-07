@@ -1,6 +1,12 @@
 :root {
   color-scheme: dark;
+  /* The title bar's height and colour (also the sidebar's): main.ts sets both from
+     TITLE_BAR_HEIGHT and TITLE_BAR_COLOR in src/preload/messages.ts, which the window frame
+     (the window buttons' overlay off macOS) uses too; these are the same values. */
+  --titlebar-height: 35px;
   --sidebar-bg: #252526;
+  /* macOS: the traffic lights' gap in the bar; main.ts sets it from TRAFFIC_LIGHT_GAP. */
+  --traffic-light-gap: 78px;
   --terminal-bg: #1e1e1e;
   --border: #333;
   --text: #ccc;
@@ -26,9 +32,191 @@ body {
   font-size: 13px;
 }
 
+/* The title bar on top, the sidebar and the terminal below it. */
+body {
+  display: flex;
+  flex-direction: column;
+}
+
 #app {
   display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Title bar: the bar drags the window (a double-click maximizes it, as the OS does); the icon and
+   the menu do not. The system title bar is hidden; off macOS Electron draws the window buttons
+   over the bar's right end (titleBarOverlay), outside the content area, which env(titlebar-area-*)
+   gives (the whole bar where there is no overlay). */
+#titlebar {
+  flex: none;
+  position: relative;
+  height: var(--titlebar-height);
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.titlebar-content {
+  position: absolute;
+  top: 0;
+  left: env(titlebar-area-x, 0);
+  width: env(titlebar-area-width, 100%);
   height: 100%;
+  display: grid;
+  /* Left (icon, menu) | title | right (empty): the two outer columns share the free space, so the
+     title stays centred while it fits; when it does not, it shrinks between the left part and
+     the content area's right end and is cut with an ellipsis. */
+  grid-template-columns: minmax(auto, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+}
+
+/* No min-width: 0 here: the left column never gets narrower than its content (the traffic-light
+   gap or the icon, and the menu), so the title is cut after it and never runs under the lights. */
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+/* The space of macOS's traffic lights (centred in the bar); none in full screen, where macOS
+   hides them. Its width is set from main's constant (TRAFFIC_LIGHT_GAP in
+   src/preload/messages.ts), which places the lights too. */
+.titlebar-traffic-lights {
+  flex: none;
+  width: var(--traffic-light-gap);
+  height: 100%;
+}
+
+#titlebar[data-full-screen] .titlebar-traffic-lights {
+  display: none;
+}
+
+.titlebar-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0 10px 0 12px;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-menu {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-menu:empty {
+  display: none;
+}
+
+.titlebar-title {
+  min-width: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text);
+  -webkit-app-region: drag;
+}
+
+/* While a list is open nothing in the bar drags: a press on the bar must reach the page, which
+   closes the list (a drag region swallows presses). */
+#titlebar.menu-open,
+#titlebar.menu-open * {
+  -webkit-app-region: no-drag;
+}
+
+/* The page menu (Windows, Linux): plain top-level labels, highlighted on hover and while open,
+   like VS Code's custom menu. */
+.titlebar-menubar {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.titlebar-menu-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: default;
+  outline: none;
+}
+
+.titlebar-menu-top:hover,
+.titlebar-menu-top.open {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* The open list: a dark dropdown below its top-level item, above the sidebar and the terminal. */
+.titlebar-dropdown {
+  position: fixed;
+  z-index: 1000;
+  min-width: 220px;
+  max-height: calc(100vh - var(--titlebar-height) - 8px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 4px;
+  background: var(--sidebar-bg);
+  border: 1px solid #454545;
+  border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-menu-entry {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  height: 24px;
+  padding: 0 10px 0 22px;
+  border-radius: 3px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.titlebar-menu-entry.active {
+  background: var(--selected-focus);
+  color: #fff;
+}
+
+.titlebar-menu-entry.disabled {
+  color: #6b6b6b;
+}
+
+.titlebar-menu-label {
+  flex: 1;
+}
+
+.titlebar-menu-accelerator {
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.titlebar-menu-entry.active .titlebar-menu-accelerator {
+  color: #ddd;
+}
+
+.titlebar-menu-entry.disabled .titlebar-menu-accelerator {
+  color: #555;
+}
+
+.titlebar-menu-separator {
+  height: 1px;
+  margin: 4px 0;
+  background: #454545;
 }
 
 /* Sidebar */
@@ -337,10 +525,10 @@ body {
   display: none;
 }
 
-/* The app's notice (a corrupted state was reset), at the top of the window until dismissed. */
+/* The app's notice (a corrupted state was reset), below the title bar until dismissed. */
 .notice-bar {
   position: fixed;
-  top: 12px;
+  top: calc(var(--titlebar-height) + 12px);
   left: 50%;
   transform: translateX(-50%);
   max-width: 70%;

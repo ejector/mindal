@@ -1,14 +1,14 @@
 // Shape of `window.mindal`, shared by the preload and the renderer.
 import type { EventMessage, SessionId } from '../core/types';
 import type { AppCommand } from './commands';
-import type { OutputMessage } from './messages';
+import type { OutputMessage, WindowStateMessage } from './messages';
 
 export interface MindalApi {
   readonly platform: string;
   /**
    * Runs a method in main: the core's methods (as the agent API) and the window's own
-   * (`app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`, `session.resize`,
-   * `session.input`, `workspace.new`).
+   * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
+   * `app.windowState`, `session.snapshot`, `session.resize`, `session.input`, `workspace.new`).
    * Rejects with an `Error` whose `code` is the protocol error code.
    */
   invoke<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
@@ -18,6 +18,8 @@ export interface MindalApi {
   onOutput(listener: (message: OutputMessage) => void): () => void;
   /** Commands from the app menu (its keyboard shortcuts); returns the unsubscribe function. */
   onCommand(listener: (command: AppCommand) => void): () => void;
+  /** The window entered or left full screen; returns the unsubscribe function. */
+  onWindowState(listener: (state: WindowStateMessage) => void): () => void;
   /** Tells main the terminal has parsed `chars` characters of a session's output (flow control). */
   ack(session: SessionId, chars: number): void;
   /** The path of a dropped file on disk; empty for a file that is not on disk. */
