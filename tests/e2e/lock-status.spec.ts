@@ -112,6 +112,11 @@ test('Shift+Enter in a locked session is not sent and does not unlock it; it fla
 
   await window.keyboard.press('Shift+Enter');
   await expect(lockLine).toHaveClass(/flash/);
+  // The flash is the renderer's; a request after the input comes back only once main has handled
+  // the input (main handles the window's requests in order), so the check below sees its effect.
+  await window.evaluate(() =>
+    (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.windowState'),
+  );
   const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
   expect(sessions.find((s) => s.id === worker.id)?.userInput).toBe('locked');
   await expect(lockLine).toBeVisible();

@@ -111,9 +111,10 @@ src/
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
-                        shortcuts.ts (key matching, Shift+Enter's bytes, no DOM), drop.ts (dropped files' paths
-                        quoted for the shell, no DOM), title.ts (bar and OS window titles,
-                        no DOM), menu-model.ts (the page menu's state, no DOM),
+                        shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
+                        drop.ts (dropped files' paths quoted for the shell, no DOM),
+                        title.ts (bar and OS window titles, no DOM), menu-model.ts (the page
+                        menu's state, no DOM),
                         title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
                         types)

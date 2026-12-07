@@ -1,7 +1,7 @@
 // The window with its sidebar and terminals: first launch, typing, Shift+Enter's bytes, heavy
-// output and resync,
-// sessions created by the CLI from inside a session, rename and close, new sessions and
-// workspaces, one instance per data folder, a dropped file and navigation away from the app.
+// output and resync, sessions created by the CLI from inside a session, rename and close, new
+// sessions and workspaces, one instance per data folder, a dropped file and navigation away from
+// the app.
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

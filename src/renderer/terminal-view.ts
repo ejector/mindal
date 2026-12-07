@@ -3,10 +3,10 @@
 // then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot. A session
 // an agent locked shows the lock line below the terminal, which gives up that height (fewer rows)
 // while it is shown; the app's shortcuts pass through to the menu, and Shift+Enter sends ESC CR
-// (a new line in Claude Code's prompt). Files dropped on the terminal
-// area type their quoted paths into the shown session, like typed input; a file dropped elsewhere
-// in the window does nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a
-// terminal hyperlink (OSC 8) opens it through main.
+// (a new line in Claude Code's prompt). Files dropped on the terminal area type their quoted
+// paths into the shown session, like typed input; a file dropped elsewhere in the window does
+// nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a terminal hyperlink
+// (OSC 8) opens it through main.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';

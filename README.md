@@ -126,8 +126,8 @@ right shim. Then `claude` in any Mindal session shows its status in the sidebar.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
 Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a
-shell it no longer runs the command (zsh inserts a line break, bash beeps or switches to vi
-editing mode); press Enter for that.
+shell it is not Enter, whatever the shell (zsh inserts a line break, bash beeps or switches to vi
+editing mode, PowerShell reads it as Alt+Enter); press Enter to run the command.
 
 A session an agent created is locked: your keys are not sent until you press Enter on the line
 `Session locked by an agent. Press Enter to unlock`.
