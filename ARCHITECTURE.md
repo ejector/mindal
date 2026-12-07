@@ -106,7 +106,8 @@ component below is a placeholder module until its task lands; each task updates 
 
 ## Data folder
 
-`MINDAL_DATA_DIR` if set (main applies it to Electron's `userData` before `ready`), else
+`MINDAL_DATA_DIR` if set (resolved to an absolute path against the current folder; main applies
+it to Electron's `userData` before `ready`, and the CLI uses the same rule), else
 Electron's `userData`. Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
 `bin/mindal` + `bin/mindal.cmd`, `mindal.sock`, `socket-path`.
 

@@ -13,8 +13,10 @@ test('the app launches and shows the window', async () => {
     const userData = await app.evaluate(({ app: electronApp }) => electronApp.getPath('userData'));
     expect(userData).toBe(dataDir);
 
-    const visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible() ?? false);
-    expect(visible).toBe(true);
+    // The window is shown on `ready-to-show`, which can come after `domcontentloaded`.
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible() ?? false))
+      .toBe(true);
 
     await screenshot(window, 'smoke-launch');
   } finally {
