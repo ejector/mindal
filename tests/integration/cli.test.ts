@@ -18,6 +18,8 @@ const home = join(root, 'home');
 const dataDir = join(root, 'data');
 const emptyDataDir = join(root, 'empty');
 for (const dir of [home, dataDir, emptyDataDir]) mkdirSync(dir);
+/** A shim path as `setup claude` gives it on this machine: forward slashes on Windows (Git Bash). */
+const hostShim = (path: string): string => (posix ? path : path.replace(/\\/g, '/'));
 
 /** Runs the bundled CLI; `env` is added to a clean environment pointing at the test data folder. */
 function cli(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<ProcessResult> {
@@ -280,7 +282,7 @@ describe('mindal CLI without a running Mindal', () => {
     const config = join(root, 'claude-setup');
     const setup = await cli(['setup', 'claude', '--json'], { env: { ...env, CLAUDE_CONFIG_DIR: config } });
     expect(setup.code).toBe(0);
-    expect(JSON.parse(setup.stdout)).toMatchObject({ installed: true, changed: true, configDir: config, shim: join(emptyDataDir, 'bin', 'mindal') });
+    expect(JSON.parse(setup.stdout)).toMatchObject({ installed: true, changed: true, configDir: config, shim: hostShim(join(emptyDataDir, 'bin', 'mindal')) });
     const settings = JSON.parse(readFileSync(join(config, 'settings.json'), 'utf8')) as { hooks: Record<string, unknown[]> };
     expect(Object.keys(settings.hooks)).toEqual(['UserPromptSubmit', 'PostToolUse', 'Notification', 'PermissionRequest', 'Stop', 'SessionEnd']);
     expect(readFileSync(join(config, 'skills', 'mindal', 'SKILL.md'), 'utf8')).toContain('mindal skill show');

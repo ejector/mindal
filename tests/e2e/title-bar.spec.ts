@@ -15,6 +15,8 @@ import {
   launchApp,
   mindal,
   mindalJson,
+  PROMPT,
+  PROMPT_AT_END,
   readySelectedSession,
   screenshot,
   screenshotDir,
@@ -24,6 +26,7 @@ import {
   terminalText,
   typeCommand,
   type LaunchedApp,
+  windows,
 } from './helpers';
 
 let launched: LaunchedApp | null = null;
@@ -104,6 +107,21 @@ function contentAreaRight(window: Page): Promise<number> {
     }
     return globalThis.innerWidth;
   });
+}
+
+/**
+ * Makes the window 600 × 500 and waits until the bar follows: its CSS (`env(titlebar-area-width)`)
+ * can take the overlay's new geometry a moment after the page's width (seen under openbox).
+ */
+async function resizeTo600(app: ElectronApplication, window: Page): Promise<void> {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
+  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+  await expect
+    .poll(async () => {
+      const area = (await box(window, '.titlebar-content'))!;
+      return Math.abs(area.x + area.width - (await contentAreaRight(window)));
+    })
+    .toBeLessThanOrEqual(0.5);
 }
 
 test('the window frame: the page draws the bar; window buttons per OS, no native menu bar', async () => {
@@ -197,8 +215,7 @@ test('the title is centred; in a narrow window it is cut before the left part an
   const long = 'a-session-with-a-very-long-name-that-does-not-fit-in-a-narrow-window-at-all-even-without-the-workspace';
   expect((await mindal(dataDir, ['session', 'rename', shell, long])).code).toBe(0);
   await expect(window.locator('.titlebar-title')).toHaveText(`${long} — default`);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
-  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+  await resizeTo600(app, window);
 
   const cut = await window.locator('.titlebar-title').evaluate((el) => ({
     overflow: el.scrollWidth > el.clientWidth,
@@ -299,7 +316,7 @@ function terminalFocused(window: Page, session: string): Promise<boolean> {
 
 /** Types a command into the focused terminal and waits for its output there. */
 async function expectTyped(launch: LaunchedApp, session: string, word: string): Promise<void> {
-  await typeCommand(launch, `echo ${word}-$((40+2))`);
+  await typeCommand(launch, `echo ${word}-${windows ? '$(40+2)' : '$((40+2))'}`);
   await expectTerminalText(launch.window, session, new RegExp(`^${word}-42$`, 'm'));
 }
 
@@ -410,7 +427,7 @@ test('page menu commands: New Session, Next Session, Copy and Paste on the termi
   await expect(window.locator('.session')).toHaveCount(2);
   const created = (await selectedSession(window))!;
   expect(created).not.toBe(shell);
-  await expectTerminalText(window, created, /\$ $/);
+  await expectTerminalText(window, created, PROMPT_AT_END);
   await expect.poll(() => terminalFocused(window, created)).toBe(true);
   await expectTyped(launched, created, 'new');
 
@@ -427,9 +444,9 @@ test('page menu commands: New Session, Next Session, Copy and Paste on the termi
     await runMenu(window, 'Edit', 'Copy');
     await expect.poll(() => clipboardText(app)).toBe('copyme42');
     await typeCommand(launched, 'clear');
-    await expect.poll(() => firstRow(window, shell)).toBe('$ ');
+    await expect.poll(() => firstRow(window, shell)).toMatch(new RegExp(`^${PROMPT}$`));
     await runMenu(window, 'Edit', 'Paste');
-    await expectTerminalText(window, shell, /^\$ copyme42$/m);
+    await expectTerminalText(window, shell, new RegExp(`^${PROMPT}copyme42$`, 'm'));
   } finally {
     await restore();
   }
@@ -478,7 +495,7 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await expect(openList(window)).toHaveCount(0);
   await expect.poll(() => selectedSession(window)).toBe(worker.id);
   await expect.poll(() => terminalFocused(window, worker.id)).toBe(true);
-  await expectTerminalText(window, worker.id, /\$ $/);
+  await expectTerminalText(window, worker.id, PROMPT_AT_END);
 
   // A press on the terminal closes the list; typing goes to the terminal.
   await menuTop(window, 'File').click();
@@ -564,7 +581,9 @@ test('no key opens the page menu: Alt, F10 and Alt+F reach the terminal', async 
   launched = await launchWithMenu();
   const { app, window } = launched;
   const shell = await readySelectedSession(launched);
-  await typeCommand(launched, 'cat -v');
+  // `cat -v` shows the keys the terminal got. Not on Windows: ConPTY turns them into key events
+  // and pwsh has no `cat -v`; there only the menu staying closed is checked.
+  if (!windows) await typeCommand(launched, 'cat -v');
 
   await window.keyboard.press('Alt');
   await window.keyboard.press('F10');
@@ -576,6 +595,7 @@ test('no key opens the page menu: Alt, F10 and Alt+F reach the terminal', async 
 
   await window.keyboard.press('Alt+f');
   await expect(openList(window)).toHaveCount(0);
+  if (windows) return;
   await window.keyboard.press('Enter');
   // Two F10s (one from the page's keyboard, one from main), then Alt+F: ESC f off macOS. On
   // macOS Option+F is a character of the keyboard layout, which Playwright's key does not carry
@@ -592,8 +612,7 @@ test('a narrow window cuts the title after the page menu', async () => {
   const long = 'a-session-with-a-very-long-name-that-does-not-fit-in-a-narrow-window-at-all-even-without-the-workspace';
   expect((await mindal(dataDir, ['session', 'rename', shell, long])).code).toBe(0);
   await expect(window.locator('.titlebar-title')).toHaveText(`${long} — default`);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(600, 500));
-  await expect.poll(() => window.evaluate(() => globalThis.innerWidth)).toBe(600);
+  await resizeTo600(app, window);
 
   const cut = await window.locator('.titlebar-title').evaluate((el) => ({
     overflow: el.scrollWidth > el.clientWidth,
@@ -660,10 +679,11 @@ test('the native menu\'s accelerators run with the menu bar hidden: quit, full s
     await sendChord(app, 'C', ['control', 'shift']);
     await expect.poll(() => clipboardText(app)).toBe('copyme42');
     await typeCommand(launched, 'clear');
-    await expect.poll(() => firstRow(window, shell)).toBe('$ ');
+    await expect.poll(() => firstRow(window, shell)).toMatch(new RegExp(`^${PROMPT}$`));
     await sendChord(app, 'V', ['control', 'shift']);
-    await expectTerminalText(window, shell, /^\$ copyme42$/m);
-    await window.keyboard.press('Control+u');
+    await expectTerminalText(window, shell, new RegExp(`^${PROMPT}copyme42$`, 'm'));
+    // Clears the line: Ctrl+U in bash, Esc in PSReadLine's Windows mode.
+    await window.keyboard.press(windows ? 'Escape' : 'Control+u');
   } finally {
     await restore();
   }
@@ -675,16 +695,18 @@ test('the native menu\'s accelerators run with the menu bar hidden: quit, full s
     flag.enteredFullScreen = false;
     BrowserWindow.getAllWindows()[0]!.once('enter-full-screen', () => { flag.enteredFullScreen = true; });
   });
-  await typeCommand(launched, 'cat -v');
+  if (!windows) await typeCommand(launched, 'cat -v'); // see 'no key opens the page menu'
   await sendKey(app, 'F11');
-  await window.keyboard.press('Enter');
-  await expectTerminalText(window, shell, /^\^\[\[23~$/m);
+  if (!windows) {
+    await window.keyboard.press('Enter');
+    await expectTerminalText(window, shell, /^\^\[\[23~$/m);
+  }
   // Entering full screen is asynchronous: give it time before checking it never started.
   await keyRoundTrip(app, window);
   await window.waitForTimeout(1_000);
   expect(await app.evaluate(() => (globalThis as typeof globalThis & { enteredFullScreen?: boolean }).enteredFullScreen)).toBe(false);
   expect(await fullScreen()).toBe(false);
-  await window.keyboard.press('Control+c');
+  if (!windows) await window.keyboard.press('Control+c');
 
   // F11 with a sidebar row focused toggles full screen through the native menu's accelerator.
   await window.locator('.workspace-name', { hasText: /^default$/ }).click();
