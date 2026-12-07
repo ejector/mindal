@@ -1,17 +1,20 @@
 # Mindal shell integration for PowerShell (pwsh and Windows PowerShell). Mindal starts the shell
 # with `-NoExit -Command` loading this file after the user's profiles. Adds OSC 133 prompt marks
 # (A prompt start, B command start, D;<exit code> command end), OSC 7 with the current folder,
-# and puts the folder with the `mindal` CLI first on PATH.
+# and puts the folder with the `mindal` CLI first on PATH after the profiles and at every prompt.
 if (-not $global:__MindalLoaded) {
     $global:__MindalLoaded = $true
     $global:__MindalLastHistoryId = $null
     $global:__MindalOriginalPrompt = $function:prompt
 
-    if ($env:MINDAL_BIN) {
-        $sep = [IO.Path]::PathSeparator
-        $rest = @($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -and $_ -ne $env:MINDAL_BIN })
-        $env:PATH = (@($env:MINDAL_BIN) + $rest) -join $sep
+    function global:__MindalFixPath {
+        if ($env:MINDAL_BIN) {
+            $sep = [IO.Path]::PathSeparator
+            $rest = @($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -and $_ -ne $env:MINDAL_BIN })
+            $env:PATH = (@($env:MINDAL_BIN) + $rest) -join $sep
+        }
     }
+    __MindalFixPath
 
     function global:prompt {
         $ok = $global:?
@@ -19,6 +22,7 @@ if (-not $global:__MindalLoaded) {
         $esc = [char]27
         $bel = [char]7
         $out = ''
+        __MindalFixPath
         $last = Get-History -Count 1
         if ($last -and $last.Id -ne $global:__MindalLastHistoryId) {
             $global:__MindalLastHistoryId = $last.Id

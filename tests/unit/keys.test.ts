@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isKnownKey, KEY_NAMES, keySequence } from '../../src/core/keys';
+import { KEY_NAMES, keySequence } from '../../src/core/keys';
 import { MindalError } from '../../src/core/protocol';
 
 describe('keySequence', () => {
@@ -47,7 +47,6 @@ describe('keySequence', () => {
 
   it('rejects unknown keys with invalid_params', () => {
     for (const bad of ['', 'f1', 'ctrl+1', 'ctrl+', 'ctrl+ab', 'alt+x', 'return']) {
-      expect(isKnownKey(bad)).toBe(false);
       try {
         keySequence(bad);
         expect.unreachable(bad);
@@ -57,6 +56,5 @@ describe('keySequence', () => {
         expect((error as MindalError).message).toContain(`Unknown key: ${bad}`);
       }
     }
-    expect(isKnownKey('pgdn')).toBe(true);
   });
 });

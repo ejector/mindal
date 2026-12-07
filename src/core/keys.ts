@@ -50,12 +50,3 @@ export function keySequence(name: string, modes: KeyModes = {}): string {
   throw new MindalError('invalid_params', `Unknown key: ${name}. Known keys: ${KEY_NAMES.join(', ')}, ctrl+<letter>`);
 }
 
-/** True when `name` is a key `keySequence` knows. */
-export function isKnownKey(name: string): boolean {
-  try {
-    keySequence(name);
-    return true;
-  } catch {
-    return false;
-  }
-}
