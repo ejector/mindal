@@ -225,6 +225,28 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await waitForText(second, id, /^42$/m);
   });
 
+  it('writes the separator below the old output when a program left the cursor mid-screen', async () => {
+    const dataDir = newDataDir();
+    const first = await start(dataDir);
+    const [session] = await call<Session[]>(first, 'session.list');
+    const id = session!.id;
+    // Like a full-screen program (Claude Code) that drew its last rows and moved the cursor up.
+    await run(first, id, `printf 'top\\nmid\\nbottom-%s\\nbottom-%s\\033[2A' 1 2; sleep 30`);
+    await waitForText(first, id, /^bottom-2$/m);
+    const hosted = first.host.get(id)!;
+    const buffer = hosted.terminal.buffer.normal;
+    expect(buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true)).toBe('mid');
+    await stop(first);
+
+    const second = await start(dataDir);
+    const separator = '── restarted · 2026-12-07 15:30 ──';
+    const lines = (await waitForText(second, id, separator)).split('\n');
+    const at = lines.indexOf(separator);
+    expect(lines.slice(at - 4, at + 1)).toEqual(['top', 'mid', 'bottom-1', 'bottom-2', separator]);
+    await run(second, id, 'echo $((6*7))');
+    await waitForText(second, id, /^42$/m);
+  });
+
   it('keeps a corrupted state file aside and starts like a first launch', async () => {
     const dataDir = newDataDir();
     writeFileSync(join(dataDir, 'state.json'), '{"version": 1, "workspaces": [');
