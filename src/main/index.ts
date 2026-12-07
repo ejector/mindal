@@ -3,11 +3,11 @@
 //
 // Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
 // app menu or the dock, after a confirmation when sessions are running. A termination signal
-// and the end of the user's OS session (Windows logout or shutdown) quit without asking.
+// and the end of the user's OS session (logout, restart or shutdown) quit without asking.
 // Quitting saves the history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu, type Tray } from 'electron';
+import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
 import { appPage } from './app-page';
@@ -227,6 +227,14 @@ void app.whenReady().then(() => {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     process.on(signal, () => void shutdownAndExit());
   }
+  // Logout, restart or shutdown (macOS, Linux; Windows uses the window's `session-end`): quit
+  // without the question, which would cancel the system's termination ("Mindal interrupted …").
+  // preventDefault asks the system to wait for the shutdown, which exits the app when done (the
+  // docs pass an event with it; Electron's typings leave the argument out).
+  powerMonitor.on('shutdown', ((event?: Electron.Event) => {
+    event?.preventDefault?.();
+    void shutdownAndExit();
+  }) as () => void);
 });
 
 // The window never really closes before quitting (it hides), but Electron would quit on this

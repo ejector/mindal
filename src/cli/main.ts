@@ -244,7 +244,7 @@ export const COMMANDS: Command[] = [
     args: [],
     options: [
       { name: 'workspace', value: 'W', help: 'the workspace to create the session in (ID or name)', required: true },
-      { name: 'name', value: 'name', help: 'the session name (default: shell, or the program name; -2, -3 … when taken)' },
+      { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
     ],

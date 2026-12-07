@@ -74,7 +74,7 @@ export interface Core {
   readonly corruptStateCopy: string | null;
   /** Runs a protocol method; rejects with a `MindalError` (`invalid_params` for an unknown method). */
   dispatch: Dispatch;
-  /** Saves the history snapshots of all sessions now. */
+  /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
   shutdown(): Promise<void>;
@@ -158,7 +158,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
 
   /** Sessions with output since their last snapshot. */
   const dirty = new Set<SessionId>();
+  /**
+   * Sessions started in this run. The others were restored without a process: their terminal
+   * never changes, and their saved snapshot (without the restart separator and the exit line
+   * shown under it) stays as it is, so each restart shows one such pair, not one more each time.
+   */
+  const tracked = new Set<SessionId>();
   const track = (session: HostedSession): void => {
+    tracked.add(session.id);
     session.onOutput(() => dirty.add(session.id));
   };
 
@@ -170,6 +177,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       case 'session.closed':
         host.close(message.data.id);
         dirty.delete(message.data.id);
+        tracked.delete(message.data.id);
         persistence.deleteSnapshot(message.data.id);
         break;
     }
@@ -227,7 +235,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Closed while the file was being written: `session.closed` deleted it before it existed.
     if (host.get(id) !== session) persistence.deleteSnapshot(id);
   };
-  const saveSnapshots = async (ids: Iterable<SessionId> = host.ids()): Promise<void> => {
+  const saveSnapshots = async (ids: Iterable<SessionId> = host.ids().filter((id) => tracked.has(id))): Promise<void> => {
     for (const id of [...ids]) {
       try {
         await saveSnapshot(id);

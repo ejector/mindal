@@ -132,6 +132,37 @@ describe('events', () => {
     ]);
   });
 
+  it('sends events raised by a listener after the current event has reached every listener', () => {
+    const model = new Model({ defaultCwd: HOME });
+    // Like the core: starting the session reports a missing cwd and a failed spawn at once.
+    model.subscribe((e) => {
+      if (e.event === 'session.created') {
+        model.setCwd(e.data.id, HOME);
+        model.setExited(e.data.id, 1);
+      }
+    });
+    const seen: Array<[string, string, string]> = [];
+    model.subscribe((e) => {
+      if (e.event.startsWith('session.')) {
+        const s = e.data as { cwd: string; state: string };
+        seen.push([e.event, s.cwd, s.state]);
+      } else seen.push([e.event, '', '']);
+    });
+    model.createWorkspace({ name: 'w', cwd: '/w' });
+    const s = model.createSession({ workspace: 'w', cwd: '/no/such/dir' });
+    expect(seen).toEqual([
+      ['workspace.created', '', ''],
+      ['session.created', '/no/such/dir', 'running'],
+      ['session.updated', HOME, 'running'],
+      ['session.exited', HOME, 'exited'],
+      ['workspace.updated', '', ''],
+    ]);
+    expect(model.getSession(s.id)).toMatchObject({ cwd: HOME, state: 'exited' });
+    // Later operations deliver their events at once again.
+    model.renameSession({ session: s.id, name: 'x' });
+    expect(seen.at(-1)?.[0]).toBe('session.updated');
+  });
+
   it('unsubscribes', () => {
     const { model, events } = setup();
     const seen: string[] = [];
@@ -171,7 +202,7 @@ describe('sessions', () => {
     ]);
   });
 
-  it('names sessions shell / program basename with -2, -3 suffixes per workspace', () => {
+  it('names sessions shell / program basename with -2, -3 suffixes per workspace; rejects a given name already used', () => {
     const { model } = setup();
     model.createWorkspace({ name: 'a' });
     model.createWorkspace({ name: 'b' });
@@ -183,9 +214,15 @@ describe('sessions', () => {
       model.createSession({ workspace: 'a', exec: "sh -c 'exit 3'" }),
       model.createSession({ workspace: 'a', exec: '/usr/bin/sh' }),
       model.createSession({ workspace: 'a', name: 'worker' }),
-      model.createSession({ workspace: 'a', name: 'worker' }),
+      model.createSession({ workspace: 'b', name: 'worker' }),
+      model.createSession({ workspace: 'a', name: 'shell-5' }),
+      model.createSession({ workspace: 'a' }),
     ].map((s) => s.name);
-    expect(names).toEqual(['shell', 'shell-2', 'shell-3', 'shell', 'sh', 'sh-2', 'worker', 'worker-2']);
+    expect(names).toEqual(['shell', 'shell-2', 'shell-3', 'shell', 'sh', 'sh-2', 'worker', 'worker', 'shell-5', 'shell-4']);
+    const count = model.listSessions().length;
+    expectError(() => model.createSession({ workspace: 'a', name: 'worker' }), 'invalid_params');
+    expectError(() => model.createSession({ workspace: 'a', name: ' shell ' }), 'invalid_params');
+    expect(model.listSessions()).toHaveLength(count);
   });
 
   it('treats a blank name as not given and rejects names that look like IDs', () => {

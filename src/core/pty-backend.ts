@@ -38,10 +38,11 @@ export interface PtyProcess {
    * to every process group of its descendants (with job control the foreground and background jobs
    * have their own groups), plus every group signalled by an earlier call, so a later SIGKILL still
    * reaches jobs left behind after the process itself exited. The process table is read
-   * asynchronously, so the signals go out when `ps` answers; calls are signalled in order.
+   * asynchronously, so the signals go out when `ps` answers; calls are signalled in order. May
+   * return a promise that settles once this call's signals are out.
    * Windows: the process is killed and the signal is ignored.
    */
-  kill(signal?: NodeJS.Signals): void;
+  kill(signal?: NodeJS.Signals): void | Promise<void>;
 }
 
 export interface PtyBackend {
@@ -120,12 +121,13 @@ class NodePtyProcess implements PtyProcess {
     return this.pty.onExit((e) => listener(e.signal ? { exitCode: e.exitCode, signal: e.signal } : { exitCode: e.exitCode }));
   }
 
-  kill(signal: NodeJS.Signals = 'SIGHUP'): void {
+  kill(signal: NodeJS.Signals = 'SIGHUP'): Promise<void> {
     if (isWindows) {
       this.pty.kill();
-      return;
+      return Promise.resolve();
     }
     this.killRound = this.killRound.then(() => this.signalTree(signal));
+    return this.killRound;
   }
 
   /**

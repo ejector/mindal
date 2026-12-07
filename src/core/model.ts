@@ -141,6 +141,9 @@ export class Model {
   private readonly defaultCwd: string;
   private readonly now: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
+  /** Events raised while an event is being sent: they go out after it (see `emitEvent`). */
+  private readonly pending: EventMessage[] = [];
+  private sending = false;
 
   constructor(options: ModelOptions = {}) {
     this.defaultCwd = options.defaultCwd ?? homedir();
@@ -315,16 +318,26 @@ export class Model {
   }
 
   /**
-   * `{workspace, name?, cwd?, exec?, owner?}`. Defaults: cwd from the workspace; name `shell` or
-   * the program's basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given
-   * caller session if it exists, else `user`; input locked iff the owner is not the user.
+   * `{workspace, name?, cwd?, exec?, owner?}`. A given name already used in the workspace is
+   * rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the program's
+   * basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller session
+   * if it exists, else `user`; input locked iff the owner is not the user.
    */
   createSession(params: Params): Session {
     const ws = this.findWorkspace(params?.workspace);
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
-    const defaultName = exec ? programName(exec).trim() : 'shell';
-    const baseName = optionalName(params) ?? (nameProblem(defaultName) ? 'exec' : defaultName);
+    const givenName = optionalName(params);
+    let name: string;
+    if (givenName !== undefined) {
+      if (this.uniqueName(ws, givenName) !== givenName) {
+        throw new MindalError('invalid_params', `Name "${givenName}" is already used in workspace ${ws.name}`);
+      }
+      name = givenName;
+    } else {
+      const defaultName = exec ? programName(exec).trim() : 'shell';
+      name = this.uniqueName(ws, nameProblem(defaultName) ? 'exec' : defaultName);
+    }
     const cwd = optionalCwd(params) ?? ws.cwd;
     const ownerParam = optionalString(params, 'owner');
     const owner = ownerParam !== undefined && this.sessions.has(ownerParam) ? ownerParam : 'user';
@@ -333,7 +346,7 @@ export class Model {
     const session: Session = {
       id,
       workspace: ws.id,
-      name: this.uniqueName(ws, baseName),
+      name,
       cwd,
       mode: exec ? 'exec' : 'shell',
       exec,
@@ -481,10 +494,23 @@ export class Model {
   /**
    * Sends the event to every listener. A listener that throws is reported and skipped: the
    * operation is already done, so its caller and the other listeners are not affected.
+   * An event raised by a listener (e.g. the SessionHost reporting a missing cwd or a failed spawn
+   * while it starts a session on `session.created`) is queued and sent once the current event
+   * has reached every listener, so every listener sees the events in the order they happened.
    */
   private emitEvent<E extends EventName>(event: E, data: EventData<E>): void {
     // TypeScript cannot relate the generic `E` to the `EventMessage` union: one cast here.
-    const message = { event, data: clone(data) } as EventMessage;
+    this.pending.push({ event, data: clone(data) } as EventMessage);
+    if (this.sending) return;
+    this.sending = true;
+    try {
+      for (let message = this.pending.shift(); message; message = this.pending.shift()) this.send(message);
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  private send(message: EventMessage): void {
     for (const listener of [...this.listeners]) {
       try {
         listener(message);

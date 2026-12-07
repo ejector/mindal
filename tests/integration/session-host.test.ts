@@ -162,6 +162,18 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     expect(events.exits).toEqual([]);
   });
 
+  it('dispose kills a background job that ignores SIGHUP before it resolves', async () => {
+    const s = makeHost().start(shell());
+    // `nohup`-like: the job ignores SIGHUP and has its own process group (job control).
+    s.input(`(trap "" HUP; exec sleep 1000) & echo job=$!\r`);
+    const line = await waitForLine(s, (l) => l.startsWith('job='));
+    const pid = Number(line.slice(4));
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    await host.dispose();
+    // Signalled before dispose resolved; the reparented job is reaped by init shortly after.
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 400, interval: 10 });
+  });
+
   it('close escalates to SIGKILL when SIGHUP is ignored', async () => {
     const s = makeHost().start(exec(`sh -c 'trap "" HUP; echo ready; while :; do sleep 0.1; done'`));
     await waitForLine(s, (l) => l === 'ready');
