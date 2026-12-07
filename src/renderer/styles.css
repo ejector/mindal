@@ -1,7 +1,9 @@
 :root {
   color-scheme: dark;
-  /* Also the title bar's colour: keep it equal to TITLE_BAR_COLOR in src/preload/messages.ts
-     (the window buttons' overlay off macOS). */
+  /* The title bar's height and colour (also the sidebar's): main.ts sets both from
+     TITLE_BAR_HEIGHT and TITLE_BAR_COLOR in src/preload/messages.ts, which the window frame
+     (the window buttons' overlay off macOS) uses too; these are the same values. */
+  --titlebar-height: 35px;
   --sidebar-bg: #252526;
   --terminal-bg: #1e1e1e;
   --border: #333;
@@ -28,9 +30,94 @@ body {
   font-size: 13px;
 }
 
+/* The title bar on top, the sidebar and the terminal below it. */
+body {
+  display: flex;
+  flex-direction: column;
+}
+
 #app {
   display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Title bar: the bar drags the window (a double-click maximizes it, as the OS does); the icon and
+   the menu do not. The system title bar is hidden; off macOS Electron draws the window buttons
+   over the bar's right end (titleBarOverlay), outside the content area, which env(titlebar-area-*)
+   gives (the whole bar where there is no overlay). */
+#titlebar {
+  flex: none;
+  position: relative;
+  height: var(--titlebar-height);
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.titlebar-content {
+  position: absolute;
+  top: 0;
+  left: env(titlebar-area-x, 0);
+  width: env(titlebar-area-width, 100%);
   height: 100%;
+  display: grid;
+  /* Left (icon, menu) | title | right (empty): the two outer columns share the free space, so the
+     title stays centred while it fits; when it does not, it shrinks between the left part and
+     the content area's right end and is cut with an ellipsis. */
+  grid-template-columns: minmax(auto, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+}
+
+/* The space of macOS's traffic lights (centred in the bar); none in full screen, where macOS
+   hides them. */
+.titlebar-traffic-lights {
+  flex: none;
+  width: 78px;
+  height: 100%;
+}
+
+#titlebar[data-full-screen] .titlebar-traffic-lights {
+  display: none;
+}
+
+.titlebar-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0 10px 0 12px;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-menu {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-menu:empty {
+  display: none;
+}
+
+.titlebar-title {
+  min-width: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text);
+  -webkit-app-region: drag;
 }
 
 /* Sidebar */
@@ -339,10 +426,10 @@ body {
   display: none;
 }
 
-/* The app's notice (a corrupted state was reset), at the top of the window until dismissed. */
+/* The app's notice (a corrupted state was reset), below the title bar until dismissed. */
 .notice-bar {
   position: fixed;
-  top: 12px;
+  top: calc(var(--titlebar-height) + 12px);
   left: 50%;
   transform: translateX(-50%);
   max-width: 70%;

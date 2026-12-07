@@ -6,7 +6,8 @@ test('the app launches and shows the window', async () => {
   const launched = await launchApp();
   try {
     const { app, window, dataDir } = launched;
-    await expect(window).toHaveTitle('Mindal');
+    // `Mindal`, or `<session> — <workspace> — Mindal` once a session is selected.
+    await expect(window).toHaveTitle(/(^| — )Mindal$/);
     await expect(window.locator('#sidebar')).toBeVisible();
     await expect(window.locator('#terminal-area')).toBeVisible();
 
