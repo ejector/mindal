@@ -92,7 +92,8 @@ export class TerminalView {
   /** User input for the session (typed, pasted or a dropped file's path); `binary`: one byte per character. */
   input(data: string, binary = false): void {
     // Main decides (it drops input to a locked session, and Enter unlocks it); the line shows it.
-    if (this.options.isLocked(this.session) && flashesLockLine(data)) this.lockLine.flash();
+    // Binary input is only ever X10 mouse reports, which do not flash it.
+    if (this.options.isLocked(this.session) && !binary && flashesLockLine(data)) this.lockLine.flash();
     const params = binary ? { session: this.session, data, binary } : { session: this.session, data };
     void window.mindal.invoke('session.input', params).catch(() => {});
   }

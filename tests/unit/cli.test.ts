@@ -157,6 +157,11 @@ describe('formatting', () => {
     expect(formatTable([['ID', 'NAME'], ['ws_1', 'a'], ['ws_22', 'bb']])).toBe('ID     NAME\nws_1   a\nws_22  bb');
   });
 
+  it('replaces control characters in cells with spaces', () => {
+    expect(formatTable([['A', 'B'], ['x\x1b]52;c;aGk=\x07y', 'a\r\nb\tc\x7fd\x9be']])).toBe('A               B\nx ]52;c;aGk= y  a  b c d e');
+    expect(formatTable([['é ü 日本']])).toBe('é ü 日本');
+  });
+
   it('lists workspaces and sessions, nothing for empty lists', () => {
     expect(formatWorkspaces([])).toBeNull();
     expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');

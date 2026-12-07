@@ -288,7 +288,8 @@ export class WindowBridge {
       throw new MindalError('invalid_params', 'url must be an http, https or mailto link');
     }
     if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
-    await this.options.openExternal(url);
+    // The parsed form, the one the check saw: the raw text may hold characters URL parsing drops.
+    await this.options.openExternal(new URL(url).href);
     return { ok: true };
   }
 

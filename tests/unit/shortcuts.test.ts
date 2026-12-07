@@ -235,4 +235,14 @@ describe('flashesLockLine', () => {
     expect(flashesLockLine('\x1b[I')).toBe(false);
     expect(flashesLockLine('\x1b[O')).toBe(false);
   });
+
+  it('does not flash on mouse reports (SGR and X10)', () => {
+    expect(flashesLockLine('\x1b[<35;10;5M')).toBe(false);
+    expect(flashesLockLine('\x1b[<0;1;1m')).toBe(false);
+    expect(flashesLockLine('\x1b[<35;10;5M\x1b[<35;11;5M')).toBe(false);
+    expect(flashesLockLine('\x1b[M #!')).toBe(false);
+    expect(flashesLockLine('\x1b[M \xa1\xff')).toBe(false);
+    expect(flashesLockLine('\x1b[<35;10M')).toBe(true);
+    expect(flashesLockLine('\x1b[Mx')).toBe(true);
+  });
 });
