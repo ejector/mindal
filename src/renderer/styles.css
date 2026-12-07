@@ -4,6 +4,12 @@
   --terminal-bg: #1e1e1e;
   --border: #333;
   --text: #ccc;
+  --text-dim: #8a8a8a;
+  --hover: #2a2d2e;
+  --selected: #37373d;
+  --selected-focus: #04395e;
+  --accent: #3794ff;
+  --error: #f14c4c;
 }
 
 html,
@@ -22,16 +28,186 @@ body {
   height: 100%;
 }
 
+/* Sidebar */
+
 #sidebar {
   width: 240px;
   flex: none;
+  display: flex;
+  flex-direction: column;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
-  overflow-y: auto;
+  user-select: none;
 }
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 6px 12px;
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.sidebar-list {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+
+.workspace + .workspace {
+  margin-top: 6px;
+}
+
+.workspace-row,
+.session {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: default;
+}
+
+.workspace-row {
+  padding: 4px 6px 4px 12px;
+  font-weight: 600;
+}
+
+.workspace-name,
+.session-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace-name,
+.session-name,
+.session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session {
+  padding: 3px 6px 3px 24px;
+  border-left: 2px solid transparent;
+}
+
+.session-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.session-title {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.session-title:empty {
+  display: none;
+}
+
+.workspace-row:hover,
+.session:hover {
+  background: var(--hover);
+}
+
+.session.selected {
+  background: var(--selected);
+  border-left-color: var(--accent);
+}
+
+.session.exited .session-text {
+  opacity: 0.5;
+}
+
+#sidebar button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 15px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+#sidebar button:hover {
+  background: #45494e;
+  color: var(--text);
+}
+
+/* Close buttons appear on hover (and on the selected session). */
+.workspace-row .close,
+.session .close {
+  visibility: hidden;
+}
+
+.workspace-row:hover .close,
+.session:hover .close,
+.session.selected .close {
+  visibility: visible;
+}
+
+.rename-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--terminal-bg);
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  padding: 0 3px;
+  outline: none;
+}
+
+/* Terminal area */
 
 #terminal-area {
   flex: 1;
   min-width: 0;
   position: relative;
+}
+
+.terminal-view {
+  position: absolute;
+  inset: 4px 0 0 8px;
+}
+
+.terminal-view[hidden] {
+  display: none;
+}
+
+.terminal-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+}
+
+.terminal-empty[hidden] {
+  display: none;
+}
+
+.error-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: 70%;
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: #5a1d1d;
+  border: 1px solid var(--error);
+  color: #fff;
+}
+
+.error-bar[hidden] {
+  display: none;
 }

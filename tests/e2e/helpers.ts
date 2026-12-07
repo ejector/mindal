@@ -1,13 +1,17 @@
-// Shared E2E helpers: launch the built app in an isolated temp data folder.
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+// Shared E2E helpers: launch the built app in an isolated temp data folder, run its `mindal`
+// shim, read what a session's terminal shows.
+import { execFile } from 'node:child_process';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
 export const repoRoot = join(__dirname, '..', '..');
 export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
+/** The sessions' shell in E2E: no user startup files. */
+export const TEST_SHELL = '/bin/bash --noprofile --norc';
 
 export interface LaunchedApp {
   app: ElectronApplication;
@@ -17,21 +21,29 @@ export interface LaunchedApp {
 }
 
 /** Environment for the app: the test's own data folder, no variables leaked from a parent Mindal, Claude Code or dev server. */
-export function isolatedEnv(dataDir: string): Record<string, string> {
+export function isolatedEnv(dataDir: string, extra: Record<string, string> = {}): Record<string, string> {
   const env = sanitizedEnv();
   env.MINDAL_DATA_DIR = dataDir;
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
-  return env;
+  env.MINDAL_TEST_SHELL = TEST_SHELL;
+  env.PS1 = '$ ';
+  env.BASH_SILENCE_DEPRECATION_WARNING = '1'; // macOS's bash 3.2 notice
+  return { ...env, ...extra };
 }
 
-export async function launchApp(options: { dataDir?: string } = {}): Promise<LaunchedApp> {
-  const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), 'mindal-e2e-'));
+/** A new temp folder (realpath: macOS reports /private/var/… for the temp folder). */
+export function tempDir(prefix: string): string {
+  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+}
+
+export async function launchApp(options: { dataDir?: string; env?: Record<string, string> } = {}): Promise<LaunchedApp> {
+  const dataDir = options.dataDir ?? tempDir('mindal-e2e-');
   const removeDataDir = () => {
     if (!options.dataDir) rmSync(dataDir, { recursive: true, force: true });
   };
   let app: ElectronApplication;
   try {
-    app = await electron.launch({ args: [repoRoot], env: isolatedEnv(dataDir) });
+    app = await electron.launch({ args: [repoRoot], env: isolatedEnv(dataDir, options.env) });
   } catch (error) {
     removeDataDir();
     throw error;
@@ -59,4 +71,61 @@ export async function launchApp(options: { dataDir?: string } = {}): Promise<Lau
 export async function screenshot(window: Page, name: string): Promise<void> {
   mkdirSync(screenshotDir, { recursive: true });
   await window.screenshot({ path: join(screenshotDir, `${name}.png`) });
+}
+
+export interface CliResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs the app's `mindal` shim (`<dataDir>/bin/mindal`) from outside the app, as a user would. */
+export function mindal(dataDir: string, args: string[]): Promise<CliResult> {
+  return new Promise((resolve) => {
+    execFile(join(dataDir, 'bin', 'mindal'), args, { env: sanitizedEnv() }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+/** `mindal … --json`, expecting success. */
+export async function mindalJson<T>(dataDir: string, args: string[]): Promise<T> {
+  const result = await mindal(dataDir, [...args, '--json']);
+  expect(result.code, result.stderr).toBe(0);
+  return JSON.parse(result.stdout) as T;
+}
+
+interface MindalDebug {
+  terminalText(session: string): string[] | null;
+  selected(): string | null;
+}
+
+/** The ID of the session selected in the window. */
+export function selectedSession(window: Page): Promise<string | null> {
+  return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.selected());
+}
+
+/** What the session's terminal in the window shows (null when the window has not opened it). */
+export async function terminalText(window: Page, session: string): Promise<string> {
+  const lines = await window.evaluate(
+    (id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.terminalText(id),
+    session,
+  );
+  return lines === null ? '' : lines.join('\n');
+}
+
+/** Waits until the session's terminal in the window matches. */
+export async function expectTerminalText(window: Page, session: string, pattern: RegExp, timeout = 10_000): Promise<void> {
+  await expect.poll(() => terminalText(window, session), { timeout }).toMatch(pattern);
+}
+
+/** The sidebar row of a session, by its name. */
+export function sessionRow(window: Page, name: string) {
+  return window.locator('.session', { has: window.locator('.session-name', { hasText: new RegExp(`^${name}$`) }) });
+}
+
+/** The sidebar group of a workspace, by its name. */
+export function workspaceGroup(window: Page, name: string) {
+  return window.locator('.workspace', { has: window.locator('.workspace-name', { hasText: new RegExp(`^${name}$`) }) });
 }

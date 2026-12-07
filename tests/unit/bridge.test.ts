@@ -1,0 +1,241 @@
+// The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
+// snapshots with sequence numbers, output batching, flow control and resync, input and resize,
+// new workspaces from the folder picker.
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startCore, type Core } from '../../src/core/core';
+import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
+import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
+import type { OutputMessage, SnapshotResult, WindowState } from '../../src/preload/messages';
+
+class FakePty implements PtyProcess {
+  readonly pid = 4242;
+  readonly written: string[] = [];
+  readonly sizes: Array<[number, number]> = [];
+  private dataListeners: Array<(d: string) => void> = [];
+  private exitListeners: Array<(e: PtyExit) => void> = [];
+  constructor(readonly options: PtySpawnOptions) {}
+  write(data: string): void {
+    this.written.push(data);
+  }
+  resize(cols: number, rows: number): void {
+    this.sizes.push([cols, rows]);
+  }
+  onData(listener: (data: string) => void): Disposable {
+    this.dataListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  onExit(listener: (exit: PtyExit) => void): Disposable {
+    this.exitListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  kill(): void {
+    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
+  }
+  output(data: string): void {
+    for (const l of this.dataListeners) l(data);
+  }
+}
+
+class FakeBackend implements PtyBackend {
+  readonly spawned: FakePty[] = [];
+  spawn(options: PtySpawnOptions): PtyProcess {
+    const p = new FakePty(options);
+    this.spawned.push(p);
+    return p;
+  }
+}
+
+const roots: string[] = [];
+const cores: Core[] = [];
+const bridges: WindowBridge[] = [];
+
+afterEach(async () => {
+  for (const bridge of bridges.splice(0)) bridge.dispose();
+  for (const core of cores.splice(0)) await core.shutdown();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+async function setup(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' | 'sendOutput'>> = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'mindal-bridge-'));
+  roots.push(root);
+  const home = join(root, 'home');
+  mkdirSync(home);
+  const backend = new FakeBackend();
+  const core = await startCore({
+    dataDir: join(root, 'data'),
+    home,
+    backend,
+    shellOverride: '/bin/sh',
+    shellEnv: {},
+    loginEnv: {},
+    snapshotIntervalMs: 60_000,
+    host: { killGraceMs: 10 },
+  });
+  cores.push(core);
+  const events: EventMessage[] = [];
+  const output: OutputMessage[] = [];
+  const bridge = new WindowBridge({
+    core,
+    sendEvent: (message) => events.push(message),
+    sendOutput: (message) => output.push(message),
+    pickFolder: async () => null,
+    flushMs: 5,
+    ...options,
+  });
+  bridges.push(bridge);
+  const state = (await bridge.invoke('app.state', undefined)) as WindowState;
+  const session = state.sessions[0]!;
+  const pty = backend.spawned[0]!;
+  return { core, backend, bridge, events, output, session, pty, root };
+}
+
+const dataMessages = (output: OutputMessage[]) => output.filter((m): m is Extract<OutputMessage, { kind: 'data' }> => m.kind === 'data');
+
+describe('WindowBridge', () => {
+  it('serves the core methods and the window state, and forwards Model events', async () => {
+    const { bridge, events, session } = await setup();
+    const state = (await bridge.invoke('app.state', undefined)) as WindowState;
+    expect(state.workspaces.map((ws) => ws.name)).toEqual(['default']);
+    expect(state.sessions.map((s) => s.id)).toEqual([session.id]);
+
+    const created = (await bridge.invoke('session.create', { workspace: 'default', name: 'two' })) as Session;
+    expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+    expect(events[0]!.data).toMatchObject({ id: created.id, name: 'two', owner: 'user', userInput: 'unlocked' });
+
+    await bridge.invoke('session.rename', { session: created.id, name: 'renamed' });
+    expect(events.at(-1)).toMatchObject({ event: 'session.updated', data: { name: 'renamed' } });
+
+    await expect(bridge.invoke('session.wait', { session: created.id })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(bridge.invoke('session.snapshot', { session: 's_none' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('attaches with a snapshot numbered by output chunk and sends later output in batches', async () => {
+    const { bridge, output, session, pty } = await setup();
+    pty.output('before-1\r\n');
+    pty.output('before-2\r\n');
+    // Nothing is sent for a session the window has not attached; numbering starts at the attach.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(output).toEqual([]);
+
+    const pending = bridge.invoke('session.snapshot', { session: session.id }) as Promise<SnapshotResult>;
+    // Arrives after the snapshot was requested but before it was taken: not in it, sent instead.
+    pty.output('after-1\r\n');
+    const snapshot = await pending;
+    expect(snapshot.seq).toBe(0);
+    expect(snapshot.data).toContain('before-2');
+    expect(snapshot.data).not.toContain('after-1');
+    expect(snapshot).toMatchObject({ cols: 120, rows: 30 });
+
+    pty.output('after-2\r\n');
+    pty.output('after-3\r\n');
+    await vi.waitFor(() => expect(dataMessages(output).at(-1)?.lastSeq).toBe(3));
+    const batches = dataMessages(output);
+    expect(batches.map((b) => b.data).join('')).toBe('after-1\r\nafter-2\r\nafter-3\r\n');
+    expect(batches[0]!.firstSeq).toBe(1);
+    // Chunks within one flush period go out together.
+    expect(batches.length).toBeLessThan(3);
+    expect(bridge.attachedSessions()).toEqual([session.id]);
+  });
+
+  it('a second snapshot drops what is pending and continues the numbering', async () => {
+    const { bridge, output, session, pty } = await setup({ flushMs: 1000 });
+    await bridge.invoke('session.snapshot', { session: session.id });
+    pty.output('x');
+    pty.output('y');
+    const snapshot = (await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult;
+    expect(snapshot.seq).toBe(2);
+    expect(snapshot.data).toContain('xy');
+    bridge.flush();
+    expect(output).toEqual([]);
+  });
+
+  it('pauses sending while too much output is unacknowledged and resumes on ack', async () => {
+    const { bridge, output, session, pty } = await setup({ maxUnackedChars: 10 });
+    await bridge.invoke('session.snapshot', { session: session.id });
+    pty.output('0123456789AB'); // 12 chars: over the window once sent
+    await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(1));
+    pty.output('next');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(dataMessages(output)).toHaveLength(1);
+    bridge.ack(session.id, 12);
+    await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(2));
+    expect(dataMessages(output)[1]).toMatchObject({ data: 'next', firstSeq: 2, lastSeq: 2 });
+  });
+
+  it('drops pending output over the limit with a resync, and a new snapshot resumes sending', async () => {
+    const { bridge, output, session, pty } = await setup({ maxUnackedChars: 4, maxPendingChars: 20 });
+    await bridge.invoke('session.snapshot', { session: session.id });
+    pty.output('aaaa');
+    await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(1));
+    // Not acknowledged: the rest piles up until it passes the limit.
+    for (let i = 0; i < 6; i++) pty.output('bbbb');
+    expect(output.at(-1)).toEqual({ kind: 'resync', session: session.id });
+    pty.output('cccc'); // dropped too: the next snapshot contains it
+    await new Promise((r) => setTimeout(r, 20));
+    expect(output.filter((m) => m.kind === 'resync')).toHaveLength(1);
+    expect(dataMessages(output)).toHaveLength(1);
+
+    const snapshot = (await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult;
+    expect(snapshot.seq).toBe(8);
+    expect(snapshot.data).toContain('cccc');
+    pty.output('dddd');
+    await vi.waitFor(() => expect(dataMessages(output).at(-1)).toMatchObject({ data: 'dddd', firstSeq: 9 }));
+  });
+
+  it('sends user input and window sizes to the session', async () => {
+    const { core, bridge, session, pty } = await setup();
+    await bridge.invoke('session.input', { session: session.id, data: 'ls\r' });
+    expect(pty.written).toEqual(['ls\r']);
+    await bridge.invoke('session.resize', { session: session.id, cols: 90, rows: 20 });
+    expect(pty.sizes).toEqual([[90, 20]]);
+    expect(core.host.get(session.id)).toMatchObject({ cols: 90, rows: 20 });
+    await expect(bridge.invoke('session.resize', { session: session.id, cols: 0, rows: 20 })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  it('forgets a closed session and everything on reset', async () => {
+    const { bridge, output, session, pty } = await setup();
+    const other = (await bridge.invoke('session.create', { workspace: 'default' })) as Session;
+    await bridge.invoke('session.snapshot', { session: session.id });
+    await bridge.invoke('session.snapshot', { session: other.id });
+    await bridge.invoke('session.close', { session: other.id });
+    expect(bridge.attachedSessions()).toEqual([session.id]);
+
+    bridge.reset();
+    expect(bridge.attachedSessions()).toEqual([]);
+    pty.output('after reset');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(output).toEqual([]);
+  });
+
+  it('creates a workspace named after the picked folder, with a shell session', async () => {
+    let picked: string | null = null;
+    const { bridge, root } = await setup({ pickFolder: async () => picked });
+    expect(await bridge.invoke('workspace.new', undefined)).toBeNull();
+
+    picked = join(root, 'home');
+    const created = (await bridge.invoke('workspace.new', undefined)) as { workspace: Workspace; session: Session };
+    expect(created.workspace).toMatchObject({ name: 'home', cwd: picked, sessions: [created.session.id] });
+    expect(created.session).toMatchObject({ workspace: created.workspace.id, name: 'shell', cwd: picked, owner: 'user' });
+  });
+
+  it('stops after dispose', async () => {
+    const { bridge, events } = await setup();
+    bridge.dispose();
+    await expect(bridge.invoke('app.state', undefined)).rejects.toMatchObject({ code: 'internal' });
+    expect(events).toEqual([]);
+  });
+});
+
+describe('workspaceNameFor', () => {
+  it('is the folder basename, the path for a root, and never an ID-like name', () => {
+    expect(workspaceNameFor('/Users/me/projects/app')).toBe('app');
+    expect(workspaceNameFor('/Users/me/projects/app/')).toBe('app');
+    expect(workspaceNameFor('/')).toBe('/');
+    expect(workspaceNameFor('/tmp/s_ab12')).toBe('s_ab12 folder');
+  });
+});
