@@ -130,8 +130,7 @@ npm run perf        # builds, then the performance check: 20 sessions, 10 printi
 Tests use temporary data and config folders and never touch a running Mindal or your
 `~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
-Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). The Windows job is
-informational: it does not turn the workflow red (`continue-on-error`). On Windows the E2E shells write the
+Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). On Windows the E2E shells write the
 typed commands to PowerShell's history (PSReadLine) of the user running the tests: it cannot be moved
 without a profile.
 

@@ -1,7 +1,6 @@
 # Typecheck, unit, integration and E2E tests on macOS, Linux and Windows.
 # Only macOS has been verified locally; Linux and Windows are checked by CI only (see README).
-# Windows runs the E2E sessions in PowerShell 7 (tests/e2e/helpers.ts). Its job is still
-# informational: continue-on-error keeps it from turning the workflow red.
+# Windows runs the E2E sessions in PowerShell 7 (tests/e2e/helpers.ts).
 name: CI
 
 on:
@@ -16,7 +15,6 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
