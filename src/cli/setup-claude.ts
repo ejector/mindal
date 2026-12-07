@@ -2,9 +2,11 @@
 // config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
 // - `skills/mindal/SKILL.md` tells the agent to load its instructions with `mindal skill show`.
 // - `settings.json` gets one hook per event that sets the session's status through the `mindal`
-//   shim. Everything else in the file is kept; Mindal's entries are recognized by their command
-//   (`status set "$MINDAL_SESSION_ID"`), so a second run changes nothing and an entry for another
-//   shim path is replaced. The file is written atomically, and the original is copied once to
+//   shim. Everything else in the file is kept; Mindal's entries are recognized by the exact shape
+//   of the command it writes (`…/mindal' status set "$MINDAL_SESSION_ID" <state> --hook; } …`),
+//   so a second run changes nothing, an entry for another shim path is replaced, and the user's
+//   own `mindal status set` hooks (without `--hook`) are left alone. The file is written
+//   atomically (through a symlink to its target), and the original is copied once to
 //   `settings.json.mindal-backup`.
 // Hook mapping, verified against Claude Code 2.1.337 and its hooks reference
 // (https://code.claude.com/docs/en/hooks):
@@ -16,9 +18,11 @@
 // Claude's context, and exit 2 would block the prompt or keep Claude from stopping. The hooks fire
 // in every Claude Code session on the machine; outside Mindal `MINDAL_SESSION_ID` is empty and
 // they do nothing.
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { atomicWrite } from '../core/atomic-write';
+import { shQuote } from '../core/shell';
 import { dataDirFrom } from './client';
 
 type Env = Record<string, string | undefined>;
@@ -44,49 +48,51 @@ export const HOOKS: readonly HookSpec[] = [
 /** Seconds Claude Code waits for a hook (its default is 600); `status set` takes well under one. */
 export const HOOK_TIMEOUT_SECONDS = 10;
 
-/** What every Mindal hook command contains: how Mindal recognizes its own entries. */
-const HOOK_MARKER = 'status set "$MINDAL_SESSION_ID"';
+/**
+ * How Mindal recognizes its own hook commands: the end of what `hookCommand` writes, for any shim
+ * path and state. A user's own `mindal status set "$MINDAL_SESSION_ID" …` hook does not match.
+ */
+const MINDAL_HOOK = /\/mindal' status set "\$MINDAL_SESSION_ID" [a-z]+ --hook; \} >\/dev\/null 2>&1; exit 0$/;
 
 const SKILL_NAME = 'mindal';
 const BACKUP_SUFFIX = '.mindal-backup';
-
-/** A value quoted for POSIX sh (single quotes; `'` written as `'\''`). */
-function shQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
 
 /**
  * The hook command for `state`: silent, always exit 0, and a no-op outside a Mindal session.
  * `--hook` makes `status set` ignore a `claude` started by another Claude Code in the session.
  */
 export function hookCommand(shim: string, state: HookState): string {
-  return `{ [ -z "$MINDAL_SESSION_ID" ] || ${shQuote(shim)} ${HOOK_MARKER} ${state} --hook; } >/dev/null 2>&1; exit 0`;
+  return `{ [ -z "$MINDAL_SESSION_ID" ] || ${shQuote(shim)} status set "$MINDAL_SESSION_ID" ${state} --hook; } >/dev/null 2>&1; exit 0`;
 }
 
 /** Whether a hook handler is one of Mindal's. */
 export function isMindalHandler(handler: unknown): boolean {
-  return isObject(handler) && typeof handler.command === 'string' && handler.command.includes(HOOK_MARKER);
+  return isObject(handler) && typeof handler.command === 'string' && MINDAL_HOOK.test(handler.command);
 }
 
 /**
  * The `SKILL.md` text. Claude Code's `!`command`` injection would run `mindal skill show` when the
  * skill loads, but a command that fails (outside a Mindal session) or is not allowed by the
- * permission rules aborts the whole skill, so the skill tells the agent to run it instead.
+ * permission rules aborts the whole skill, so the skill tells the agent to run it instead; both
+ * forms of that command (inside a session and by the shim's path) are pre-approved.
  */
 export function skillFile(shim: string): string {
+  const showOutside = `${shQuote(shim)} skill show`;
   return [
     '---',
     `name: ${SKILL_NAME}`,
     'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user mentions Mindal or mindal.',
-    'allowed-tools: Bash(mindal skill show)',
+    'allowed-tools:',
+    '  - Bash(mindal skill show)',
+    `  - ${JSON.stringify(`Bash(${showOutside})`)}`,
     '---',
     '',
     '# Mindal',
     '',
     'Load the instructions first: run `mindal skill show` and follow its output.',
     '',
-    `Inside a Mindal session \`mindal\` is on PATH. Outside one, the CLI is \`${shim}\`,`,
-    'and the commands only work while the Mindal app is running.',
+    `Inside a Mindal session \`mindal\` is on PATH. Outside one, run \`${showOutside}\` instead;`,
+    `the CLI is \`${shim}\`, and the commands only work while the Mindal app is running.`,
     '',
   ].join('\n');
 }
@@ -178,26 +184,6 @@ export function mergeHooks(settings: Record<string, unknown>, shim: string): Rec
   return { ...settings, hooks: merged };
 }
 
-/** Writes `path` through a temp file and a rename, fsynced, with `mode`. */
-function writeAtomic(path: string, content: string, mode: number): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    const fd = openSync(tmp, 'w', mode);
-    try {
-      writeSync(fd, content);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(tmp, mode);
-    renameSync(tmp, path);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
-}
-
 function readIfExists(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
@@ -238,17 +224,23 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
   const skillPath = join(configDir, 'skills', SKILL_NAME, 'SKILL.md');
   const skillText = skillFile(shim);
   const skillChanged = readIfExists(skillPath) !== skillText;
-  if (skillChanged) writeAtomic(skillPath, skillText, 0o644);
+  if (skillChanged) {
+    mkdirSync(dirname(skillPath), { recursive: true });
+    atomicWrite(skillPath, skillText, 0o644);
+  }
 
   let backup: string | null = null;
   if (settingsChanged) {
+    // A symlinked settings.json (a dotfiles repo) is written at its target and stays a symlink.
+    const target = original !== null ? realpathSync(settingsPath) : settingsPath;
     const backupPath = `${settingsPath}${BACKUP_SUFFIX}`;
     if (original !== null && !existsSync(backupPath)) {
-      copyFileSync(settingsPath, backupPath);
+      copyFileSync(target, backupPath);
       backup = backupPath;
     }
-    const mode = original !== null ? statSync(settingsPath).mode & 0o777 : 0o600;
-    writeAtomic(settingsPath, `${JSON.stringify(merged, null, 2)}\n`, mode);
+    const mode = original !== null ? statSync(target).mode & 0o777 : 0o600;
+    mkdirSync(dirname(target), { recursive: true });
+    atomicWrite(target, `${JSON.stringify(merged, null, 2)}\n`, mode);
   }
 
   const changed = skillChanged || settingsChanged;

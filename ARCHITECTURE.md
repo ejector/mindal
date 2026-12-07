@@ -62,7 +62,7 @@ task lands; each task updates this file.
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133, exit | **implemented** |
-| Persistence | `src/core/persistence.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots | **implemented** |
+| Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim and `setup claude` | **implemented** |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
@@ -441,14 +441,15 @@ Mindal is not running.
 
 **Claude Code integration.** `skill show` prints `src/cli/skill.md` (bundled as text): the
 explicit-session rule, creating workspaces and sessions, `write` + `press enter`, starting a
-child `claude "<task>"`, waiting with `--status done,blocked --timeout 540` (re-run on a
-timeout; after `blocked` tell the user and wait for `working,done`), follow-up messages, `read`,
+child `claude "<task>"`, waiting with `--status done,blocked --timeout 540` (on a timeout read
+the session first: a question such as the folder trust prompt, or a shell prompt, means telling
+the user instead of waiting again; after `blocked` tell the user and wait for `working,done`), follow-up messages, `read`,
 `status set`, `--json` and exit codes. `setup claude` (`src/cli/setup-claude.ts`, works without
 a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
 
-- `skills/mindal/SKILL.md` (frontmatter `name`, `description`, `allowed-tools: Bash(mindal skill
-  show)`) tells the agent to run `mindal skill show`; it names the shim's absolute path for use
-  outside a session.
+- `skills/mindal/SKILL.md` (frontmatter `name`, `description`, `allowed-tools`: `Bash(mindal
+  skill show)` and `Bash('<shim>' skill show)`) tells the agent to run `mindal skill show`, or
+  `'<shim>' skill show` outside a session.
 - `settings.json` gets one synchronous command hook per event (timeout 10 s):
   `UserPromptSubmit`, `PostToolUse` → `working`; `Notification` (matcher `permission_prompt`),
   `PermissionRequest` → `blocked`; `Stop` → `done`; `SessionEnd` → `idle` (verified against
@@ -456,15 +457,21 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   `{ [ -z "$MINDAL_SESSION_ID" ] || '<shim>' status set "$MINDAL_SESSION_ID" <state> --hook; } >/dev/null 2>&1; exit 0`:
   silent and exit 0 always. The shim is `$MINDAL_BIN/mindal` in a session, else
   `<dataDir>/bin/mindal`. The merge keeps every other setting and hook, recognizes Mindal's
-  handlers by `status set "$MINDAL_SESSION_ID"` (so a second run changes nothing and a handler
-  with another shim path is replaced), writes atomically (keeping the file's mode, `0600` for a
+  handlers by the end of the command it writes (`…/mindal' status set "$MINDAL_SESSION_ID"
+  <state> --hook; } >/dev/null 2>&1; exit 0`), so a second run changes nothing, a handler with
+  another shim path is replaced and the user's own `status set` hooks are kept; it writes
+  atomically (at a symlink's target, so the symlink stays; keeping the file's mode, `0600` for a
   new file), copies the original once to `settings.json.mindal-backup`, and refuses (exit 1,
   nothing written) a file that is not a JSON object or whose `hooks` it cannot merge.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -o pid=,ppid=,comm=` (`args=` on
   Linux) and walks from its parent up to the session's root process (whose parent is
-  `MINDAL_APP_PID`); with two or more separate `claude` processes on the way (consecutive ones
-  count as one: the native launcher starts its versioned binary) it does nothing and exits 0.
-  An unreadable chain reports; Windows always reports (unverified).
+  `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the
+  way (a `claude` whose parent is a `claude`, as `claude rc` starts its sessions, is the same
+  run), and when the walk reaches pid 1 without meeting `MINDAL_APP_PID` (tmux, screen or nohup
+  started in a session: outside Mindal). A process is `claude` by its executable (`claude`, the
+  native `…/claude/versions/<v>`) or, for `node`/`bun`, by its script (`…/claude`,
+  `@anthropic-ai/claude-code/cli.js`; on macOS `args=` is read for that when the chain has a
+  runtime). An unreadable chain reports; Windows always reports (unverified).
 
 Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
 result object (`{text}` for `read` and `skill show`, `{ok: true}` for `write`/`press`, `{status}`
@@ -492,7 +499,7 @@ they differ), `mindal.sock`, `socket-path`.
 ## Persistence and restore
 
 - `state.json` = `{version: 1, workspaces, sessions (without status), retiredIds}`, written
-  atomically (`state.json.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
+  atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
   statuses, debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
   from being reused after a restart.

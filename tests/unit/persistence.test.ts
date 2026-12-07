@@ -46,7 +46,7 @@ describe('writeFileAtomic', () => {
     writeFileSync(join(target, 'keep'), 'x');
     expect(() => writeFileAtomic(target, 'new')).toThrow();
     expect(readFileSync(join(target, 'keep'), 'utf8')).toBe('x');
-    expect(existsSync(`${target}.tmp`)).toBe(false);
+    expect(existsSync(`${target}.${process.pid}.tmp`)).toBe(false);
   });
 
   it('has an async variant whose overlapping writes each use their own temp file', async () => {
@@ -77,7 +77,7 @@ describe('Persistence state', () => {
     expect(persistence.load()).toEqual({ kind: 'loaded', state });
     expect(state.retiredIds).toHaveLength(1);
     expect(state.sessions.map((s) => s.mode)).toEqual(['shell', 'exec']);
-    expect(existsSync(`${persistence.statePath}.tmp`)).toBe(false);
+    expect(existsSync(`${persistence.statePath}.${process.pid}.tmp`)).toBe(false);
   });
 
   it('debounces saves: several changes in a row are written once', () => {

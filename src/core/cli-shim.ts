@@ -4,8 +4,10 @@
 // (`ELECTRON_RUN_AS_NODE=1`), plain `node` for run-core. It also sets `MINDAL_DATA_DIR` to its
 // own data folder, so calling it from outside a session reaches the Mindal it belongs to
 // (inside a session `MINDAL_SOCKET` is set and wins anyway).
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { atomicWrite } from './atomic-write';
+import { shQuote } from './shell';
 
 export interface CliShimOptions {
   /** The folder the shims go to (`<dataDir>/bin`). */
@@ -18,11 +20,6 @@ export interface CliShimOptions {
   script: string;
   /** Run the runtime with `ELECTRON_RUN_AS_NODE=1` (the runtime is Electron). */
   electronAsNode?: boolean;
-}
-
-/** A value quoted for POSIX sh (single quotes; `'` written as `'\''`). */
-function shQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /** A value for a double-quoted cmd.exe argument (`%` doubled; paths cannot contain `"`). */
@@ -65,21 +62,7 @@ function writeIfChanged(path: string, content: string, mode: number): void {
   } catch {
     // Missing: written below.
   }
-  const tmp = `${path}.${process.pid}.tmp`;
-  try {
-    const fd = openSync(tmp, 'w', mode);
-    try {
-      writeSync(fd, content);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(tmp, mode); // the umask may have narrowed the mode given to open
-    renameSync(tmp, path);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
+  atomicWrite(path, content, mode);
 }
 
 /** Writes `<binDir>/mindal` (mode 0755) and `<binDir>/mindal.cmd`; returns the POSIX shim's path. */

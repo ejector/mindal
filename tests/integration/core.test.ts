@@ -272,7 +272,7 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     const core = await start(dataDir);
     const [session] = await call<Session[]>(core, 'session.list');
     const pid = core.host.get(session!.id)!.pid!;
-    mkdirSync(join(dataDir, 'state.json.tmp')); // a folder where the temp file must go: the write fails
+    mkdirSync(join(dataDir, `state.json.${process.pid}.tmp`)); // a folder where the temp file must go: the write fails
     await expect(core.shutdown()).rejects.toThrow();
     started.splice(started.indexOf(core), 1);
     expect(core.host.ids()).toEqual([]);
