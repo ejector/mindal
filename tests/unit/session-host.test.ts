@@ -669,6 +669,17 @@ describe('SessionHost restore', () => {
     await host.dispose();
   });
 
+  it('asks the PTY to keep the text the terminal shows (ConPTY would clear it) only when there is some', async () => {
+    const { backend, host } = makeHost();
+    host.start(shellSpec('s_pre2'), { prelude: 'old output\r\n' });
+    expect(backend.last().options.inheritCursor).toBe(true);
+    host.start(shellSpec('s_pre3'));
+    expect(backend.last().options.inheritCursor).toBe(false);
+    host.start(shellSpec('s_pre4', '/no/such/folder'));
+    expect(backend.last().options.inheritCursor).toBe(true);
+    await host.dispose();
+  });
+
   it('adds an exited session without a process that shows its text and rejects agent input', async () => {
     const { backend, host, events } = makeHost();
     const s = host.restoreExited(shellSpec('s_ex1'), 'old\r\nSession exited: the app was restarted\r\n', 3);

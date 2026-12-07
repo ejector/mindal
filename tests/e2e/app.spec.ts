@@ -85,7 +85,9 @@ test('heavy output reaches the window complete and in order', async () => {
 
 test('output the window cannot keep up with is resynced from a snapshot, complete and in order', async () => {
   // Low flow-control limits: output piles up past the limit while the window parses a batch.
-  launched = await launchApp({ env: { MINDAL_TEST_MAX_PENDING_CHARS: '16384', MINDAL_TEST_MAX_UNACKED_CHARS: '1024' } });
+  // ConPTY (Windows) sends output in smaller pieces, spread out: lower limits still overflow.
+  const [maxPending, maxUnacked] = windows ? ['1024', '256'] : ['16384', '1024'];
+  launched = await launchApp({ env: { MINDAL_TEST_MAX_PENDING_CHARS: maxPending, MINDAL_TEST_MAX_UNACKED_CHARS: maxUnacked } });
   const { window } = launched;
   const id = await readySelectedSession(launched);
   await typeCommand(launched, countTo(200000));
@@ -258,7 +260,8 @@ test('a file dropped on the terminal types its quoted path; the window never lea
   });
   // Quoted for the shell: `'\''` for a quote in POSIX shells, `''` in PowerShell.
   const quoted = `'${file.replace(/'/g, windows ? "''" : `'\\''`)}'`;
-  await expectTerminalText(window, id, new RegExp(`^${PROMPT}cat ${literal(quoted)}$`, 'm'));
+  // (A long path wraps: the rows are joined.)
+  await expect.poll(async () => (await terminalText(window, id)).replace(/\n/g, '')).toMatch(new RegExp(`${PROMPT}cat ${literal(quoted)}$`));
   await window.keyboard.press('Enter');
   await expectTerminalText(window, id, /^dropped-content$/m);
 

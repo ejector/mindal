@@ -79,9 +79,12 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   return { ...env, ...extra };
 }
 
-/** A new temp folder (realpath: macOS reports /private/var/… for the temp folder). */
+/**
+ * A new temp folder, by its real path: macOS reports /private/var/… for the temp folder, and
+ * Windows' temp folder may have a short 8.3 name (`RUNNER~1`) that shells show in full.
+ */
 export function tempDir(prefix: string): string {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 export async function launchApp(options: { dataDir?: string; env?: Record<string, string> } = {}): Promise<LaunchedApp> {

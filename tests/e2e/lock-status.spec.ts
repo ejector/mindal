@@ -87,7 +87,8 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   // Now typing works. The whole buffer: neither the `x` nor the unlocking Enter reached the shell
   // (an Enter would have left an empty prompt line above).
   await typeCommand(launched, 'echo typed');
-  await expect.poll(() => terminalText(window, worker.id)).toMatch(new RegExp(`^${PROMPT}echo typed\ntyped\n${PROMPT}$`));
+  // (ConPTY may leave spaces after the command line.)
+  await expect.poll(() => terminalText(window, worker.id)).toMatch(new RegExp(`^${PROMPT}echo typed *\ntyped\n${PROMPT}$`));
   await screenshot(window, 'lock-unlocked');
 });
 
@@ -223,7 +224,7 @@ test('shortcuts jump to the next blocked or done session and move between sessio
   await pressShortcut(window, 'Meta+1', 'Alt+1');
   await expect.poll(() => selectedSession(window)).toBe(shell);
   await typeCommand(launched, 'echo still-clean');
-  await expectTerminalText(window, shell, new RegExp(`^${PROMPT}echo still-clean\nstill-clean\n${PROMPT}$`, 'm'));
+  await expectTerminalText(window, shell, new RegExp(`^${PROMPT}echo still-clean *\nstill-clean\n${PROMPT}$`, 'm'));
 
   // New session and close session.
   await pressShortcut(window, 'Meta+T', 'Control+Shift+T');
