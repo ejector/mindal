@@ -5,7 +5,8 @@
 // while it is shown; the app's shortcuts pass through to the menu. Files dropped on the terminal
 // area type their quoted paths into the shown session, like typed input; a file dropped elsewhere
 // in the window does nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a
-// terminal hyperlink (OSC 8) opens it through main.
+// terminal hyperlink (OSC 8) opens it through main. The wheel over a program that tracks the
+// mouse sends one wheel report per row scrolled (`WheelRows`).
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -16,10 +17,53 @@ import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
 import { flashesLockLine, isAppShortcut } from './shortcuts';
+import { WheelRows } from './wheel';
 
 export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
   isLocked(session: SessionId): boolean;
+}
+
+/**
+ * The parts of xterm.js's internals that send a mouse report the way it sends its own (the
+ * program's protocol and encoding, the pointer's cell). xterm.js is pinned to an exact version;
+ * without them the wheel stays xterm.js's.
+ */
+interface MouseInternals {
+  coreMouseService: {
+    triggerMouseEvent(event: {
+      col: number;
+      row: number;
+      x: number;
+      y: number;
+      button: number;
+      action: number;
+      ctrl: boolean;
+      alt: boolean;
+      shift: boolean;
+    }): boolean;
+  };
+  _mouseService: { getMouseReportCoords(event: MouseEvent, element: HTMLElement): { col: number; row: number; x: number; y: number } | undefined };
+  _renderService: { dimensions: { css: { cell: { height: number } } } };
+  screenElement: HTMLElement | undefined;
+}
+
+/** xterm.js's `CoreMouseButton.WHEEL` and `CoreMouseAction.UP` / `DOWN`. */
+const WHEEL_BUTTON = 4;
+const WHEEL_UP = 0;
+const WHEEL_DOWN = 1;
+
+function mouseInternals(terminal: Terminal): MouseInternals | null {
+  const core = (terminal as unknown as { _core?: Partial<MouseInternals> })._core;
+  if (
+    typeof core?.coreMouseService?.triggerMouseEvent !== 'function' ||
+    typeof core._mouseService?.getMouseReportCoords !== 'function' ||
+    !core._renderService ||
+    !core.screenElement
+  ) {
+    return null;
+  }
+  return core as MouseInternals;
 }
 
 export class TerminalView {
@@ -27,6 +71,7 @@ export class TerminalView {
   readonly terminal: Terminal;
   private readonly fitAddon = new FitAddon();
   private readonly gate = new OutputGate();
+  private readonly wheelRows = new WheelRows();
   private readonly lockLine: LockLine;
   private disposed = false;
   /** Bumped by every attach: a late snapshot of an earlier attach is ignored. */
@@ -80,6 +125,7 @@ export class TerminalView {
     // The app's shortcuts are not the program's keys: xterm.js neither sends nor cancels them,
     // so the app menu's accelerators see them.
     this.terminal.attachCustomKeyEventHandler((event) => !isAppShortcut(event, window.mindal.platform));
+    this.terminal.attachCustomWheelEventHandler((event) => this.wheel(event));
     this.terminal.onData((data) => this.input(data));
     // X10 mouse reports (bytes over 127 that are not UTF-8): main writes them byte for byte.
     this.terminal.onBinary((data) => this.input(data, true));
@@ -96,6 +142,41 @@ export class TerminalView {
     if (this.options.isLocked(this.session) && !binary && flashesLockLine(data)) this.lockLine.flash();
     const params = binary ? { session: this.session, data, binary } : { session: this.session, data };
     void window.mindal.invoke('session.input', params).catch(() => {});
+  }
+
+  /**
+   * The wheel over a program that tracks the mouse: one wheel report per row the movement adds up
+   * to, as Ghostty and iTerm2 send (xterm.js sends at most one per event, and a trackpad's at 30%).
+   * Returns whether xterm.js handles the event itself: always when the program does not track the
+   * mouse (it scrolls the scrollback, or sends arrow keys in the alternate screen).
+   */
+  private wheel(event: WheelEvent): boolean {
+    // X10 mode (`CSI ? 9 h`) reports no wheel. Shift+wheel is horizontal scrolling on some
+    // systems: xterm.js ignores it, so do we.
+    const mode = this.terminal.modes.mouseTrackingMode;
+    if (mode === 'none' || mode === 'x10' || event.shiftKey) {
+      this.wheelRows.reset();
+      return true;
+    }
+    const core = mouseInternals(this.terminal);
+    if (!core) return true;
+    const rows = this.wheelRows.add(event.deltaY, event.deltaMode, core._renderService.dimensions.css.cell.height, this.terminal.rows);
+    if (rows === 0) return false;
+    const position = core._mouseService.getMouseReportCoords(event, core.screenElement!);
+    if (!position) return false;
+    const action = rows < 0 ? WHEEL_UP : WHEEL_DOWN;
+    for (let i = 0; i < Math.abs(rows); i++) {
+      // A fresh object each time: xterm.js turns the cell 1-based in place.
+      core.coreMouseService.triggerMouseEvent({
+        ...position,
+        button: WHEEL_BUTTON,
+        action,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey,
+      });
+    }
+    return false;
   }
 
   /** The WebGL renderer, or xterm's DOM renderer when WebGL is not available (or its context is lost). */
