@@ -92,6 +92,40 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   await screenshot(window, 'lock-unlocked');
 });
 
+test('Shift+Enter in a locked session is not sent and does not unlock it; it flashes the lock line', async () => {
+  test.skip(windows, 'stty and cat -v: POSIX tools');
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const worker = await newSession(dataDir, 'worker', { MINDAL_SESSION_ID: shell });
+  expect(worker.userInput).toBe('locked');
+  await sessionRow(window, 'worker').click();
+  await expectTerminalText(window, worker.id, new RegExp(`^${PROMPT}$`));
+  // The agent starts a raw-mode `cat -v`: any byte that reached it would show (`^[`, `^M`).
+  expect((await mindal(dataDir, ['session', 'write', worker.id, 'stty raw -echo; echo cat-ready; cat -v'])).code).toBe(0);
+  expect((await mindal(dataDir, ['session', 'press', worker.id, 'enter'])).code).toBe(0);
+  await expectTerminalText(window, worker.id, /^cat-ready$/m);
+  const lockLine = window.locator(`.terminal-view[data-session="${worker.id}"] .lock-line`);
+  await expect(lockLine).toBeVisible();
+  // No flash left from an earlier key, which would hide a missing one.
+  await expect(lockLine).not.toHaveClass(/flash/);
+
+  await window.keyboard.press('Shift+Enter');
+  await expect(lockLine).toHaveClass(/flash/);
+  const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  expect(sessions.find((s) => s.id === worker.id)?.userInput).toBe('locked');
+  await expect(lockLine).toBeVisible();
+
+  // Enter unlocks (and is not sent); then a typed marker reaches `cat`, alone on its line.
+  await window.keyboard.press('Enter');
+  await expect(lockLine).toBeHidden();
+  await window.keyboard.press('x');
+  await expectTerminalText(window, worker.id, /\ncat-ready\n *x$/);
+  const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', worker.id]);
+  expect(text).toMatch(/^ *x$/m);
+  expect(text).not.toMatch(/\^\[|\^M/);
+});
+
 test("a program's terminal queries get exactly one reply in a shown session, locked or not", async () => {
   // ConPTY answers a program's queries itself and turns the replies into key events.
   test.skip(windows, 'stty and cat -v: POSIX tools');

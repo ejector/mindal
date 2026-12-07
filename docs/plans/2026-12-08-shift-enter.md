@@ -76,14 +76,14 @@ Change, in the renderer only:
 ## Tasks
 
 ### Task 1: Shift+Enter sends ESC CR (user-facing)
-- [ ] Add `SHIFT_ENTER_INPUT` and `keyInput()` to `src/renderer/shortcuts.ts` with a doc comment saying why ESC CR
-- [ ] Use it in `terminal-view.ts`'s one custom key handler (after the app-shortcut check): on keydown `preventDefault()` and `terminal.input(data, true)`; return false on keydown and keypress of Shift+Enter
-- [ ] Unit tests in `tests/unit/shortcuts.test.ts`: Shift+Enter keydown and keypress → `\x1b\r`, keyup → null; NumpadEnter with Shift (`key` `Enter`) → `\x1b\r`; Enter, Ctrl+Enter, Alt+Enter, Meta+Enter, Ctrl+Shift+Enter, Alt+Shift+Enter, Meta+Shift+Enter, composing Shift+Enter (`isComposing`, `keyCode` 229), Shift+A → null; `flashesLockLine(SHIFT_ENTER_INPUT)` is true
-- [ ] E2E: in a session run `stty raw -echo; cat -v`, press Shift+Enter → the terminal shows `^[^M`; press Enter → `^M` follows (and no extra `^M` from Shift+Enter); skip on Windows (no `stty`/`cat`)
-- [ ] E2E in `tests/e2e/lock-status.spec.ts`: an agent-created (locked) session where the agent started `stty raw -echo; cat -v` through the CLI (`mindal session write`), so leaked bytes would show; with the lock line not flashing (wait for `not.toHaveClass(/flash/)` or use a fresh session) press Shift+Enter → still locked and the line gets `flash`; Enter unlocks; type a marker `x` → the screen shows `x` and no `^[` or `^M` (skip on Windows where `stty`/`cat` are missing, as the E2E rules say)
-- [ ] Add a link to `docs/plans/2026-12-08-shift-enter.md` in `AGENTS.md`'s plan list
-- [ ] Update `ARCHITECTURE.md` (Shortcuts paragraph, renderer row, E2E list) and add a line to README's keyboard shortcuts section: Shift+Enter sends `ESC CR` (a new line in Claude Code's prompt; in a shell it no longer runs the command)
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots
+- [x] Add `SHIFT_ENTER_INPUT` and `keyInput()` to `src/renderer/shortcuts.ts` with a doc comment saying why ESC CR
+- [x] Use it in `terminal-view.ts`'s one custom key handler (after the app-shortcut check): on keydown `preventDefault()` and `terminal.input(data, true)`; return false on keydown and keypress of Shift+Enter
+- [x] Unit tests in `tests/unit/shortcuts.test.ts`: Shift+Enter keydown and keypress → `\x1b\r`, keyup → null; NumpadEnter with Shift (`key` `Enter`) → `\x1b\r`; Enter, Ctrl+Enter, Alt+Enter, Meta+Enter, Ctrl+Shift+Enter, Alt+Shift+Enter, Meta+Shift+Enter, composing Shift+Enter (`isComposing`, `keyCode` 229), Shift+A → null; `flashesLockLine(SHIFT_ENTER_INPUT)` is true
+- [x] E2E: in a session run `stty raw -echo; cat -v`, press Shift+Enter → the terminal shows `^[^M`; press Enter → `^M` follows (and no extra `^M` from Shift+Enter); skip on Windows (no `stty`/`cat`)
+- [x] E2E in `tests/e2e/lock-status.spec.ts`: an agent-created (locked) session where the agent started `stty raw -echo; cat -v` through the CLI (`mindal session write`), so leaked bytes would show; with the lock line not flashing (wait for `not.toHaveClass(/flash/)` or use a fresh session) press Shift+Enter → still locked and the line gets `flash`; Enter unlocks; type a marker `x` → the screen shows `x` and no `^[` or `^M` (skip on Windows where `stty`/`cat` are missing, as the E2E rules say)
+- [x] Add a link to `docs/plans/2026-12-08-shift-enter.md` in `AGENTS.md`'s plan list
+- [x] Update `ARCHITECTURE.md` (Shortcuts paragraph, renderer row, E2E list) and add a line to README's keyboard shortcuts section: Shift+Enter sends `ESC CR` (a new line in Claude Code's prompt; in a shell it no longer runs the command)
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots
 
 ## Decisions
 

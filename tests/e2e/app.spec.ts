@@ -1,4 +1,5 @@
-// The window with its sidebar and terminals: first launch, typing, heavy output and resync,
+// The window with its sidebar and terminals: first launch, typing, Shift+Enter's bytes, heavy
+// output and resync,
 // sessions created by the CLI from inside a session, rename and close, new sessions and
 // workspaces, one instance per data folder, a dropped file and navigation away from the app.
 import { spawn } from 'node:child_process';
@@ -68,6 +69,26 @@ test('first launch shows the default workspace with its shell selected; typing r
   const [workspace] = await mindalJson<Workspace[]>(launched.dataDir, ['workspace', 'list']);
   expect(workspace?.cwd).toBe(join(launched.dataDir, 'home'));
   await screenshot(window, 'app-first-launch');
+});
+
+test('Shift+Enter sends ESC CR to the program; Enter still sends CR', async () => {
+  test.skip(windows, 'stty and cat -v: POSIX tools');
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  // Raw mode: `cat -v` shows every byte it gets (ESC as `^[`, CR as `^M`), on one line (after
+  // `cat-ready`'s column: raw mode turns off output processing, so its newline is a bare LF).
+  await typeCommand(launched, 'stty raw -echo; echo cat-ready; cat -v');
+  await expectTerminalText(window, id, /^cat-ready$/m);
+
+  await window.keyboard.press('Shift+Enter');
+  await expectTerminalText(window, id, /\n *\^\[\^M$/);
+  await window.keyboard.press('Enter');
+  // Exactly ESC CR, then CR: no second CR from Shift+Enter's keypress.
+  await expectTerminalText(window, id, /\ncat-ready\n *\^\[\^M\^M$/);
+  const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', id]);
+  expect(text).toMatch(/^ *\^\[\^M\^M$/m);
+  await screenshot(window, 'app-shift-enter');
 });
 
 test('heavy output reaches the window complete and in order', async () => {
