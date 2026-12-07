@@ -133,6 +133,29 @@ describe('SessionHost (fake PTY)', () => {
     expect(s.serialize()).toContain('hello');
   });
 
+  it("answers the program's terminal queries itself, once each, by writing to the PTY", async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('abc\x1b[6n\x1b[c\x1b[>c\x1b[5n\x1b[?2004$p\x1b]11;?\x07\x1b]10;?\x1b\\');
+    await s.flush();
+    expect(p.written).toEqual([
+      '\x1b[1;4R',
+      '\x1b[?1;2c',
+      '\x1b[>0;276;0c',
+      '\x1b[0n',
+      '\x1b[?2004;2$y',
+      '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\',
+      '\x1b]10;rgb:cccc/cccc/cccc\x1b\\',
+    ]);
+    // Not after the process has exited.
+    p.exit({ exitCode: 0 });
+    p.written.length = 0;
+    s.notice('\x1b[6n');
+    await s.flush();
+    expect(p.written).toEqual([]);
+  });
+
   it('readText joins wrapped rows, trims trailing blanks and returns the last N lines', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());

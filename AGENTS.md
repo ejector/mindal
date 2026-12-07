@@ -35,6 +35,9 @@ Tests must never touch the real user setup:
 
 - Never the real `~/.claude`: set `CLAUDE_CONFIG_DIR` to a temp folder.
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder.
+- Never the real home folder or the user's shell startup files: anything that starts Mindal
+  (run-core, the app in E2E and perf) gets a temp `HOME`, `SHELL=/bin/bash` and no
+  `ZDOTDIR`/`BASH_ENV`/`ENV` (`startRunCore()`, `isolatedEnv()`).
 - Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
   environment of anything a test starts.
 - Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE` and `CLAUDE_CODE_*` from
@@ -76,6 +79,9 @@ src/
                         index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
     keys.ts             key names → byte sequences
+    terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
+                        terminal; the window's xterm.js swallows them (no Node APIs: the
+                        renderer imports it, and the theme colours from it)
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
     cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots
@@ -162,7 +168,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   without Electron, and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
-- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`,
+- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `HOME` =
+  `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
+  capture and the default workspace never use the user's home or startup files,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
   `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
   to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run

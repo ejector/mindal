@@ -53,6 +53,9 @@ test('first launch shows the default workspace with its shell selected; typing r
   // The same text is in main's terminal, which agents read.
   const { text } = await mindalJson<{ text: string }>(launched.dataDir, ['session', 'read', id]);
   expect(text).toMatch(/^hi$/m);
+  // The default workspace is in the test's temp home folder, never the real one.
+  const [workspace] = await mindalJson<Workspace[]>(launched.dataDir, ['workspace', 'list']);
+  expect(workspace?.cwd).toBe(join(launched.dataDir, 'home'));
   await screenshot(window, 'app-first-launch');
 });
 

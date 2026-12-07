@@ -50,6 +50,8 @@ mindal session read <s> --lines 40
 - Keys for `press`: `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`,
   `home`, `end`, `pgup`, `pgdn`, `space`, `ctrl+<letter>` (e.g. `ctrl+c` to interrupt).
 - Use single quotes around the text so your own shell does not expand `$…` in it.
+- Put `--` before a text that starts with `-`: `mindal session write <s> -- '--help'`. Without it,
+  an option word (`-h`, `--help`, `--json`, …) is taken as that option, not typed.
 - `session wait <s> --exit --timeout 540` waits for the session's program (or shell) to exit and
   prints its exit code.
 
