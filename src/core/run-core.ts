@@ -1,4 +1,4 @@
-// Entry point that runs the core without Electron (tests, the scenario test, perf):
+// Entry point that runs the core without Electron (tests, the scenario test):
 //   node out/core/run-core.js --data-dir <dir> [--shell "<command line>"]
 // `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` work as well. The data folder is required, so the
 // runner never touches the real app data. Once started it prints one JSON line
