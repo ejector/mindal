@@ -107,7 +107,14 @@ export function isRenameKey(event: KeyLike, platform: string): boolean {
   return platform === 'darwin' ? event.key === 'Enter' : event.key === 'F2';
 }
 
-/** Whether input the terminal produced in a locked session flashes the lock line (Enter unlocks instead). */
+/** A mouse report: X10/normal (`ESC [ M` + 3 bytes) or SGR (`ESC [ <` b;x;y `M`/`m`). */
+const MOUSE_REPORT = /^(\x1b\[(M[\s\S]{3}|<\d+;\d+;\d+[Mm]))+$/;
+
+/**
+ * Whether input the terminal produced in a locked session flashes the lock line: not Enter
+ * (it unlocks instead), focus reports or mouse reports (a program's mouse tracking would make
+ * it flicker on every move).
+ */
 export function flashesLockLine(data: string): boolean {
-  return data !== UNLOCK_KEY && !FOCUS_REPORTS.includes(data);
+  return data !== UNLOCK_KEY && !FOCUS_REPORTS.includes(data) && !MOUSE_REPORT.test(data);
 }

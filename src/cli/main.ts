@@ -133,9 +133,13 @@ function silent(json: unknown): Output {
   return { json, text: null };
 }
 
-/** Rows as columns separated by two spaces (the last column is not padded); line breaks and tabs in cells become spaces. */
+/**
+ * Rows as columns separated by two spaces (the last column is not padded); control characters
+ * in cells (line breaks, tabs, escapes: C0, DEL and C1) become spaces, so an agent's status
+ * message cannot write a terminal sequence into the reader's terminal.
+ */
 export function formatTable(table: string[][]): string {
-  const rows = table.map((row) => row.map((cell) => cell.replace(/[\r\n\t]/g, ' ')));
+  const rows = table.map((row) => row.map((cell) => cell.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')));
   const widths: number[] = [];
   for (const row of rows) row.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)));
   return rows.map((row) => row.map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!))).join('  ').trimEnd()).join('\n');

@@ -239,6 +239,13 @@ describe('WindowBridge', () => {
     expect(opened).toEqual(['https://example.com/a?b=1', 'http://localhost:3000/', 'mailto:someone@example.com']);
   });
 
+  it('opens the parsed link, not the raw text the check saw', async () => {
+    const opened: string[] = [];
+    const { bridge } = await setup({ openExternal: (url) => void opened.push(url) });
+    expect(await bridge.invoke('app.openLink', { url: '\x01ht\ttps://example.com/a b' })).toEqual({ ok: true });
+    expect(opened).toEqual(['https://example.com/a%20b']);
+  });
+
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {
     const { core, backend, bridge, events, session, pty } = await setup();
     const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;

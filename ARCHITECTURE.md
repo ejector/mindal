@@ -399,7 +399,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 - **Lock line** (`lock-line.ts`): a locked session's view shows `Session locked by an agent.
   Press Enter to unlock` below its terminal, which gives up the line's height while it is shown
   (fewer rows, the PTY resized; the full height comes back on unlock); input the terminal produces while
-  locked (except Enter and focus reports) flashes it; it goes away when the session's
+  locked (except Enter, focus reports and mouse reports) flashes it; it goes away when the session's
   `session.updated` event says `unlocked`. Main decides what is dropped; the line only shows it.
 - **Statuses:** each session row has a status element (`data-state`): `working` a spinner,
   `blocked` a filled amber badge (and an amber row edge), `done` an outlined green badge,
