@@ -1,6 +1,6 @@
 // The main BrowserWindow.
 import { join } from 'node:path';
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 
 export function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -21,9 +21,14 @@ export function createMainWindow(): BrowserWindow {
 
   win.once('ready-to-show', () => win.show());
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL;
-  if (devUrl) void win.loadURL(devUrl);
-  else void win.loadFile(join(__dirname, '../renderer/index.html'));
+  // `npm run dev` (electron-vite dev) sets ELECTRON_RENDERER_URL to its dev server.
+  const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
+  const load = devUrl ? win.loadURL(devUrl) : win.loadFile(join(__dirname, '../renderer/index.html'));
+  load.catch((error: unknown) => {
+    // `ready-to-show` may never fire after a failed load; show the window so the app is not invisible.
+    console.error('Mindal: failed to load the window contents:', error);
+    if (!win.isDestroyed()) win.show();
+  });
 
   return win;
 }

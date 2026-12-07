@@ -37,8 +37,9 @@ Tests must never touch the real user setup:
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder.
 - Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
   environment of anything a test starts.
-- Remove `ELECTRON_RUN_AS_NODE`, `CLAUDECODE` and `CLAUDE_CODE_*` from the environment of
-  launched apps (`tests/e2e/helpers.ts` does this).
+- Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE` and `CLAUDE_CODE_*` from
+  the environment of launched apps and child processes: use `sanitizedEnv()` from
+  `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
 - E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit confirmation) and writes
@@ -50,6 +51,7 @@ Tests must never touch the real user setup:
 | --- | --- |
 | `npm install` | install dependencies (postinstall makes node-pty's `spawn-helper` executable) |
 | `npm start` | build everything and launch the app |
+| `npm run dev` | `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
 | `npm run build` | `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
 | `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects |
@@ -88,6 +90,7 @@ tests/
   scenario/             vitest, a fake agent drives Mindal through the CLI
   e2e/                  Playwright `_electron` (`*.spec.ts`)
   perf/                 performance check
+  test-env.ts           `sanitizedEnv()`: the environment for anything a test starts
 ```
 
 Many modules are still placeholders; the plan says which task implements each one.

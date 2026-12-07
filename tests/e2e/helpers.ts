@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
+import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
 export const repoRoot = join(__dirname, '..', '..');
@@ -15,14 +16,9 @@ export interface LaunchedApp {
   close(): Promise<void>;
 }
 
-/** Environment for the app: the test's own data folder, no variables leaked from a parent Mindal or Claude Code. */
+/** Environment for the app: the test's own data folder, no variables leaked from a parent Mindal, Claude Code or dev server. */
 export function isolatedEnv(dataDir: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) continue;
-    if (key === 'ELECTRON_RUN_AS_NODE' || key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || key.startsWith('MINDAL_')) continue;
-    env[key] = value;
-  }
+  const env = sanitizedEnv();
   env.MINDAL_DATA_DIR = dataDir;
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   return env;
@@ -30,16 +26,32 @@ export function isolatedEnv(dataDir: string): Record<string, string> {
 
 export async function launchApp(options: { dataDir?: string } = {}): Promise<LaunchedApp> {
   const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), 'mindal-e2e-'));
-  const app = await electron.launch({ args: [repoRoot], env: isolatedEnv(dataDir) });
-  const window = await app.firstWindow();
-  await window.waitForLoadState('domcontentloaded');
+  const removeDataDir = () => {
+    if (!options.dataDir) rmSync(dataDir, { recursive: true, force: true });
+  };
+  let app: ElectronApplication;
+  try {
+    app = await electron.launch({ args: [repoRoot], env: isolatedEnv(dataDir) });
+  } catch (error) {
+    removeDataDir();
+    throw error;
+  }
+  let window: Page;
+  try {
+    window = await app.firstWindow();
+    await window.waitForLoadState('domcontentloaded');
+  } catch (error) {
+    await app.close().catch(() => {});
+    removeDataDir();
+    throw error;
+  }
   return {
     app,
     window,
     dataDir,
     async close() {
       await app.close();
-      if (!options.dataDir) rmSync(dataDir, { recursive: true, force: true });
+      removeDataDir();
     },
   };
 }
