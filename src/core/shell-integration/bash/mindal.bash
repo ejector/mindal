@@ -17,6 +17,8 @@ if [ -n "$__mindal_login" ]; then
     fi
   fi
 elif [ -z "$__mindal_norc" ]; then
+  # bash itself has already read the system-wide rc file (e.g. /etc/bash.bashrc): `--rcfile`
+  # replaces only ~/.bashrc.
   if [ -r ~/.bashrc ]; then . ~/.bashrc; fi
 fi
 unset __mindal_login __mindal_noprofile __mindal_norc
@@ -100,7 +102,20 @@ if [ -z "${__mindal_loaded-}" ]; then
     fi
   }
 
-  PROMPT_COMMAND=$'__mindal_prompt_start\n'"${PROMPT_COMMAND-}"$'\n__mindal_prompt_end'
+  # bash >= 5.1 also runs every element of a PROMPT_COMMAND array: then add mindal's functions as
+  # the first and last elements.
+  __mindal_pc_array=
+  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+      'declare -a'*) __mindal_pc_array=1 ;;
+    esac
+  fi
+  if [ -n "$__mindal_pc_array" ]; then
+    PROMPT_COMMAND=(__mindal_prompt_start "${PROMPT_COMMAND[@]}" __mindal_prompt_end)
+  else
+    PROMPT_COMMAND=$'__mindal_prompt_start\n'"${PROMPT_COMMAND-}"$'\n__mindal_prompt_end'
+  fi
+  unset __mindal_pc_array
   # Keep a DEBUG trap the user's files set (e.g. bash-preexec): then C and D are not reported.
   if [ -z "$(trap -p DEBUG)" ]; then
     trap '__mindal_preexec' DEBUG

@@ -338,8 +338,15 @@ describe('parseOsc7', () => {
 });
 
 describe('SessionHost readiness, write and press (fake PTY)', () => {
-  const quick = { readyQuietMs: 60, integratedReadyQuietMs: 200 };
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const quick = { readyQuietMs: 60, integratedReadyQuietMs: 200, promptSettleMs: 30, execReadyMaxMs: 300 };
+  const prompt = '\x1b]133;A\x07$ ';
+  // Timing tests run on fake timers: `tick` also runs the headless terminal's parser.
+  const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const settled = async <T>(p: Promise<T>): Promise<T> => {
+    await tick(1);
+    return p;
+  };
+  const execSpec = (exec = 'cat'): SessionSpec => ({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec });
   const codeOf = async (p: Promise<unknown>) => {
     try {
       await p;
@@ -349,80 +356,135 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     return 'resolved';
   };
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('without integration a shell is ready after a quiet period following its first output', async () => {
+    vi.useFakeTimers();
     const { backend, host } = makeHost({ extra: quick });
     const s = host.start(shellSpec());
-    await sleep(120);
+    await tick(120);
     expect(s.ready).toBe(false); // no output yet
     backend.last().output('starting...');
-    await sleep(30);
+    await tick(30);
     backend.last().output('more');
-    await sleep(40);
+    await tick(40);
     expect(s.ready).toBe(false); // the quiet period restarts with each chunk
-    await sleep(60);
+    await tick(20);
     expect(s.ready).toBe(true);
   });
 
-  it('an OSC 133 A prompt mark makes the session ready at once', async () => {
-    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
+  it('an OSC 133 A prompt mark makes the session ready once the prompt has settled', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000, promptSettleMs: 30 } });
     const s = host.start(shellSpec());
-    backend.last().output('banner\r\n\x1b]133;A\x07$ ');
-    await s.flush();
+    backend.last().output('banner\r\n' + prompt);
+    await tick(10);
+    expect(s.ready).toBe(false);
+    await tick(30);
     expect(s.ready).toBe(true);
+  });
+
+  it('the first multi-line write sees bracketed paste turned on in a chunk after the prompt mark', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000, promptSettleMs: 30 } });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const written = s.write('a\nb');
+    p.output('\x1b]133;A\x07');
+    await tick(10);
+    p.output('\x1b]133;B\x07$ \x1b[?2004h'); // zsh turns bracketed paste on after drawing the prompt
+    await tick(10);
+    expect(p.written).toEqual([]);
+    await tick(40);
+    await written;
+    expect(p.written).toEqual(['\x1b[200~a\rb\x1b[201~']);
   });
 
   it('an injected shell waits for its prompt mark, with a longer quiet fallback', async () => {
+    vi.useFakeTimers();
     const dir = '/data/shell-integration';
     const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shell: { file: '/bin/zsh', args: ['-l'] } } });
     const s = host.start(shellSpec());
     const p = backend.last();
     expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
     p.output('loading rc files');
-    await sleep(100);
+    await tick(100);
     expect(s.ready).toBe(false); // past readyQuietMs, before integratedReadyQuietMs
-    await sleep(150);
+    await tick(110);
     expect(s.ready).toBe(true);
   });
 
   it('a shell the integration does not support keeps the short quiet period', async () => {
+    vi.useFakeTimers();
     const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shell: { file: '/bin/dash', args: [] } } });
     const s = host.start(shellSpec());
     expect(backend.last().options.file).toBe('/bin/dash');
     backend.last().output('$ ');
-    await sleep(120);
+    await tick(70);
     expect(s.ready).toBe(true);
   });
 
   it('exec sessions are ready after the quiet period even when they print nothing', async () => {
+    vi.useFakeTimers();
     const { host } = makeHost({ loginEnv: {}, extra: quick });
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat' });
-    await vi.waitFor(() => expect(s.state).toBe('running'));
+    const s = host.start(execSpec());
+    await tick(0);
+    expect(s.state).toBe('running');
     expect(s.ready).toBe(false);
-    await vi.waitFor(() => expect(s.ready).toBe(true), { timeout: 1000 });
+    await tick(70);
+    expect(s.ready).toBe(true);
+  });
+
+  it('an exec program that never stops printing is ready at the latest some time after its first output', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ loginEnv: {}, extra: quick });
+    const s = host.start(execSpec('htop'));
+    await tick(0);
+    const p = backend.last();
+    const written = s.write('q');
+    for (let i = 0; i < 10; i++) {
+      p.output(`frame ${i}\r`); // a spinner: never quiet for readyQuietMs
+      await tick(20);
+    }
+    expect(s.ready).toBe(false);
+    expect(p.written).toEqual([]);
+    for (let i = 0; i < 6; i++) {
+      p.output(`frame ${i}\r`);
+      await tick(20);
+    }
+    expect(s.ready).toBe(true);
+    await written;
+    expect(p.written).toEqual(['q']);
   });
 
   it('write waits for readiness, then types the text without Enter', async () => {
+    vi.useFakeTimers();
     const { backend, host } = makeHost({ extra: quick });
     const s = host.start(shellSpec());
     const p = backend.last();
     const written = s.write('echo hi');
-    await sleep(20);
+    await tick(20);
     expect(p.written).toEqual([]);
-    p.output('\x1b]133;A\x07$ ');
+    p.output(prompt);
+    await tick(40);
     await written;
     expect(p.written).toEqual(['echo hi']);
-    await s.write('second'); // ready: at once
+    await settled(s.write('second')); // ready: at once
     expect(p.written).toEqual(['echo hi', 'second']);
   });
 
   it('a press queued after a waiting write is sent after the text', async () => {
+    vi.useFakeTimers();
     const { backend, host } = makeHost({ extra: quick });
     const s = host.start(shellSpec());
     const p = backend.last();
     const both = Promise.all([s.write('ls'), s.press('enter')]);
-    await sleep(20);
+    await tick(20);
     expect(p.written).toEqual([]);
-    p.output('\x1b]133;A\x07$ ');
+    p.output(prompt);
+    await tick(40);
     await both;
     expect(p.written).toEqual(['ls', '\r']);
   });
@@ -430,8 +492,22 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
   it('press does not wait for readiness', async () => {
     const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
     const s = host.start(shellSpec());
-    await s.press('ctrl+c');
-    expect(backend.last().written).toEqual(['\x03']);
+    await s.press('enter');
+    expect(backend.last().written).toEqual(['\r']);
+  });
+
+  it('ctrl+c goes ahead of a write still waiting for readiness', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000, promptSettleMs: 30 } });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const queued = Promise.all([s.write('ls'), s.press('enter')]);
+    await settled(s.press('Ctrl+C'));
+    expect(p.written).toEqual(['\x03']);
+    p.output(prompt);
+    await tick(40);
+    await queued;
+    expect(p.written).toEqual(['\x03', 'ls', '\r']);
   });
 
   it('sends multi-line text as a bracketed paste only when the program enabled it', async () => {
@@ -466,12 +542,21 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
   });
 
   it('write times out when the session never becomes ready', async () => {
-    const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ loginEnv: {}, extra: { readyQuietMs: 10_000 } });
     const s = host.start(shellSpec());
     const result = s.write('late', { timeoutMs: 50 });
-    expect(await codeOf(result)).toBe('timeout');
-    await expect(result).rejects.toThrow(/did not become ready within 0\.1 s/);
+    const code = codeOf(result);
+    await tick(60);
+    expect(await code).toBe('timeout');
+    await expect(result).rejects.toThrow(/did not become ready within 0\.1 s \(its shell has not shown a prompt\)/);
     expect(backend.last().written).toEqual([]);
+    const e = host.start(execSpec());
+    const execResult = e.write('late', { timeoutMs: 50 });
+    const execCode = codeOf(execResult);
+    await tick(60);
+    expect(await execCode).toBe('timeout');
+    await expect(execResult).rejects.toThrow(/\(its program is still starting\)/);
   });
 
   it('write and press reject `exited` for an exited session, also when it exits while waiting', async () => {

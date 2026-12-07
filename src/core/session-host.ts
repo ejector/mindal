@@ -28,6 +28,14 @@ export const SCROLLBACK = 10_000;
 export const READY_QUIET_MS = 1000;
 /** Readiness of a shell with injected integration that never reports a prompt (broken by rc files). */
 export const INTEGRATED_READY_QUIET_MS = 5000;
+/**
+ * After an OSC 133 A prompt mark: ready once the output has been quiet this long, so the line
+ * editor has finished drawing the prompt and turned bracketed paste on (zsh does it after the
+ * prompt, bash before it).
+ */
+export const PROMPT_SETTLE_MS = 150;
+/** Exec sessions are ready at the latest this long after their first output, even when it never stops. */
+export const EXEC_READY_MAX_MS = 3000;
 /** Default time `write` waits for readiness. */
 export const WRITE_TIMEOUT_MS = 10_000;
 
@@ -63,6 +71,10 @@ export interface SessionHostOptions {
   readyQuietMs?: number;
   /** Readiness fallback of shells with injected integration (see `INTEGRATED_READY_QUIET_MS`). */
   integratedReadyQuietMs?: number;
+  /** Quiet period after an OSC 133 A prompt mark (see `PROMPT_SETTLE_MS`). */
+  promptSettleMs?: number;
+  /** Upper bound of exec readiness after the first output (see `EXEC_READY_MAX_MS`). */
+  execReadyMaxMs?: number;
   platform?: NodeJS.Platform;
   events?: SessionHostEvents;
 }
@@ -77,12 +89,17 @@ export interface WriteOptions {
   timeoutMs?: number;
 }
 
-/** How a session becomes ready for agent input (besides an OSC 133 A prompt mark, always honoured). */
+/**
+ * How a session becomes ready for agent input (besides an OSC 133 A prompt mark followed by a short
+ * quiet period, always honoured).
+ */
 export interface Readiness {
   /** Ready after this long without program output. */
   quietMs: number;
   /** The quiet period also counts from the spawn, not only from the first output (exec sessions). */
   fromStart: boolean;
+  /** Ready at the latest this long after the first output, even when the output never stops (exec sessions). */
+  maxMs?: number;
 }
 
 const PASTE_START = '\x1b[200~';
@@ -130,8 +147,14 @@ export class HostedSession {
   private _ready = false;
   private readyWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
   private quietTimer: NodeJS.Timeout | null = null;
+  private maxTimer: NodeJS.Timeout | null = null;
   private readiness: Readiness | null = null;
-  /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write. */
+  /** An OSC 133 A arrived: ready after the short prompt settle period instead of the quiet period. */
+  private promptSeen = false;
+  private sawOutput = false;
+  /** An exec session (a program, not a shell): changes only the timeout message. */
+  private readonly isExec: boolean;
+  /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
   private inputChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -141,6 +164,7 @@ export class HostedSession {
     rows: number,
   ) {
     this.id = spec.id;
+    this.isExec = spec.mode === 'exec' && spec.exec !== null;
     this.terminal = new Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
     this.serializer = new SerializeAddon();
     this.terminal.loadAddon(this.serializer);
@@ -153,14 +177,18 @@ export class HostedSession {
       if (cwd && !this.killRequested) host.report('onCwd', this.id, cwd);
       return true;
     });
-    // OSC 133 A: the prompt starts. The first one since the start makes the session ready.
+    // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
+    // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
     this.terminal.parser.registerOscHandler(133, (data) => {
-      if (data === 'A' || data.startsWith('A;')) this.markReady();
+      if ((data === 'A' || data.startsWith('A;')) && !this._ready) {
+        this.promptSeen = true;
+        this.restartQuietTimer();
+      }
       return true;
     });
   }
 
-  /** True once the program showed its first prompt (or went quiet) since it started. */
+  /** True once the program showed its first prompt (or went quiet, or an exec program printed long enough) since it started. */
   get ready(): boolean {
     return this._ready;
   }
@@ -216,7 +244,13 @@ export class HostedSession {
     for (const resolve of this.startWaiters.splice(0)) resolve();
     if (readiness.fromStart) this.restartQuietTimer();
     pty.onData((data) => {
-      if (!this._ready) this.restartQuietTimer();
+      if (!this._ready) {
+        if (!this.sawOutput) {
+          this.sawOutput = true;
+          if (readiness.maxMs !== undefined) this.maxTimer = setTimeout(() => this.markReady(), readiness.maxMs);
+        }
+        this.restartQuietTimer();
+      }
       this.emit(data);
     });
     pty.onExit((exit) => this.finish(mapExit(exit.signal ? 128 + exit.signal : exit.exitCode)));
@@ -225,10 +259,13 @@ export class HostedSession {
   private restartQuietTimer(): void {
     if (!this.readiness || this._ready || this._state !== 'running') return;
     if (this.quietTimer) clearTimeout(this.quietTimer);
-    this.quietTimer = setTimeout(() => {
-      this.quietTimer = null;
-      this.markReady();
-    }, this.readiness.quietMs);
+    this.quietTimer = setTimeout(
+      () => {
+        this.quietTimer = null;
+        this.markReady();
+      },
+      this.promptSeen ? this.host.promptSettleMs : this.readiness.quietMs,
+    );
   }
 
   private markReady(): void {
@@ -240,7 +277,9 @@ export class HostedSession {
 
   private clearQuietTimer(): void {
     if (this.quietTimer) clearTimeout(this.quietTimer);
+    if (this.maxTimer) clearTimeout(this.maxTimer);
     this.quietTimer = null;
+    this.maxTimer = null;
   }
 
   private exitedError(): MindalError {
@@ -265,7 +304,8 @@ export class HostedSession {
       const timer = setTimeout(() => {
         this.readyWaiters = this.readyWaiters.filter((w) => w !== waiter);
         const seconds = Math.round(timeoutMs / 100) / 10;
-        reject(new MindalError('timeout', `Session ${this.id} did not become ready within ${seconds} s (its shell has not shown a prompt)`));
+        const why = this.isExec ? 'its program is still starting' : 'its shell has not shown a prompt';
+        reject(new MindalError('timeout', `Session ${this.id} did not become ready within ${seconds} s (${why})`));
       }, timeoutMs);
       this.readyWaiters.push(waiter);
     });
@@ -308,9 +348,10 @@ export class HostedSession {
   }
 
   /**
-   * Sends a named key (see `keys.ts`) for an agent, after any write queued before it; arrows and
-   * Home/End follow the program's cursor-key mode. Rejects `invalid_params` for an unknown key and
-   * `exited` when the session has exited. Does not wait for readiness.
+   * Sends a named key (see `keys.ts`) for an agent, after any write queued before it; `ctrl+c` goes
+   * at once, ahead of queued input, so it reaches a hung startup. Arrows and Home/End follow the
+   * program's cursor-key mode. Rejects `invalid_params` for an unknown key and `exited` when the
+   * session has exited. Does not wait for readiness.
    */
   press(key: string): Promise<void> {
     try {
@@ -318,10 +359,11 @@ export class HostedSession {
     } catch (error) {
       return Promise.reject(error);
     }
-    return this.enqueue(async () => {
+    const send = async (): Promise<void> => {
       const pty = await this.runningPty();
       pty.write(keySequence(key, { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
-    });
+    };
+    return key.trim().toLowerCase() === 'ctrl+c' ? send() : this.enqueue(send);
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
@@ -443,6 +485,8 @@ export class SessionHost {
   readonly killGraceMs: number;
   readonly readyQuietMs: number;
   readonly integratedReadyQuietMs: number;
+  readonly promptSettleMs: number;
+  readonly execReadyMaxMs: number;
   private readonly sessions = new Map<SessionId, HostedSession>();
   private readonly home: string;
 
@@ -452,6 +496,8 @@ export class SessionHost {
     this.killGraceMs = options.killGraceMs ?? 2000;
     this.readyQuietMs = options.readyQuietMs ?? READY_QUIET_MS;
     this.integratedReadyQuietMs = options.integratedReadyQuietMs ?? INTEGRATED_READY_QUIET_MS;
+    this.promptSettleMs = options.promptSettleMs ?? PROMPT_SETTLE_MS;
+    this.execReadyMaxMs = options.execReadyMaxMs ?? EXEC_READY_MAX_MS;
     this.home = options.home ?? homedir();
   }
 
@@ -523,7 +569,7 @@ export class SessionHost {
     let readiness: Readiness;
     if (plan) {
       ({ file, args } = plan);
-      readiness = { quietMs: this.readyQuietMs, fromStart: true };
+      readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
     } else if (this.options.shellIntegrationDir) {
       const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform);
       ({ file, args, env: spawnEnv } = integrated);

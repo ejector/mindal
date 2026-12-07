@@ -136,14 +136,18 @@ task lands; each task updates this file.
   PowerShell: `-NoExit -Command` that runs the script's text as a script block (not subject to
   the execution policy). Only plain interactive starts are injected (other arguments, e.g. `-c`
   or a script, leave the shell alone). Every script emits OSC 133 `A` (prompt start), `B`
-  (prompt end), `C` (command output start; not PowerShell), `D;<exit>` (command end) and OSC 7
-  (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
-  user's startup files and at every prompt. fish and PowerShell are unverified.
+  (prompt end; not fish), `C` (command output start; not PowerShell), `D;<exit>` (command end)
+  and OSC 7 (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after
+  the user's startup files and at every prompt. fish and PowerShell are unverified.
 - **Readiness** (what `write` waits for): the first OSC 133 `A` since the process started (from
-  any shell, injected or not); otherwise a quiet period without program output — 1 s after the
-  first output for shells without integration, 5 s for shells with injected integration (rc files
-  that break the integration), and for exec sessions counted from the spawn as well, so a program
-  that prints nothing is ready after 1 s. Once ready, a session stays ready.
+  any shell, injected or not) followed by 150 ms without output (zsh turns bracketed paste on
+  after drawing the prompt, so `write` must not pick the paste mode right at `A`); otherwise a
+  quiet period without program output — 1 s after the first output for shells without
+  integration, 5 s for shells with injected integration (rc files that break the integration),
+  and for exec sessions counted from the spawn as well, so a program that prints nothing is ready
+  after 1 s. An exec session is ready at the latest 3 s after its first output, so a program that
+  never stops printing (a TUI with a spinner, `htop`, a dev server log) still takes writes. Once
+  ready, a session stays ready.
 - **Agent input:** `write(text, {timeoutMs = 10 000})` waits for readiness (`timeout` /
   `exited` errors), never adds Enter, and wraps text with a line break in `ESC[200~ … ESC[201~`
   (line breaks as CR, paste markers inside the text removed) only when the program enabled
@@ -151,7 +155,8 @@ task lands; each task updates this file.
   `esc`, `backspace`, `delete`, arrows, `home`, `end`, `pgup`, `pgdn`, `space`, `ctrl+<letter>`;
   arrows and Home/End as `ESC O x` in application cursor mode; unknown → `invalid_params`) without
   waiting for readiness. Agent input runs in order per session: a `press` never overtakes a
-  `write` still waiting. Both reject `exited` for an exited session. User keystrokes (`input`)
+  `write` still waiting, except `ctrl+c`, which is sent at once. Both reject `exited` for an
+  exited session. User keystrokes (`input`)
   bypass all of this.
 - **Missing cwd:** the session starts in the home folder after the line
   `Folder <cwd> no longer exists; started in <home>.` and reports the home folder as its cwd.
