@@ -30,6 +30,9 @@ mindal session close <s>            # kills its processes
 mindal workspace close demo         # closes all its sessions
 ```
 
+A `--name` already used in the workspace is an error (as for `rename`): pick another name or
+leave `--name` out (the default name gets `-2`, `-3` … when taken).
+
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. Close the sessions you no longer need.
 

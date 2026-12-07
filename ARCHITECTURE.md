@@ -91,6 +91,11 @@ and the corrupted-state message; the performance check and the CI workflow.
   operation: a thrown error is reported (`onListenerError`, default `console.error`) and
   skipped, so the operation's caller and the other listeners are not affected. A failure in a
   listener has its own way back, e.g. the SessionHost reports a failed spawn with `setExited`.
+  An event raised while an event is being sent (a listener's change, e.g. the SessionHost
+  reporting a missing cwd or a failed spawn while it starts a session on `session.created`) is
+  queued and sent once the current event has reached every listener, so all listeners see the
+  events in the order they happened (`session.created`, then the `session.updated` with the home
+  folder, then `workspace.updated`).
 - The Model holds state only. It never starts or kills processes: the core follows its events
   (`session.created`, `session.closed`) to drive the SessionHost, and the SessionHost reports
   back through `setCwd`, `setTitle`, `setExited`. `agentInput(id)` is what `session.write` /
@@ -99,8 +104,9 @@ and the corrupted-state message; the performance check and the CI workflow.
   order, sessions without `status`, `retiredIds`); `load` fills an empty model without events,
   every session `idle`.
 - Defaults: workspace cwd = the given `cwd` (the CLI passes its own cwd) or the home folder;
-  session cwd = the workspace's; name = `--name`, `shell` or the exec program's basename, with
-  `-2`, `-3` … when taken in the workspace; owner = the given `owner` session if it exists, else
+  session cwd = the workspace's; name = `--name` (rejected with `invalid_params` when taken in
+  the workspace, like a rename), else `shell` or the exec program's basename, with `-2`, `-3` …
+  when taken in the workspace; owner = the given `owner` session if it exists, else
   `user`; `userInput` = `locked` iff owner ≠ `user`. `cwd` values must be absolute. Renaming a
   session to a name taken in its workspace is rejected. A blank name counts as not given (a
   workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
@@ -176,7 +182,11 @@ and the corrupted-state message; the performance check and the CI workflow.
 - **Close:** SIGHUP to the PTY's process group and to the process groups of all its
   descendants (found by parent PID with `ps`; with job control each job has its own group), then
   SIGKILL to the same groups after 2 s, even if the shell has exited by then (Windows: node-pty
-  kill); the exit, title and cwd of a closed session are not reported. An exec session closed
+  kill); the exit, title and cwd of a closed session are not reported. `dispose()` (shutdown)
+  sends SIGHUP to every session, waits until their processes have exited (at most the grace
+  period + 0.5 s), then sends the SIGKILL round at once to every session's groups (and to
+  sessions closed just before whose round is pending) and resolves when it is signalled: the app
+  exits right after, so jobs that ignore SIGHUP (`nohup`) would otherwise outlive it. An exec session closed
   while it waits for the login environment never starts and counts as exited. Errors thrown by
   the `SessionHostEvents` callbacks are caught and logged.
 
@@ -205,7 +215,9 @@ end starts serving the API (`core.api`):
   history was moved aside with it). If startup fails after sessions started, they are killed
   before `startCore` rejects.
 - History: every 30 s the sessions with output since their last snapshot are serialized and
-  written asynchronously, one after another; `saveSnapshots()` saves all on demand.
+  written asynchronously, one after another; `saveSnapshots()` saves all on demand. Rounds
+  without a list (on demand, shutdown) save only the sessions started in this run: a session
+  restored without a process keeps its saved snapshot as it is.
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
   `session.list|create|rename|close|setStatus|setUserInput|markSeen` → the Model (results are
   the objects); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
@@ -277,8 +289,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     removes the tray and exits. A second quit while the question is open is ignored.
   - Quits nobody is there to confirm call `shutdownAndExit()` directly, without the question,
     even while it is open: `SIGTERM`, `SIGINT` and `SIGHUP` (listeners added after `ready`,
-    which replace Electron's handlers that would go through `before-quit`) and the window's
-    `session-end` (Windows logout or shutdown, where Electron emits no `before-quit`).
+    which replace Electron's handlers that would go through `before-quit`), `powerMonitor`'s
+    `shutdown` (macOS and Linux logout, restart or shutdown; it calls `preventDefault()` so the
+    system waits for the exit, and the question would cancel the system's termination) and the
+    window's `session-end` (Windows logout or shutdown, where Electron emits no `before-quit`).
   - A crashed renderer (`render-process-gone`) reloads the window: the IPC bridge forgets what
     it had attached, and the new renderer reads `app.state` and re-attaches the sessions it
     shows with snapshots; the sessions never stop. At most 3 reloads a minute
@@ -544,8 +558,10 @@ its own files there too.
   running and sessions that had exited get no process: `state: exited` (a running exec session's
   `exitCode` is null; an exited one keeps its code) and the line
   `Session exited: the app was restarted`. Owner and `userInput` are kept; statuses start `idle`.
-  Their terminal (with the separator) is snapshotted again, so the history of several restarts
-  accumulates.
+  A restored shell's terminal (with the separator) is snapshotted again, so the history of
+  several restarts accumulates. A session restored without a process is never snapshotted
+  again: its snapshot stays the one from before it was restored, so each restart shows it with
+  one separator and one `Session exited: the app was restarted` line.
 
 ## Build
 

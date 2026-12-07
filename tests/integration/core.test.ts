@@ -197,6 +197,41 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     expect(savedState(dataDir).sessions.find((s) => s.id === exec.id)).toMatchObject({ state: 'exited' });
   });
 
+  it('shows one separator and exit line in a session restored as exited, however often the app restarts', async () => {
+    const dataDir = newDataDir();
+    const first = await start(dataDir);
+    const done = await call<Session>(first, 'session.create', { workspace: 'default', exec: "sh -c 'echo bye; exit 5'" });
+    await waitForExit(first, done.id);
+    await stop(first);
+    const second = await start(dataDir);
+    const afterOne = await read(second, done.id);
+    expect(afterOne.endsWith(RESTARTED_EXITED_LINE)).toBe(true);
+    await stop(second);
+    const third = await start(dataDir);
+    const afterTwo = await read(third, done.id);
+    expect(afterTwo).toBe(afterOne);
+    expect(afterTwo.split(RESTARTED_EXITED_LINE)).toHaveLength(2);
+    expect(afterTwo.split('── restarted ·')).toHaveLength(2);
+  });
+
+  it('sends session.created before the cwd the session host reports for a missing folder while starting it', async () => {
+    const core = await start(newDataDir());
+    const events: Array<{ event: string; cwd: string; state: string }> = [];
+    core.model.subscribe((m) => {
+      if (m.event.startsWith('session.')) {
+        const s = m.data as Session;
+        events.push({ event: m.event, cwd: s.cwd, state: s.state });
+      }
+    });
+    const missing = join(root, 'no-such-dir');
+    const s = await call<Session>(core, 'session.create', { workspace: 'default', cwd: missing });
+    expect(events).toEqual([
+      { event: 'session.created', cwd: missing, state: 'running' },
+      { event: 'session.updated', cwd: home, state: 'running' },
+    ]);
+    expect(core.model.getSession(s.id)!.cwd).toBe(home);
+  });
+
   it('restores a snapshot taken with bracketed paste and the alternate screen on to a working new shell', async () => {
     const dataDir = newDataDir();
     const first = await start(dataDir);

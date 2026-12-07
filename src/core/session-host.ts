@@ -142,6 +142,8 @@ export class HostedSession {
   private killTimer: NodeJS.Timeout | null = null;
   /** The process a kill was sent to; still escalated to SIGKILL after it exits (jobs left behind). */
   private killTarget: PtyProcess | null = null;
+  /** The SIGKILL round of the kill, once sent: settles when its signals are out. */
+  private sigkillSent: Promise<void> | null = null;
   private readonly exitWaiters: Array<() => void> = [];
   private readonly startWaiters: Array<() => void> = [];
   private _ready = false;
@@ -483,11 +485,29 @@ export class HostedSession {
     if (this._state === 'exited' || !this.pty || this.killTarget) return;
     const target = this.pty;
     this.killTarget = target;
-    target.kill('SIGHUP');
+    void target.kill('SIGHUP');
     this.killTimer = setTimeout(() => {
       this.killTimer = null;
-      target.kill('SIGKILL');
+      void this.sendSigkill();
     }, this.host.killGraceMs);
+  }
+
+  /**
+   * Sends the SIGKILL round of a kill now instead of after the grace period (shutdown: the app
+   * exits before the timer would fire); resolves once it is signalled. Nothing to do without a kill.
+   */
+  killNow(): Promise<void> {
+    return this.killTarget ? this.sendSigkill() : Promise.resolve();
+  }
+
+  private sendSigkill(): Promise<void> {
+    if (this.killTimer) clearTimeout(this.killTimer);
+    this.killTimer = null;
+    const target = this.killTarget;
+    this.sigkillSent ??= Promise.resolve(target?.kill('SIGKILL')).catch((error: unknown) => {
+      console.error(`SessionHost: killing ${this.id} failed:`, error);
+    });
+    return this.sigkillSent;
   }
 
   get killed(): boolean {
@@ -513,6 +533,8 @@ export class SessionHost {
   readonly promptSettleMs: number;
   readonly execReadyMaxMs: number;
   private readonly sessions = new Map<SessionId, HostedSession>();
+  /** Closed sessions whose SIGKILL round is not sent yet. */
+  private readonly closing = new Set<HostedSession>();
   private readonly home: string;
 
   constructor(private readonly options: SessionHostOptions) {
@@ -648,10 +670,18 @@ export class SessionHost {
     if (!session) return;
     this.sessions.delete(id);
     session.kill();
+    // Kept until its SIGKILL round is out: a shutdown meanwhile sends it at once.
+    this.closing.add(session);
     void session.whenExited().then(() => session.dispose());
+    setTimeout(() => this.closing.delete(session), this.killGraceMs + 100).unref();
   }
 
-  /** Kills every session (shutdown); resolves when all have exited or after the grace period. */
+  /**
+   * Kills every session (shutdown): SIGHUP, then, once all have exited or after the grace period,
+   * SIGKILL to their process trees at once, so jobs that ignore SIGHUP (`nohup`) do not outlive
+   * the app, which exits before a closed session's SIGKILL timer would fire. Sessions closed just
+   * before get their SIGKILL then too. Resolves when the SIGKILL signals are out.
+   */
   async dispose(): Promise<void> {
     const all = [...this.sessions.values()];
     this.sessions.clear();
@@ -660,6 +690,7 @@ export class SessionHost {
       Promise.all(all.map((s) => s.whenExited())),
       new Promise((resolve) => setTimeout(resolve, this.killGraceMs + 500).unref()),
     ]);
+    await Promise.all([...all, ...this.closing].map((s) => s.killNow()));
     for (const session of all) session.dispose();
   }
 }

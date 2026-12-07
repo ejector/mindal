@@ -313,8 +313,8 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onExit).not.toHaveBeenCalled();
   });
 
-  it('dispose kills all sessions and resolves when they are gone', async () => {
-    const { backend, host } = makeHost({ killGraceMs: 30 });
+  it('dispose kills all sessions, sends SIGKILL to their trees once they are gone and resolves', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 10_000 });
     host.start(shellSpec('s_a001'));
     host.start(shellSpec('s_a002'));
     const done = host.dispose();
@@ -323,7 +323,20 @@ describe('SessionHost (fake PTY)', () => {
       p.exit({ exitCode: 0, signal: 1 });
     }
     await done;
+    // The app exits next: jobs left behind get SIGKILL now, not after the 10 s grace period.
+    for (const p of backend.spawned) expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
     expect(host.ids()).toEqual([]);
+  });
+
+  it('dispose also sends the pending SIGKILL of a session closed just before', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 10_000 });
+    host.start(shellSpec('s_a001'));
+    const p = backend.last();
+    host.close('s_a001');
+    p.exit({ exitCode: 0, signal: 1 });
+    expect(p.signals).toEqual(['SIGHUP']);
+    await host.dispose();
+    expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
   });
 });
 
