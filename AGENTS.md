@@ -74,12 +74,14 @@ src/
                         index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
     keys.ts             key names → byte sequences
-    api-server.ts       unix socket / named pipe server
+    api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
+    cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots
     local-time.ts       local date/time parts for the restart separator and file names
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
-    run-core.ts         runs the core without Electron (`--data-dir`, `--shell`)
-  main/                 Electron main: index.ts, window.ts, ipc.ts, tray.ts, menu.ts, cli-shim.ts
+    run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
+  main/                 Electron main: index.ts, window.ts, ipc.ts, tray.ts, menu.ts,
+                        cli-shim.ts (the app's shim: Electron as Node)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type
   renderer/             index.html, main.ts, sidebar.ts, terminal-view.ts, lock-line.ts,
                         shortcuts.ts, styles.css (own tsconfig with DOM types)
@@ -115,7 +117,8 @@ Many modules are still placeholders; the plan says which task implements each on
 - Core-level tests call `startCore()` with a temp data folder, a temp `home`, the shell override
   `/bin/bash --noprofile --norc` and `loginEnv: sanitizedEnv()`; tests that need a separate
   process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses
-  to start without a data folder).
+  to start without a data folder). Tests of the agent API pass `api: true` and talk to
+  `core.socketPath`; keep temp data folders short (a socket path over 100 bytes moves to `/tmp`).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 

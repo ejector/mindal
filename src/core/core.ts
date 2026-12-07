@@ -1,9 +1,11 @@
-// startCore({dataDir, shellOverride, …}) wires Model + SessionHost + Persistence and returns the
-// dispatch function shared by the window (IPC) and the agent API, and `shutdown()`.
+// startCore({dataDir, shellOverride, api, …}) wires Model + SessionHost + Persistence (and, with
+// `api`, the ApiServer) and returns the dispatch function shared by the window (IPC) and the agent
+// API, and `shutdown()`.
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { ApiServer, socketPathFor } from './api-server';
 import { Model, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId } from './protocol';
@@ -27,8 +29,13 @@ export interface CoreOptions {
   dataDir: string;
   /** A shell command line used as is instead of the user's login shell (tests). */
   shellOverride?: string | ShellSpec;
-  /** The API socket / named pipe path given to sessions; default `<dataDir>/mindal.sock`. */
+  /** The API socket / named pipe path given to sessions (and served with `api`); default `socketPathFor(dataDir)`. */
   socketPath?: string;
+  /**
+   * Serve the agent API on the socket. The socket is taken before the state is loaded, so a second
+   * core on the same data folder fails without touching it.
+   */
+  api?: boolean;
   /** Home folder (the default workspace's cwd and the fallback cwd); default `os.homedir()`. */
   home?: string;
   /** Base environment of shell sessions; default `process.env`. */
@@ -56,13 +63,15 @@ export interface Core {
   /** Folder of the `mindal` shim (first on every session's PATH). */
   readonly binDir: string;
   readonly socketPath: string;
+  /** The agent API server (`api: true`), else null. */
+  readonly api: ApiServer | null;
   /** The kept copy of a corrupted `state.json` (the app says so in the window), else null. */
   readonly corruptStateCopy: string | null;
   /** Runs a protocol method; rejects with a `MindalError` (`invalid_params` for an unknown method). */
   dispatch: Dispatch;
   /** Saves the history snapshots of all sessions now. */
   saveSnapshots(): Promise<void>;
-  /** Saves the snapshots and the state, then kills every session. */
+  /** Closes the API server, saves the snapshots and the state, then kills every session. */
   shutdown(): Promise<void>;
 }
 
@@ -89,12 +98,23 @@ function requiredText(params: Params, key: string): string {
 
 /** Starts the core in `options.dataDir`: restores the saved state, or creates the first-launch workspace. */
 export async function startCore(options: CoreOptions): Promise<Core> {
+  const socketPath = options.socketPath ?? socketPathFor(options.dataDir);
+  // Taken first: a second Mindal on this data folder fails here, before it reads or writes the state.
+  const api = options.api ? await ApiServer.listen({ dataDir: options.dataDir, socketPath }) : null;
+  try {
+    return await startCoreWith(options, socketPath, api);
+  } catch (error) {
+    await api?.close();
+    throw error;
+  }
+}
+
+async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiServer | null): Promise<Core> {
   const dataDir = options.dataDir;
   const home = options.home ?? homedir();
   const now = options.now ?? (() => new Date());
   const binDir = join(dataDir, 'bin');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
-  const socketPath = options.socketPath ?? join(dataDir, 'mindal.sock');
   installShellIntegration(shellIntegrationDir);
 
   const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });
@@ -202,11 +222,14 @@ export async function startCore(options: CoreOptions): Promise<Core> {
   snapshotTimer.unref();
 
   const dispatch = createDispatch(model, host);
+  api?.serve({ model, dispatch });
 
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (): Promise<void> => {
     shutdownPromise ??= (async () => {
       clearInterval(snapshotTimer);
+      // Agents get "shutting down" answers and then "not running", never a half-stopped core.
+      await api?.close();
       try {
         await saveSnapshots();
         // Sessions stay `running` in the saved state, so they get a new shell after the restart.
@@ -222,7 +245,7 @@ export async function startCore(options: CoreOptions): Promise<Core> {
     return shutdownPromise;
   };
 
-  return { model, host, persistence, dataDir, binDir, socketPath, corruptStateCopy, dispatch, saveSnapshots: () => saveSnapshots(), shutdown };
+  return { model, host, persistence, dataDir, binDir, socketPath, api, corruptStateCopy, dispatch, saveSnapshots: () => saveSnapshots(), shutdown };
 }
 
 /**
@@ -295,6 +318,7 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
     },
   };
 
+  // `session.wait` and `events.subscribe` belong to a connection: the ApiServer serves them.
   return async (method, params) => {
     const handler = Object.hasOwn(handlers, method) ? handlers[method] : undefined;
     if (!handler) throw new MindalError('invalid_params', `Unknown method: ${method}`);

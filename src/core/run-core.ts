@@ -4,8 +4,10 @@
 // runner never touches the real app data. Once started it prints one JSON line
 // `{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` to stdout; SIGTERM, SIGINT or
 // SIGHUP save the snapshots and the state, kill the sessions and exit with 0.
-// The API server is added in Task 6.
-import { resolve } from 'node:path';
+// It serves the agent API on the data folder's socket and writes the `mindal` shim (run with
+// this `node`) into `<dataDir>/bin` before the sessions start.
+import { join, resolve } from 'node:path';
+import { writeCliShim } from './cli-shim';
 import { startCore } from './core';
 
 export interface RunCoreArgs {
@@ -40,7 +42,9 @@ async function main(): Promise<void> {
     process.stderr.write(`run-core: ${(error as Error).message}\n`);
     process.exit(2);
   }
-  const core = await startCore({ dataDir: args.dataDir, shellOverride: args.shell });
+  // The bundle lives in out/core; the CLI bundle next to it in out/cli.
+  writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js') });
+  const core = await startCore({ dataDir: args.dataDir, shellOverride: args.shell, api: true });
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;

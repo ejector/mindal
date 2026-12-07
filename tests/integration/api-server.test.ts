@@ -1,0 +1,388 @@
+// The agent API over a real unix socket, with the core on real node-pty and a clean bash:
+// request/response, errors, the event stream, waits, the socket's mode, stale and live sockets,
+// shutdown, the shim and the bundled run-core.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { SOCKET_PATH_FILE } from '../../src/core/api-server';
+import { startCore, type Core, type CoreOptions } from '../../src/core/core';
+import { encodeMessage, NdjsonDecoder, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
+import { sanitizedEnv } from '../test-env';
+
+const posix = process.platform !== 'win32';
+const SHELL = '/bin/bash --noprofile --norc';
+const repoRoot = join(import.meta.dirname, '..', '..');
+// Short root: the socket path must stay below the unix limit. realpath: macOS's /private/var.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-api-')));
+const home = join(root, 'home');
+mkdirSync(home);
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const started: Core[] = [];
+const clients: Client[] = [];
+let counter = 0;
+
+function newDataDir(): string {
+  const dir = join(root, `d${++counter}`);
+  mkdirSync(dir);
+  return dir;
+}
+
+async function start(dataDir = newDataDir(), extra: Partial<CoreOptions> = {}): Promise<Core> {
+  const core = await startCore({
+    dataDir,
+    home,
+    shellOverride: SHELL,
+    shellEnv: { ...sanitizedEnv(), PS1: '$ ' },
+    loginEnv: sanitizedEnv(),
+    host: { killGraceMs: 300 },
+    api: true,
+    ...extra,
+  });
+  started.push(core);
+  return core;
+}
+
+afterEach(async () => {
+  for (const client of clients.splice(0)) client.close();
+  for (const core of started.splice(0)) await core.shutdown();
+});
+
+/** A minimal NDJSON client: numbered requests, answers by id, events in order. */
+class Client {
+  readonly events: EventMessage[] = [];
+  readonly unmatched: Response[] = [];
+  private nextId = 1;
+  private readonly waiting = new Map<number | string, (response: Response) => void>();
+  readonly closed: Promise<void>;
+
+  private constructor(readonly socket: Socket) {
+    const decoder = new NdjsonDecoder({
+      onMessage: (value) => {
+        const message = value as Response & Partial<EventMessage>;
+        if (message.event) this.events.push(message as unknown as EventMessage);
+        else {
+          const resolve = message.id === null ? undefined : this.waiting.get(message.id);
+          if (resolve) {
+            this.waiting.delete(message.id!);
+            resolve(message);
+          } else this.unmatched.push(message);
+        }
+      },
+      onError: (error) => {
+        throw new Error(`bad line from the server: ${JSON.stringify(error)}`);
+      },
+    });
+    socket.on('data', (chunk: Buffer) => decoder.push(chunk));
+    this.closed = new Promise((resolve) => socket.on('close', () => resolve()));
+  }
+
+  static connect(path: string): Promise<Client> {
+    return new Promise((resolve, reject) => {
+      const socket = createConnection(path);
+      socket.once('error', reject);
+      socket.once('connect', () => {
+        const client = new Client(socket);
+        clients.push(client);
+        resolve(client);
+      });
+    });
+  }
+
+  request(method: string, params?: Record<string, unknown>): Promise<Response> {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.waiting.set(id, resolve);
+      this.socket.write(encodeMessage({ id, method, params }));
+    });
+  }
+
+  /** The result, or throws with the error code. */
+  async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+    const response = await this.request(method, params);
+    if ('error' in response) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+    return response.result as T;
+  }
+
+  writeRaw(text: string): void {
+    this.socket.write(text);
+  }
+
+  close(): void {
+    this.socket.destroy();
+  }
+}
+
+async function readText(client: Client, session: string): Promise<string> {
+  return (await client.call<{ text: string }>('session.read', { session })).text;
+}
+
+async function waitForText(client: Client, session: string, needle: RegExp): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const text = await readText(client, session);
+      if (!needle.test(text)) throw new Error(`${String(needle)} not in:\n${text}`);
+    },
+    { timeout: 10_000, interval: 25 },
+  );
+}
+
+async function pendingAfter(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  const marker = Symbol('pending');
+  return (await Promise.race([promise, new Promise((r) => setTimeout(() => r(marker), ms))])) === marker;
+}
+
+describe.runIf(posix)('API server (real socket, real node-pty)', () => {
+  it('listens on <dataDir>/mindal.sock with mode 0600 and writes socket-path', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    expect(core.socketPath).toBe(join(dataDir, 'mindal.sock'));
+    const stat = statSync(core.socketPath);
+    expect(stat.isSocket()).toBe(true);
+    expect(stat.mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8')).toBe(`${core.socketPath}\n`);
+    expect(statSync(join(dataDir, SOCKET_PATH_FILE)).mode & 0o777).toBe(0o600);
+  });
+
+  it('answers requests with results, concurrently on one connection', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    expect(await client.request('app.ping')).toEqual({ id: 1, result: { pong: true } });
+    const [ws] = await client.call<Workspace[]>('workspace.list');
+    expect(ws).toMatchObject({ name: 'default', cwd: home });
+    const session = await client.call<Session>('session.create', { workspace: ws!.id, name: 'worker' });
+    // A long wait does not hold up later requests on the same connection.
+    const wait = client.request('session.wait', { session: session.id, statuses: ['done'] });
+    expect(await client.call('app.ping')).toEqual({ pong: true });
+    await client.call('session.setStatus', { session: session.id, state: 'done' });
+    expect(await wait).toMatchObject({ result: { status: 'done' } });
+  });
+
+  it('answers errors with codes', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    expect(await client.request('nope.nothing')).toEqual({ id: 1, error: { code: 'invalid_params', message: 'Unknown method: nope.nothing' } });
+    expect(await client.request('session.read', { session: 's_zzzz' })).toMatchObject({ error: { code: 'not_found' } });
+    expect(await client.request('session.read', { session: 'shell' })).toMatchObject({ error: { code: 'invalid_params' } });
+    await client.call('workspace.create', { name: 'twin', cwd: home });
+    await client.call('workspace.create', { name: 'twin', cwd: home });
+    expect(await client.request('session.list', { workspace: 'twin' })).toMatchObject({ error: { code: 'ambiguous' } });
+    expect(await client.request('session.wait', { session: 's_zzzz', exit: true })).toMatchObject({ error: { code: 'not_found' } });
+
+    // Malformed lines: answered with id null (or the request's id when it has one), the connection stays.
+    client.writeRaw('{not json\n');
+    client.writeRaw(`${JSON.stringify({ id: 77, params: {} })}\n`);
+    await vi.waitFor(() => expect(client.unmatched).toHaveLength(2));
+    expect(client.unmatched[0]).toMatchObject({ id: null, error: { code: 'invalid_params', message: expect.stringMatching(/^Invalid JSON/) } });
+    expect(client.unmatched[1]).toMatchObject({ id: 77, error: { code: 'invalid_params', message: expect.stringMatching(/^Invalid request/) } });
+    expect(await client.call('app.ping')).toEqual({ pong: true });
+  });
+
+  it('answers a client that half-closes after its request', async () => {
+    const core = await start();
+    const text = await new Promise<string>((resolve, reject) => {
+      const socket = createConnection(core.socketPath);
+      let data = '';
+      socket.on('data', (chunk) => (data += chunk.toString()));
+      socket.on('end', () => resolve(data));
+      socket.on('error', reject);
+      socket.end(encodeMessage({ id: 'a', method: 'app.ping' }));
+    });
+    expect(JSON.parse(text)).toEqual({ id: 'a', result: { pong: true } });
+  });
+
+  it('streams events after the subscribe answer, filtered by workspace', async () => {
+    const core = await start();
+    const all = await Client.connect(core.socketPath);
+    const one = await Client.connect(core.socketPath);
+    const agent = await Client.connect(core.socketPath);
+    expect(await all.call('events.subscribe')).toEqual({ subscribed: true });
+    const demo = await agent.call<Workspace>('workspace.create', { name: 'demo', cwd: home });
+    const other = await agent.call<Workspace>('workspace.create', { name: 'other', cwd: home });
+    expect(await one.call('events.subscribe', { workspace: 'demo' })).toEqual({ subscribed: true });
+    expect(await one.request('events.subscribe', { workspace: 'missing' })).toMatchObject({ error: { code: 'not_found' } });
+
+    const s = await agent.call<Session>('session.create', { workspace: demo.id, name: 'worker' });
+    await agent.call('session.create', { workspace: other.id, name: 'elsewhere' });
+    await agent.call('session.setStatus', { session: s.id, state: 'working', msg: 'busy' });
+
+    await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('session.status'));
+    expect(one.events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated', 'session.status']);
+    expect(one.events[2]).toMatchObject({ event: 'session.status', data: { id: s.id, status: { state: 'working', msg: 'busy' } } });
+    expect(one.events.every((e) => (e.event.startsWith('workspace.') ? e.data.id : (e.data as Session).workspace) === demo.id)).toBe(true);
+
+    await vi.waitFor(() => expect(all.events.filter((e) => e.event === 'session.created')).toHaveLength(2));
+    expect(all.events[0]).toMatchObject({ event: 'workspace.created', data: { name: 'demo' } });
+  });
+
+  it('waits for a status: already reported, still reported after markSeen, cleared by write', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const [shell] = await client.call<Session[]>('session.list');
+    const id = shell!.id;
+
+    await client.call('session.setStatus', { session: id, state: 'done' });
+    await client.call('session.markSeen', { session: id }); // the user looked at it
+    expect(await client.call('session.wait', { session: id, statuses: ['done', 'blocked'] })).toEqual({ status: 'done' });
+
+    // The agent's next write clears the old done: a new wait waits for a new one.
+    await client.call('session.write', { session: id, text: 'echo next' });
+    const wait = client.request('session.wait', { session: id, statuses: ['done'] });
+    expect(await pendingAfter(wait, 300)).toBe(true);
+    await client.call('session.setStatus', { session: id, state: 'working' });
+    expect(await pendingAfter(wait, 100)).toBe(true);
+    await client.call('session.setStatus', { session: id, state: 'done' });
+    expect(await wait).toMatchObject({ result: { status: 'done' } });
+  });
+
+  it('waits for the exit of an exec session, and answers at once once it has exited', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const [ws] = await client.call<Workspace[]>('workspace.list');
+    const s = await client.call<Session>('session.create', { workspace: ws!.id, exec: "sh -c 'sleep 0.3; exit 3'" });
+    expect(await client.call('session.wait', { session: s.id, exit: true, timeoutMs: 10_000 })).toEqual({ exitCode: 3 });
+    expect(await client.call('session.wait', { session: s.id, exit: true })).toEqual({ exitCode: 3 });
+    expect(await client.request('session.wait', { session: s.id, statuses: ['done'] })).toMatchObject({ error: { code: 'exited' } });
+
+    // A shell session: its exit code once the shell exits.
+    const sh = await client.call<Session>('session.create', { workspace: ws!.id });
+    const wait = client.request('session.wait', { session: sh.id, exit: true });
+    await client.call('session.write', { session: sh.id, text: 'exit 5' });
+    await client.call('session.press', { session: sh.id, key: 'enter' });
+    expect(await wait).toMatchObject({ result: { exitCode: 5 } });
+  });
+
+  it('times out a wait', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const [shell] = await client.call<Session[]>('session.list');
+    const started = Date.now();
+    const response = await client.request('session.wait', { session: shell!.id, statuses: ['done'], timeoutMs: 200 });
+    expect(response).toMatchObject({ error: { code: 'timeout', message: expect.stringMatching(/Timed out after 0\.2 s/) } });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(190);
+  });
+
+  it('answers pending waits with "shutting down" and removes the socket and socket-path at shutdown', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    const client = await Client.connect(core.socketPath);
+    const [shell] = await client.call<Session[]>('session.list');
+    const wait = client.request('session.wait', { session: shell!.id, statuses: ['done'] });
+    await pendingAfter(wait, 50);
+    await core.shutdown();
+    started.splice(started.indexOf(core), 1);
+    expect(await wait).toMatchObject({ error: { code: 'internal', message: 'Mindal is shutting down' } });
+    await client.closed;
+    expect(existsSync(core.socketPath)).toBe(false);
+    expect(existsSync(join(dataDir, SOCKET_PATH_FILE))).toBe(false);
+  });
+
+  it('removes a stale socket left by a crash and listens again', async () => {
+    const dataDir = newDataDir();
+    const path = join(dataDir, 'mindal.sock');
+    // A process that listens and is killed leaves its socket file behind.
+    const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(path)}, () => console.log('up'))`], {
+      env: sanitizedEnv(),
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    await new Promise((resolve) => createInterface({ input: child.stdout! }).once('line', resolve));
+    child.kill('SIGKILL');
+    await new Promise((resolve) => child.once('exit', resolve));
+    expect(statSync(path).isSocket()).toBe(true);
+
+    const core = await start(dataDir);
+    const client = await Client.connect(core.socketPath);
+    expect(await client.call('app.ping')).toEqual({ pong: true });
+  });
+
+  it('refuses to start while another core serves the same data folder, without touching its state', async () => {
+    const dataDir = newDataDir();
+    const first = await start(dataDir);
+    const before = readFileSync(join(dataDir, 'state.json'), 'utf8');
+    await expect(start(dataDir)).rejects.toThrow(/already running/);
+    expect(readFileSync(join(dataDir, 'state.json'), 'utf8')).toBe(before);
+    const client = await Client.connect(first.socketPath);
+    expect(await client.call('app.ping')).toEqual({ pong: true });
+  });
+
+  it('refuses a path that exists and is not a socket', async () => {
+    const dataDir = newDataDir();
+    writeFileSync(join(dataDir, 'mindal.sock'), 'not a socket');
+    await expect(start(dataDir)).rejects.toThrow(/not a socket/);
+  });
+
+  it('uses a short /tmp socket for a long data folder', async () => {
+    const dataDir = join(root, 'x'.repeat(100));
+    mkdirSync(dataDir);
+    const core = await start(dataDir);
+    expect(core.socketPath).toMatch(/^\/tmp\/mindal-\d+-[0-9a-f]{12}\.sock$/);
+    expect(statSync(core.socketPath).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8').trim()).toBe(core.socketPath);
+    const client = await Client.connect(core.socketPath);
+    expect(await client.call('app.ping')).toEqual({ pong: true });
+  });
+
+  it('gives sessions MINDAL_SOCKET and the shim folder on PATH; the shim runs the CLI with node', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    const client = await Client.connect(core.socketPath);
+    const [shell] = await client.call<Session[]>('session.list');
+    await client.call('session.write', { session: shell!.id, text: 'echo "sock=$MINDAL_SOCKET"; echo "path=$PATH"' });
+    await client.call('session.press', { session: shell!.id, key: 'enter' });
+    await waitForText(client, shell!.id, /^path=/m);
+    const text = await readText(client, shell!.id);
+    expect(text).toContain(`sock=${core.socketPath}`);
+    expect(text).toMatch(new RegExp(`^path=${join(dataDir, 'bin').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}:`, 'm'));
+  });
+});
+
+describe.runIf(posix)('the run-core shim', () => {
+  it('runs the given script with node, with its data folder and the arguments', async () => {
+    const { writeCliShim } = await import('../../src/core/cli-shim');
+    const dataDir = newDataDir();
+    const script = join(root, 'print-args.js');
+    writeFileSync(script, 'console.log(JSON.stringify({ args: process.argv.slice(2), dataDir: process.env.MINDAL_DATA_DIR, asNode: process.env.ELECTRON_RUN_AS_NODE ?? null }))');
+    const shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script });
+    const result = spawnSync(shim, ['session', 'write', "it's \"quoted\""], { env: { ...sanitizedEnv(), MINDAL_DATA_DIR: '/elsewhere' }, encoding: 'utf8' });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ args: ['session', 'write', "it's \"quoted\""], dataDir, asNode: null });
+  });
+});
+
+describe.runIf(posix)('run-core (bundled) with the API', () => {
+  it('serves the API on its socket and writes the shim before the sessions start', async () => {
+    const dataDir = newDataDir();
+    const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL };
+    delete env.ZDOTDIR;
+    delete env.BASH_ENV;
+    delete env.ENV;
+    const child = spawn(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
+    try {
+      const line = await new Promise<string>((resolve, reject) => {
+        createInterface({ input: child.stdout }).once('line', resolve);
+        void exited.then((code) => reject(new Error(`run-core exited with ${code}: ${stderr}`)));
+      });
+      const ready = JSON.parse(line) as { socket: string };
+      expect(ready.socket).toBe(join(dataDir, 'mindal.sock'));
+      expect(readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8').trim()).toBe(ready.socket);
+      const shim = readFileSync(join(dataDir, 'bin', 'mindal'), 'utf8');
+      expect(shim).toContain(`exec '${process.execPath}' '${join(repoRoot, 'out', 'cli', 'mindal.js')}' "$@"`);
+      expect(shim).not.toContain('ELECTRON_RUN_AS_NODE');
+      const client = await Client.connect(ready.socket);
+      expect(await client.call('app.ping')).toEqual({ pong: true });
+      client.close();
+      child.kill('SIGTERM');
+      expect(await exited).toBe(0);
+      expect(existsSync(ready.socket)).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+});
