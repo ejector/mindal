@@ -55,6 +55,16 @@ export const TITLE_BAR_HEIGHT = 35;
  */
 export const TITLE_BAR_COLOR = '#252526';
 
+/** macOS: the traffic lights' distance from the window's left edge (`trafficLightPosition.x`). */
+export const TRAFFIC_LIGHT_X = 12;
+
+/**
+ * macOS: the width of the bar's gap for the traffic lights (`--traffic-light-gap` in
+ * `src/renderer/styles.css`): their x, the three lights (52 px) and 14 px after them. The page's
+ * gap and the lights' position come from here, so they cannot drift.
+ */
+export const TRAFFIC_LIGHT_GAP = TRAFFIC_LIGHT_X + 52 + 14;
+
 /**
  * The app menu as the page draws it (`app.menu`, Windows and Linux): built in main from the
  * installed menu (`pageMenu()` in `src/main/menu.ts`), so the two cannot drift.

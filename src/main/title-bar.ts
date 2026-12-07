@@ -3,14 +3,12 @@
 // (`titleBarOverlay`, the bar's colours and height); macOS keeps its traffic lights, centred in
 // the bar. The page draws the app menu in the bar off macOS (`pageDrawsMenu`).
 import type { BrowserWindowConstructorOptions } from 'electron';
-import { TITLE_BAR_COLOR, TITLE_BAR_HEIGHT } from '../preload/messages';
+import { TITLE_BAR_COLOR, TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_X } from '../preload/messages';
 
 /** The window buttons' symbol colour. */
 export const TITLE_BAR_SYMBOL_COLOR = '#cccccc';
 /** The height of macOS's traffic lights, in pixels. */
 const TRAFFIC_LIGHT_HEIGHT = 16;
-/** The traffic lights' distance from the window's left edge. */
-const TRAFFIC_LIGHT_X = 12;
 
 export type TitleBarOptions = Pick<BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'trafficLightPosition'>;
 

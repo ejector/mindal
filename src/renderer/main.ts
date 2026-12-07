@@ -5,7 +5,11 @@ import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
-import { TITLE_BAR_COLOR, TITLE_BAR_HEIGHT, type WindowState, type WindowStateMessage } from '../preload/messages';
+import {
+  TITLE_BAR_COLOR,
+  TITLE_BAR_HEIGHT,
+  TRAFFIC_LIGHT_GAP,
+  type WindowState, type WindowStateMessage } from '../preload/messages';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
@@ -18,9 +22,11 @@ const api = window.mindal;
 const sidebarElement = document.getElementById('sidebar')!;
 const terminalElement = document.getElementById('terminal-area')!;
 sidebarElement.dataset.platform = api.platform;
-// The bar's height and colour come from main's constants, which the window frame uses too.
+// The bar's height, colour and traffic-light gap come from main's constants, which the window
+// frame uses too.
 document.documentElement.style.setProperty('--titlebar-height', `${TITLE_BAR_HEIGHT}px`);
 document.documentElement.style.setProperty('--sidebar-bg', TITLE_BAR_COLOR);
+document.documentElement.style.setProperty('--traffic-light-gap', `${TRAFFIC_LIGHT_GAP}px`);
 const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
@@ -158,8 +164,10 @@ const sidebar = new Sidebar(
 state.onChange(() => {
   sidebar.render();
   titleBar.setTitle(barTitle(state));
-  // Electron copies the page's title to the OS window title.
-  document.title = windowTitle(state);
+  // Electron copies the page's title to the OS window title. Written only when it changes:
+  // terminal titles (a spinner) change many times a second.
+  const title = windowTitle(state);
+  if (document.title !== title) document.title = title;
   terminals.retain(state.sessionIds());
   // A newly shown session takes the keyboard, unless the user is working in the sidebar.
   if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();

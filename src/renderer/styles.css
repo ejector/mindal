@@ -5,6 +5,8 @@
      (the window buttons' overlay off macOS) uses too; these are the same values. */
   --titlebar-height: 35px;
   --sidebar-bg: #252526;
+  /* macOS: the traffic lights' gap in the bar; main.ts sets it from TRAFFIC_LIGHT_GAP. */
+  --traffic-light-gap: 78px;
   --terminal-bg: #1e1e1e;
   --border: #333;
   --text: #ccc;
@@ -70,18 +72,20 @@ body {
   align-items: center;
 }
 
+/* No min-width: 0 here: the left column never gets narrower than its content (the traffic-light
+   gap or the icon, and the menu), so the title is cut after it and never runs under the lights. */
 .titlebar-left {
   display: flex;
   align-items: center;
   height: 100%;
-  min-width: 0;
 }
 
 /* The space of macOS's traffic lights (centred in the bar); none in full screen, where macOS
-   hides them. */
+   hides them. Its width is set from main's constant (TRAFFIC_LIGHT_GAP in
+   src/preload/messages.ts), which places the lights too. */
 .titlebar-traffic-lights {
   flex: none;
-  width: 78px;
+  width: var(--traffic-light-gap);
   height: 100%;
 }
 

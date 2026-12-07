@@ -14,7 +14,6 @@ export class TitleBar {
     private readonly element: HTMLElement,
     platform: string,
   ) {
-    element.dataset.platform = platform;
     const content = document.createElement('div');
     content.className = 'titlebar-content';
 

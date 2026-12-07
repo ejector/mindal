@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { titleBarOptions } from '../../src/main/title-bar';
-import { TITLE_BAR_HEIGHT } from '../../src/preload/messages';
+import { TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_GAP, TRAFFIC_LIGHT_X } from '../../src/preload/messages';
 import {
   launchApp,
   mindal,
@@ -30,6 +30,11 @@ test.afterEach(async () => {
 
 const offMac = process.platform !== 'darwin';
 
+/** `navigator` with the Window Controls Overlay API (Electron's `titleBarOverlay`, off macOS). */
+type WcoNavigator = Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect } };
+/** The width of macOS's three traffic lights, in CSS pixels. */
+const TRAFFIC_LIGHTS_WIDTH = 52;
+
 /** The OS window's title, as main sets it. */
 function osWindowTitle(app: ElectronApplication): Promise<string> {
   return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getTitle());
@@ -51,6 +56,23 @@ function sendKey(app: ElectronApplication, keyCode: string): Promise<void> {
   }, keyCode);
 }
 
+/**
+ * Sends a lone Shift from main and waits until the page has seen it: the keys sent before it
+ * have reached the page and come back to main by then (one ordered channel), so their effect on
+ * the window (a native menu bar shown by Alt or F10) has happened. A lone Shift types nothing.
+ */
+async function keyRoundTrip(app: ElectronApplication, window: Page): Promise<void> {
+  await window.evaluate(() => {
+    const page = globalThis as typeof globalThis & { shiftSeen?: boolean };
+    page.shiftSeen = false;
+    globalThis.addEventListener('keyup', (event) => { if (event.key === 'Shift') page.shiftSeen = true; }, { capture: true });
+  });
+  await sendKey(app, 'Shift');
+  await expect
+    .poll(() => window.evaluate(() => (globalThis as typeof globalThis & { shiftSeen?: boolean }).shiftSeen === true))
+    .toBe(true);
+}
+
 function menuBarVisible(app: ElectronApplication): Promise<boolean> {
   return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isMenuBarVisible());
 }
@@ -68,8 +90,7 @@ function appRegion(window: Page, selector: string): Promise<string> {
 /** The right end of the bar's content area: where the window buttons start off macOS. */
 function contentAreaRight(window: Page): Promise<number> {
   return window.evaluate(() => {
-    const overlay = (navigator as Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect } })
-      .windowControlsOverlay;
+    const overlay = (navigator as WcoNavigator).windowControlsOverlay;
     if (overlay?.visible) {
       const rect = overlay.getTitlebarAreaRect();
       return rect.x + rect.width;
@@ -96,8 +117,7 @@ test('the window frame: the page draws the bar; window buttons per OS, no native
 
   if (offMac) {
     const overlay = await window.evaluate(() => {
-      const wco = (navigator as Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect } })
-        .windowControlsOverlay;
+      const wco = (navigator as WcoNavigator).windowControlsOverlay;
       return wco ? { visible: wco.visible, height: wco.getTitlebarAreaRect().height } : null;
     });
     expect(overlay).toEqual({ visible: true, height: TITLE_BAR_HEIGHT });
@@ -105,7 +125,7 @@ test('the window frame: the page draws the bar; window buttons per OS, no native
     expect(await menuBarVisible(app)).toBe(false);
     await sendKey(app, 'Alt');
     await sendKey(app, 'F10');
-    await window.waitForTimeout(300);
+    await keyRoundTrip(app, window);
     expect(await menuBarVisible(app)).toBe(false);
     await expect(window.locator('.titlebar-icon')).toBeVisible();
   } else {
@@ -114,7 +134,11 @@ test('the window frame: the page draws the bar; window buttons per OS, no native
     expect(position!.y * 2 + 16).toBeGreaterThanOrEqual(TITLE_BAR_HEIGHT - 1);
     expect(position!.y * 2 + 16).toBeLessThanOrEqual(TITLE_BAR_HEIGHT + 1);
     await expect(window.locator('.titlebar-icon')).toHaveCount(0);
-    expect((await box(window, '.titlebar-traffic-lights'))!.width).toBeGreaterThan(0);
+    // The page's gap covers the lights (main's constants place both).
+    const gap = (await box(window, '.titlebar-traffic-lights'))!;
+    expect(gap.width).toBe(TRAFFIC_LIGHT_GAP);
+    expect(position!.x).toBe(TRAFFIC_LIGHT_X);
+    expect(gap.x + gap.width).toBeGreaterThanOrEqual(position!.x + TRAFFIC_LIGHTS_WIDTH);
   }
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar.png') });
   await screenshot(window, 'title-bar-window');
@@ -181,6 +205,15 @@ test('the title is centred; in a narrow window it is cut before the left part an
   const narrow = (await box(window, '.titlebar-title'))!;
   const left = (await box(window, '.titlebar-left'))!;
   expect(narrow.x).toBeGreaterThanOrEqual(left.x + left.width - 0.5);
+  if (!offMac) {
+    // The title never starts under the traffic lights: after the gap, which covers them.
+    const gap = (await box(window, '.titlebar-traffic-lights'))!;
+    expect(gap.width).toBe(TRAFFIC_LIGHT_GAP);
+    expect(narrow.x).toBeGreaterThanOrEqual(gap.x + gap.width - 0.5);
+    expect(narrow.x).toBeGreaterThanOrEqual(TRAFFIC_LIGHT_X + TRAFFIC_LIGHTS_WIDTH);
+  }
+  // Off macOS this is the window buttons' left edge; on macOS (no overlay) it is only the
+  // window's right edge, so the bound against the window buttons is checked off macOS only.
   expect(narrow.x + narrow.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-narrow.png') });
 });
