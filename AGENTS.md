@@ -1,0 +1,109 @@
+# AGENTS.md
+
+Instructions for agents (and humans) working on this repository.
+
+## What Mindal is
+
+Mindal is an open, cross-platform terminal (macOS, Linux, Windows) for working with agents,
+built on Electron + node-pty + xterm.js. A sidebar on the left lists workspaces and their
+sessions; the terminal of the selected session is on the right. Agents running in sessions
+(primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
+read them and wait for their statuses, which the sidebar shows.
+
+- Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
+- Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
+- How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+
+## Conventions
+
+- **English only**: code, comments, docs, UI text, CLI messages and commit messages.
+- TypeScript in strict mode (`noUncheckedIndexedAccess` on). Renderer UI is plain TypeScript +
+  DOM, no framework.
+- `src/core/` is host-free: plain Node, never imports `electron`. Only
+  `src/core/pty-backend.ts` imports `node-pty` (the node-pty smoke test is the one exception).
+- The Model in main is the single source of truth; the window and the CLI call the same
+  operations.
+- Open questions that the design doc does not answer: decide them the way agterm
+  (`~/.claude/skills/agterm/` describes its behaviour) or the VS Code integrated terminal does,
+  and record the decision in the plan's `## Decisions` section.
+- Keep `AGENTS.md` and `ARCHITECTURE.md` current: a change to the structure, components, data
+  flow, protocol, CLI commands or conventions updates them in the same commit.
+
+## Test isolation rules
+
+Tests must never touch the real user setup:
+
+- Never the real `~/.claude`: set `CLAUDE_CONFIG_DIR` to a temp folder.
+- Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder.
+- Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
+  environment of anything a test starts.
+- Remove `ELECTRON_RUN_AS_NODE`, `CLAUDECODE` and `CLAUDE_CODE_*` from the environment of
+  launched apps (`tests/e2e/helpers.ts` does this).
+- Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
+  or zsh with a temp `ZDOTDIR`.
+- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit confirmation) and writes
+  screenshots to `test-results/screenshots/`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm install` | install dependencies (postinstall makes node-pty's `spawn-helper` executable) |
+| `npm start` | build everything and launch the app |
+| `npm run build` | `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
+| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
+| `npm test` | vitest: unit + integration projects |
+| `npm run test:unit` / `npm run test:integration` | one vitest project |
+| `npm run test:e2e` | build, then Playwright E2E against the Electron app |
+| `npm run perf` | performance check (Task 12) |
+
+## Source layout
+
+```
+src/
+  core/                 host-free: plain Node, no `electron` imports
+    ids.ts              short prefixed IDs, never reused
+    model.ts            workspaces, sessions, operations, events, name resolution
+    protocol.ts         NDJSON framing, request/response/event types, error codes
+    pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
+    shell.ts            default shell per OS, login args, integration injection
+    shell-env.ts        login-shell environment capture, env sanitizing
+    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133 and OSC 7)
+    session-host.ts     PTY + headless terminal per session
+    keys.ts             key names → byte sequences
+    api-server.ts       unix socket / named pipe server
+    persistence.ts      state.json, history snapshots
+    core.ts             startCore(): wires the pieces together
+    run-core.ts         runs the core without Electron
+  main/                 Electron main: index.ts, window.ts, ipc.ts, tray.ts, menu.ts, cli-shim.ts
+  preload/              contextBridge API (`window.mindal`); api.d.ts holds its type
+  renderer/             index.html, main.ts, sidebar.ts, terminal-view.ts, lock-line.ts,
+                        shortcuts.ts, styles.css (own tsconfig with DOM types)
+  cli/                  main.ts (parser, commands), client.ts, setup-claude.ts, skill.md
+resources/              tray and app icons
+scripts/                build-cli.mjs (esbuild), postinstall.mjs
+tests/
+  unit/                 vitest, no processes or sockets
+  integration/          vitest, real node-pty, sockets, the bundled CLI
+  scenario/             vitest, a fake agent drives Mindal through the CLI
+  e2e/                  Playwright `_electron` (`*.spec.ts`)
+  perf/                 performance check
+```
+
+Many modules are still placeholders; the plan says which task implements each one.
+
+## Notes on tooling
+
+- No `"type": "module"` in `package.json`: electron-vite emits CommonJS for main and preload,
+  and Playwright loads E2E files as CommonJS (use `__dirname` there). Vitest tests run as ESM
+  (use `import.meta.dirname`).
+- xterm packages are pinned to exact matching versions; upgrade them together.
+- node-pty 1.x is N-API: the same binary loads in Node (vitest, `run-core`) and in Electron.
+
+## How to verify a change
+
+1. `npm run typecheck`
+2. `npm test`
+3. For anything the window shows or main does: `npm run test:e2e`, and look at the screenshots
+   in `test-results/screenshots/`.
+4. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.
