@@ -11,10 +11,12 @@ import {
   isolatedEnv,
   launchApp,
   mindalJson,
+  readySelectedSession,
   screenshot,
   selectedSession,
   sessionRow,
   tempDir,
+  typeCommand,
   workspaceGroup,
   type LaunchedApp,
 } from './helpers';
@@ -28,27 +30,12 @@ test.afterEach(async () => {
   for (const dir of extraDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Types a command line into the focused terminal and presses Enter. */
-async function typeCommand(launch: LaunchedApp, command: string): Promise<void> {
-  await launch.window.keyboard.type(command);
-  await launch.window.keyboard.press('Enter');
-}
-
 /** Checks that the numbers the session's terminal shows are consecutive: nothing lost or doubled. */
 async function expectConsecutiveNumbers(launch: LaunchedApp, session: string): Promise<void> {
   const lines = (await launch.window.evaluate((s) => (window as unknown as { mindalDebug: { terminalText(s: string): string[] } }).mindalDebug.terminalText(s), session)) ?? [];
   const numbers = lines.filter((l) => /^\d+$/.test(l)).map(Number);
   expect(numbers.length).toBeGreaterThan(1000);
   for (let i = 1; i < numbers.length; i++) expect(numbers[i]).toBe(numbers[i - 1]! + 1);
-}
-
-/** The selected session's ID once its terminal shows the shell prompt. */
-async function readySelectedSession(launch: LaunchedApp): Promise<string> {
-  await expect(launch.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
-  const id = await selectedSession(launch.window);
-  expect(id).toMatch(/^s_/);
-  await expectTerminalText(launch.window, id!, /\$ $/);
-  return id!;
 }
 
 test('first launch shows the default workspace with its shell selected; typing runs commands', async () => {

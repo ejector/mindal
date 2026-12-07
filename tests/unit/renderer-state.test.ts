@@ -1,7 +1,8 @@
-// The renderer's DOM-free parts: the window's state and selection (`AppState`) and the ordering
-// of output around snapshots (`OutputGate`).
+// The renderer's DOM-free parts: the window's state and selection (`AppState`), the ordering
+// of output around snapshots (`OutputGate`) and the navigation rules (`navigation.ts`).
 import { describe, expect, it, vi } from 'vitest';
 import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { needsAttention, nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from '../../src/renderer/navigation';
 import { OutputGate, type OutputBatch } from '../../src/renderer/output-gate';
 import { AppState } from '../../src/renderer/state';
 
@@ -163,5 +164,51 @@ describe('OutputGate', () => {
     expect(gate.push(batch(2, 2))).toEqual([]);
     expect(gate.ready(10)).toEqual([]);
     expect(gate.push(batch(11, 12))).toEqual([batch(11, 12)]);
+  });
+});
+
+describe('navigation', () => {
+  const flat = [
+    session('s_1', 'ws_a'),
+    session('s_2', 'ws_a', { status: { state: 'done', msg: null, at: 1 } }),
+    session('s_3', 'ws_b', { status: { state: 'working', msg: null, at: 1 } }),
+    session('s_4', 'ws_b', { status: { state: 'blocked', msg: null, at: 1 } }),
+  ];
+
+  it('steps to the next and previous session, wrapping around', () => {
+    expect(stepSession(flat, 's_1', 1)).toBe('s_2');
+    expect(stepSession(flat, 's_4', 1)).toBe('s_1');
+    expect(stepSession(flat, 's_1', -1)).toBe('s_4');
+    expect(stepSession(flat, null, 1)).toBe('s_1');
+    expect(stepSession(flat, null, -1)).toBe('s_4');
+    expect(stepSession([], null, 1)).toBeNull();
+  });
+
+  it('picks a session by its number in the workspace', () => {
+    expect(sessionByNumber(flat.slice(2), 1)).toBe('s_3');
+    expect(sessionByNumber(flat.slice(2), 2)).toBe('s_4');
+    expect(sessionByNumber(flat.slice(2), 3)).toBeNull();
+  });
+
+  it('jumps to the next blocked or done session after the selected one, the selected one last', () => {
+    expect(nextAttention(flat, 's_1')).toBe('s_2');
+    expect(nextAttention(flat, 's_2')).toBe('s_4');
+    expect(nextAttention(flat, 's_4')).toBe('s_2');
+    expect(nextAttention(flat, null)).toBe('s_2');
+    expect(nextAttention([flat[1]!], 's_2')).toBe('s_2');
+    expect(nextAttention([flat[0]!, flat[2]!], 's_1')).toBeNull();
+  });
+
+  it('marks a blocked or done session seen when it is opened or shown in the focused window', () => {
+    const done = flat[1]!;
+    const blocked = flat[3]!;
+    expect(needsAttention(done)).toBe(true);
+    expect(needsAttention(flat[2]!)).toBe(false);
+    expect(shouldMarkSeen(done, { opened: true, focused: false })).toBe(true);
+    expect(shouldMarkSeen(blocked, { opened: false, focused: true })).toBe(true);
+    expect(shouldMarkSeen(done, { opened: false, focused: false })).toBe(false);
+    expect(shouldMarkSeen(flat[0]!, { opened: true, focused: true })).toBe(false);
+    expect(shouldMarkSeen(session('s_5', 'ws_a', { status: { state: 'error', msg: null, at: 1 } }), { opened: true, focused: true })).toBe(false);
+    expect(shouldMarkSeen(undefined, { opened: true, focused: true })).toBe(false);
   });
 });

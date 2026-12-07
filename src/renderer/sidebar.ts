@@ -1,11 +1,20 @@
 // Sidebar: workspaces (name, add-session and close buttons) and their sessions (name, title as
-// secondary text, close button; exited sessions dimmed). Click selects; double-click renames
-// inline (Enter or leaving the field saves, Esc cancels).
-import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
+// secondary text, status indicator, close button; exited sessions dimmed). Click selects;
+// double-click renames inline (Enter or leaving the field saves, Esc cancels).
+//
+// Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
+// Up/Down then move through workspaces and sessions (a session is selected as it is reached),
+// Enter on macOS / F2 on Windows and Linux renames the item, Esc goes back to the terminal (as
+// does Enter on Windows and Linux). Clicking a session puts the focus into its terminal.
+import type { Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
+import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
 
 export interface SidebarActions {
-  selectSession(id: SessionId): void;
+  /** The user picked a session (`focusTerminal`: by mouse; the keyboard keeps the focus in the sidebar). */
+  selectSession(id: SessionId, focusTerminal: boolean): void;
+  /** Gives the keyboard focus to the shown terminal. */
+  focusTerminal(): void;
   selectWorkspace(id: WorkspaceId): void;
   newSession(workspace: WorkspaceId): void;
   newWorkspace(): void;
@@ -17,6 +26,17 @@ export interface SidebarActions {
 }
 
 type Editing = { kind: 'workspace' | 'session'; id: string };
+/** A sidebar item: a workspace row or a session row. */
+type Item = Editing;
+
+/** The indicator per status: text of the badge (none for the animated `working` and for `idle`). */
+const STATUS_BADGES: Record<StatusState, string> = {
+  working: '',
+  blocked: 'blocked',
+  done: 'done',
+  error: 'error',
+  idle: '',
+};
 
 function button(className: string, label: string, title: string, onClick: () => void): HTMLButtonElement {
   const b = document.createElement('button');
@@ -44,6 +64,7 @@ interface SessionItem {
   row: HTMLDivElement;
   name: HTMLSpanElement;
   title: HTMLSpanElement;
+  status: HTMLSpanElement;
 }
 
 /** Puts `children` into `parent` in this order, moving only what is out of place. */
@@ -66,11 +87,14 @@ export class Sidebar {
    */
   private readonly workspaceItems = new Map<WorkspaceId, WorkspaceItem>();
   private readonly sessionItems = new Map<SessionId, SessionItem>();
+  /** The item the keyboard acts on while the sidebar has the focus (the selected session otherwise). */
+  private cursor: Item | null = null;
 
   constructor(
     private readonly root: HTMLElement,
     private readonly state: AppState,
     private readonly actions: SidebarActions,
+    private readonly platform: string,
   ) {
     const header = document.createElement('div');
     header.className = 'sidebar-header';
@@ -80,7 +104,70 @@ export class Sidebar {
     header.append(title, button('new-workspace', '+', 'New workspace', () => actions.newWorkspace()));
     this.list = document.createElement('div');
     this.list.className = 'sidebar-list';
+    this.list.tabIndex = 0;
+    this.list.setAttribute('role', 'tree');
+    this.list.setAttribute('aria-label', 'Workspaces and sessions');
+    this.list.addEventListener('keydown', (event) => this.onKeyDown(event));
+    this.list.addEventListener('focus', () => this.render());
+    this.list.addEventListener('blur', () => this.render());
+    // A click on the list's empty space focuses the sidebar (rows decide for themselves).
+    this.list.addEventListener('click', (event) => {
+      if (event.target === this.list) this.focusList(null);
+    });
     root.replaceChildren(header, this.list);
+  }
+
+  /** Whether the keyboard focus is in the sidebar (its list or a rename field). */
+  hasFocus(): boolean {
+    return this.root.contains(document.activeElement);
+  }
+
+  /** Focuses the list with the keyboard on `item` (the selected session when null). */
+  private focusList(item: Item | null): void {
+    this.cursor = item;
+    this.list.focus();
+    this.render();
+  }
+
+  /** Every item in sidebar order. */
+  private items(): Item[] {
+    return this.state.workspaceList().flatMap((ws): Item[] => [
+      { kind: 'workspace', id: ws.id },
+      ...this.state.sessionsOf(ws.id).map((s): Item => ({ kind: 'session', id: s.id })),
+    ]);
+  }
+
+  /** The item the keyboard acts on: the cursor if it still exists, else the selected session. */
+  private current(): Item | null {
+    const items = this.items();
+    const cursor = this.cursor;
+    if (cursor && items.some((i) => i.kind === cursor.kind && i.id === cursor.id)) return cursor;
+    const selected = this.state.selected;
+    if (selected !== null && this.state.session(selected)) return { kind: 'session', id: selected };
+    return items[0] ?? null;
+  }
+
+  private onKeyDown(event: KeyboardEvent): void {
+    if (event.target !== this.list || this.editing) return;
+    const current = this.current();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const items = this.items();
+      if (items.length === 0) return;
+      const index = current ? items.findIndex((i) => i.kind === current.kind && i.id === current.id) : -1;
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const next = items[Math.min(Math.max(index + delta, 0), items.length - 1)]!;
+      this.cursor = next;
+      if (next.kind === 'session') this.actions.selectSession(next.id, false);
+      else this.actions.selectWorkspace(next.id);
+      this.render();
+    } else if (isRenameKey(event, this.platform)) {
+      event.preventDefault();
+      if (current) this.startRename(current.kind, current.id);
+    } else if (event.key === 'Escape' || event.key === 'Enter') {
+      event.preventDefault();
+      this.actions.focusTerminal();
+    }
   }
 
   render(): void {
@@ -122,12 +209,16 @@ export class Sidebar {
         button('add-session', '+', 'New session', () => this.actions.newSession(ws.id)),
         button('close', '×', 'Close workspace', () => this.actions.closeWorkspace(ws.id)),
       );
-      row.addEventListener('click', () => this.actions.selectWorkspace(ws.id));
+      row.addEventListener('click', () => {
+        this.actions.selectWorkspace(ws.id);
+        this.focusList({ kind: 'workspace', id: ws.id });
+      });
       row.addEventListener('dblclick', () => this.startRename('workspace', ws.id));
       item = { group, row, name };
       this.workspaceItems.set(ws.id, item);
     }
     item.group.classList.toggle('selected-workspace', ws.id === this.state.selectedWorkspace);
+    item.row.classList.toggle('cursor', this.isCursor('workspace', ws.id));
     if (item.row.title !== ws.cwd) item.row.title = ws.cwd;
     if (item.name.textContent !== ws.name) item.name.textContent = ws.name;
     return item;
@@ -146,13 +237,20 @@ export class Sidebar {
       const title = document.createElement('span');
       title.className = 'session-title';
       text.append(name, title);
-      row.append(text, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
-      row.addEventListener('click', () => this.actions.selectSession(session.id));
+      const status = document.createElement('span');
+      status.className = 'status';
+      row.append(text, status, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
+      row.addEventListener('click', () => {
+        this.cursor = null;
+        this.actions.selectSession(session.id, true);
+      });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
-      item = { row, name, title };
+      item = { row, name, title, status };
       this.sessionItems.set(session.id, item);
     }
     const { row, name, title } = item;
+    this.renderStatus(item, session);
+    row.classList.toggle('cursor', this.isCursor('session', session.id));
     if (row.dataset.state !== session.state) row.dataset.state = session.state;
     row.classList.toggle('exited', session.state === 'exited');
     const selected = session.id === this.state.selected;
@@ -166,7 +264,28 @@ export class Sidebar {
     return row;
   }
 
-  /** Replaces the item's name with a text field (double-click; Task 9's Enter/F2 shortcut too). */
+  /** The status indicator: animated for `working`, a badge for `blocked`, `done` and `error`, nothing for `idle`. */
+  private renderStatus(item: SessionItem, session: Session): void {
+    const { state, msg } = session.status;
+    const { row, status } = item;
+    if (row.dataset.status !== state) row.dataset.status = state;
+    if (status.dataset.state !== state) status.dataset.state = state;
+    const badge = STATUS_BADGES[state];
+    if (status.textContent !== badge) status.textContent = badge;
+    const label = state === 'idle' ? '' : msg ? `${state}: ${msg}` : state;
+    if (status.title !== label) status.title = label;
+    if (label) status.setAttribute('aria-label', label);
+    else status.removeAttribute('aria-label');
+  }
+
+  /** Whether the item shows the keyboard cursor (only while the list has the focus). */
+  private isCursor(kind: Item['kind'], id: string): boolean {
+    if (document.activeElement !== this.list) return false;
+    const current = this.current();
+    return current !== null && current.kind === kind && current.id === id;
+  }
+
+  /** Replaces the item's name with a text field (double-click, or Enter / F2 in the focused sidebar). */
   startRename(kind: Editing['kind'], id: string): void {
     if (this.editing) return;
     const current = kind === 'workspace' ? this.state.workspace(id)?.name : this.state.session(id)?.name;
@@ -191,8 +310,11 @@ export class Sidebar {
         await (kind === 'workspace' ? this.actions.renameWorkspace(id, name) : this.actions.renameSession(id, name));
       }
       // The label is kept across renders: put it back, and the render brings its text up to date.
+      const hadFocus = document.activeElement === input;
       input.replaceWith(label);
       this.editing = null;
+      // A rename started from the keyboard goes back to the list; from a double-click as well.
+      if (hadFocus) this.list.focus();
       this.render();
     };
     input.addEventListener('keydown', (event) => {

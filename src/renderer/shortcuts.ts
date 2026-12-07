@@ -1,2 +1,96 @@
-// Lets app shortcuts through xterm's key handler. Implemented in Task 9.
-export {};
+// The app's keyboard shortcuts in the window. `commandFor` finds the menu command of a key: the
+// window runs it and cancels the key, so neither the program in the terminal nor the menu's own
+// accelerator acts on it as well (Electron gives the menu only the keys the page left unhandled).
+// The terminal's key handler asks `isAppShortcut`: xterm.js neither sends those keys to the
+// program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
+// (unit-tested with plain objects). Also: which input flashes the lock line.
+import { acceleratorFor, appAccelerators, SHORTCUTS, type AppCommand } from '../preload/commands';
+
+/** The parts of a `KeyboardEvent` the matcher reads. */
+export interface KeyLike {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+interface ParsedAccelerator {
+  ctrl: boolean;
+  shift: boolean;
+  alt: boolean;
+  meta: boolean;
+  /** `KeyboardEvent.code` of the key (physical key, so Shift+] still matches `BracketRight`). */
+  code: string;
+}
+
+const NAMED_CODES: Record<string, string> = {
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  Tab: 'Tab',
+  Enter: 'Enter',
+  Space: 'Space',
+};
+
+/** Parses an Electron accelerator such as `Ctrl+Shift+T`, `Cmd+Shift+]`, `Alt+1` or `F2`. */
+export function parseAccelerator(accelerator: string): ParsedAccelerator {
+  const parts = accelerator.split('+');
+  const key = parts.pop() ?? '';
+  const mods = new Set(parts.map((p) => p.toLowerCase()));
+  let code: string;
+  if (/^[A-Z]$/i.test(key)) code = `Key${key.toUpperCase()}`;
+  else if (/^[0-9]$/.test(key)) code = `Digit${key}`;
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) code = key;
+  else code = NAMED_CODES[key] ?? key;
+  return {
+    ctrl: mods.has('ctrl') || mods.has('control'),
+    shift: mods.has('shift'),
+    alt: mods.has('alt') || mods.has('option'),
+    meta: mods.has('cmd') || mods.has('command') || mods.has('super') || mods.has('meta'),
+    code,
+  };
+}
+
+/** True when the event is exactly this accelerator (same modifiers, same key). */
+export function matchesAccelerator(event: KeyLike, accelerator: string): boolean {
+  const a = parseAccelerator(accelerator);
+  return (
+    event.code === a.code &&
+    event.ctrlKey === a.ctrl &&
+    event.shiftKey === a.shift &&
+    event.altKey === a.alt &&
+    event.metaKey === a.meta
+  );
+}
+
+/**
+ * True when the key belongs to the app, not the program in the terminal: on macOS every ⌘ key
+ * (the menu's shortcuts, copy/paste, Quit, Hide…; programs never get ⌘), elsewhere exactly the
+ * app's accelerators.
+ */
+export function isAppShortcut(event: KeyLike, platform: string): boolean {
+  if (platform === 'darwin' && event.metaKey) return true;
+  return appAccelerators(platform).some((accelerator) => matchesAccelerator(event, accelerator));
+}
+
+/** The menu command of a key (the design doc's shortcut table), or null. */
+export function commandFor(event: KeyLike, platform: string): AppCommand | null {
+  const shortcut = SHORTCUTS.find((s) => matchesAccelerator(event, acceleratorFor(s, platform)));
+  if (!shortcut) return null;
+  return shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number };
+}
+
+/** The key that renames the item selected in the sidebar while the sidebar has focus. */
+export function isRenameKey(event: KeyLike, platform: string): boolean {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
+  return platform === 'darwin' ? event.key === 'Enter' : event.key === 'F2';
+}
+
+/** Focus reports (`ESC[I`, `ESC[O`) are sent by the terminal itself, not typed: they do not flash the lock line. */
+const FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O']);
+
+/** Whether input the terminal produced in a locked session flashes the lock line (Enter unlocks instead). */
+export function flashesLockLine(data: string): boolean {
+  return data !== '\r' && !FOCUS_REPORTS.has(data);
+}

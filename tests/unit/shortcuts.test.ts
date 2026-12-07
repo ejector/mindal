@@ -1,0 +1,159 @@
+// The keyboard shortcuts: the per-OS table, the key matcher, the commands the window runs, the
+// keys let through xterm.js, the menu built from the table, and the lock line's flash rule.
+import { describe, expect, it } from 'vitest';
+import { menuTemplate } from '../../src/main/menu';
+import type { MenuItemConstructorOptions } from 'electron';
+import { appAccelerators, isAppCommand, SHORTCUTS, type AppCommand } from '../../src/preload/commands';
+import { commandFor, flashesLockLine, isAppShortcut, isRenameKey, matchesAccelerator, parseAccelerator, type KeyLike } from '../../src/renderer/shortcuts';
+
+/** A key event: `code` and modifiers; `key` defaults to the code's character. */
+function key(code: string, mods: Partial<Pick<KeyLike, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>> = {}, keyName?: string): KeyLike {
+  const fallback = code.startsWith('Key') ? code.slice(3).toLowerCase() : code.startsWith('Digit') ? code.slice(5) : code;
+  return { code, key: keyName ?? fallback, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods };
+}
+
+describe('parseAccelerator / matchesAccelerator', () => {
+  it('parses modifiers and keys into physical key codes', () => {
+    expect(parseAccelerator('Ctrl+Shift+T')).toEqual({ ctrl: true, shift: true, alt: false, meta: false, code: 'KeyT' });
+    expect(parseAccelerator('Cmd+Shift+]')).toEqual({ ctrl: false, shift: true, alt: false, meta: true, code: 'BracketRight' });
+    expect(parseAccelerator('Alt+3')).toMatchObject({ alt: true, code: 'Digit3' });
+    expect(parseAccelerator('Ctrl+Tab')).toMatchObject({ ctrl: true, code: 'Tab' });
+    expect(parseAccelerator('F2')).toMatchObject({ ctrl: false, code: 'F2' });
+  });
+
+  it('needs exactly the same modifiers', () => {
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true }), 'Ctrl+Shift+T')).toBe(true);
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true }), 'Ctrl+Shift+T')).toBe(false);
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true, altKey: true }), 'Ctrl+Shift+T')).toBe(false);
+    // Shift+] types `}`: the physical key still matches.
+    expect(matchesAccelerator(key('BracketRight', { metaKey: true, shiftKey: true }, '}'), 'Cmd+Shift+]')).toBe(true);
+  });
+});
+
+describe('commandFor', () => {
+  it('maps the design doc table on macOS', () => {
+    const mac = (k: KeyLike) => commandFor(k, 'darwin');
+    expect(mac(key('KeyT', { metaKey: true }))).toEqual({ command: 'session.new' });
+    expect(mac(key('KeyW', { metaKey: true }))).toEqual({ command: 'session.close' });
+    expect(mac(key('KeyN', { metaKey: true, shiftKey: true }))).toEqual({ command: 'workspace.new' });
+    expect(mac(key('BracketRight', { metaKey: true, shiftKey: true }))).toEqual({ command: 'session.next' });
+    expect(mac(key('BracketLeft', { metaKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
+    expect(mac(key('Digit4', { metaKey: true }))).toEqual({ command: 'session.number', number: 4 });
+    expect(mac(key('KeyJ', { metaKey: true }))).toEqual({ command: 'session.nextAttention' });
+    // The other platforms' keys are the program's on macOS.
+    expect(mac(key('KeyT', { ctrlKey: true, shiftKey: true }))).toBeNull();
+    expect(mac(key('Digit4', { altKey: true }))).toBeNull();
+    // Copy and paste are menu roles, not window commands.
+    expect(mac(key('KeyC', { metaKey: true }))).toBeNull();
+  });
+
+  it('maps the design doc table on Windows and Linux', () => {
+    for (const platform of ['linux', 'win32']) {
+      const other = (k: KeyLike) => commandFor(k, platform);
+      expect(other(key('KeyT', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.new' });
+      expect(other(key('KeyW', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.close' });
+      expect(other(key('KeyN', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'workspace.new' });
+      expect(other(key('Tab', { ctrlKey: true }))).toEqual({ command: 'session.next' });
+      expect(other(key('Tab', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
+      expect(other(key('Digit9', { altKey: true }))).toEqual({ command: 'session.number', number: 9 });
+      expect(other(key('KeyJ', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.nextAttention' });
+      // Ctrl+<letter> belongs to the program.
+      expect(other(key('KeyT', { ctrlKey: true }))).toBeNull();
+      expect(other(key('KeyW', { ctrlKey: true }))).toBeNull();
+      expect(other(key('KeyT', { metaKey: true }))).toBeNull();
+    }
+  });
+});
+
+describe('isAppShortcut', () => {
+  it('lets every ⌘ key through on macOS, and nothing a program types', () => {
+    expect(isAppShortcut(key('KeyQ', { metaKey: true }), 'darwin')).toBe(true);
+    expect(isAppShortcut(key('KeyC', { metaKey: true }), 'darwin')).toBe(true);
+    expect(isAppShortcut(key('KeyC', { ctrlKey: true }), 'darwin')).toBe(false);
+    expect(isAppShortcut(key('KeyA'), 'darwin')).toBe(false);
+    expect(isAppShortcut(key('Enter', {}, 'Enter'), 'darwin')).toBe(false);
+  });
+
+  it('lets exactly the app accelerators through on Windows and Linux', () => {
+    expect(isAppShortcut(key('KeyC', { ctrlKey: true, shiftKey: true }), 'linux')).toBe(true);
+    expect(isAppShortcut(key('KeyV', { ctrlKey: true, shiftKey: true }), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Tab', { ctrlKey: true }), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Digit1', { altKey: true }), 'win32')).toBe(true);
+    expect(isAppShortcut(key('KeyR', { ctrlKey: true, shiftKey: true }), 'win32')).toBe(true);
+    expect(isAppShortcut(key('KeyC', { ctrlKey: true }), 'linux')).toBe(false);
+    expect(isAppShortcut(key('KeyR', { ctrlKey: true }), 'linux')).toBe(false);
+    expect(isAppShortcut(key('Tab'), 'linux')).toBe(false);
+    expect(isAppShortcut(key('KeyB', { altKey: true }), 'linux')).toBe(false);
+  });
+
+  it('covers every command and copy/paste on each platform', () => {
+    expect(appAccelerators('darwin')).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9']));
+    expect(appAccelerators('linux')).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9']));
+  });
+});
+
+describe('isRenameKey', () => {
+  it('is Enter on macOS and F2 elsewhere, without modifiers', () => {
+    expect(isRenameKey(key('Enter', {}, 'Enter'), 'darwin')).toBe(true);
+    expect(isRenameKey(key('F2', {}, 'F2'), 'darwin')).toBe(false);
+    expect(isRenameKey(key('F2', {}, 'F2'), 'linux')).toBe(true);
+    expect(isRenameKey(key('Enter', {}, 'Enter'), 'win32')).toBe(false);
+    expect(isRenameKey(key('Enter', { metaKey: true }, 'Enter'), 'darwin')).toBe(false);
+  });
+});
+
+describe('isAppCommand', () => {
+  it('accepts the menu commands and rejects anything else', () => {
+    expect(isAppCommand({ command: 'session.new' })).toBe(true);
+    expect(isAppCommand({ command: 'session.number', number: 3 })).toBe(true);
+    expect(isAppCommand({ command: 'session.number' })).toBe(false);
+    expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);
+    expect(isAppCommand({ command: 'session.new', number: 1 })).toBe(false);
+    expect(isAppCommand({ command: 'app.quit' })).toBe(false);
+    expect(isAppCommand('session.new')).toBe(false);
+    expect(isAppCommand(null)).toBe(false);
+  });
+});
+
+/** Every item of a menu template, depth first. */
+function flatten(items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
+  return items.flatMap((item) => [item, ...(Array.isArray(item.submenu) ? flatten(item.submenu) : [])]);
+}
+
+describe('menuTemplate', () => {
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    it(`has an item per shortcut with the ${platform} accelerator, which sends its command`, () => {
+      const sent: AppCommand[] = [];
+      const items = flatten(menuTemplate({ platform, send: (c) => sent.push(c) }));
+      for (const shortcut of SHORTCUTS) {
+        const id = shortcut.number === undefined ? shortcut.command : `${shortcut.command}.${shortcut.number}`;
+        const item = items.find((i) => i.id === id);
+        expect(item, id).toBeDefined();
+        expect(item!.accelerator).toBe(platform === 'darwin' ? shortcut.mac : shortcut.other);
+        expect(item!.label).toBe(shortcut.label);
+        (item!.click as () => void)();
+        expect(sent.at(-1)).toEqual(shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number });
+      }
+      const copy = items.find((i) => i.role === 'copy');
+      const paste = items.find((i) => i.role === 'paste');
+      expect(copy?.accelerator).toBe(platform === 'darwin' ? 'Cmd+C' : 'Ctrl+Shift+C');
+      expect(paste?.accelerator).toBe(platform === 'darwin' ? 'Cmd+V' : 'Ctrl+Shift+V');
+      // Nothing takes Ctrl+A or Ctrl+R from the programs on Windows and Linux.
+      if (platform !== 'darwin') {
+        expect(items.find((i) => i.role === 'selectAll')).toBeUndefined();
+        expect(items.find((i) => i.role === 'reload')?.accelerator).toBe('Ctrl+Shift+R');
+      }
+    });
+  }
+});
+
+describe('flashesLockLine', () => {
+  it('flashes on typed input, not on Enter (which unlocks) or focus reports', () => {
+    expect(flashesLockLine('x')).toBe(true);
+    expect(flashesLockLine('\x1b[A')).toBe(true);
+    expect(flashesLockLine('pasted text')).toBe(true);
+    expect(flashesLockLine('\r')).toBe(false);
+    expect(flashesLockLine('\x1b[I')).toBe(false);
+    expect(flashesLockLine('\x1b[O')).toBe(false);
+  });
+});

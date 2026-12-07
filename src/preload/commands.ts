@@ -1,0 +1,73 @@
+// The window commands the app menu sends to the renderer, and their keyboard shortcuts per OS
+// (the design doc's table). Shared by main (`menu.ts` builds the menu from it) and the renderer
+// (`shortcuts.ts` lets these keys through xterm.js to the menu). No Electron or DOM here.
+//
+// Accelerators use Electron's syntax. macOS uses ⌘; Windows and Linux use Ctrl+Shift, Ctrl+Tab and
+// Alt+N, because programs in the terminal need Ctrl+<letter> (like VS Code and Windows Terminal).
+
+/** The command channel: main → renderer, one `AppCommand` per menu click. */
+export const COMMAND_CHANNEL = 'mindal:command';
+
+export type CommandName =
+  | 'session.new'
+  | 'session.close'
+  | 'workspace.new'
+  | 'session.next'
+  | 'session.previous'
+  | 'session.number'
+  | 'session.nextAttention';
+
+/** A menu command; `number` (1–9) is the session's position in the selected workspace. */
+export interface AppCommand {
+  command: CommandName;
+  number?: number;
+}
+
+export interface Shortcut extends AppCommand {
+  /** The menu item's label. */
+  label: string;
+  /** Accelerator on macOS. */
+  mac: string;
+  /** Accelerator on Windows and Linux. */
+  other: string;
+}
+
+export const SHORTCUTS: readonly Shortcut[] = [
+  { command: 'session.new', label: 'New Session', mac: 'Cmd+T', other: 'Ctrl+Shift+T' },
+  { command: 'workspace.new', label: 'New Workspace…', mac: 'Cmd+Shift+N', other: 'Ctrl+Shift+N' },
+  { command: 'session.close', label: 'Close Session', mac: 'Cmd+W', other: 'Ctrl+Shift+W' },
+  { command: 'session.next', label: 'Next Session', mac: 'Cmd+Shift+]', other: 'Ctrl+Tab' },
+  { command: 'session.previous', label: 'Previous Session', mac: 'Cmd+Shift+[', other: 'Ctrl+Shift+Tab' },
+  { command: 'session.nextAttention', label: 'Next Blocked or Done Session', mac: 'Cmd+J', other: 'Ctrl+Shift+J' },
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(
+    (n): Shortcut => ({ command: 'session.number', number: n, label: `Session ${n}`, mac: `Cmd+${n}`, other: `Alt+${n}` }),
+  ),
+];
+
+/** Copy and paste (menu roles acting on the terminal's selection and the clipboard). */
+export const COPY_ACCELERATOR = { mac: 'Cmd+C', other: 'Ctrl+Shift+C' } as const;
+export const PASTE_ACCELERATOR = { mac: 'Cmd+V', other: 'Ctrl+Shift+V' } as const;
+/** Reloading the window and its developer tools (Ctrl+R and Ctrl+I belong to the programs elsewhere). */
+export const RELOAD_ACCELERATOR = { mac: 'Cmd+R', other: 'Ctrl+Shift+R' } as const;
+export const DEVTOOLS_ACCELERATOR = { mac: 'Alt+Cmd+I', other: 'Ctrl+Shift+I' } as const;
+
+/** The accelerator of `entry` on `platform` (a Node `process.platform` value). */
+export function acceleratorFor(entry: { mac: string; other: string }, platform: string): string {
+  return platform === 'darwin' ? entry.mac : entry.other;
+}
+
+/** Every app accelerator on `platform`: the shortcuts, copy, paste, reload and developer tools. */
+export function appAccelerators(platform: string): string[] {
+  return [...SHORTCUTS, COPY_ACCELERATOR, PASTE_ACCELERATOR, RELOAD_ACCELERATOR, DEVTOOLS_ACCELERATOR].map((entry) =>
+    acceleratorFor(entry, platform),
+  );
+}
+
+/** Checks a value received over IPC. */
+export function isAppCommand(value: unknown): value is AppCommand {
+  if (!value || typeof value !== 'object') return false;
+  const { command, number } = value as Record<string, unknown>;
+  if (!SHORTCUTS.some((s) => s.command === command)) return false;
+  if (command === 'session.number') return typeof number === 'number' && Number.isInteger(number) && number >= 1 && number <= 9;
+  return number === undefined;
+}

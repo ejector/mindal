@@ -1,5 +1,6 @@
 // Shape of `window.mindal`, shared by the preload and the renderer.
 import type { EventMessage, SessionId } from '../core/types';
+import type { AppCommand } from './commands';
 import type { OutputMessage } from './messages';
 
 export interface MindalApi {
@@ -14,6 +15,8 @@ export interface MindalApi {
   onEvent(listener: (message: EventMessage) => void): () => void;
   /** Output of attached sessions; returns the unsubscribe function. */
   onOutput(listener: (message: OutputMessage) => void): () => void;
+  /** Commands from the app menu (its keyboard shortcuts); returns the unsubscribe function. */
+  onCommand(listener: (command: AppCommand) => void): () => void;
   /** Tells main the terminal has parsed `chars` characters of a session's output (flow control). */
   ack(session: SessionId, chars: number): void;
 }

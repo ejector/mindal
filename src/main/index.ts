@@ -1,11 +1,13 @@
 // Electron main: data folder, single-instance lock, the core (Model, sessions, agent API), the
-// CLI shim, the window and the IPC bridge.
+// CLI shim, the window, the app menu and the IPC bridge.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, Menu } from 'electron';
 import { startCore, type Core } from '../core/core';
+import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
+import { menuTemplate } from './menu';
 import { createMainWindow } from './window';
 
 // `MINDAL_DATA_DIR` overrides the data folder (tests, several isolated instances).
@@ -48,6 +50,12 @@ async function pickFolder(window: BrowserWindow | null): Promise<string | null> 
   };
   const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
   return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
+/** A menu command goes to the window (the focused one, else the main window). */
+function sendCommand(command: AppCommand): void {
+  const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  if (target && !target.isDestroyed()) target.webContents.send(COMMAND_CHANNEL, command);
 }
 
 /** A failed start: says why, stops what already started and exits 1. */
@@ -93,6 +101,7 @@ async function start(): Promise<void> {
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
     });
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand })));
     mainWindow = createMainWindow();
   } catch (error) {
     await failStart(error);

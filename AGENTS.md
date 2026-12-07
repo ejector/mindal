@@ -84,13 +84,16 @@ src/
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
                         bridge.ts (the window's side of the core, no Electron imports),
-                        tray.ts, menu.ts, cli-shim.ts (the app's shim: Electron as Node)
+                        tray.ts, menu.ts (app menu template, no Electron values),
+                        cli-shim.ts (the app's shim: Electron as Node)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
-                        messages.ts the IPC channels and payloads
+                        messages.ts the IPC channels and payloads, commands.ts the menu
+                        commands and the per-OS shortcut table (shared with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
-                        output-gate.ts (output order around snapshots, no DOM), sidebar.ts,
-                        terminal-view.ts, lock-line.ts, shortcuts.ts, styles.css (own
-                        tsconfig with DOM types)
+                        output-gate.ts (output order around snapshots, no DOM),
+                        navigation.ts (shortcut targets, seen rule, no DOM),
+                        shortcuts.ts (key matching, no DOM), sidebar.ts, terminal-view.ts,
+                        lock-line.ts, styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, setup-claude.ts, skill.md
 resources/              tray and app icons
 scripts/                build-cli.mjs (esbuild), postinstall.mjs
@@ -134,7 +137,8 @@ Many modules are still placeholders; the plan says which task implements each on
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
-  `output-gate.ts`). Renderer modules imported by tests must not use DOM types; the renderer
+  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`); the menu template (`src/main/menu.ts`)
+  without Electron. Renderer modules imported by tests must not use DOM types; the renderer
   imports model types from `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
 - E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
