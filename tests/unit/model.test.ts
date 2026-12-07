@@ -1,0 +1,365 @@
+import { describe, expect, it } from 'vitest';
+import { Model, programName } from '../../src/core/model';
+import { MindalError, type EventMessage, type ErrorCode } from '../../src/core/protocol';
+
+const HOME = '/home/u';
+
+function setup() {
+  let clock = 1000;
+  const model = new Model({ defaultCwd: HOME, now: () => clock });
+  const events: EventMessage[] = [];
+  model.subscribe((e) => events.push(e));
+  return {
+    model,
+    events,
+    tick: () => (clock += 1),
+    names: () => events.map((e) => e.event),
+  };
+}
+
+function expectError(fn: () => unknown, code: ErrorCode): void {
+  try {
+    fn();
+  } catch (err) {
+    expect(err).toBeInstanceOf(MindalError);
+    expect((err as MindalError).code).toBe(code);
+    return;
+  }
+  throw new Error(`expected a ${code} error`);
+}
+
+describe('workspaces', () => {
+  it('creates with the caller cwd or the default, lists, renames and closes', () => {
+    const { model, events, names } = setup();
+    const a = model.createWorkspace({ name: 'mindal', cwd: '/p/mindal' });
+    const b = model.createWorkspace({ name: ' demo ' });
+    expect(a).toEqual({ id: a.id, name: 'mindal', cwd: '/p/mindal', sessions: [] });
+    expect(a.id).toMatch(/^ws_/);
+    expect(b.name).toBe('demo');
+    expect(b.cwd).toBe(HOME);
+    expect(model.listWorkspaces().map((w) => w.id)).toEqual([a.id, b.id]);
+
+    expect(model.renameWorkspace({ workspace: 'demo', name: 'other' }).name).toBe('other');
+    expect(events.at(-1)).toEqual({ event: 'workspace.updated', data: { ...b, name: 'other' } });
+
+    model.closeWorkspace({ workspace: a.id });
+    expect(model.listWorkspaces().map((w) => w.id)).toEqual([b.id]);
+    expect(names()).toEqual(['workspace.created', 'workspace.created', 'workspace.updated', 'workspace.closed']);
+  });
+
+  it('validates parameters', () => {
+    const { model } = setup();
+    expectError(() => model.createWorkspace({}), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: '  ' }), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: 5 }), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: 'a\nb' }), 'invalid_params');
+    expectError(() => model.createWorkspace({ name: 'x', cwd: 'relative/dir' }), 'invalid_params');
+  });
+
+  it('closing a workspace closes its sessions first', () => {
+    const { model, events } = setup();
+    const ws = model.createWorkspace({ name: 'w' });
+    const s1 = model.createSession({ workspace: 'w' });
+    const s2 = model.createSession({ workspace: 'w' });
+    events.length = 0;
+    const closed = model.closeWorkspace({ workspace: 'w' });
+    expect(closed.id).toBe(ws.id);
+    expect(events.map((e) => [e.event, e.data.id])).toEqual([
+      ['session.closed', s1.id],
+      ['session.closed', s2.id],
+      ['workspace.closed', ws.id],
+    ]);
+    expect(model.listSessions()).toEqual([]);
+    expect(model.getSession(s1.id)).toBeUndefined();
+  });
+
+  it('never reuses an ID present in the state, including closed ones', () => {
+    const model = new Model({ retiredIds: ['ws_old1'] });
+    const ws = model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: ws.id });
+    model.closeSession({ session: s.id });
+    model.closeWorkspace({ workspace: ws.id });
+    expect(model.isIdTaken('ws_old1')).toBe(true);
+    expect(model.isIdTaken(ws.id)).toBe(true);
+    expect(model.isIdTaken(s.id)).toBe(true);
+    expect(model.retiredIds().sort()).toEqual(['ws_old1', ws.id, s.id].sort());
+  });
+});
+
+describe('sessions', () => {
+  it('fills in the defaults', () => {
+    const { model, events } = setup();
+    const ws = model.createWorkspace({ name: 'w', cwd: '/p/w' });
+    events.length = 0;
+    const s = model.createSession({ workspace: 'w' });
+    expect(s).toEqual({
+      id: s.id,
+      workspace: ws.id,
+      name: 'shell',
+      cwd: '/p/w',
+      mode: 'shell',
+      exec: null,
+      owner: 'user',
+      userInput: 'unlocked',
+      state: 'running',
+      exitCode: null,
+      title: '',
+      status: { state: 'idle', msg: null, at: 1000 },
+    });
+    expect(s.id).toMatch(/^s_/);
+    expect(events).toEqual([
+      { event: 'session.created', data: s },
+      { event: 'workspace.updated', data: { ...ws, sessions: [s.id] } },
+    ]);
+  });
+
+  it('names sessions shell / program basename with -2, -3 suffixes per workspace', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'a' });
+    model.createWorkspace({ name: 'b' });
+    const names = [
+      model.createSession({ workspace: 'a' }),
+      model.createSession({ workspace: 'a' }),
+      model.createSession({ workspace: 'a' }),
+      model.createSession({ workspace: 'b' }),
+      model.createSession({ workspace: 'a', exec: "sh -c 'exit 3'" }),
+      model.createSession({ workspace: 'a', exec: '/usr/bin/sh' }),
+      model.createSession({ workspace: 'a', name: 'worker' }),
+      model.createSession({ workspace: 'a', name: 'worker' }),
+    ].map((s) => s.name);
+    expect(names).toEqual(['shell', 'shell-2', 'shell-3', 'shell', 'sh', 'sh-2', 'worker', 'worker-2']);
+  });
+
+  it('exec sessions have mode exec and the command', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w', exec: 'claude --help', cwd: '/tmp/x' });
+    expect(s.mode).toBe('exec');
+    expect(s.exec).toBe('claude --help');
+    expect(s.cwd).toBe('/tmp/x');
+    expect(model.createSession({ workspace: 'w', exec: '  ' }).mode).toBe('shell');
+  });
+
+  it('sets the owner from an existing caller session and locks input', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    const parent = model.createSession({ workspace: 'w' });
+    const child = model.createSession({ workspace: 'w', owner: parent.id });
+    expect(child.owner).toBe(parent.id);
+    expect(child.userInput).toBe('locked');
+    const orphan = model.createSession({ workspace: 'w', owner: 's_gone' });
+    expect(orphan.owner).toBe('user');
+    expect(orphan.userInput).toBe('unlocked');
+  });
+
+  it('lists all sessions in sidebar order or one workspace', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'a' });
+    model.createWorkspace({ name: 'b' });
+    const b1 = model.createSession({ workspace: 'b' });
+    const a1 = model.createSession({ workspace: 'a' });
+    const a2 = model.createSession({ workspace: 'a' });
+    expect(model.listSessions().map((s) => s.id)).toEqual([a1.id, a2.id, b1.id]);
+    expect(model.listSessions({ workspace: 'b' }).map((s) => s.id)).toEqual([b1.id]);
+    expectError(() => model.listSessions({ workspace: 'nope' }), 'not_found');
+  });
+
+  it('renames, rejecting a name taken in the workspace', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s1 = model.createSession({ workspace: 'w' });
+    model.createSession({ workspace: 'w', name: 'other' });
+    expect(model.renameSession({ session: 'shell', workspace: 'w', name: 'main' }).name).toBe('main');
+    expect(events.at(-1)?.event).toBe('session.updated');
+    expectError(() => model.renameSession({ session: s1.id, name: 'other' }), 'invalid_params');
+    expectError(() => model.renameSession({ session: s1.id, name: '' }), 'invalid_params');
+    const count = events.length;
+    model.renameSession({ session: s1.id, name: 'main' });
+    expect(events.length).toBe(count);
+  });
+
+  it('closes a session', () => {
+    const { model, events } = setup();
+    const ws = model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    events.length = 0;
+    expect(model.closeSession({ session: s.id }).id).toBe(s.id);
+    expect(events).toEqual([
+      { event: 'session.closed', data: s },
+      { event: 'workspace.updated', data: { ...ws, sessions: [] } },
+    ]);
+    expectError(() => model.closeSession({ session: s.id }), 'not_found');
+  });
+
+  it('returns copies, not internal objects', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    s.name = 'mutated';
+    model.listWorkspaces()[0]!.sessions.push('s_fake');
+    expect(model.getSession(s.id)?.name).toBe('shell');
+    expect(model.listWorkspaces()[0]!.sessions).toEqual([s.id]);
+  });
+});
+
+describe('name resolution', () => {
+  it('finds workspaces by ID or name', () => {
+    const { model } = setup();
+    const a = model.createWorkspace({ name: 'a' });
+    model.createWorkspace({ name: 'dup' });
+    model.createWorkspace({ name: 'dup' });
+    expect(model.resolveWorkspace(a.id).id).toBe(a.id);
+    expect(model.resolveWorkspace('a').id).toBe(a.id);
+    expectError(() => model.resolveWorkspace('nope'), 'not_found');
+    expectError(() => model.resolveWorkspace('dup'), 'ambiguous');
+    expectError(() => model.resolveWorkspace(undefined), 'invalid_params');
+    expectError(() => model.resolveWorkspace(''), 'invalid_params');
+    expectError(() => model.resolveWorkspace(3), 'invalid_params');
+  });
+
+  it('finds sessions by ID, or by name within a workspace', () => {
+    const { model } = setup();
+    const w = model.createWorkspace({ name: 'w' });
+    model.createWorkspace({ name: 'v' });
+    const s = model.createSession({ workspace: 'w', name: 'worker' });
+    expect(model.resolveSession({ session: s.id }).id).toBe(s.id);
+    expect(model.resolveSession({ session: s.id, workspace: 'w' }).id).toBe(s.id);
+    expect(model.resolveSession({ session: 'worker', workspace: 'w' }).id).toBe(s.id);
+    expect(model.resolveSession({ session: 'worker', workspace: w.id }).id).toBe(s.id);
+
+    expectError(() => model.resolveSession({ session: s.id, workspace: 'v' }), 'not_found');
+    expectError(() => model.resolveSession({ session: 'worker', workspace: 'v' }), 'not_found');
+    expectError(() => model.resolveSession({ session: 'worker', workspace: 'nope' }), 'not_found');
+    expectError(() => model.resolveSession({ session: 's_zzzz' }), 'not_found');
+    expectError(() => model.resolveSession({ session: 'worker' }), 'invalid_params');
+    expectError(() => model.resolveSession({}), 'invalid_params');
+    expectError(() => model.resolveSession(undefined), 'invalid_params');
+  });
+
+  it('reports ambiguous session names', () => {
+    const { model } = setup();
+    const w = model.createWorkspace({ name: 'w' });
+    model.createWorkspace({ name: 'w' });
+    expectError(() => model.resolveSession({ session: 'shell', workspace: 'w' }), 'ambiguous');
+    model.createSession({ workspace: w.id });
+    expect(model.resolveSession({ session: 'shell', workspace: w.id }).workspace).toBe(w.id);
+  });
+});
+
+describe('statuses', () => {
+  function withSession() {
+    const ctx = setup();
+    ctx.model.createWorkspace({ name: 'w' });
+    const s = ctx.model.createSession({ workspace: 'w' });
+    ctx.events.length = 0;
+    return { ...ctx, id: s.id };
+  }
+
+  it('setStatus sets the status, the message and the reported value', () => {
+    const { model, events, id, tick } = withSession();
+    tick();
+    const s = model.setStatus({ session: id, state: 'working', msg: 'reading the diff' });
+    expect(s.status).toEqual({ state: 'working', msg: 'reading the diff', at: 1001 });
+    expect(model.getReported(id)).toBe('working');
+    expect(events).toEqual([{ event: 'session.status', data: s }]);
+    expectError(() => model.setStatus({ session: id, state: 'busy' }), 'invalid_params');
+    expectError(() => model.setStatus({ session: id }), 'invalid_params');
+  });
+
+  it('markSeen resets blocked/done to idle and leaves reported alone', () => {
+    const { model, id } = withSession();
+    for (const state of ['blocked', 'done'] as const) {
+      model.setStatus({ session: id, state, msg: 'm' });
+      expect(model.markSeen({ session: id }).status).toMatchObject({ state: 'idle', msg: null });
+      expect(model.getReported(id)).toBe(state);
+    }
+  });
+
+  it('markSeen leaves working, error and idle alone without events', () => {
+    const { model, events, id } = withSession();
+    for (const state of ['working', 'error', 'idle'] as const) {
+      model.setStatus({ session: id, state });
+      events.length = 0;
+      expect(model.markSeen({ session: id }).status.state).toBe(state);
+      expect(events).toEqual([]);
+    }
+  });
+
+  it('agent write/press clears reported and resets blocked/done', () => {
+    const { model, events, id } = withSession();
+    model.setStatus({ session: id, state: 'done' });
+    events.length = 0;
+    expect(model.agentInput(id).status.state).toBe('idle');
+    expect(model.getReported(id)).toBeNull();
+    expect(events.map((e) => e.event)).toEqual(['session.status']);
+
+    model.setStatus({ session: id, state: 'working' });
+    events.length = 0;
+    expect(model.agentInput(id).status.state).toBe('working');
+    expect(model.getReported(id)).toBeNull();
+    expect(events).toEqual([]);
+    expectError(() => model.agentInput('s_none'), 'not_found');
+  });
+
+  it('reported starts empty', () => {
+    const { model, id } = withSession();
+    expect(model.getReported(id)).toBeNull();
+    expect(model.getReported('s_none')).toBeNull();
+  });
+});
+
+describe('input lock', () => {
+  it('locks and unlocks agent-owned sessions; user sessions stay unlocked', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const parent = model.createSession({ workspace: 'w' });
+    const child = model.createSession({ workspace: 'w', owner: parent.id });
+    events.length = 0;
+    expect(model.setUserInput({ session: child.id, userInput: 'unlocked' }).userInput).toBe('unlocked');
+    expect(events.map((e) => e.event)).toEqual(['session.updated']);
+    model.setUserInput({ session: child.id, userInput: 'unlocked' });
+    expect(events.length).toBe(1);
+    expect(model.setUserInput({ session: child.id, userInput: 'locked' }).userInput).toBe('locked');
+    expectError(() => model.setUserInput({ session: parent.id, userInput: 'locked' }), 'invalid_params');
+    expectError(() => model.setUserInput({ session: child.id, userInput: 'maybe' }), 'invalid_params');
+  });
+});
+
+describe('host changes', () => {
+  it('cwd and title update the session; exit marks it exited once', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w', exec: 'sh -c "exit 3"' });
+    events.length = 0;
+    model.setCwd(s.id, '/tmp');
+    model.setCwd(s.id, '/tmp');
+    model.setTitle(s.id, '✳ Review PR');
+    model.setExited(s.id, 3);
+    model.setExited(s.id, 4);
+    expect(events.map((e) => e.event)).toEqual(['session.updated', 'session.updated', 'session.exited']);
+    expect(model.getSession(s.id)).toMatchObject({ cwd: '/tmp', title: '✳ Review PR', state: 'exited', exitCode: 3 });
+  });
+
+  it('ignores closed sessions', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.closeSession({ session: s.id });
+    events.length = 0;
+    model.setCwd(s.id, '/x');
+    model.setTitle(s.id, 't');
+    model.setExited(s.id, 0);
+    expect(events).toEqual([]);
+  });
+});
+
+describe('programName', () => {
+  it('takes the basename of the first word', () => {
+    expect(programName("sh -c 'exit 3'")).toBe('sh');
+    expect(programName('/usr/local/bin/claude --resume')).toBe('claude');
+    expect(programName('"/Program Files/x/node.exe" a.js')).toBe('node');
+    expect(programName('C:\\tools\\pwsh.EXE')).toBe('pwsh');
+    expect(programName('FOO=1 BAR=2 python3 x.py')).toBe('python3');
+    expect(programName('FOO=1')).toBe('exec');
+  });
+});

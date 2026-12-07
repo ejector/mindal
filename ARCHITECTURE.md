@@ -47,9 +47,9 @@ component below is a placeholder module until its task lands; each task updates 
 
 | Component | File(s) | Responsibility | Status |
 | --- | --- | --- | --- |
-| IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | placeholder (Task 2) |
-| Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | placeholder (Task 2) |
-| Protocol | `src/core/protocol.ts` | NDJSON framing (16 MiB line cap), request/response/event types, error codes | placeholder (Task 2) |
+| IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
+| Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | **implemented** (state only; processes follow its events) |
+| Protocol | `src/core/protocol.ts` | NDJSON framing (16 MiB line cap), request/response/event types, error codes, the wire shapes of workspaces and sessions | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn`, `write`, `resize`, `onData`, `onExit`, `kill`; the only node-pty import | placeholder (Task 3) |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts | placeholder (Tasks 3–4) |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7, exit | placeholder (Tasks 3–4) |
@@ -75,7 +75,23 @@ component below is a placeholder module until its task lands; each task updates 
   `session.list|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|wait`,
   `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
-  `session.status`; each carries the full object after the change.
+  `session.status`; each carries the full object after the change (`*.closed`: the object as it
+  was). Creating or closing a session also emits `workspace.updated` (its `sessions` list
+  changed); closing a workspace emits `session.closed` for each of its sessions first.
+- The Model holds state only. It never starts or kills processes: the core follows its events
+  (`session.created`, `session.closed`) to drive the SessionHost, and the SessionHost reports
+  back through `setCwd`, `setTitle`, `setExited`. `agentInput(id)` is what `session.write` /
+  `session.press` call to clear `reported` and reset `blocked`/`done`.
+- Defaults: workspace cwd = the given `cwd` (the CLI passes its own cwd) or the home folder;
+  session cwd = the workspace's; name = `--name`, `shell` or the exec program's basename, with
+  `-2`, `-3` … when taken in the workspace; owner = the given `owner` session if it exists, else
+  `user`; `userInput` = `locked` iff owner ≠ `user`. `cwd` values must be absolute. Renaming a
+  session to a name taken in its workspace is rejected. `status.at` is Unix time in seconds.
+- Name resolution: a session is its ID, or a name plus a workspace (ID or name); a name without
+  a workspace is `invalid_params`, nothing found is `not_found`, several matches `ambiguous`; an
+  ID given with a workspace it is not in is `not_found`.
+- IDs: 4 random base-36 characters after the prefix (longer when collisions pile up), never one
+  that a live or closed workspace/session of the state used (`retiredIds`).
 
 ## Data flow
 
@@ -99,6 +115,8 @@ component below is a placeholder module until its task lands; each task updates 
   `<dataDir>/socket-path`. A stale socket is removed on start.
 - NDJSON: request `{id, method, params}` → `{id, result}` or `{id, error: {code, message}}`;
   error codes `invalid_params`, `not_found`, `ambiguous`, `timeout`, `exited`, `internal`.
+  Lines are split on newline bytes (UTF-8 safe); blank lines are skipped, an invalid JSON line
+  is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection.
 - CLI: `mindal workspace …`, `session …`, `status set`, `events`, `skill show`, `setup claude`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,

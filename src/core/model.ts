@@ -1,3 +1,408 @@
 // Model: workspaces, sessions, operations, events and name resolution.
-// The single source of truth shared by the window and the agent API. Implemented in Task 2.
-export {};
+// The single source of truth shared by the window and the agent API. It holds state only:
+// processes are the SessionHost's job, which follows the model's events (e.g. `session.closed`)
+// and reports changes back (`setCwd`, `setTitle`, `setExited`).
+import { EventEmitter } from 'node:events';
+import { homedir } from 'node:os';
+import { isAbsolute } from 'node:path';
+import { isId, newId } from './ids';
+import {
+  MindalError,
+  STATUS_STATES,
+  type EventMessage,
+  type EventName,
+  type Session,
+  type SessionId,
+  type StatusState,
+  type UserInput,
+  type Workspace,
+  type WorkspaceId,
+} from './protocol';
+
+export type Params = Record<string, unknown> | undefined;
+
+export interface ModelOptions {
+  /** Workspace cwd when the caller gives none (the window); defaults to the home folder. */
+  defaultCwd?: string;
+  /** Current time in seconds; overridable for tests. */
+  now?: () => number;
+  /** IDs used by earlier, already closed workspaces and sessions: never handed out again. */
+  retiredIds?: Iterable<string>;
+}
+
+export type EventListener = (message: EventMessage) => void;
+
+const SEEN_RESETS: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parameter helpers
+
+function optionalString(params: Params, key: string): string | undefined {
+  const value = params?.[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new MindalError('invalid_params', `${key} must be a string`);
+  return value;
+}
+
+function requiredString(params: Params, key: string, what = key): string {
+  const value = optionalString(params, key);
+  if (value === undefined || value.trim() === '') throw new MindalError('invalid_params', `${what} is required`);
+  return value;
+}
+
+function requiredName(params: Params, key = 'name'): string {
+  const name = requiredString(params, key).trim();
+  if (/[\r\n\t]/.test(name)) throw new MindalError('invalid_params', `${key} must be a single line`);
+  return name;
+}
+
+function optionalCwd(params: Params): string | undefined {
+  const cwd = optionalString(params, 'cwd');
+  if (cwd === undefined || cwd === '') return undefined;
+  if (!isAbsolute(cwd)) throw new MindalError('invalid_params', `cwd must be an absolute path: ${cwd}`);
+  return cwd;
+}
+
+/**
+ * The program name of an exec command line: the basename of its first word, skipping leading
+ * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`).
+ */
+export function programName(command: string): string {
+  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const word = words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+  if (!word) return 'exec';
+  const unquoted = word.replace(/^(["'])(.*)\1$/, '$2');
+  const base = unquoted.split(/[\\/]/).pop() ?? '';
+  return base.replace(/\.(exe|cmd|bat|com)$/i, '') || 'exec';
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export class Model extends EventEmitter {
+  private readonly workspaces = new Map<WorkspaceId, Workspace>();
+  private readonly sessions = new Map<SessionId, Session>();
+  /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
+  private readonly reported = new Map<SessionId, StatusState | null>();
+  private readonly retired = new Set<string>();
+  private readonly defaultCwd: string;
+  private readonly now: () => number;
+
+  constructor(options: ModelOptions = {}) {
+    super();
+    this.defaultCwd = options.defaultCwd ?? homedir();
+    this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
+    for (const id of options.retiredIds ?? []) this.retired.add(id);
+  }
+
+  /** Subscribe to all model events; returns the unsubscribe function. */
+  subscribe(listener: EventListener): () => void {
+    this.on('event', listener);
+    return () => this.off('event', listener);
+  }
+
+  /** True if the ID is used by a live or an earlier closed workspace or session. */
+  isIdTaken(id: string): boolean {
+    return this.workspaces.has(id) || this.sessions.has(id) || this.retired.has(id);
+  }
+
+  retiredIds(): string[] {
+    return [...this.retired];
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Lookups and name resolution
+
+  getWorkspace(id: WorkspaceId): Workspace | undefined {
+    const ws = this.workspaces.get(id);
+    return ws && clone(ws);
+  }
+
+  getSession(id: SessionId): Session | undefined {
+    const s = this.sessions.get(id);
+    return s && clone(s);
+  }
+
+  /** The agent-reported status since the agent's last write/press, or null. */
+  getReported(id: SessionId): StatusState | null {
+    return this.reported.get(id) ?? null;
+  }
+
+  /** A workspace by ID or by name. */
+  resolveWorkspace(ref: unknown): Workspace {
+    return clone(this.findWorkspace(ref));
+  }
+
+  /** A session by ID (`params.session`), or by name within `params.workspace` (ID or name). */
+  resolveSession(params: Params): Session {
+    return clone(this.findSession(params));
+  }
+
+  private findWorkspace(ref: unknown): Workspace {
+    if (ref === undefined || ref === null || ref === '') throw new MindalError('invalid_params', 'workspace is required');
+    if (typeof ref !== 'string') throw new MindalError('invalid_params', 'workspace must be a string');
+    const byId = this.workspaces.get(ref);
+    if (byId) return byId;
+    const matches = [...this.workspaces.values()].filter((ws) => ws.name === ref);
+    if (matches.length === 0) throw new MindalError('not_found', `Workspace not found: ${ref}`);
+    if (matches.length > 1) {
+      const ids = matches.map((ws) => ws.id).join(', ');
+      throw new MindalError('ambiguous', `Workspace name "${ref}" is ambiguous: ${ids}`);
+    }
+    return matches[0]!;
+  }
+
+  private findSession(params: Params): Session {
+    const ref = requiredString(params, 'session');
+    const wsRef = params?.workspace;
+    const hasWorkspace = wsRef !== undefined && wsRef !== null && wsRef !== '';
+    const byId = this.sessions.get(ref);
+    if (byId) {
+      if (hasWorkspace && this.findWorkspace(wsRef).id !== byId.workspace) {
+        throw new MindalError('not_found', `Session ${ref} is not in workspace ${String(wsRef)}`);
+      }
+      return byId;
+    }
+    if (!hasWorkspace) {
+      if (isId('s', ref)) throw new MindalError('not_found', `Session not found: ${ref}`);
+      throw new MindalError('invalid_params', `Session "${ref}" is given by name: also give its workspace`);
+    }
+    const ws = this.findWorkspace(wsRef);
+    const matches = ws.sessions.map((id) => this.sessions.get(id)!).filter((s) => s.name === ref);
+    if (matches.length === 0) throw new MindalError('not_found', `Session not found: ${ref} in workspace ${ws.name}`);
+    if (matches.length > 1) {
+      const ids = matches.map((s) => s.id).join(', ');
+      throw new MindalError('ambiguous', `Session name "${ref}" is ambiguous in workspace ${ws.name}: ${ids}`);
+    }
+    return matches[0]!;
+  }
+
+  private sessionById(id: SessionId): Session {
+    const s = this.sessions.get(id);
+    if (!s) throw new MindalError('not_found', `Session not found: ${id}`);
+    return s;
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Workspaces
+
+  listWorkspaces(): Workspace[] {
+    return [...this.workspaces.values()].map(clone);
+  }
+
+  /** `{name, cwd?}`; cwd defaults to the caller's cwd (the CLI passes it) or the model default. */
+  createWorkspace(params: Params): Workspace {
+    const name = requiredName(params);
+    const cwd = optionalCwd(params) ?? this.defaultCwd;
+    const id = newId('ws', (candidate) => this.isIdTaken(candidate));
+    const ws: Workspace = { id, name, cwd, sessions: [] };
+    this.workspaces.set(id, ws);
+    this.emitEvent('workspace.created', ws);
+    return clone(ws);
+  }
+
+  /** `{workspace, name}` */
+  renameWorkspace(params: Params): Workspace {
+    const ws = this.findWorkspace(params?.workspace);
+    const name = requiredName(params);
+    if (ws.name !== name) {
+      ws.name = name;
+      this.emitEvent('workspace.updated', ws);
+    }
+    return clone(ws);
+  }
+
+  /** `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. */
+  closeWorkspace(params: Params): Workspace {
+    const ws = this.findWorkspace(params?.workspace);
+    for (const id of [...ws.sessions]) this.removeSession(id, false);
+    this.workspaces.delete(ws.id);
+    this.retired.add(ws.id);
+    this.emitEvent('workspace.closed', ws);
+    return clone(ws);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Sessions
+
+  /** `{workspace?}`: all sessions, or those of one workspace, in sidebar order. */
+  listSessions(params?: Params): Session[] {
+    const wsRef = params?.workspace;
+    const workspaces =
+      wsRef === undefined || wsRef === null || wsRef === '' ? [...this.workspaces.values()] : [this.findWorkspace(wsRef)];
+    return workspaces.flatMap((ws) => ws.sessions.map((id) => clone(this.sessions.get(id)!)));
+  }
+
+  /**
+   * `{workspace, name?, cwd?, exec?, owner?}`. Defaults: cwd from the workspace; name `shell` or
+   * the program's basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given
+   * caller session if it exists, else `user`; input locked iff the owner is not the user.
+   */
+  createSession(params: Params): Session {
+    const ws = this.findWorkspace(params?.workspace);
+    const execRaw = optionalString(params, 'exec');
+    const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
+    const nameParam = optionalString(params, 'name');
+    let baseName: string;
+    if (nameParam !== undefined && nameParam.trim() !== '') baseName = requiredName(params);
+    else baseName = exec ? programName(exec) : 'shell';
+    const cwd = optionalCwd(params) ?? ws.cwd;
+    const ownerParam = optionalString(params, 'owner');
+    const owner = ownerParam !== undefined && this.sessions.has(ownerParam) ? ownerParam : 'user';
+
+    const id = newId('s', (candidate) => this.isIdTaken(candidate));
+    const session: Session = {
+      id,
+      workspace: ws.id,
+      name: this.uniqueName(ws, baseName),
+      cwd,
+      mode: exec ? 'exec' : 'shell',
+      exec,
+      owner,
+      userInput: owner === 'user' ? 'unlocked' : 'locked',
+      state: 'running',
+      exitCode: null,
+      title: '',
+      status: { state: 'idle', msg: null, at: this.now() },
+    };
+    this.sessions.set(id, session);
+    this.reported.set(id, null);
+    ws.sessions.push(id);
+    this.emitEvent('session.created', session);
+    this.emitEvent('workspace.updated', ws);
+    return clone(session);
+  }
+
+  private uniqueName(ws: Workspace, base: string, except?: SessionId): string {
+    const taken = new Set(ws.sessions.filter((id) => id !== except).map((id) => this.sessions.get(id)!.name));
+    if (!taken.has(base)) return base;
+    for (let n = 2; ; n++) {
+      const name = `${base}-${n}`;
+      if (!taken.has(name)) return name;
+    }
+  }
+
+  /** `{session, workspace?, name}`; a name already used in the workspace is rejected. */
+  renameSession(params: Params): Session {
+    const s = this.findSession(params);
+    const name = requiredName(params);
+    if (s.name === name) return clone(s);
+    const ws = this.workspaces.get(s.workspace)!;
+    if (this.uniqueName(ws, name, s.id) !== name) {
+      throw new MindalError('invalid_params', `Name "${name}" is already used in workspace ${ws.name}`);
+    }
+    s.name = name;
+    this.emitEvent('session.updated', s);
+    return clone(s);
+  }
+
+  /** `{session, workspace?}`: removes the session (`session.closed`, then `workspace.updated`). */
+  closeSession(params: Params): Session {
+    const s = this.findSession(params);
+    return this.removeSession(s.id, true);
+  }
+
+  private removeSession(id: SessionId, updateWorkspace: boolean): Session {
+    const s = this.sessionById(id);
+    const ws = this.workspaces.get(s.workspace);
+    this.sessions.delete(id);
+    this.reported.delete(id);
+    this.retired.add(id);
+    if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
+    this.emitEvent('session.closed', s);
+    if (ws && updateWorkspace) this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Statuses and input lock
+
+  /** `{session, workspace?, state, msg?}`: sets the status and the `reported` value. */
+  setStatus(params: Params): Session {
+    const s = this.findSession(params);
+    const state = params?.state;
+    if (typeof state !== 'string' || !(STATUS_STATES as readonly string[]).includes(state)) {
+      throw new MindalError('invalid_params', `state must be one of: ${STATUS_STATES.join(', ')}`);
+    }
+    const msg = optionalString(params, 'msg') ?? null;
+    s.status = { state: state as StatusState, msg, at: this.now() };
+    this.reported.set(s.id, state as StatusState);
+    this.emitEvent('session.status', s);
+    return clone(s);
+  }
+
+  /** `{session, workspace?}`: the user opened the session; `blocked`/`done` → `idle`. */
+  markSeen(params: Params): Session {
+    const s = this.findSession(params);
+    this.resetSeen(s);
+    return clone(s);
+  }
+
+  /**
+   * An agent wrote to or pressed a key in the session (`session.write` / `session.press`):
+   * clears `reported` and resets `blocked`/`done` → `idle`.
+   */
+  agentInput(id: SessionId): Session {
+    const s = this.sessionById(id);
+    this.reported.set(id, null);
+    this.resetSeen(s);
+    return clone(s);
+  }
+
+  private resetSeen(s: Session): void {
+    if (!SEEN_RESETS.has(s.status.state)) return;
+    s.status = { state: 'idle', msg: null, at: this.now() };
+    this.emitEvent('session.status', s);
+  }
+
+  /** `{session, workspace?, userInput}`; sessions owned by the user are always unlocked. */
+  setUserInput(params: Params): Session {
+    const s = this.findSession(params);
+    const value = params?.userInput;
+    if (value !== 'locked' && value !== 'unlocked') {
+      throw new MindalError('invalid_params', 'userInput must be "locked" or "unlocked"');
+    }
+    if (value === 'locked' && s.owner === 'user') {
+      throw new MindalError('invalid_params', 'A session owned by the user cannot be locked');
+    }
+    if (s.userInput !== value) {
+      s.userInput = value as UserInput;
+      this.emitEvent('session.updated', s);
+    }
+    return clone(s);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // State changes reported by the session host (unknown or closed sessions are ignored)
+
+  setCwd(id: SessionId, cwd: string): void {
+    const s = this.sessions.get(id);
+    if (!s || s.cwd === cwd) return;
+    s.cwd = cwd;
+    this.emitEvent('session.updated', s);
+  }
+
+  setTitle(id: SessionId, title: string): void {
+    const s = this.sessions.get(id);
+    if (!s || s.title === title) return;
+    s.title = title;
+    this.emitEvent('session.updated', s);
+  }
+
+  setExited(id: SessionId, exitCode: number | null): void {
+    const s = this.sessions.get(id);
+    if (!s || s.state === 'exited') return;
+    s.state = 'exited';
+    s.exitCode = exitCode;
+    this.emitEvent('session.exited', s);
+  }
+
+  // -------------------------------------------------------------------------------------------
+
+  private emitEvent(event: EventName, data: Workspace | Session): void {
+    this.emit('event', { event, data: clone(data) } as EventMessage);
+  }
+}
