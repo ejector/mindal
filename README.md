@@ -159,14 +159,9 @@ it is expected to fail, and it does not turn the workflow red (`continue-on-erro
 
 ## Releasing
 
-1. Set the new version in `package.json` (`npm version <x.y.z> --no-git-tag-version`), commit.
-2. Tag it and push the tag: `git tag v<x.y.z> && git push origin v<x.y.z>`.
-3. The `Release` workflow (`.github/workflows/release.yml`) packages the app on macOS, Windows
-   and Ubuntu, runs the packaged smoke test on each and attaches the four files to a draft
-   release `v<x.y.z>`. Edit its notes and publish it.
-
-The workflow also runs, without publishing, on pull requests that change the packaging and by
-hand (Actions → Release → Run workflow); the files are then the run's artifacts.
+Push a tag `v<version>` that matches `package.json`: the `Release` workflow builds the
+installers on every OS, smoke-tests them and attaches them to a draft release. The steps,
+the versioning rules and the first release are in [`AGENTS.md`](AGENTS.md#releasing).
 
 ## Not verified yet
 
