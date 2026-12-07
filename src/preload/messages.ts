@@ -45,3 +45,36 @@ export interface WindowState {
   sessions: Session[];
   notice: string | null;
 }
+
+/** The title bar's height in CSS pixels: the page's bar and `titleBarOverlay.height` (one source). */
+export const TITLE_BAR_HEIGHT = 35;
+
+/**
+ * The app menu as the page draws it (`app.menu`, Windows and Linux): built in main from the
+ * installed menu (`pageMenu()` in `src/main/menu.ts`), so the two cannot drift.
+ */
+export type PageMenu = PageMenuTop[];
+
+/** A top-level menu: `File`, `Edit`… */
+export interface PageMenuTop {
+  label: string;
+  items: PageMenuItem[];
+}
+
+/**
+ * An item of a top-level menu. `id` is the installed item's own id, or a path id
+ * `"<top>/<index>"` (indexes into the installed menu) for an item without one; `app.runMenuItem`
+ * takes it. `accelerator` is in Electron's text (`Ctrl+Shift+T`), or null.
+ */
+export type PageMenuItem =
+  | { kind: 'item'; id: string; label: string; accelerator: string | null }
+  | { kind: 'separator' };
+
+/** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */
+export const WINDOW_STATE_CHANNEL = 'mindal:window-state';
+
+/** The window's state the title bar follows (`app.windowState`, `WINDOW_STATE_CHANNEL`). */
+export interface WindowStateMessage {
+  /** macOS hides the traffic lights in full screen: the bar drops its left gap. */
+  fullScreen: boolean;
+}

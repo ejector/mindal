@@ -9,6 +9,10 @@
 // with such a default get an explicit accelerator.
 // Quit (the `appMenu` role on macOS, File → Quit elsewhere) goes through `app.quit()`, which asks
 // for a confirmation while sessions are running (`index.ts`).
+//
+// The page's title bar draws the same menu on Windows and Linux: `pageMenu()` describes the
+// installed menu for it, `findMenuItem()` resolves the item it runs, and `roleAction()` says how
+// to run a role item (on macOS, Electron's `MenuItem.click()` does not run most roles).
 import type { MenuItemConstructorOptions } from 'electron';
 import {
   acceleratorFor,
@@ -21,6 +25,7 @@ import {
   type AppCommand,
   type CommandName,
 } from '../preload/commands';
+import type { PageMenu, PageMenuItem } from '../preload/messages';
 
 export interface MenuOptions {
   /** `process.platform`. */
@@ -29,6 +34,7 @@ export interface MenuOptions {
   send: (command: AppCommand) => void;
 }
 
+/** Every item but separators has an `id`: the page menu runs items by id. */
 export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstructorOptions[] {
   const mac = platform === 'darwin';
   const item = (command: CommandName, number?: number): MenuItemConstructorOptions => {
@@ -44,25 +50,26 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
 
   const edit: MenuItemConstructorOptions[] = mac
     ? [
-        { role: 'undo' },
-        { role: 'redo' },
+        { id: 'edit.undo', role: 'undo' },
+        { id: 'edit.redo', role: 'redo' },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy', accelerator: COPY_ACCELERATOR.mac },
-        { role: 'paste', accelerator: PASTE_ACCELERATOR.mac },
-        { role: 'selectAll' },
+        { id: 'edit.cut', role: 'cut' },
+        { id: 'edit.copy', role: 'copy', accelerator: COPY_ACCELERATOR.mac },
+        { id: 'edit.paste', role: 'paste', accelerator: PASTE_ACCELERATOR.mac },
+        { id: 'edit.selectAll', role: 'selectAll' },
       ]
     : // Ctrl+C, Ctrl+V, Ctrl+A… belong to the programs in the terminal.
       [
-        { role: 'copy', accelerator: COPY_ACCELERATOR.other },
-        { role: 'paste', accelerator: PASTE_ACCELERATOR.other },
+        { id: 'edit.copy', role: 'copy', accelerator: COPY_ACCELERATOR.other },
+        { id: 'edit.paste', role: 'paste', accelerator: PASTE_ACCELERATOR.other },
       ];
 
   // No `&` mnemonics on Windows/Linux: Alt+F, Alt+E… belong to readline and TUIs (VS Code's
   // terminal leaves them to the shell too).
   return [
-    ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    ...(mac ? [{ id: 'app', role: 'appMenu' } as MenuItemConstructorOptions] : []),
     {
+      id: 'file',
       label: 'File',
       submenu: [
         item('session.new'),
@@ -73,21 +80,27 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
           ? []
           : [
               { type: 'separator' } as MenuItemConstructorOptions,
-              { role: 'quit', accelerator: QUIT_ACCELERATOR.other } as MenuItemConstructorOptions,
+              { id: 'file.quit', role: 'quit', accelerator: QUIT_ACCELERATOR.other } as MenuItemConstructorOptions,
             ]),
       ],
     },
-    { label: 'Edit', submenu: edit },
+    { id: 'edit', label: 'Edit', submenu: edit },
     {
+      id: 'view',
       label: 'View',
       submenu: [
-        { role: 'reload', accelerator: acceleratorFor(RELOAD_ACCELERATOR, platform) },
-        { role: 'toggleDevTools', accelerator: acceleratorFor(DEVTOOLS_ACCELERATOR, platform) },
+        { id: 'view.reload', role: 'reload', accelerator: acceleratorFor(RELOAD_ACCELERATOR, platform) },
+        { id: 'view.toggleDevTools', role: 'toggleDevTools', accelerator: acceleratorFor(DEVTOOLS_ACCELERATOR, platform) },
         { type: 'separator' },
-        { role: 'togglefullscreen' },
+        // F11 is Electron's default for the role off macOS: written out so that the installed
+        // menu carries it and the page menu can show it.
+        mac
+          ? { id: 'view.toggleFullScreen', role: 'togglefullscreen' }
+          : { id: 'view.toggleFullScreen', role: 'togglefullscreen', accelerator: 'F11' },
       ],
     },
     {
+      id: 'go',
       label: 'Go',
       submenu: [
         item('session.next'),
@@ -98,8 +111,105 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
       ],
     },
     mac
-      ? { role: 'windowMenu' }
+      ? { id: 'window', role: 'windowMenu' }
       : // Not the `windowMenu` role, whose Minimize and Close take Ctrl+M and Ctrl+W.
-        { label: 'Window', submenu: [{ label: 'Minimize', click: (_item, window) => window?.minimize() }] },
+        {
+          id: 'window',
+          label: 'Window',
+          submenu: [{ id: 'window.minimize', label: 'Minimize', click: (_item, window) => window?.minimize() }],
+        },
   ];
+}
+
+/**
+ * The part of an installed menu item the page menu reads: Electron's `MenuItem` satisfies it
+ * (`label` holds the role's label, `accelerator` only an explicit one).
+ */
+export interface MenuLike {
+  label: string;
+  role?: string | null;
+  type?: string;
+  id?: string | null;
+  accelerator?: string | null;
+  visible?: boolean;
+  submenu?: { items: MenuLike[] } | null;
+}
+
+const isAppMenu = (item: MenuLike): boolean => item.role?.toLowerCase() === 'appmenu';
+
+/**
+ * The page's description of an installed menu (`Menu.getApplicationMenu().items`): its top-level
+ * menus without the macOS `appMenu` one, their visible items and separators in order. An item
+ * without an id gets the path id `"<top>/<index>"`, counted over `items` (Electron generates the
+ * macOS window menu's items without ids).
+ */
+export function pageMenu(items: readonly MenuLike[]): PageMenu {
+  const menu: PageMenu = [];
+  items.forEach((top, topIndex) => {
+    if (top.visible === false || isAppMenu(top) || !top.submenu) return;
+    const entries: PageMenuItem[] = [];
+    top.submenu.items.forEach((item, index) => {
+      if (item.visible === false) return;
+      if (item.type === 'separator') entries.push({ kind: 'separator' });
+      else
+        entries.push({
+          kind: 'item',
+          id: item.id ? item.id : `${topIndex}/${index}`,
+          label: item.label,
+          accelerator: item.accelerator ?? null,
+        });
+    });
+    menu.push({ label: top.label, items: entries });
+  });
+  return menu;
+}
+
+/** The installed item a page id names (its own id at any depth, or a path id), or null. */
+export function findMenuItem<T extends MenuLike>(items: readonly T[], id: string): T | null {
+  if (!id) return null;
+  const byId = (list: readonly T[]): T | null => {
+    for (const item of list) {
+      if (item.id === id) return item;
+      const found = item.submenu ? byId(item.submenu.items as T[]) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  const own = byId(items);
+  if (own) return own;
+  const path = /^(\d+)\/(\d+)$/.exec(id);
+  if (!path) return null;
+  const item = items[Number(path[1])]?.submenu?.items[Number(path[2])];
+  return item && item.type !== 'separator' ? (item as T) : null;
+}
+
+/**
+ * How the page menu runs a role item, as data the caller applies: a method of the window's web
+ * contents, an action on its window, or `app.quit()` (with its confirmation).
+ */
+export type RoleAction =
+  | { target: 'contents'; action: 'copy' | 'paste' | 'cut' | 'undo' | 'redo' | 'selectAll' | 'reload' | 'toggleDevTools' }
+  /** `toggleFullScreen` → `setFullScreen(!isFullScreen())`; `zoom` → maximize or unmaximize. */
+  | { target: 'window'; action: 'toggleFullScreen' | 'minimize' | 'zoom' }
+  | { target: 'app'; action: 'quit' };
+
+const ROLE_ACTIONS: Record<string, RoleAction> = {
+  copy: { target: 'contents', action: 'copy' },
+  paste: { target: 'contents', action: 'paste' },
+  cut: { target: 'contents', action: 'cut' },
+  undo: { target: 'contents', action: 'undo' },
+  redo: { target: 'contents', action: 'redo' },
+  selectall: { target: 'contents', action: 'selectAll' },
+  reload: { target: 'contents', action: 'reload' },
+  toggledevtools: { target: 'contents', action: 'toggleDevTools' },
+  togglefullscreen: { target: 'window', action: 'toggleFullScreen' },
+  minimize: { target: 'window', action: 'minimize' },
+  zoom: { target: 'window', action: 'zoom' },
+  quit: { target: 'app', action: 'quit' },
+};
+
+/** The action for a role (any case: Electron's roles are case-insensitive), or null. */
+export function roleAction(role: string | null | undefined): RoleAction | null {
+  if (!role) return null;
+  return Object.hasOwn(ROLE_ACTIONS, role.toLowerCase()) ? ROLE_ACTIONS[role.toLowerCase()]! : null;
 }
