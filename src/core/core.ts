@@ -225,9 +225,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }
 
   const saveSnapshot = async (id: SessionId): Promise<void> => {
+    // A closed session's exit line marks it dirty again after `session.closed`: drop it here too.
+    dirty.delete(id);
     const session = host.get(id);
     if (!session) return;
-    dirty.delete(id);
     await session.flush();
     if (host.get(id) !== session) return; // closed meanwhile
     // The cursor ends on the last row with text: the separator after a restart goes below it.

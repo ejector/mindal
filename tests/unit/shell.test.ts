@@ -11,6 +11,7 @@ import {
   resolveShell,
   shQuote,
   splitCommandLine,
+  splitShellWords,
 } from '../../src/core/shell';
 
 describe('splitCommandLine', () => {
@@ -87,6 +88,21 @@ describe('pathKey', () => {
   });
 });
 
+describe('splitShellWords', () => {
+  it('reads quotes and backslash escapes as sh does on macOS/Linux', () => {
+    expect(splitShellWords(`sh -c 'exit 3'`, 'linux')).toEqual(['sh', '-c', 'exit 3']);
+    expect(splitShellWords(`  a "b c"d  'e'  ''`, 'linux')).toEqual(['a', 'b cd', 'e', '']);
+    expect(splitShellWords('my\\ tool --flag', 'linux')).toEqual(['my tool', '--flag']);
+    expect(splitShellWords(`'a\\b' "c\\d\\$e\\"f\\\\" g\\h`, 'darwin')).toEqual(['a\\b', 'c\\d$e"f\\', 'gh']);
+    expect(splitShellWords('a\\\nb "c\\\nd" e\\', 'linux')).toEqual(['ab', 'cd', 'e\\']);
+    expect(splitShellWords('', 'linux')).toEqual([]);
+  });
+
+  it('keeps backslashes on Windows', () => {
+    expect(splitShellWords('C:\\tools\\pwsh.exe "a b"', 'win32')).toEqual(['C:\\tools\\pwsh.exe', 'a b']);
+  });
+});
+
 describe('execPlan', () => {
   it('checks the program and execs a simple command', () => {
     const plan = execPlan(`sh -c 'exit 3'`, 'darwin');
@@ -114,6 +130,16 @@ describe('execPlan', () => {
     const plan = execPlan(`echo 'a; b | c'`, 'linux');
     expect(plan.program).toBe('echo');
     expect((plan.args as string[])[1]!.endsWith(`exec echo 'a; b | c'`)).toBe(true);
+  });
+
+  it('checks a program with backslash escapes by its unescaped name', () => {
+    const plan = execPlan('my\\ tool --flag', 'linux');
+    expect(plan.program).toBe('my tool');
+    const script = (plan.args as string[])[1]!;
+    expect(script).toContain(`command -v 'my tool'`);
+    expect(script.endsWith('exec my\\ tool --flag')).toBe(true);
+    expect(execPlan(`'/opt/My\\ App/bin/run'`, 'darwin').program).toBe('/opt/My\\ App/bin/run');
+    expect(execPlan('/opt/My\\ App/bin/run', 'darwin').program).toBe('/opt/My App/bin/run');
   });
 
   it('skips the check for programs with expansions', () => {

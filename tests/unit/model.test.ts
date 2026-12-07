@@ -478,11 +478,17 @@ describe('programName', () => {
     expect(programName("sh -c 'exit 3'")).toBe('sh');
     expect(programName('/usr/local/bin/claude --resume')).toBe('claude');
     expect(programName('"/Program Files/x/node.exe" a.js')).toBe('node');
-    expect(programName('C:\\tools\\pwsh.EXE')).toBe('pwsh');
+    expect(programName('C:\\tools\\pwsh.EXE', 'win32')).toBe('pwsh');
     expect(programName('FOO=1 BAR=2 python3 x.py')).toBe('python3');
     expect(programName('FOO=1')).toBe('exec');
     expect(programName('FOO="a b" claude')).toBe('claude');
     expect(programName("FOO='a b' BAR=1 /bin/sh -c x")).toBe('sh');
+  });
+
+  it('reads backslash escapes as sh does on macOS/Linux', () => {
+    expect(programName('my\\ tool --flag', 'linux')).toBe('my tool');
+    expect(programName('/opt/My\\ App/bin/run', 'darwin')).toBe('run');
+    expect(programName('"/opt/a\\"b/run" x', 'linux')).toBe('run');
   });
 });
 

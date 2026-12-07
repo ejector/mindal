@@ -5,6 +5,7 @@
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
+import { splitShellWords } from './shell';
 import {
   MindalError,
   STATUS_STATES,
@@ -118,14 +119,13 @@ function optionalCwd(params: Params): string | undefined {
 
 /**
  * The program name of an exec command line: the basename of its first word, skipping leading
- * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`).
+ * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`). The words
+ * are split as `execPlan` splits them for the same platform, so the name matches the program it checks.
  */
-export function programName(command: string): string {
-  const words = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-  const word = words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+export function programName(command: string, platform: NodeJS.Platform = process.platform): string {
+  const word = splitShellWords(command, platform).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
   if (!word) return 'exec';
-  const unquoted = word.replace(/"([^"]*)"|'([^']*)'/g, '$1$2');
-  const base = unquoted.split(/[\\/]/).pop() ?? '';
+  const base = word.split(platform === 'win32' ? /[\\/]/ : '/').pop() ?? '';
   return base.replace(/\.(exe|cmd|bat|com)$/i, '') || 'exec';
 }
 

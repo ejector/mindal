@@ -183,7 +183,7 @@ describe('Persistence history snapshots', () => {
     expect(persistence.loadSnapshot('s_aaaa')).toBeNull();
     await persistence.saveSnapshot('s_aaaa', 'hello\r\n');
     await persistence.saveSnapshot('s_bbbb', 'bye');
-    writeFileSync(join(persistence.historyDir, 's_cccc.snap.tmp'), 'leftover');
+    writeFileSync(join(persistence.historyDir, 's_cccc.snap.123.tmp'), 'leftover');
     writeFileSync(join(persistence.historyDir, 's_aaaa.snap.123-4.tmp'), 'leftover');
     expect(persistence.loadSnapshot('s_aaaa')).toBe('hello\r\n');
     expect(persistence.snapshotPath('s_aaaa')).toBe(join(dir, 'history', 's_aaaa.snap'));
