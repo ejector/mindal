@@ -168,6 +168,22 @@ describe('Persistence state', () => {
     }
   });
 
+  it('saves and loads the Claude usage; an unusable one is dropped without failing the state', () => {
+    const usage = { fiveHour: { usedPercentage: 12, resetsAt: 5000 }, sevenDay: null, at: 1000 };
+    const state = { ...sampleState(), usage };
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+
+    const saved = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    writeFileSync(persistence.statePath, JSON.stringify({ ...saved, usage: { fiveHour: 'x', sevenDay: { usedPercentage: 1, resetsAt: 9 }, at: 3 } }));
+    expect(persistence.load()).toMatchObject({ kind: 'loaded', state: { usage: { fiveHour: null, sevenDay: { usedPercentage: 1, resetsAt: 9 }, at: 3 } } });
+    writeFileSync(persistence.statePath, JSON.stringify({ ...saved, usage: 'broken' }));
+    const loaded = persistence.load();
+    expect(loaded.kind).toBe('loaded');
+    expect(loaded.kind === 'loaded' && loaded.state).not.toHaveProperty('usage');
+  });
+
   it('orders sessions by their workspaces and accepts a file without retiredIds', () => {
     const state = sampleState();
     const raw = { version: 1, workspaces: state.workspaces, sessions: [...state.sessions].reverse() };

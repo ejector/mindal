@@ -68,7 +68,7 @@ describe('workspaces', () => {
     events.length = 0;
     const closed = model.closeWorkspace({ workspace: 'w' });
     expect(closed.id).toBe(ws.id);
-    expect(events.map((e) => [e.event, e.data.id])).toEqual([
+    expect(events.map((e) => [e.event, (e.data as { id: string }).id])).toEqual([
       ['session.closed', s1.id],
       ['session.closed', s2.id],
       ['workspace.closed', ws.id],
@@ -539,5 +539,42 @@ describe('Model state export and load', () => {
     const { model } = setup();
     model.createWorkspace({ name: 'w' });
     expect(() => model.load({ workspaces: [], sessions: [], retiredIds: [] })).toThrow(/empty model/);
+  });
+});
+
+describe('Claude usage', () => {
+  const window = (usedPercentage: number, resetsAt: number) => ({ usedPercentage, resetsAt });
+
+  it('starts empty, takes reports, merges them and emits usage.updated', () => {
+    const { model, events, names, tick } = setup();
+    expect(model.getUsage()).toEqual({ fiveHour: null, sevenDay: null, at: null });
+    const usage = model.reportUsage({ fiveHour: window(20, 5000), sevenDay: window(40, 90_000) });
+    expect(usage).toEqual({ fiveHour: window(20, 5000), sevenDay: window(40, 90_000), at: 1000 });
+    expect(names()).toEqual(['usage.updated']);
+    expect(events[0]!.data).toEqual(usage);
+    tick();
+    // An idle session's older number does not take the usage back; a missing window stays.
+    expect(model.reportUsage({ fiveHour: window(10, 5000) })).toEqual({ fiveHour: window(20, 5000), sevenDay: window(40, 90_000), at: 1001 });
+    expect(model.reportUsage({ fiveHour: window(25, 5000) }).fiveHour).toEqual(window(25, 5000));
+  });
+
+  it('rejects a report without windows or with a malformed one', () => {
+    const { model, events } = setup();
+    expectError(() => model.reportUsage({}), 'invalid_params');
+    expectError(() => model.reportUsage({ fiveHour: { usedPercentage: 'x', resetsAt: 5000 } }), 'invalid_params');
+    expectError(() => model.reportUsage({ fiveHour: window(1, 5000), sevenDay: 3 }), 'invalid_params');
+    expect(events).toEqual([]);
+    expect(model.getUsage().at).toBeNull();
+  });
+
+  it('exports the usage once reported and loads it back', () => {
+    const { model } = setup();
+    expect(model.exportState()).not.toHaveProperty('usage');
+    model.reportUsage({ sevenDay: window(40, 90_000) });
+    const state = model.exportState();
+    expect(state.usage).toEqual({ fiveHour: null, sevenDay: window(40, 90_000), at: 1000 });
+    const restored = new Model({ defaultCwd: HOME });
+    restored.load(state);
+    expect(restored.getUsage()).toEqual(state.usage);
   });
 });

@@ -44,6 +44,25 @@ export interface Session {
   status: SessionStatus;
 }
 
+/** One Claude subscription limit window: how much of it is used and when it resets. */
+export interface UsageWindow {
+  /** Percentage of the window's limit used, 0 to 100. */
+  usedPercentage: number;
+  /** Unix time in seconds when the window resets. */
+  resetsAt: number;
+}
+
+/**
+ * The Claude subscription limits last reported by Claude Code's status line (`usage.report`):
+ * the 5-hour and the weekly window, each null until reported, and when the last report came
+ * (Unix seconds, null before the first).
+ */
+export interface Usage {
+  fiveHour: UsageWindow | null;
+  sevenDay: UsageWindow | null;
+  at: number | null;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Events
 
@@ -56,11 +75,15 @@ export const EVENTS = [
   'session.exited',
   'session.closed',
   'session.status',
+  'usage.updated',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
-/** Events about a workspace carry the workspace, all others the session (full object after the change). */
-export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : Session;
+/**
+ * Events about a workspace carry the workspace, `usage.updated` the usage, all others the session
+ * (full object after the change).
+ */
+export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : E extends 'usage.updated' ? Usage : Session;
 
 /** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;

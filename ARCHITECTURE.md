@@ -15,7 +15,8 @@ skill and status hooks, nested-agent guard), and the Electron app: main runs the
 bridge, and the window with its sidebar and one xterm.js per opened session, the input lock and
 its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts, and the
 lifecycle: the tray, closing the window without quitting, the quit confirmation, crash reload
-and the corrupted-state message; the performance check and the CI workflow.
+and the corrupted-state message; the performance check and the CI workflow. Added since: the usage
+bar (the Claude 5-hour and weekly limits, reported by Claude Code's status line).
 
 ## Processes
 
@@ -55,7 +56,8 @@ and the corrupted-state message; the performance check and the CI workflow.
 | Component | File(s) | Responsibility | Status |
 | --- | --- | --- | --- |
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
-| Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | **implemented** (state only; processes follow its events) |
+| Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules, the Claude usage | **implemented** (state only; processes follow its events) |
+| Usage rules | `src/core/usage.ts` | Claude Code status line parsing, the merge of usage reports, the countdown format, what the usage bar shows (no Node APIs: the renderer imports it) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
@@ -68,7 +70,7 @@ and the corrupted-state message; the performance check and the CI workflow.
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods, Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators; the shortcut table shared by main and the window | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
-| Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching (`shortcuts.ts`) |
+| Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching (`shortcuts.ts`), usage bar (`usage-bar.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`) |
 
 ## Model
@@ -82,10 +84,10 @@ and the corrupted-state message; the performance check and the CI workflow.
   backs `session wait --status`.
 - Operations: `workspace.list|create|rename|close`,
   `session.list|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|wait`,
-  `events.subscribe`, `app.ping`.
+  `usage.get|report`, `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
-  `session.status`; each carries the full object after the change (`*.closed`: the object as it
-  was). Creating or closing a session also emits `workspace.updated` (its `sessions` list
+  `session.status`, `usage.updated`; each carries the full object after the change (`*.closed`: the object as it
+  was; `usage.updated` the whole usage). Creating or closing a session also emits `workspace.updated` (its `sessions` list
   changed); closing a workspace emits `session.closed` for each of its sessions first.
 - Events go out synchronously, after the change is made. A listener must not throw to fail an
   operation: a thrown error is reported (`onListenerError`, default `console.error`) and
@@ -110,6 +112,16 @@ and the corrupted-state message; the performance check and the CI workflow.
   `user`; `userInput` = `locked` iff owner ≠ `user`. `cwd` values must be absolute. Renaming a
   session to a name taken in its workspace is rejected. A blank name counts as not given (a
   workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
+- Claude usage: `{fiveHour, sevenDay, at}`, each window `{usedPercentage, resetsAt}` (percent
+  0–100, Unix seconds) or null until reported, `at` the last report (null before the first).
+  `usage.report {fiveHour?, sevenDay?}` (at least one; the percentage is clamped to 0–100)
+  merges each window into the kept one (`mergeWindow` in `src/core/usage.ts`): a report of a
+  window that is already over, or of a window that resets more than an hour before the kept one,
+  is ignored; one that resets more than an hour later replaces it (a new window); for the same
+  window the higher percentage wins, because every Claude Code session on the machine reports
+  and an idle one repeats what it saw at its last answer. `at` becomes now and `usage.updated` goes
+  out. `usage.get` returns it. It belongs to no workspace: `events.subscribe` with a workspace
+  leaves it out.
 - Name resolution: a session is its ID, or a name plus a workspace (ID or name); a name without
   a workspace is `invalid_params`, nothing found is `not_found`, several matches `ambiguous`; an
   ID given with a workspace it is not in is `not_found` (the workspace may be given by ID or by
@@ -344,7 +356,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   denies new windows. Loads from main and reloads (View → Reload, the crash reload) are not
   affected.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
-  (`{workspaces, sessions, notice}`), `app.dismissNotice` → `{ok}`, `app.openLink {url}` → `{ok}`
+  (`{workspaces, sessions, usage, notice}`), `app.dismissNotice` → `{ok}`, `app.openLink {url}` → `{ok}`
   (http, https and mailto only, through Electron's `shell.openExternal`), `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
   `session.resize {session, workspace?, cols, rows}` → `{ok}` (`cols`/`rows` at least 1), `session.input {session, data, binary?}` → `{ok}` (a
   locked session drops the input, focus reports aside; Enter unlocks it, unsent; `binary` input is written byte for byte), `workspace.new`
@@ -396,6 +408,18 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   window. A terminal hyperlink (OSC 8) opens with ⌘-click (Ctrl+click on Windows and Linux),
   like VS Code's terminal, through `app.openLink` (xterm.js's `linkHandler`; without it xterm.js
   would ask with `confirm()`). Failed actions show a message at the bottom of the window for 5 s.
+- **Usage bar** (`usage-bar.ts`, rules in `src/core/usage.ts`): a strip under the terminal area
+  (`#usage-bar` in `#main-column`; the terminal gives up its height), with a panel on its right a
+  quarter of its width (at least 240 px): the 5-hour limit above the weekly one, each a name
+  (`5h`, `Week`), a meter of 20 segments filled for the part left (anything left fills at least
+  one), and the time to the reset as its two largest units counting from the largest that is not
+  zero (`1d 4h`, `2h 15m`, `15m 30s`, `45s`), redrawn every second. The filled segments are
+  light grey, amber at 25 % left or less, red at 10 % or less. A window never reported shows an
+  empty grey meter and `—`; one whose reset time has passed with no report since shows a full
+  meter and `—`. The tooltip gives the percentage used and left, the reset date and time, and
+  how long ago the last report came. It gets `usage` from `app.state` and `usage.updated`
+  events (which `main.ts` sends to it, not to the sidebar's state). Failed-action messages sit
+  above it.
 - **Lock line** (`lock-line.ts`): a locked session's view shows `Session locked by an agent.
   Press Enter to unlock` below its terminal, which gives up the line's height while it is shown
   (fewer rows, the PTY resized; the full height comes back on unlock); input the terminal produces while
@@ -426,7 +450,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   reaches it, the terminal keeps its place), Enter on macOS / F2 on Windows and Linux renames
   the cursor's item, Esc (and Enter on Windows/Linux) goes back to the terminal. Clicking a
   session row focuses its terminal.
-  `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`) exposes what the window shows,
+  `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`, `usage()`) exposes what the window shows,
   for diagnostics and E2E tests.
 
 ## Agent API and protocol
@@ -470,7 +494,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection. A result of
   `undefined` is sent as `null`.
-- CLI: `mindal workspace …`, `session …`, `status set`, `events`, `skill show`, `setup claude`;
+- CLI: `mindal workspace …`, `session …`, `status set`, `events`, `usage show|report`, `skill show`, `setup claude`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
 
@@ -499,6 +523,8 @@ Mindal is not running.
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`) | nothing |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
+| `usage show` | `usage.get` | the 5-hour and weekly limits: the percentage used, the time to the reset and its local time, and when they were reported (or how to get them) |
+| `usage report` | `usage.report` (none when stdin has no `rate_limits`) | nothing; reads Claude Code's status line JSON on stdin, exit 2 when it is not JSON |
 | `skill show` | — | `src/cli/skill.md` |
 | `setup claude` | — | what was installed |
 
@@ -527,6 +553,16 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   yet; keeping the file's mode, `0600` for a new file), copies the original once to
   `settings.json.mindal-backup` (never over an existing file or through a symlink there), and refuses (exit 1,
   nothing written) a file that is not a JSON object or whose `hooks` it cannot merge.
+- `settings.json` also gets `statusLine: {type: 'command', command: "'<shim>' usage report >/dev/null 2>&1; exit 0"}`:
+  Claude Code runs it after each answer with its status line JSON on stdin, whose `rate_limits`
+  (`five_hour`/`seven_day`: `used_percentage`, `resets_at`; claude.ai Pro, Max and Ultra only,
+  after the session's first answer; https://code.claude.com/docs/en/statusline) `usage report`
+  sends to Mindal. It prints nothing (the status line stays empty), always exits 0, and runs in
+  every Claude Code session on the machine, also outside Mindal (the usage is the account's).
+  Mindal's status line is recognized by the end of its command, so a second run changes nothing
+  and another shim path is rewritten (other keys of the object are kept). A status line of the
+  user's own is kept (Claude Code runs one command): the result says `statusLine: 'kept'` and the
+  message tells how to feed the usage bar from it.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -o pid=,ppid=,comm=` (`args=` on
   Linux) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the
@@ -565,10 +601,11 @@ its own files there too.
 
 ## Persistence and restore
 
-- `state.json` = `{version: 1, workspaces, sessions (without status), retiredIds}`, written
+- `state.json` = `{version: 1, workspaces, sessions (without status), retiredIds, usage?}`
+  (`usage` once Claude usage was reported), written
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
-  statuses and titles (written with the next other change), debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
+  statuses, titles and the usage (written with the next other change), debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
   from being reused after a restart. It is never pruned (an agent may still hold a closed ID):
   it grows by about 14 bytes per closed workspace or session, some 0.5 MB after 36,000 closes,
   and with the 200 ms debounce a burst of changes (a `cd` per OSC 7 cwd update) writes at most
@@ -576,7 +613,8 @@ its own files there too.
 - Loading checks the shape, the Model's rules (`ws_…`/`s_…` ID shapes, also for `retiredIds`
   and owners; names not blank, single line, no control characters, not ID-like; session names unique per workspace;
   absolute cwds) and the cross-references (every session listed by its workspace and vice
-  versa); invalid JSON or any failed check counts as corrupted: the file is copied to
+  versa); `usage` is not checked that strictly: an unusable one is dropped (an invalid window
+  becomes null) and the state still loads, since the next report replaces it. Invalid JSON or any other failed check counts as corrupted: the file is copied to
   `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`
   folder is moved to `history.corrupt-<same suffix>` and the core starts like a first launch. A
   state with no workspaces is restored as it is (empty).

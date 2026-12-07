@@ -106,6 +106,15 @@ describe('WindowBridge', () => {
     expect(((await bridge.invoke('app.state', undefined)) as WindowState).notice).toBeNull();
   });
 
+  it('carries the Claude usage in the window state and forwards its updates', async () => {
+    const { bridge, events } = await setup();
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).usage).toEqual({ fiveHour: null, sevenDay: null, at: null });
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    await bridge.invoke('usage.report', { fiveHour: { usedPercentage: 30, resetsAt } });
+    expect(events).toEqual([{ event: 'usage.updated', data: { fiveHour: { usedPercentage: 30, resetsAt }, sevenDay: null, at: expect.any(Number) } }]);
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).usage.fiveHour).toEqual({ usedPercentage: 30, resetsAt });
+  });
+
   it('serves the core methods and the window state, and forwards Model events', async () => {
     const { bridge, events, session } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;

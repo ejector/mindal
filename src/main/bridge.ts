@@ -2,7 +2,7 @@
 // renderer's requests and acks and sends its messages to the window. One bridge per window.
 //
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
-//   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
+//   methods `app.state` (with the Claude usage), `app.dismissNotice`, `app.openLink`, `session.snapshot`,
 //   `session.resize`, `session.input` and `workspace.new` (folder picker). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
@@ -192,6 +192,7 @@ export class WindowBridge {
     return {
       workspaces: this.core.model.listWorkspaces(),
       sessions: this.core.model.listSessions(),
+      usage: this.core.model.getUsage(),
       notice: this.options.notice?.text() ?? null,
     };
   }

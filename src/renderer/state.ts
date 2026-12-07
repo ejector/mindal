@@ -75,6 +75,8 @@ export class AppState {
       case 'session.closed':
         this.removeSession(message.data.id);
         break;
+      case 'usage.updated':
+        break; // the usage bar's, not the sidebar's (see `main.ts`)
       default:
         this.sessions.set(message.data.id, message.data);
     }

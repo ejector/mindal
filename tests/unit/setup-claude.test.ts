@@ -9,11 +9,14 @@ import {
   HOOKS,
   hookCommand,
   isMindalHandler,
+  isMindalStatusLine,
   mergeHooks,
+  mergeStatusLine,
   SettingsError,
   setupClaude,
   shimPath,
   skillFile,
+  statusLineCommand,
 } from '../../src/cli/setup-claude';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-setup-'));
@@ -223,5 +226,41 @@ describe('setupClaude', () => {
     const result = await setupClaude({ env, cwd: root });
     expect(result.settings.changed).toBe(true);
     expect(Object.keys(readSettings(dir).hooks)).toHaveLength(6);
+  });
+});
+
+describe('the status line', () => {
+  it('is silent, always exits 0 and is recognized for any shim path', () => {
+    expect(statusLineCommand(SHIM)).toBe(`'${SHIM}' usage report >/dev/null 2>&1; exit 0`);
+    expect(isMindalStatusLine({ type: 'command', command: statusLineCommand('/other/bin/mindal') })).toBe(true);
+    expect(isMindalStatusLine({ type: 'command', command: 'mindal usage report' })).toBe(false);
+    expect(isMindalStatusLine('x')).toBe(false);
+  });
+
+  it('is added when there is none, rewritten for another shim, and the user\'s own is kept', () => {
+    const ours = { type: 'command', command: statusLineCommand(SHIM) };
+    expect(mergeStatusLine({ a: 1 }, SHIM)).toEqual({ settings: { a: 1, statusLine: ours }, outcome: 'installed' });
+    const old = { statusLine: { type: 'command', command: statusLineCommand('/old/bin/mindal'), padding: 1 } };
+    expect(mergeStatusLine(old, SHIM)).toEqual({ settings: { statusLine: { ...ours, padding: 1 } }, outcome: 'installed' });
+    const same = { statusLine: ours };
+    expect(mergeStatusLine(same, SHIM).settings).toBe(same);
+    const own = { statusLine: { type: 'command', command: '~/.claude/statusline.sh' } };
+    expect(mergeStatusLine(own, SHIM)).toEqual({ settings: own, outcome: 'kept' });
+  });
+
+  it('is installed by setupClaude once; a status line of the user\'s own is kept and reported', async () => {
+    const { dir, env } = fresh();
+    const first = await setupClaude({ env });
+    expect(first.statusLine).toBe('installed');
+    expect(readSettings(dir).statusLine).toEqual({ type: 'command', command: statusLineCommand(first.shim) });
+    expect((await setupClaude({ env })).changed).toBe(false);
+
+    const other = fresh();
+    mkdirSync(other.dir, { recursive: true });
+    writeFileSync(join(other.dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'my-line' } }));
+    const result = await setupClaude({ env: other.env });
+    expect(result.statusLine).toBe('kept');
+    expect(result.message).toContain('has a status line of its own');
+    expect(readSettings(other.dir).statusLine).toEqual({ type: 'command', command: 'my-line' });
   });
 });

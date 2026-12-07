@@ -79,6 +79,8 @@ src/
                         index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
     keys.ts             key names → byte sequences
+    usage.ts            Claude usage limits: status line parsing, report merge, countdown
+                        format, the usage bar's view (no Node APIs: the renderer imports it)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal; the window's xterm.js swallows them (no Node APIs: the
                         renderer imports it, and the theme colours from it)
@@ -105,9 +107,10 @@ src/
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, no DOM), drop.ts (dropped files' paths
                         quoted for the shell, no DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, styles.css (own tsconfig with DOM types)
+                        lock-line.ts, usage-bar.ts (Claude limits under the terminal),
+                        styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
-                        setup-claude.ts (`mindal setup claude`: skill + hooks), hook-guard.ts
+                        setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
@@ -174,7 +177,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
   `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
   to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
+  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, e.g. a status line
+  JSON for `usage report`), and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
   `attaches(session)` counts a view's snapshots).
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): native dialogs are replaced in main through

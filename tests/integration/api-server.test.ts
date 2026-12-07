@@ -216,7 +216,7 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('session.status'));
     expect(one.events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated', 'session.status']);
     expect(one.events[2]).toMatchObject({ event: 'session.status', data: { id: s.id, status: { state: 'working', msg: 'busy' } } });
-    expect(one.events.every((e) => (e.event.startsWith('workspace.') ? e.data.id : (e.data as Session).workspace) === demo.id)).toBe(true);
+    expect(one.events.every((e) => (e.event.startsWith('workspace.') ? (e.data as { id: string }).id : (e.data as Session).workspace) === demo.id)).toBe(true);
 
     await vi.waitFor(() => expect(all.events.filter((e) => e.event === 'session.created')).toHaveLength(2));
     expect(all.events[0]).toMatchObject({ event: 'workspace.created', data: { name: 'demo' } });

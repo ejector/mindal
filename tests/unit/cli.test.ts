@@ -11,6 +11,7 @@ import {
   exitCodeFor,
   formatSessions,
   formatTable,
+  formatUsage,
   formatWorkspaces,
   parseArgs,
   parseStatusList,
@@ -96,6 +97,8 @@ describe('parseArgs', () => {
       'session close',
       'status set',
       'events',
+      'usage show',
+      'usage report',
       'skill show',
       'setup claude',
     ]);
@@ -214,10 +217,10 @@ describe('socket discovery', () => {
 });
 
 describe('runCli without a server', () => {
-  async function run(argv: string[], env: Record<string, string> = { MINDAL_DATA_DIR: join(root, 'empty') }) {
+  async function run(argv: string[], env: Record<string, string> = { MINDAL_DATA_DIR: join(root, 'empty') }, stdin = '') {
     let stdout = '';
     let stderr = '';
-    const code = await runCli(argv, { stdout: (t) => (stdout += t), stderr: (t) => (stderr += t), env, cwd: root });
+    const code = await runCli(argv, { stdout: (t) => (stdout += t), stderr: (t) => (stderr += t), stdin: async () => stdin, env, cwd: root });
     return { code, stdout, stderr };
   }
 
@@ -279,6 +282,15 @@ describe('runCli without a server', () => {
     expect(result.stderr).toMatch(/^mindal: .*settings\.json is not valid JSON/);
   });
 
+  it('usage report sends nothing without rate_limits, and needs JSON on stdin', async () => {
+    // No connection is made: Mindal is not running here, and it still exits 0.
+    expect(await run(['usage', 'report', '--json'], undefined, JSON.stringify({ model: { id: 'x' } }))).toMatchObject({ code: 0, stdout: '{"reported":false}\n' });
+    expect(await run(['usage', 'report'], undefined, '{"model":{}}')).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    expect((await run(['usage', 'report'], undefined, '')).code).toBe(2);
+    const report = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 5, resets_at: 2_000_000_000 } } });
+    expect((await run(['usage', 'report'], undefined, report)).code).toBe(4);
+  });
+
   it('prints the skill with the rules agents need', async () => {
     const text = (await run(['skill', 'show'])).stdout;
     for (const needle of [
@@ -295,5 +307,22 @@ describe('runCli without a server', () => {
     ]) {
       expect(text).toContain(needle);
     }
+  });
+});
+
+describe('formatUsage', () => {
+  const now = 1_800_000_000;
+
+  it('says how to get the usage when none was reported', () => {
+    expect(formatUsage({ fiveHour: null, sevenDay: null, at: null }, now)).toMatch(/^No Claude usage reported yet.*\n.*mindal setup claude/);
+  });
+
+  it('lists each window: the part used and the time to its reset', () => {
+    const text = formatUsage({ fiveHour: { usedPercentage: 42.4, resetsAt: now + 2 * 3600 + 15 * 60 }, sevenDay: null, at: now - 60 }, now);
+    const lines = text.split('\n');
+    expect(lines[0]).toMatch(/^5h    42% used  resets in 2h 15m \(\d{4}-\d\d-\d\d \d\d:\d\d\)$/);
+    expect(lines[1]).toBe('Week  no data');
+    expect(lines[2]).toMatch(/^Updated \d{4}-\d\d-\d\d \d\d:\d\d$/);
+    expect(formatUsage({ fiveHour: { usedPercentage: 1, resetsAt: now }, sevenDay: null, at: now - 60 }, now)).toMatch(/^5h    reset at /);
   });
 });

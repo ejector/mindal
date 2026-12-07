@@ -11,6 +11,7 @@ import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
 import { AppState } from './state';
 import { TerminalArea } from './terminal-view';
+import { UsageBar } from './usage-bar';
 
 const api = window.mindal;
 const sidebarElement = document.getElementById('sidebar')!;
@@ -18,6 +19,7 @@ const terminalElement = document.getElementById('terminal-area')!;
 sidebarElement.dataset.platform = api.platform;
 
 const state = new AppState();
+const usageBar = new UsageBar(document.getElementById('usage-bar')!);
 const terminals = new TerminalArea(terminalElement, {
   isLocked: (session) => state.session(session)?.userInput === 'locked',
 });
@@ -190,7 +192,7 @@ function runCommand(command: AppCommand): void {
 }
 
 // Subscribe first: events that arrive before the state are applied on top of it.
-api.onEvent((message) => state.apply(message));
+api.onEvent((message) => (message.event === 'usage.updated' ? usageBar.update(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
 // The shortcuts are handled here, before the terminal or a text field sees them; cancelling the
@@ -213,11 +215,13 @@ Object.defineProperty(window, 'mindalDebug', {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
     selected: (): SessionId | null => state.selected,
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
+    usage: () => usageBar.text(),
   },
 });
 
 void (async () => {
   const initial = await run<WindowState>('app.state');
   state.load(initial ?? { workspaces: [], sessions: [] });
+  if (initial) usageBar.update(initial.usage);
   if (initial?.notice) showNotice(initial.notice);
 })();

@@ -95,12 +95,13 @@ export interface CliResult {
  * Runs the app's `mindal` shim (`<dataDir>/bin/mindal`) from outside the app, as a user would;
  * `env` adds variables (e.g. `MINDAL_SESSION_ID`, to act as an agent in that session).
  */
-export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}): Promise<CliResult> {
+export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
   return new Promise((resolve) => {
-    execFile(join(dataDir, 'bin', 'mindal'), args, { env: { ...sanitizedEnv(), ...env } }, (error, stdout, stderr) => {
+    const child = execFile(join(dataDir, 'bin', 'mindal'), args, { env: { ...sanitizedEnv(), ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
+    child.stdin?.end(input ?? '');
   });
 }
 

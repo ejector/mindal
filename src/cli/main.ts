@@ -9,7 +9,9 @@
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { localTimeParts } from '../core/local-time';
+import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Usage, type UsageWindow, type Workspace } from '../core/protocol';
+import { formatRemaining, usageFromStatusLine } from '../core/usage';
 import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
 import { hookShouldReport } from './hook-guard';
 import type { EnvVars } from '../core/shell-env';
@@ -80,6 +82,8 @@ interface Context {
   cwd: string;
   /** Prints one line to stdout (for streaming commands). */
   print: (line: string) => void;
+  /** All of stdin as text. */
+  readStdin: () => Promise<string>;
   /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   /** The connection (made now if not yet), for streaming commands. */
@@ -164,6 +168,25 @@ export function formatSessions(sessions: Session[], workspaceNames: Map<string, 
 }
 
 /** Throws a `UsageError` unless `status` is a known status. */
+/** `2026-12-07 18:40` in local time, for Unix seconds. */
+function localMinute(seconds: number): string {
+  const t = localTimeParts(new Date(seconds * 1000));
+  return `${t.year}-${t.month}-${t.day} ${t.hours}:${t.minutes}`;
+}
+
+/** The plain output of `usage show` at `now` (Unix seconds). */
+export function formatUsage(usage: Usage, now: number): string {
+  if (usage.at === null) {
+    return 'No Claude usage reported yet. Claude Code reports it (claude.ai Pro, Max and Ultra plans)\nthrough its status line, which `mindal setup claude` installs.';
+  }
+  const line = (name: string, window: UsageWindow | null): string[] => {
+    if (window === null) return [name, 'no data'];
+    if (window.resetsAt <= now) return [name, `reset at ${localMinute(window.resetsAt)}`];
+    return [name, `${Math.round(window.usedPercentage)}% used`, `resets in ${formatRemaining(window.resetsAt - now)} (${localMinute(window.resetsAt)})`];
+  };
+  return [formatTable([line('5h', usage.fiveHour), line('Week', usage.sevenDay)]), `Updated ${localMinute(usage.at)}`].join('\n');
+}
+
 function checkStatus(status: string, help: string): void {
   if (!(STATUS_STATES as readonly string[]).includes(status)) {
     throw new UsageError(`Unknown status: ${status} (one of: ${STATUS_STATES.join(', ')})`, help);
@@ -411,6 +434,45 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    noun: 'usage',
+    verb: 'show',
+    summary: 'Show the Claude usage limits Mindal last heard of',
+    details: [
+      'The 5-hour and the weekly limit of the claude.ai plan: the part used and the time to the reset.',
+      'Claude Code reports them through its status line (`mindal setup claude` installs it).',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const usage = (await ctx.call('usage.get')) as Usage;
+      return { json: usage, text: formatUsage(usage, Math.floor(Date.now() / 1000)) };
+    },
+  },
+  {
+    noun: 'usage',
+    verb: 'report',
+    summary: "Report Claude's usage limits from Claude Code's status line JSON on stdin",
+    details: [
+      'The status line command `mindal setup claude` installs: reads the JSON Claude Code passes to',
+      'its status line and sends its rate_limits to Mindal. Without rate_limits (an API-key login, or',
+      'no answer yet) it sends nothing. Prints nothing.',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const text = await ctx.readStdin();
+      let input: unknown;
+      try {
+        input = JSON.parse(text);
+      } catch {
+        throw new UsageError("stdin is not JSON: pipe Claude Code's status line JSON into it", 'mindal usage report');
+      }
+      const report = usageFromStatusLine(input);
+      if (!report) return silent({ reported: false });
+      return silent({ reported: true, usage: await ctx.call('usage.report', { ...report }) });
+    },
+  },
+  {
     noun: 'skill',
     verb: 'show',
     summary: 'Print the instructions for agents',
@@ -421,9 +483,10 @@ export const COMMANDS: Command[] = [
   {
     noun: 'setup',
     verb: 'claude',
-    summary: 'Install the Mindal skill and status hooks into Claude Code',
+    summary: 'Install the Mindal skill, status hooks and usage status line into Claude Code',
     details: [
-      'Writes the skill to <config>/skills/mindal/SKILL.md and adds status hooks to',
+      'Writes the skill to <config>/skills/mindal/SKILL.md and adds status hooks and a status line',
+      '(it reports the usage limits to the usage bar; a status line of your own is kept) to',
       '<config>/settings.json, keeping the other settings (the original is copied once to',
       'settings.json.mindal-backup). <config> is $CLAUDE_CONFIG_DIR or ~/.claude.',
       'Running it again changes nothing. Works without a running Mindal.',
@@ -622,6 +685,8 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** All of stdin as text (`usage report`); empty when not given. */
+  stdin?: () => Promise<string>;
   env: EnvVars;
   cwd: string;
 }
@@ -659,6 +724,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       env: io.env,
       cwd: io.cwd,
       print: (line) => io.stdout(`${line}\n`),
+      readStdin: io.stdin ?? (async () => ''),
       call: async (method, params) => (await connection()).call(method, params),
       connection,
     });
@@ -679,6 +745,14 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/** All of the process's stdin; empty for a terminal (nothing is piped in). */
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return '';
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function main(): Promise<void> {
   // `mindal events | head -1`: a closed pipe ends the CLI quietly.
   process.stdout.on('error', (error: NodeJS.ErrnoException) => {
@@ -688,6 +762,7 @@ async function main(): Promise<void> {
   const code = await runCli(process.argv.slice(2), {
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(text),
+    stdin: readStdin,
     env: process.env,
     cwd: process.cwd(),
   });

@@ -1,6 +1,6 @@
 // The messages between main and the window (IPC): channel names and payload shapes. Shared by
 // main (`src/main/ipc.ts`, `src/main/bridge.ts`), the preload and the renderer (types only).
-import type { ErrorPayload, Session, SessionId, Workspace } from '../core/types';
+import type { ErrorPayload, Session, SessionId, Usage, Workspace } from '../core/types';
 
 /** Renderer → main request (`ipcRenderer.invoke`): `(method, params)` → `InvokeReply`. */
 export const INVOKE_CHANNEL = 'mindal:invoke';
@@ -39,9 +39,13 @@ export interface SnapshotResult {
   rows: number;
 }
 
-/** `app.state`: everything the sidebar shows, in order, and the app's notice to show (or null). */
+/**
+ * `app.state`: everything the sidebar shows, in order, the Claude usage for the usage bar, and the
+ * app's notice to show (or null).
+ */
 export interface WindowState {
   workspaces: Workspace[];
   sessions: Session[];
+  usage: Usage;
   notice: string | null;
 }

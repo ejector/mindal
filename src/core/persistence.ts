@@ -7,7 +7,8 @@ import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
 import { nameProblem, type ModelState, type SavedSession } from './model';
-import { isObject, type Workspace } from './protocol';
+import { isObject, type Usage, type Workspace } from './protocol';
+import { toUsageWindow } from './usage';
 
 export const STATE_FILE = 'state.json';
 export const HISTORY_DIR = 'history';
@@ -144,7 +145,19 @@ export function parseSavedState(value: unknown): ModelState {
   }
   // Sessions in sidebar order (the workspaces' lists), whatever the order in the file.
   const ordered = workspaces.flatMap((ws) => ws.sessions.map((id) => sessionById.get(id)!));
-  return { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };
+  const state: ModelState = { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };
+  const usage = parseUsage(value.usage);
+  if (usage) state.usage = usage;
+  return state;
+}
+
+/**
+ * The saved Claude usage, or null when absent or unusable. Never fails the state: the usage is
+ * only a cache of the last report, and the next report replaces it.
+ */
+function parseUsage(value: unknown): Usage | null {
+  if (!isObject(value) || typeof value.at !== 'number' || !Number.isFinite(value.at)) return null;
+  return { fiveHour: toUsageWindow(value.fiveHour), sevenDay: toUsageWindow(value.sevenDay), at: value.at };
 }
 
 // ---------------------------------------------------------------------------------------------
