@@ -3,7 +3,16 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { EventMessage } from '../core/types';
 import type { MindalApi } from './api';
 import { COMMAND_CHANNEL, isAppCommand, type AppCommand } from './commands';
-import { ACK_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, OUTPUT_CHANNEL, type InvokeReply, type OutputMessage } from './messages';
+import {
+  ACK_CHANNEL,
+  EVENT_CHANNEL,
+  INVOKE_CHANNEL,
+  OUTPUT_CHANNEL,
+  WINDOW_STATE_CHANNEL,
+  type InvokeReply,
+  type OutputMessage,
+  type WindowStateMessage,
+} from './messages';
 
 function listen<T>(channel: string, listener: (message: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, message: T) => listener(message);
@@ -29,6 +38,10 @@ const api: MindalApi = {
   onCommand: (listener) =>
     listen<AppCommand>(COMMAND_CHANNEL, (command) => {
       if (isAppCommand(command)) listener(command);
+    }),
+  onWindowState: (listener) =>
+    listen<WindowStateMessage>(WINDOW_STATE_CHANNEL, (state) => {
+      if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') listener({ fullScreen: state.fullScreen });
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);

@@ -7,7 +7,9 @@
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
-//   hyperlink) with the system's handler.
+//   hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
+//   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
+//   as the native menu does) and `app.windowState` (full screen or not).
 // - Events: every Model event is forwarded as it happens.
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -21,7 +23,15 @@ import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
-import { FOCUS_REPORTS, UNLOCK_KEY, type OutputMessage, type SnapshotResult, type WindowState } from '../preload/messages';
+import {
+  FOCUS_REPORTS,
+  UNLOCK_KEY,
+  type OutputMessage,
+  type PageMenu,
+  type SnapshotResult,
+  type WindowState,
+  type WindowStateMessage,
+} from '../preload/messages';
 
 /** Output is flushed to the window this often. */
 export const OUTPUT_FLUSH_MS = 16;
@@ -42,6 +52,12 @@ export interface BridgeOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
   notice?: AppNotice;
+  /** The app menu as the page draws it, or null when the page draws no menu (macOS). */
+  appMenu?: () => PageMenu | null;
+  /** Runs the app menu item with a page id; false when there is no such item. */
+  runMenuItem?: (id: string) => boolean;
+  /** The window's state for the title bar. */
+  windowState?: () => WindowStateMessage;
   flushMs?: number;
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -144,6 +160,12 @@ export class WindowBridge {
         return { ok: true };
       case 'app.openLink':
         return this.openLink(params);
+      case 'app.menu':
+        return this.options.appMenu?.() ?? null;
+      case 'app.runMenuItem':
+        return this.runMenuItem(params);
+      case 'app.windowState':
+        return this.options.windowState?.() ?? { fullScreen: false };
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -290,6 +312,14 @@ export class WindowBridge {
     if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
     // The parsed form, the one the check saw: the raw text may hold characters URL parsing drops.
     await this.options.openExternal(new URL(url).href);
+    return { ok: true };
+  }
+
+  /** An item of the page menu: run as the native menu runs it. */
+  private runMenuItem(params: Params): { ok: true } {
+    const id = params?.id;
+    if (typeof id !== 'string' || id === '') throw new MindalError('invalid_params', 'id must be a non-empty string');
+    if (!this.options.runMenuItem?.(id)) throw new MindalError('not_found', `No menu item ${id}`);
     return { ok: true };
   }
 

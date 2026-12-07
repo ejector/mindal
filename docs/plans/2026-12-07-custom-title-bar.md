@@ -102,11 +102,11 @@ The page draws a `<header id="titlebar">` above `#app`. Main makes room for it (
 - [x] `npm run typecheck` and `npm test` pass
 
 ### Task 2: The page's access to the menu and the window state (bridge, IPC, preload)
-- [ ] `src/main/bridge.ts`: options `appMenu`, `runMenuItem(id)`, `windowState()`; methods `app.menu` (description or null), `app.runMenuItem { id }` (non-string id → `invalid_params`; unknown id → `not_found`), `app.windowState`; unit tests in `tests/unit/bridge.test.ts`
-- [ ] `src/main/ipc.ts`: `IpcOptions` gains `appMenu`, `runMenuItem(id, contents)`, `windowState(contents)`, bound per contents in `bridgeFor`
-- [ ] `src/main/index.ts`: `appMenu` from `Menu.getApplicationMenu()` with `pageDrawsMenu`; `runMenuItem` resolves with `findMenuItem`, runs a `roleAction` on the contents / its window / `app`, else `item.click(undefined, window, contents)`; `windowState` from the contents' window
-- [ ] `src/preload/index.ts` and `api.d.ts`: `onWindowState(listener)` on `WINDOW_STATE_CHANNEL`; the `invoke` doc lists the new methods
-- [ ] `npm run typecheck` and `npm test` pass
+- [x] `src/main/bridge.ts`: options `appMenu`, `runMenuItem(id)`, `windowState()`; methods `app.menu` (description or null), `app.runMenuItem { id }` (non-string id → `invalid_params`; unknown id → `not_found`), `app.windowState`; unit tests in `tests/unit/bridge.test.ts`
+- [x] `src/main/ipc.ts`: `IpcOptions` gains `appMenu`, `runMenuItem(id, contents)`, `windowState(contents)`, bound per contents in `bridgeFor`
+- [x] `src/main/index.ts`: `appMenu` from `Menu.getApplicationMenu()` with `pageDrawsMenu`; `runMenuItem` resolves with `findMenuItem`, runs a `roleAction` on the contents / its window / `app`, else `item.click(undefined, window, contents)`; `windowState` from the contents' window
+- [x] `src/preload/index.ts` and `api.d.ts`: `onWindowState(listener)` on `WINDOW_STATE_CHANNEL`; the `invoke` doc lists the new methods
+- [x] `npm run typecheck` and `npm test` pass
 
 ### Task 3: The title bar with the title (user-facing)
 - [ ] `src/renderer/title.ts` (DOM-free): `barTitle(state)` (`<session name> — <workspace name>` for the selected session, else `Mindal`) and `windowTitle(state)` (`… — Mindal` or `Mindal`); unit tests in `tests/unit/title.test.ts`

@@ -5,7 +5,15 @@ import { ipcMain, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvo
 import type { Core } from '../core/core';
 import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
-import { ACK_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, OUTPUT_CHANNEL, type InvokeReply } from '../preload/messages';
+import {
+  ACK_CHANNEL,
+  EVENT_CHANNEL,
+  INVOKE_CHANNEL,
+  OUTPUT_CHANNEL,
+  type InvokeReply,
+  type PageMenu,
+  type WindowStateMessage,
+} from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { WindowBridge, type AppNotice } from './bridge';
 
@@ -19,6 +27,12 @@ export interface IpcOptions {
   windowOf: (contents: WebContents) => BrowserWindow | null;
   /** The app's notice for the windows (a corrupted state was reset). */
   notice?: AppNotice;
+  /** The app menu as the page draws it, or null when the page draws none. */
+  appMenu?: () => PageMenu | null;
+  /** Runs the app menu item with a page id for the window of `contents`; false when there is none. */
+  runMenuItem?: (id: string, contents: WebContents) => boolean;
+  /** The state of the window of `contents` for its title bar. */
+  windowState?: (contents: WebContents) => WindowStateMessage;
   /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -27,6 +41,7 @@ export interface IpcOptions {
 /** Registers the IPC handlers; one bridge per window contents. Returns the function that removes them. */
 export function setupIpc(options: IpcOptions): () => void {
   const bridges = new Map<number, WindowBridge>();
+  const { runMenuItem, windowState } = options;
 
   const bridgeFor = (contents: WebContents): WindowBridge => {
     const existing = bridges.get(contents.id);
@@ -41,6 +56,9 @@ export function setupIpc(options: IpcOptions): () => void {
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
       openExternal: (url) => shell.openExternal(url),
       notice: options.notice,
+      appMenu: options.appMenu,
+      runMenuItem: runMenuItem && ((id) => runMenuItem(id, contents)),
+      windowState: windowState && (() => windowState(contents)),
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,
     });

@@ -11,8 +11,9 @@
 // for a confirmation while sessions are running (`index.ts`).
 //
 // The page's title bar draws the same menu on Windows and Linux: `pageMenu()` describes the
-// installed menu for it, `findMenuItem()` resolves the item it runs, and `roleAction()` says how
-// to run a role item (on macOS, Electron's `MenuItem.click()` does not run most roles).
+// installed menu for it, `findMenuItem()` resolves the item it runs, `roleAction()` says how to
+// run a role item and `applyRoleAction()` runs it (on macOS, Electron's `MenuItem.click()` does
+// not run most roles).
 import type { MenuItemConstructorOptions } from 'electron';
 import {
   acceleratorFor,
@@ -219,4 +220,39 @@ const ROLE_ACTIONS: Record<string, RoleAction> = {
 export function roleAction(role: string | null | undefined): RoleAction | null {
   if (!role) return null;
   return Object.hasOwn(ROLE_ACTIONS, role.toLowerCase()) ? ROLE_ACTIONS[role.toLowerCase()]! : null;
+}
+
+/** What a role action acts on: the parts of Electron's `WebContents`, `BrowserWindow` and `app` it uses. */
+export interface RoleTargets {
+  contents: Record<Extract<RoleAction, { target: 'contents' }>['action'], () => void>;
+  /** The contents' window; a window action without one does nothing. */
+  window: {
+    isFullScreen(): boolean;
+    setFullScreen(flag: boolean): void;
+    minimize(): void;
+    isMaximized(): boolean;
+    maximize(): void;
+    unmaximize(): void;
+  } | null;
+  app: { quit(): void; focus(options?: { steal: boolean }): void };
+}
+
+/** Runs a role action on its target. */
+export function applyRoleAction(action: RoleAction, { contents, window, app }: RoleTargets): void {
+  switch (action.target) {
+    case 'contents':
+      contents[action.action]();
+      return;
+    case 'window':
+      if (!window) return;
+      if (action.action === 'toggleFullScreen') window.setFullScreen(!window.isFullScreen());
+      else if (action.action === 'minimize') window.minimize();
+      else if (window.isMaximized()) window.unmaximize();
+      else window.maximize();
+      return;
+    case 'app':
+      if (action.action === 'quit') app.quit();
+      else app.focus({ steal: true });
+      return;
+  }
 }

@@ -2,7 +2,7 @@
 // page runs, and the role actions (`src/main/menu.ts`).
 import type { MenuItem, MenuItemConstructorOptions } from 'electron';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { findMenuItem, menuTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
+import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
 import type { PageMenu } from '../../src/preload/messages';
 
 const template = (platform: string): MenuItemConstructorOptions[] => menuTemplate({ platform, send: () => {} });
@@ -318,5 +318,82 @@ describe('roleAction', () => {
   it("covers the roles of the items Electron generates for macOS's windowMenu", () => {
     // The macOS `windowMenu` role expands to Minimize, Zoom, a separator and Bring All to Front.
     for (const role of ['minimize', 'zoom', 'front']) expect(roleAction(role), role).not.toBeNull();
+  });
+});
+
+describe('applyRoleAction', () => {
+  /** Targets that record the calls made on them. */
+  function targets(window: { fullScreen?: boolean; maximized?: boolean } | null = {}) {
+    const calls: string[] = [];
+    const record = (name: string) => () => void calls.push(name);
+    const contents = {
+      copy: record('copy'),
+      paste: record('paste'),
+      cut: record('cut'),
+      undo: record('undo'),
+      redo: record('redo'),
+      selectAll: record('selectAll'),
+      reload: record('reload'),
+      toggleDevTools: record('toggleDevTools'),
+    };
+    const win =
+      window === null
+        ? null
+        : {
+            isFullScreen: () => window.fullScreen ?? false,
+            setFullScreen: (flag: boolean) => void calls.push(`setFullScreen(${flag})`),
+            minimize: record('minimize'),
+            isMaximized: () => window.maximized ?? false,
+            maximize: record('maximize'),
+            unmaximize: record('unmaximize'),
+          };
+    const app = {
+      quit: record('quit'),
+      focus: (options?: { steal: boolean }) => void calls.push(`focus(${JSON.stringify(options)})`),
+    };
+    return { calls, targets: { contents, window: win, app } };
+  }
+
+  it("calls the web contents' method of the role", () => {
+    for (const role of ['copy', 'paste', 'cut', 'undo', 'redo', 'selectAll', 'reload', 'toggleDevTools']) {
+      const t = targets();
+      applyRoleAction(roleAction(role)!, t.targets);
+      expect(t.calls, role).toEqual([role]);
+    }
+  });
+
+  it('toggles full screen, minimizes, and zooms by maximizing or restoring the window', () => {
+    let t = targets({ fullScreen: false });
+    applyRoleAction(roleAction('togglefullscreen')!, t.targets);
+    expect(t.calls).toEqual(['setFullScreen(true)']);
+    t = targets({ fullScreen: true });
+    applyRoleAction(roleAction('togglefullscreen')!, t.targets);
+    expect(t.calls).toEqual(['setFullScreen(false)']);
+    t = targets();
+    applyRoleAction(roleAction('minimize')!, t.targets);
+    expect(t.calls).toEqual(['minimize']);
+    t = targets({ maximized: false });
+    applyRoleAction(roleAction('zoom')!, t.targets);
+    expect(t.calls).toEqual(['maximize']);
+    t = targets({ maximized: true });
+    applyRoleAction(roleAction('zoom')!, t.targets);
+    expect(t.calls).toEqual(['unmaximize']);
+  });
+
+  it('does nothing for a window action without a window', () => {
+    for (const role of ['togglefullscreen', 'minimize', 'zoom']) {
+      const t = targets(null);
+      applyRoleAction(roleAction(role)!, t.targets);
+      expect(t.calls, role).toEqual([]);
+    }
+  });
+
+  it('quits the app and brings it to the front', () => {
+    let t = targets();
+    applyRoleAction(roleAction('quit')!, t.targets);
+    expect(t.calls).toEqual(['quit']);
+    t = targets();
+    applyRoleAction(roleAction('front')!, t.targets);
+    expect(t.calls).toEqual(['focus({"steal":true})']);
   });
 });

@@ -1,6 +1,6 @@
 // The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
-// new workspaces from the folder picker.
+// new workspaces from the folder picker, the page menu and the window state.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { startCore, type Core } from '../../src/core/core';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
-import type { OutputMessage, SnapshotResult, WindowState } from '../../src/preload/messages';
+import type { OutputMessage, PageMenu, SnapshotResult, WindowState } from '../../src/preload/messages';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -244,6 +244,38 @@ describe('WindowBridge', () => {
     const { bridge } = await setup({ openExternal: (url) => void opened.push(url) });
     expect(await bridge.invoke('app.openLink', { url: '\x01ht\ttps://example.com/a b' })).toEqual({ ok: true });
     expect(opened).toEqual(['https://example.com/a%20b']);
+  });
+
+  it('serves the page menu, or null when the page draws none', async () => {
+    const menu: PageMenu = [
+      { label: 'File', items: [{ kind: 'item', id: 'session.new', label: 'New Session', accelerator: 'Ctrl+Shift+T' }, { kind: 'separator' }] },
+    ];
+    expect(await (await setup({ appMenu: () => menu })).bridge.invoke('app.menu', undefined)).toEqual(menu);
+    expect(await (await setup({ appMenu: () => null })).bridge.invoke('app.menu', undefined)).toBeNull();
+    expect(await (await setup()).bridge.invoke('app.menu', undefined)).toBeNull();
+  });
+
+  it('runs a menu item by id; a bad id is invalid, an unknown one not found', async () => {
+    const ran: string[] = [];
+    const { bridge } = await setup({ runMenuItem: (id) => id === 'edit.copy' && ran.push(id) > 0 });
+    expect(await bridge.invoke('app.runMenuItem', { id: 'edit.copy' })).toEqual({ ok: true });
+    expect(ran).toEqual(['edit.copy']);
+    for (const params of [{ id: 42 }, { id: '' }, {}, undefined]) {
+      await expect(bridge.invoke('app.runMenuItem', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    await expect(bridge.invoke('app.runMenuItem', { id: 'nope' })).rejects.toMatchObject({ code: 'not_found' });
+    expect(ran).toEqual(['edit.copy']);
+    // Without a menu, no item exists.
+    await expect((await setup()).bridge.invoke('app.runMenuItem', { id: 'edit.copy' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it("serves the window's state", async () => {
+    let fullScreen = false;
+    const { bridge } = await setup({ windowState: () => ({ fullScreen }) });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    fullScreen = true;
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true });
+    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
   });
 
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {
