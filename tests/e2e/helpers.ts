@@ -1,7 +1,7 @@
 // Shared E2E helpers: launch the built app in an isolated temp data folder, run its `mindal`
 // shim, read what a session's terminal shows.
 import { execFile } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
@@ -10,8 +10,12 @@ import { sanitizedEnv } from '../test-env';
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
 export const repoRoot = join(__dirname, '..', '..');
 export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
-/** The sessions' shell in E2E: no user startup files. */
-export const TEST_SHELL = '/bin/bash --noprofile --norc';
+/**
+ * The sessions' shell in E2E: no login files; its rc file is the temp home's `.bashrc`, which sets
+ * the prompt `$ `. Not `--norc`: Mindal replaces it with `--rcfile`, and Debian/Ubuntu's bash then
+ * still reads /etc/bash.bashrc, which sets its own prompt; `~/.bashrc` runs after it.
+ */
+export const TEST_SHELL = '/bin/bash --noprofile';
 
 export interface LaunchedApp {
   app: ElectronApplication;
@@ -30,6 +34,7 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   const env = sanitizedEnv();
   const home = join(dataDir, 'home');
   mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, '.bashrc'), "PS1='$ '\n");
   env.HOME = home;
   env.SHELL = '/bin/bash';
   delete env.ZDOTDIR;
@@ -38,7 +43,6 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   env.MINDAL_DATA_DIR = dataDir;
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   env.MINDAL_TEST_SHELL = TEST_SHELL;
-  env.PS1 = '$ ';
   env.BASH_SILENCE_DEPRECATION_WARNING = '1'; // macOS's bash 3.2 notice
   return { ...env, ...extra };
 }
