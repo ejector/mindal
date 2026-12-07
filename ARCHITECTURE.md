@@ -6,9 +6,10 @@ implementation plan, task status and decisions are in
 [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
 
 This document describes the target architecture of the first version and marks what is
-implemented. **Status:** project scaffold only (Task 1) — the build, the test setup, a node-pty
-smoke test and an Electron window with an empty sidebar and terminal area. Every other
-component below is a placeholder module until its task lands; each task updates this file.
+implemented. **Status:** Tasks 1–2 — the build, the test setup, a node-pty smoke test, an
+Electron window with an empty sidebar and terminal area, and the core IDs, Model and Protocol.
+The components not marked implemented in the table below are placeholder modules until their
+task lands; each task updates this file.
 
 ## Processes
 
@@ -78,6 +79,10 @@ component below is a placeholder module until its task lands; each task updates 
   `session.status`; each carries the full object after the change (`*.closed`: the object as it
   was). Creating or closing a session also emits `workspace.updated` (its `sessions` list
   changed); closing a workspace emits `session.closed` for each of its sessions first.
+- Events go out synchronously, after the change is made. A listener must not throw to fail an
+  operation: a thrown error is reported (`onListenerError`, default `console.error`) and
+  skipped, so the operation's caller and the other listeners are not affected. A failure in a
+  listener has its own way back, e.g. the SessionHost reports a failed spawn with `setExited`.
 - The Model holds state only. It never starts or kills processes: the core follows its events
   (`session.created`, `session.closed`) to drive the SessionHost, and the SessionHost reports
   back through `setCwd`, `setTitle`, `setExited`. `agentInput(id)` is what `session.write` /
@@ -86,10 +91,12 @@ component below is a placeholder module until its task lands; each task updates 
   session cwd = the workspace's; name = `--name`, `shell` or the exec program's basename, with
   `-2`, `-3` … when taken in the workspace; owner = the given `owner` session if it exists, else
   `user`; `userInput` = `locked` iff owner ≠ `user`. `cwd` values must be absolute. Renaming a
-  session to a name taken in its workspace is rejected. `status.at` is Unix time in seconds.
+  session to a name taken in its workspace is rejected. A blank name counts as not given (a
+  workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
 - Name resolution: a session is its ID, or a name plus a workspace (ID or name); a name without
   a workspace is `invalid_params`, nothing found is `not_found`, several matches `ambiguous`; an
-  ID given with a workspace it is not in is `not_found`.
+  ID given with a workspace it is not in is `not_found` (the workspace may be given by ID or by
+  its name, even a name shared by several workspaces).
 - IDs: 4 random base-36 characters after the prefix (longer when collisions pile up), never one
   that a live or closed workspace/session of the state used (`retiredIds`).
 
@@ -117,7 +124,8 @@ component below is a placeholder module until its task lands; each task updates 
   error codes `invalid_params`, `not_found`, `ambiguous`, `timeout`, `exited`, `internal`.
   Lines are split on newline bytes (UTF-8 safe); blank lines are skipped, an invalid JSON line
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
-  `events.subscribe` streams `{event, data}` lines on the same connection.
+  `events.subscribe` streams `{event, data}` lines on the same connection. A result of
+  `undefined` is sent as `null`.
 - CLI: `mindal workspace …`, `session …`, `status set`, `events`, `skill show`, `setup claude`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
