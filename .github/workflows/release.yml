@@ -1,0 +1,118 @@
+# Release builds: macOS arm64 (.dmg, ad-hoc signed), Windows x64 (NSIS .exe, unsigned),
+# Linux x64 (.AppImage, .deb). Each OS packages the app (electron-builder.yml) and runs the
+# packaged smoke test (tests/packaged/smoke.spec.ts). On a tag `vX.Y.Z` the files then go to a
+# draft GitHub Release of that tag; the owner publishes it by hand. On a pull request that touches
+# the packaging, or a manual run, nothing is published: the files are kept as run artifacts.
+# Tests are not rerun here: ci.yml covers them.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - electron-builder.yml
+      - .github/workflows/release.yml
+      - package.json
+      - package-lock.json
+      - tests/packaged/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: The tag matches the version in package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: Linux packages (Xvfb and a window manager for the smoke test)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox
+          # Ubuntu 24.04 restricts unprivileged user namespaces, which Electron's sandbox needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - name: Package
+        run: npx electron-builder --publish never
+        env:
+          # No signing certificate: macOS gets an ad-hoc signature (electron-builder.yml).
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Smoke test of the packaged app (Linux, under Xvfb with openbox)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum -- sh -c 'openbox & sleep 1; npm run test:packaged'
+
+      - name: Smoke test of the packaged app
+        if: runner.os != 'Linux'
+        run: npm run test:packaged
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+
+      - name: Upload screenshots and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: test-results/
+          if-no-files-found: ignore
+
+  publish:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the draft release and upload the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Mindal $GITHUB_REF_NAME" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

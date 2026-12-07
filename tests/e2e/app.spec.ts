@@ -11,7 +11,11 @@ import {
   expectTerminalText,
   isolatedEnv,
   launchApp,
+  literal,
   mindalJson,
+  PROMPT,
+  PROMPT_AT_END,
+  PROMPT_READ,
   readySelectedSession,
   screenshot,
   selectedSession,
@@ -21,7 +25,14 @@ import {
   typeCommand,
   workspaceGroup,
   type LaunchedApp,
+  windows,
 } from './helpers';
+
+/** A command that prints the numbers 1 to `n`, one per line, then `end-of-output`. */
+function countTo(n: number): string {
+  // pwsh: one write of the whole text (its formatter would print the numbers one by one, slowly).
+  return windows ? `[Console]::Write(((1..${n}) -join [char]10) + [char]10); echo end-of-output` : `seq 1 ${n}; echo end-of-output`;
+}
 
 let launched: LaunchedApp | null = null;
 const extraDirs: string[] = [];
@@ -63,10 +74,10 @@ test('heavy output reaches the window complete and in order', async () => {
   launched = await launchApp();
   const { window, dataDir } = launched;
   const id = await readySelectedSession(launched);
-  await typeCommand(launched, 'seq 1 300000; echo end-of-output');
-  await expectTerminalText(window, id, /^299999\n300000\nend-of-output\n\$ $/m, 30_000);
+  await typeCommand(launched, countTo(300000));
+  await expectTerminalText(window, id, new RegExp(`^299999\n300000\nend-of-output\n${PROMPT}$`, 'm'), 30_000);
   const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', id, '--lines', '4']);
-  expect(text).toBe('299999\n300000\nend-of-output\n$');
+  expect(text).toMatch(new RegExp(`^299999\n300000\nend-of-output\n${PROMPT_READ}$`));
   // Nothing lost or doubled between the snapshot and the batches (this much output stays under
   // the resync limit: the next test forces a resync).
   await expectConsecutiveNumbers(launched, id);
@@ -74,11 +85,13 @@ test('heavy output reaches the window complete and in order', async () => {
 
 test('output the window cannot keep up with is resynced from a snapshot, complete and in order', async () => {
   // Low flow-control limits: output piles up past the limit while the window parses a batch.
-  launched = await launchApp({ env: { MINDAL_TEST_MAX_PENDING_CHARS: '16384', MINDAL_TEST_MAX_UNACKED_CHARS: '1024' } });
+  // ConPTY (Windows) sends output in smaller pieces, spread out: lower limits still overflow.
+  const [maxPending, maxUnacked] = windows ? ['1024', '256'] : ['16384', '1024'];
+  launched = await launchApp({ env: { MINDAL_TEST_MAX_PENDING_CHARS: maxPending, MINDAL_TEST_MAX_UNACKED_CHARS: maxUnacked } });
   const { window } = launched;
   const id = await readySelectedSession(launched);
-  await typeCommand(launched, 'seq 1 200000; echo end-of-output');
-  await expectTerminalText(window, id, /^199999\n200000\nend-of-output\n\$ $/m, 30_000);
+  await typeCommand(launched, countTo(200000));
+  await expectTerminalText(window, id, new RegExp(`^199999\n200000\nend-of-output\n${PROMPT}$`, 'm'), 30_000);
   const attaches = await window.evaluate((s) => (window as unknown as { mindalDebug: { attaches(s: string): number | null } }).mindalDebug.attaches(s), id);
   expect(attaches).toBeGreaterThan(1);
   await expectConsecutiveNumbers(launched, id);
@@ -101,7 +114,7 @@ test('a session created by the CLI from inside a session appears in the sidebar'
   // Opening it shows its own terminal.
   await sessionRow(window, 'worker').click();
   await expect(sessionRow(window, 'worker')).toHaveClass(/selected/);
-  await expectTerminalText(window, worker.id, /\$ $/);
+  await expectTerminalText(window, worker.id, PROMPT_AT_END);
   await expect(window.locator(`.terminal-view[data-session="${shell}"]`)).toBeHidden();
   await expect(window.locator(`.terminal-view[data-session="${worker.id}"]`)).toBeVisible();
   await screenshot(window, 'app-cli-session');
@@ -181,8 +194,8 @@ test('new sessions and workspaces from the sidebar', async () => {
   await expect(workspaceGroup(window, 'project-x')).toBeVisible();
   const third = await readySelectedSession(launched);
   await expect(workspaceGroup(window, 'project-x').locator('.session.selected')).toBeVisible();
-  await typeCommand(launched, 'pwd');
-  await expectTerminalText(window, third, new RegExp(`^${folder}$`, 'm'));
+  await typeCommand(launched, windows ? '(Get-Location).Path' : 'pwd');
+  await expectTerminalText(window, third, new RegExp(`^${literal(folder)}$`, 'm'));
   const workspaces = await mindalJson<Workspace[]>(dataDir, ['workspace', 'list']);
   expect(workspaces.find((ws) => ws.name === 'project-x')?.cwd).toBe(folder);
   await screenshot(window, 'app-new-workspace');
@@ -222,7 +235,7 @@ test('a file dropped on the terminal types its quoted path; the window never lea
   const file = join(dir, "it's a file.txt");
   writeFileSync(file, 'dropped-content\n');
 
-  await window.keyboard.type('cat ');
+  await window.keyboard.type('cat '); // pwsh: Get-Content
   // A file input gives the page a File backed by the file on disk, as a real drop does.
   await window.evaluate(() => {
     const input = document.createElement('input');
@@ -245,8 +258,10 @@ test('a file dropped on the terminal types its quoted path; the window never lea
     target.dispatchEvent(drop);
     if (!drop.defaultPrevented) throw new Error('drop was not cancelled');
   });
-  const quoted = `'${file.replace(/'/g, `'\\''`)}'`;
-  await expect.poll(() => terminalText(window, id)).toContain(`$ cat ${quoted}`);
+  // Quoted for the shell: `'\''` for a quote in POSIX shells, `''` in PowerShell.
+  const quoted = `'${file.replace(/'/g, windows ? "''" : `'\\''`)}'`;
+  // (A long path wraps: the rows are joined.)
+  await expect.poll(async () => (await terminalText(window, id)).replace(/\n/g, '')).toMatch(new RegExp(`${PROMPT}cat ${literal(quoted)}$`));
   await window.keyboard.press('Enter');
   await expectTerminalText(window, id, /^dropped-content$/m);
 

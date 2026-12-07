@@ -13,6 +13,13 @@ export interface PtySpawnOptions {
   env: Env;
   cols: number;
   rows: number;
+  /**
+   * The terminal already shows text (a restored session's history, a notice): on Windows ConPTY
+   * keeps it and starts at the terminal's cursor (`PSEUDOCONSOLE_INHERIT_CURSOR`, as VS Code does
+   * for a terminal with initial text) instead of clearing the screen. ConPTY asks the terminal for
+   * the cursor position first, which main's headless terminal answers. Ignored elsewhere.
+   */
+  inheritCursor?: boolean;
 }
 
 export interface PtyExit {
@@ -238,6 +245,7 @@ export class NodePtyBackend implements PtyBackend {
       rows: options.rows,
       cwd: options.cwd,
       env: options.env,
+      ...(options.inheritCursor ? { conptyInheritCursor: true } : {}),
     });
     return new NodePtyProcess(child);
   }
