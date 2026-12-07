@@ -26,6 +26,51 @@ export function splitCommandLine(line: string): string[] {
   return words;
 }
 
+/**
+ * Splits a command line into words as the shell that runs an exec command reads them, without
+ * expansions. macOS/Linux (`/bin/sh`): single quotes, double quotes and backslash escapes, outside
+ * single quotes; inside double quotes a backslash escapes only `$`, `` ` ``, `"`, `\` and a
+ * newline, and a backslash-newline is removed. Windows (`cmd.exe`): quotes only, a backslash is a
+ * path separator.
+ */
+export function splitShellWords(line: string, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === 'win32') return splitCommandLine(line);
+  const words: string[] = [];
+  let word = '';
+  let inWord = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    const next = line[i + 1];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      else word += c;
+    } else if (quote === '"') {
+      if (c === '"') quote = null;
+      else if (c === '\\' && next !== undefined && '$`"\\\n'.includes(next)) {
+        i++;
+        if (next !== '\n') word += next;
+      } else word += c;
+    } else if (c === '\\' && next === '\n') {
+      i++; // line continuation
+    } else if (c === '\\') {
+      inWord = true;
+      if (next !== undefined) i++;
+      word += next ?? c;
+    } else if (/\s/.test(c)) {
+      if (inWord) words.push(word);
+      word = '';
+      inWord = false;
+    } else {
+      inWord = true;
+      if (c === '"' || c === "'") quote = c;
+      else word += c;
+    }
+  }
+  if (inWord) words.push(word);
+  return words;
+}
+
 /** A shell override (a command line, or a program and its arguments) as a program and its exact arguments. */
 export function parseShellOverride(value: string | ShellSpec): ShellSpec {
   if (typeof value !== 'string') return { file: value.file, args: [...value.args] };
@@ -236,7 +281,7 @@ export interface ExecPlan {
  * assignments). Windows: `cmd.exe /d /s /c "<command>"`.
  */
 export function execPlan(command: string, platform: NodeJS.Platform = process.platform, env: Env = {}): ExecPlan {
-  const words = splitCommandLine(command);
+  const words = splitShellWords(command, platform);
   const assignments = words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
   const first = assignments >= 0 ? words[assignments]! : null;
   const compound = hasControlOperator(command) || (first !== null && RESERVED_WORDS.has(first));

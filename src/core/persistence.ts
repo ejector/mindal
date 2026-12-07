@@ -289,8 +289,9 @@ export class Persistence {
       return;
     }
     for (const name of names) {
-      // `<id>.snap`, or a leftover temp file `<id>.snap.tmp` / `<id>.snap.<pid>-<n>.tmp`.
-      const match = /^([^.]+)\.snap(\.(?:\d+-\d+\.)?tmp)?$/.exec(name);
+      // `<id>.snap`, or a leftover temp file of atomic-write.ts: `<id>.snap.<pid>.tmp` (sync) or
+      // `<id>.snap.<pid>-<n>.tmp` (async).
+      const match = /^([^.]+)\.snap(\.\d+(?:-\d+)?\.tmp)?$/.exec(name);
       if (match && (match[2] || !kept.has(match[1]!))) rmSync(join(this.historyDir, name), { force: true });
     }
   }

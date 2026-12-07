@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { descendantGroups, NodePtyBackend, readProcessTable } from '../../src/core/pty-backend';
+import { descendantGroups, liveTreeGroups, NodePtyBackend, parseProcessTable, readProcessTable } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
 import { sanitizedEnv } from '../test-env';
 
@@ -189,5 +189,20 @@ describe('descendantGroups', () => {
     const ps = ['  1     0     1', ' 10     1    10', ' 11    10    11', ' 12    11    11', ' 13    10    10', ' 20     1    20', ' 21    12    21', ''].join('\n');
     expect([...descendantGroups(10, ps)].sort((a, b) => a - b)).toEqual([10, 11, 21]);
     expect(descendantGroups(99, ps).size).toBe(0);
+  });
+});
+
+describe('liveTreeGroups', () => {
+  it('remembers the tree and keeps a group only while a remembered process is in it', () => {
+    const members = new Map([[10, 10]]);
+    const first = parseProcessTable(['  1     0     1', ' 10     1    10', ' 11    10    11', ' 12    11    11', ' 13    10    10', ' 20     1    20'].join('\n'));
+    expect([...liveTreeGroups(members, first)].sort((a, b) => a - b)).toEqual([10, 11]);
+    expect([...members.keys()].sort((a, b) => a - b)).toEqual([10, 11, 12, 13]);
+    // The root exited: its job 12 was reparented, job 13 is gone with it.
+    const second = parseProcessTable(['  1     0     1', ' 12     1    11', ' 30    12    31'].join('\n'));
+    expect([...liveTreeGroups(members, second)].sort((a, b) => a - b)).toEqual([11, 31]);
+    // Nothing of the tree is left; group IDs 10 and 11 were reused by unrelated processes.
+    const third = parseProcessTable(['  1     0     1', ' 10     1    40', ' 41     1    10', ' 42     1    11'].join('\n'));
+    expect(liveTreeGroups(members, third).size).toBe(0);
   });
 });

@@ -36,10 +36,12 @@ export interface PtyProcess {
   /**
    * Sends a signal to the process tree. macOS/Linux: to the process group of the PTY's process and
    * to every process group of its descendants (with job control the foreground and background jobs
-   * have their own groups), plus every group signalled by an earlier call, so a later SIGKILL still
-   * reaches jobs left behind after the process itself exited. The process table is read
-   * asynchronously, so the signals go out when `ps` answers; calls are signalled in order. May
-   * return a promise that settles once this call's signals are out.
+   * have their own groups). Processes seen by an earlier call are remembered, so a later SIGKILL
+   * still reaches jobs left behind after the process itself exited; a group is signalled only
+   * while the process table still shows one of those processes in it (a group ID reused after the
+   * tree is gone is never hit). The process table is read asynchronously, so the signals go out
+   * when `ps` answers; calls are signalled in order. May return a promise that settles once this
+   * call's signals are out.
    * Windows: the process is killed and the signal is ignored.
    */
   kill(signal?: NodeJS.Signals): void | Promise<void>;
@@ -69,37 +71,76 @@ export function readProcessTable(): Promise<string | undefined> {
   return processTableRun;
 }
 
-/** The process groups of the descendants of `root` (by parent PID), from `readProcessTable`'s output. */
-export function descendantGroups(root: number, psOutput: string): Set<number> {
-  const groups = new Set<number>();
-  const children = new Map<number, Array<{ pid: number; pgid: number }>>();
+export interface ProcessRow {
+  pid: number;
+  ppid: number;
+  pgid: number;
+}
+
+/** The rows of `readProcessTable`'s output. */
+export function parseProcessTable(psOutput: string): ProcessRow[] {
+  const rows: ProcessRow[] = [];
   for (const line of psOutput.split('\n')) {
     const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
     if (!pid || ppid === undefined || !pgid || Number.isNaN(ppid)) continue;
-    const list = children.get(ppid) ?? [];
-    list.push({ pid, pgid });
-    children.set(ppid, list);
+    rows.push({ pid, ppid, pgid });
   }
-  const queue = [root];
+  return rows;
+}
+
+/** Visits the descendants of `roots` (by parent PID), each once. */
+function forEachDescendant(roots: number[], rows: ProcessRow[], visit: (row: ProcessRow) => void): void {
+  const children = new Map<number, ProcessRow[]>();
+  for (const row of rows) {
+    const list = children.get(row.ppid) ?? [];
+    list.push(row);
+    children.set(row.ppid, list);
+  }
+  const queue = [...roots];
   const seen = new Set<number>(queue);
   while (queue.length > 0) {
     for (const child of children.get(queue.shift()!) ?? []) {
       if (seen.has(child.pid)) continue;
       seen.add(child.pid);
-      groups.add(child.pgid);
+      visit(child);
       queue.push(child.pid);
     }
   }
+}
+
+/** The process groups of the descendants of `root` (by parent PID), from `readProcessTable`'s output. */
+export function descendantGroups(root: number, psOutput: string): Set<number> {
+  const groups = new Set<number>();
+  forEachDescendant([root], parseProcessTable(psOutput), (row) => groups.add(row.pgid));
+  return groups;
+}
+
+/**
+ * The process groups of a process tree that are still in use. `members` maps the PIDs seen in the
+ * tree so far to their process groups (the root to its own group to start with). A member counts
+ * while `rows` still shows it in the same group; the descendants of the members that count are
+ * added to `members`. Returns the groups of the members that count: a group none of them is in
+ * any more is left out, so a group ID reused by an unrelated process is never signalled.
+ */
+export function liveTreeGroups(members: Map<number, number>, rows: ProcessRow[]): Set<number> {
+  const shown = new Map(rows.map((row) => [row.pid, row.pgid]));
+  const alive = [...members].filter(([pid, pgid]) => shown.get(pid) === pgid).map(([pid]) => pid);
+  forEachDescendant(alive, rows, (row) => members.set(row.pid, row.pgid));
+  const groups = new Set<number>();
+  for (const [pid, pgid] of members) if (shown.get(pid) === pgid) groups.add(pgid);
   return groups;
 }
 
 class NodePtyProcess implements PtyProcess {
-  /** Process groups signalled so far (the tree as it was at the first signal and later ones). */
-  private readonly groups = new Set<number>();
+  /** PID → process group of every process seen in the tree (at the first signal and later ones). */
+  private readonly members = new Map<number, number>();
   /** The last kill call's signalling; the next one waits for it, so SIGKILL never goes before SIGHUP. */
   private killRound: Promise<void> = Promise.resolve();
 
-  constructor(private readonly pty: pty.IPty) {}
+  constructor(private readonly pty: pty.IPty) {
+    // node-pty starts the child as a session leader, so its PID is also its process group.
+    this.members.set(pty.pid, pty.pid);
+  }
 
   get pid(): number {
     return this.pty.pid;
@@ -135,24 +176,27 @@ class NodePtyProcess implements PtyProcess {
    * longer be found from its PID.
    */
   private async signalTree(signal: NodeJS.Signals): Promise<void> {
-    // node-pty starts the child as a session leader, so its PID is also its process group.
     const own = this.pty.pid;
     const table = await readProcessTable();
-    if (table !== undefined) for (const pgid of descendantGroups(own, table)) if (pgid !== own) this.groups.add(pgid);
-    try {
-      process.kill(-own, signal);
-    } catch {
+    const rows = table === undefined ? undefined : parseProcessTable(table);
+    // Without a table (`ps` failed) the groups seen so far are signalled.
+    const groups = rows === undefined ? new Set(this.members.values()) : liveTreeGroups(this.members, rows);
+    // Not yet in its own group (just spawned, before `setsid`): the process alone gets the signal.
+    const ownShown = rows === undefined || rows.some((row) => row.pid === own);
+    let ownSignalled = false;
+    for (const pgid of groups) {
+      try {
+        process.kill(-pgid, signal);
+        if (pgid === own) ownSignalled = true;
+      } catch {
+        // That group is gone.
+      }
+    }
+    if (!ownSignalled && ownShown) {
       try {
         this.pty.kill(signal);
       } catch {
         // Already gone.
-      }
-    }
-    for (const pgid of this.groups) {
-      try {
-        process.kill(-pgid, signal);
-      } catch {
-        // That group is gone.
       }
     }
   }
