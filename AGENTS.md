@@ -102,6 +102,11 @@ Many modules are still placeholders; the plan says which task implements each on
   (use `import.meta.dirname`).
 - xterm packages are pinned to exact matching versions; upgrade them together.
 - node-pty 1.x is N-API: the same binary loads in Node (vitest, `run-core`) and in Electron.
+- `@xterm/headless` and `@xterm/addon-serialize` are CommonJS bundles: under vitest (Node ESM)
+  only their `default` export exists, so `session-host.ts` imports them as namespaces and picks
+  `default` when present. Keep that pattern for any other xterm import in `src/core/`.
+- Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
+  with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 
 ## How to verify a change
 

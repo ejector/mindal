@@ -1,3 +1,144 @@
-// Captures the login-shell environment once and sanitizes session environments.
-// Implemented in Task 3.
-export {};
+// Captures the login-shell environment once and builds session environments.
+// Exec sessions run with the captured login environment (like VS Code's "resolve shell
+// environment"), so a program started from an app launched by Finder still sees the user's PATH.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { basename, delimiter } from 'node:path';
+import type { Env } from './pty-backend';
+import { pathKey, userShell } from './shell';
+
+/** True for a variable that must never reach a session (and is dropped from the login env). */
+export function isStrippedVariable(key: string): boolean {
+  return (
+    key === 'CLAUDECODE' ||
+    key.startsWith('CLAUDE_CODE_') ||
+    key.startsWith('MINDAL_') ||
+    key === 'ELECTRON_RUN_AS_NODE' ||
+    key === 'ELECTRON_RENDERER_URL'
+  );
+}
+
+/** A copy of `env` without undefined values and stripped variables. */
+export function sanitizeEnv(env: Record<string, string | undefined>): Env {
+  const out: Env = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || isStrippedVariable(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export interface SessionEnvOptions {
+  /** The base environment (process env for shells, captured login env for exec); sanitized here. */
+  base: Record<string, string | undefined>;
+  sessionId: string;
+  workspaceId: string;
+  /** The API socket or named pipe path. */
+  socket: string;
+  /** The folder with the `mindal` shim; put first on PATH. */
+  binDir: string;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * The environment of a session: the sanitized base plus `MINDAL_SOCKET`, `MINDAL_SESSION_ID`,
+ * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `TERM`, `COLORTERM` and PATH with the bin folder first.
+ */
+export function sessionEnv(options: SessionEnvOptions): Env {
+  const platform = options.platform ?? process.platform;
+  const env = sanitizeEnv(options.base);
+  const key = pathKey(env, platform);
+  const sep = platform === 'win32' ? ';' : delimiter;
+  const rest = (env[key] ?? '').split(sep).filter((dir) => dir !== '' && dir !== options.binDir);
+  env[key] = [options.binDir, ...rest].join(sep);
+  env.MINDAL_SOCKET = options.socket;
+  env.MINDAL_SESSION_ID = options.sessionId;
+  env.MINDAL_WORKSPACE_ID = options.workspaceId;
+  env.MINDAL_BIN = options.binDir;
+  env.TERM = 'xterm-256color';
+  env.COLORTERM = 'truecolor';
+  return env;
+}
+
+export interface CaptureOptions {
+  /** The login shell to ask; defaults to the user's shell. */
+  shell?: string;
+  /** The environment the shell starts with; defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
+  /** Give up after this long and use the fallback; default 10 s. */
+  timeoutMs?: number;
+  platform?: NodeJS.Platform;
+}
+
+/** Parses `env -0` output; returns null when it does not look like an environment. */
+export function parseEnvNul(output: string): Env | null {
+  const env: Env = {};
+  let count = 0;
+  for (const entry of output.split('\0')) {
+    if (entry === '') continue;
+    const eq = entry.indexOf('=');
+    if (eq <= 0) continue;
+    env[entry.slice(0, eq)] = entry.slice(eq + 1);
+    count++;
+  }
+  return count > 0 ? env : null;
+}
+
+/**
+ * Runs the user's shell as an interactive login shell once (`-l -i -c 'env -0'`) and returns its
+ * environment, sanitized. On Windows, on a timeout or on any failure it returns the sanitized
+ * starting environment instead: it never rejects.
+ */
+export function captureLoginEnv(options: CaptureOptions = {}): Promise<Env> {
+  const platform = options.platform ?? process.platform;
+  const startEnv = options.env ?? process.env;
+  const fallback = sanitizeEnv(startEnv);
+  if (platform === 'win32') return Promise.resolve(fallback);
+
+  const shell = options.shell ?? userShell(startEnv);
+  const name = basename(shell);
+  const interactive = ['bash', 'zsh', 'fish', 'ksh', 'mksh'].includes(name);
+  const mark = `__MINDAL_ENV_${randomBytes(6).toString('hex')}__`;
+  const command = `printf '%s' ${mark}; env -0; printf '%s' ${mark}`;
+  const args = [...(interactive ? ['-l', '-i'] : ['-l']), '-c', command];
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let output = '';
+    const finish = (env: Env) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(env);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(shell, args, {
+        env: { ...sanitizeEnv(startEnv), MINDAL_RESOLVING_ENVIRONMENT: '1' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+        detached: true, // own process group, so a timeout can kill whatever the rc files started
+      });
+    } catch {
+      return finish(fallback);
+    }
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+      finish(fallback);
+    }, options.timeoutMs ?? 10_000);
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      output += chunk;
+    });
+    child.on('error', () => finish(fallback));
+    child.on('close', () => {
+      const start = output.indexOf(mark);
+      const end = output.lastIndexOf(mark);
+      const env = start >= 0 && end > start ? parseEnvNul(output.slice(start + mark.length, end)) : null;
+      finish(env ? sanitizeEnv(env) : fallback);
+    });
+  });
+}

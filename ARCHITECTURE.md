@@ -6,8 +6,9 @@ implementation plan, task status and decisions are in
 [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
 
 This document describes the target architecture of the first version and marks what is
-implemented. **Status:** Tasks 1–2 — the build, the test setup, a node-pty smoke test, an
-Electron window with an empty sidebar and terminal area, and the core IDs, Model and Protocol.
+implemented. **Status:** Tasks 1–3 — the build, the test setup, a node-pty smoke test, an
+Electron window with an empty sidebar and terminal area, the core IDs, Model and Protocol, and
+the PTY backend, shell selection, session environments and the SessionHost.
 The components not marked implemented in the table below are placeholder modules until their
 task lands; each task updates this file.
 
@@ -51,9 +52,9 @@ task lands; each task updates this file.
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | **implemented** (state only; processes follow its events) |
 | Protocol | `src/core/protocol.ts` | NDJSON framing (16 MiB line cap), request/response/event types, error codes, the wire shapes of workspaces and sessions | **implemented** |
-| PtyBackend | `src/core/pty-backend.ts` | `spawn`, `write`, `resize`, `onData`, `onExit`, `kill`; the only node-pty import | placeholder (Task 3) |
-| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts | placeholder (Tasks 3–4) |
-| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7, exit | placeholder (Tasks 3–4) |
+| PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`); the only node-pty import | **implemented** |
+| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts | **implemented** except the integration scripts (Task 4) |
+| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7, exit | **implemented**: spawn, output, `readText`, `serialize`, OSC 0/2/7, resize, exit, kill; readiness and write/press in Task 4 |
 | Persistence | `src/core/persistence.ts` | `state.json` (atomic), history snapshots, corrupt-file handling | placeholder (Task 5) |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires the pieces; the dispatch shared by IPC and the API server | placeholder (Task 5) |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, method dispatch, event subscriptions, waits | placeholder (Task 6) |
@@ -99,6 +100,34 @@ task lands; each task updates this file.
   its name, even a name shared by several workspaces).
 - IDs: 4 random base-36 characters after the prefix (longer when collisions pile up), never one
   that a live or closed workspace/session of the state used (`retiredIds`).
+
+## Sessions and processes
+
+- **Shell:** the default is the user's login shell (`$SHELL`, else the account's shell, else
+  `/bin/sh`) with `-l` on macOS/Linux; on Windows `pwsh` from PATH, else Windows PowerShell,
+  with `-NoLogo`. A shell override (tests) is a command line used as is, without login args.
+- **Exec:** `/bin/sh -c` runs a script that first checks the program (`command -v`; missing →
+  `mindal: command not found: <program>` and exit 127), then `exec <command>` for a simple
+  command (plain `<command>` for compound commands or leading `VAR=value`). Windows:
+  `cmd.exe /d /s /c "<command>"`, exit 9009 reported as 127 with the same message.
+- **Environment:** shell sessions start from the process environment, exec sessions from the
+  login environment captured once (`<shell> -l -i -c 'env -0'` between random markers, 10 s
+  timeout, any failure → the process environment). Both are sanitized (no `CLAUDECODE`,
+  `CLAUDE_CODE_*`, `MINDAL_*`, `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`), then get
+  `MINDAL_SOCKET`, `MINDAL_SESSION_ID`, `MINDAL_WORKSPACE_ID`, `MINDAL_BIN` (the shim folder),
+  `TERM=xterm-256color`, `COLORTERM=truecolor` and the shim folder first on PATH.
+- **SessionHost** (`SessionHost` → one `HostedSession` per session): a headless terminal
+  (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
+  gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
+  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit` (the core forwards them to
+  the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks.
+- **Missing cwd:** the session starts in the home folder after the line
+  `Folder <cwd> no longer exists; started in <home>.` and reports the home folder as its cwd.
+- **Exit:** `[Session exited (code N)]` is written to the terminal and the output stream; a
+  process killed by a signal exits with 128 + the signal number; a failed spawn writes
+  `mindal: failed to start …` and exits with 1.
+- **Close:** SIGHUP to the PTY's process group, SIGKILL after 2 s if it is still running
+  (Windows: node-pty kill); the exit of a closed session is not reported.
 
 ## Data flow
 
@@ -158,8 +187,8 @@ copied aside and the app starts like a first launch, with a message.
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | postinstall script |
-| Integration | vitest project `integration` | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node |
+| Unit | vitest project `unit` | `tests/unit/` | postinstall script, IDs, Model, Protocol, shell selection and exec plans, session environments, SessionHost with a fake PTY |
+| Integration | vitest project `integration` | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; login-env capture with a temp HOME |
 | E2E | Playwright `_electron` | `tests/e2e/` | the app launches with a temp `MINDAL_DATA_DIR` and shows its window |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 
