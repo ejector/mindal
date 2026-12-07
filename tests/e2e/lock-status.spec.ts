@@ -9,6 +9,8 @@ import {
   launchApp,
   mindal,
   mindalJson,
+  PROMPT,
+  PROMPT_READ,
   readySelectedSession,
   screenshot,
   selectedSession,
@@ -17,6 +19,7 @@ import {
   typeCommand,
   workspaceGroup,
   type LaunchedApp,
+  windows,
 } from './helpers';
 
 let launched: LaunchedApp | null = null;
@@ -52,7 +55,7 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   const worker = await newSession(dataDir, 'worker', { MINDAL_SESSION_ID: shell });
   expect(worker).toMatchObject({ owner: shell, userInput: 'locked' });
   await sessionRow(window, 'worker').click();
-  await expectTerminalText(window, worker.id, /^\$ $/);
+  await expectTerminalText(window, worker.id, new RegExp(`^${PROMPT}$`));
   const lockLine = window.locator(`.terminal-view[data-session="${worker.id}"] .lock-line`);
   await expect(lockLine).toBeVisible();
   await expect(lockLine).toHaveText('Session locked by an agent. Press Enter to unlock');
@@ -77,18 +80,20 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   await expect.poll(screenBottom).toBeGreaterThan(lockedBottom);
   const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
   expect(sessions.find((s) => s.id === worker.id)?.userInput).toBe('unlocked');
-  expect(await terminalText(window, worker.id)).toBe('$ ');
+  expect(await terminalText(window, worker.id)).toMatch(new RegExp(`^${PROMPT}$`));
   const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', worker.id]);
-  expect(text).toBe('$');
+  expect(text).toMatch(new RegExp(`^${PROMPT_READ}$`));
 
   // Now typing works. The whole buffer: neither the `x` nor the unlocking Enter reached the shell
   // (an Enter would have left an empty prompt line above).
   await typeCommand(launched, 'echo typed');
-  await expect.poll(() => terminalText(window, worker.id)).toBe('$ echo typed\ntyped\n$ ');
+  await expect.poll(() => terminalText(window, worker.id)).toMatch(new RegExp(`^${PROMPT}echo typed\ntyped\n${PROMPT}$`));
   await screenshot(window, 'lock-unlocked');
 });
 
 test("a program's terminal queries get exactly one reply in a shown session, locked or not", async () => {
+  // ConPTY answers a program's queries itself and turns the replies into key events.
+  test.skip(windows, 'stty and cat -v: POSIX tools');
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
@@ -110,7 +115,7 @@ test("a program's terminal queries get exactly one reply in a shown session, loc
   const worker = await newSession(dataDir, 'worker', { MINDAL_SESSION_ID: shell });
   expect(worker.userInput).toBe('locked');
   await sessionRow(window, 'worker').click();
-  await expectTerminalText(window, worker.id, /^\$ $/);
+  await expectTerminalText(window, worker.id, new RegExp(`^${PROMPT}$`));
   expect((await mindal(dataDir, ['session', 'write', worker.id, query])).code).toBe(0);
   expect((await mindal(dataDir, ['session', 'press', worker.id, 'enter'])).code).toBe(0);
   await expect.poll(() => replyLine(worker.id), { timeout: 10_000 }).toMatch(oneReply);
@@ -124,7 +129,9 @@ test('a Claude Code hook command run inside an app session sets its status', asy
   await readySelectedSession(launched);
   const hooked = await newSession(dataDir, 'hooked'); // not selected: the window does not mark it seen
   await expect(sessionRow(window, 'hooked')).toBeVisible();
-  const command = 'mindal status set "$MINDAL_SESSION_ID" done --hook --msg from-hook; echo "hook-exit=$?"';
+  const command = windows
+    ? 'mindal status set $env:MINDAL_SESSION_ID done --hook --msg from-hook; echo "hook-exit=$LASTEXITCODE"'
+    : 'mindal status set "$MINDAL_SESSION_ID" done --hook --msg from-hook; echo "hook-exit=$?"';
   expect((await mindal(dataDir, ['session', 'write', hooked.id, command])).code).toBe(0);
   expect((await mindal(dataDir, ['session', 'press', hooked.id, 'enter'])).code).toBe(0);
   await expect
@@ -216,7 +223,7 @@ test('shortcuts jump to the next blocked or done session and move between sessio
   await pressShortcut(window, 'Meta+1', 'Alt+1');
   await expect.poll(() => selectedSession(window)).toBe(shell);
   await typeCommand(launched, 'echo still-clean');
-  await expectTerminalText(window, shell, /^\$ echo still-clean\nstill-clean\n\$ $/m);
+  await expectTerminalText(window, shell, new RegExp(`^${PROMPT}echo still-clean\nstill-clean\n${PROMPT}$`, 'm'));
 
   // New session and close session.
   await pressShortcut(window, 'Meta+T', 'Control+Shift+T');
