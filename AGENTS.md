@@ -76,8 +76,8 @@ src/
     keys.ts             key names → byte sequences
     api-server.ts       unix socket / named pipe server
     persistence.ts      state.json, history snapshots
-    core.ts             startCore(): wires the pieces together
-    run-core.ts         runs the core without Electron
+    core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
+    run-core.ts         runs the core without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts, tray.ts, menu.ts, cli-shim.ts
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type
   renderer/             index.html, main.ts, sidebar.ts, terminal-view.ts, lock-line.ts,
@@ -87,7 +87,8 @@ resources/              tray and app icons
 scripts/                build-cli.mjs (esbuild), postinstall.mjs
 tests/
   unit/                 vitest, no processes or sockets
-  integration/          vitest, real node-pty, sockets, the bundled CLI
+  integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
+                        (global-setup.ts bundles them with scripts/build-cli.mjs first)
   scenario/             vitest, a fake agent drives Mindal through the CLI
   e2e/                  Playwright `_electron` (`*.spec.ts`)
   perf/                 performance check
@@ -110,6 +111,10 @@ Many modules are still placeholders; the plan says which task implements each on
   `scripts/build-cli.mjs`); `src/core/shell-integration/raw.d.ts` types them. Check script
   syntax with `bash -n` / `zsh -n` after editing; the bash script must keep working with
   macOS's bash 3.2.
+- Core-level tests call `startCore()` with a temp data folder, a temp `home`, the shell override
+  `/bin/bash --noprofile --norc` and `loginEnv: sanitizedEnv()`; tests that need a separate
+  process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses
+  to start without a data folder).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 

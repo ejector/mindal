@@ -385,6 +385,16 @@ export class HostedSession {
     if (!this.killRequested) this.host.report('onExit', this.id, exitCode);
   }
 
+  /**
+   * A restored session without a process (an exec session or one that had already exited before
+   * the app restarted): exited with the saved exit code, no exit line, nothing reported.
+   */
+  markRestoredExited(exitCode: number | null): void {
+    if (this._state === 'exited') return;
+    this._exitCode = exitCode;
+    this.abort();
+  }
+
   /** The process never started because the session was closed first: exited, nothing reported. */
   abort(): void {
     if (this._state === 'exited') return;
@@ -520,15 +530,22 @@ export class SessionHost {
     return [...this.sessions.keys()];
   }
 
-  /**
-   * Starts a session: a shell (the configured shell with the process environment) or an exec
-   * command (with the captured login environment). A missing cwd falls back to the home folder
-   * with a notice.
-   */
-  start(spec: SessionSpec): HostedSession {
+  private create(spec: SessionSpec): HostedSession {
     if (this.sessions.has(spec.id)) throw new Error(`Session ${spec.id} is already started`);
     const session = new HostedSession(spec, this, this.options.cols ?? DEFAULT_COLS, this.options.rows ?? DEFAULT_ROWS);
     this.sessions.set(spec.id, session);
+    return session;
+  }
+
+  /**
+   * Starts a session: a shell (the configured shell with the process environment) or an exec
+   * command (with the captured login environment). A missing cwd falls back to the home folder
+   * with a notice. `options.prelude` (a restored session's history and separator) is written
+   * into the terminal before anything else.
+   */
+  start(spec: SessionSpec, options: { prelude?: string } = {}): HostedSession {
+    const session = this.create(spec);
+    if (options.prelude) session.notice(options.prelude);
 
     let cwd = spec.cwd;
     if (!isDirectory(cwd)) {
@@ -597,6 +614,17 @@ export class SessionHost {
     } else {
       session.attach(pty, readiness);
     }
+  }
+
+  /**
+   * Adds a restored session that gets no process (exec sessions and sessions that had already
+   * exited): its terminal shows `text`, and it is exited with the saved exit code.
+   */
+  restoreExited(spec: SessionSpec, text: string, exitCode: number | null): HostedSession {
+    const session = this.create(spec);
+    session.notice(text);
+    session.markRestoredExited(exitCode);
+    return session;
   }
 
   /** Kills a session's process tree and forgets it; its exit is not reported. */

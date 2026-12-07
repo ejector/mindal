@@ -21,6 +21,19 @@ import {
 
 export type Params = Record<string, unknown> | undefined;
 
+/** A session as it is saved: everything but its status (statuses are not persisted). */
+export type SavedSession = Omit<Session, 'status'>;
+
+/** The model's persistent state: what `state.json` holds. */
+export interface ModelState {
+  /** Workspaces in sidebar order, each listing its sessions in order. */
+  workspaces: Workspace[];
+  /** Sessions in sidebar order. */
+  sessions: SavedSession[];
+  /** IDs of closed workspaces and sessions, never handed out again. */
+  retiredIds: string[];
+}
+
 export interface ModelOptions {
   /** Workspace cwd when the caller gives none (the window); defaults to the home folder. */
   defaultCwd?: string;
@@ -143,6 +156,27 @@ export class Model {
 
   retiredIds(): string[] {
     return [...this.retired];
+  }
+
+  /**
+   * Fills an empty model with a saved state (restore at startup), without events. Every session
+   * starts with the status `idle`. The state must be consistent (see `parseSavedState`).
+   */
+  load(state: ModelState): void {
+    if (this.workspaces.size > 0 || this.sessions.size > 0) throw new Error('Model.load needs an empty model');
+    for (const id of state.retiredIds) this.retired.add(id);
+    const at = this.now();
+    for (const ws of state.workspaces) this.workspaces.set(ws.id, clone(ws));
+    for (const saved of state.sessions) {
+      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at } });
+      this.reported.set(saved.id, null);
+    }
+  }
+
+  /** The persistent state: workspaces and sessions (without statuses) in order, and the retired IDs. */
+  exportState(): ModelState {
+    const sessions = this.listSessions().map(({ status: _status, ...saved }) => saved);
+    return { workspaces: this.listWorkspaces(), sessions, retiredIds: this.retiredIds() };
   }
 
   // -------------------------------------------------------------------------------------------
