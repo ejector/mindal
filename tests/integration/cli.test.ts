@@ -128,6 +128,11 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await ok(['session', 'write', ...ref, 'echo $((6*7))'])).toBe('');
     expect(await json(['session', 'press', ...ref, 'enter'])).toEqual({ ok: true });
     await waitForRead(ref, /^42$/m);
+    // A second command's output follows "42", so --lines 1 cannot reach it whether or not bash
+    // has drawn its next prompt yet.
+    await ok(['session', 'write', id, 'echo $((6*8))']);
+    await ok(['session', 'press', id, 'enter']);
+    await waitForRead([id], /^48$/m);
     expect(await ok(['session', 'read', id, '--lines', '1'])).not.toContain('42');
     const read = await json<{ text: string }>(['session', 'read', id]);
     expect(read.text).toMatch(/^42$/m);
@@ -170,9 +175,12 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
   it('sets statuses and waits for them', async () => {
     await ok(['workspace', 'new', 'status-ws', '--cwd', home]);
     const id = await ok(['session', 'new', '--workspace', 'status-ws', '--name', 'agent']);
-    const waiting = cli(['session', 'wait', 'agent', '--workspace', 'status-ws', '--status', 'done,blocked', '--timeout', '20']);
-    await new Promise((r) => setTimeout(r, 300));
+    let finished = false;
+    const waiting = cli(['session', 'wait', 'agent', '--workspace', 'status-ws', '--status', 'done,blocked', '--timeout', '20']).finally(() => (finished = true));
+    // A status that is not waited for does not end the wait.
     expect(await ok(['status', 'set', id, 'working'])).toBe('');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(finished).toBe(false);
     const set = await json<Session>(['status', 'set', 'agent', '--workspace', 'status-ws', 'blocked', '--msg', 'needs approval']);
     expect(set.status).toMatchObject({ state: 'blocked', msg: 'needs approval' });
     expect(await waiting).toMatchObject({ code: 0, stdout: 'blocked\n' });

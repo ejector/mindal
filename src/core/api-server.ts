@@ -12,6 +12,7 @@ import { writeFileAtomic } from './persistence';
 import {
   encodeMessage,
   isRequest,
+  MAX_TIMEOUT_MS,
   MindalError,
   NdjsonDecoder,
   STATUS_STATES,
@@ -32,8 +33,8 @@ export const MAX_SOCKET_PATH_BYTES = 100;
 export const MAX_PENDING_WRITE_BYTES = 16 * 1024 * 1024;
 /** How long the stale-socket check waits for an answer before it counts the socket as dead. */
 const STALE_CHECK_TIMEOUT_MS = 1000;
-/** Longest `timeoutMs` a wait accepts (Node's timers run anything longer after 1 ms). */
-export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+/** Longest `timeoutMs` a wait accepts; defined in the protocol, so the CLI checks it too. */
+export { MAX_TIMEOUT_MS };
 /**
  * After a client ends its side with requests still pending, an empty line (skipped by NDJSON
  * readers) is written this often: a client that half-closed reads it, one that is gone makes it

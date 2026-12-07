@@ -87,8 +87,6 @@ export class MindalClient {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   private onEvent: ((message: EventMessage) => void) | null = null;
-  private closedByUs = false;
-  private lost = false;
   /** Resolves when the connection ends, for whatever reason. */
   readonly closed: Promise<void>;
 
@@ -103,7 +101,6 @@ export class MindalClient {
     socket.on('data', (chunk: Buffer) => decoder.push(chunk));
     this.closed = new Promise((resolveClosed) => {
       socket.on('close', () => {
-        if (!this.closedByUs) this.lost = true;
         for (const { reject } of this.pending.values()) reject(new ConnectionLostError());
         this.pending.clear();
         resolveClosed();
@@ -130,11 +127,6 @@ export class MindalClient {
     });
   }
 
-  /** Whether the server went away (rather than `close()` being called). */
-  get connectionLost(): boolean {
-    return this.lost;
-  }
-
   /** Sends a request; resolves its result, rejects `RemoteError` or `ConnectionLostError`. */
   call(method: string, params?: Record<string, unknown>): Promise<unknown> {
     if (this.socket.destroyed) return Promise.reject(new ConnectionLostError());
@@ -153,7 +145,6 @@ export class MindalClient {
   }
 
   close(): void {
-    this.closedByUs = true;
     this.socket.destroy();
   }
 
@@ -162,12 +153,17 @@ export class MindalClient {
       this.onEvent?.(value);
       return;
     }
-    if (!isResponse(value)) return;
-    const response = value as Response;
-    if (typeof response.id !== 'number') return;
-    const waiter = this.pending.get(response.id);
+    const id = typeof value === 'object' && value !== null ? (value as { id?: unknown }).id : undefined;
+    if (typeof id !== 'number') return;
+    const waiter = this.pending.get(id);
     if (!waiter) return;
-    this.pending.delete(response.id);
+    this.pending.delete(id);
+    if (!isResponse(value)) {
+      // An answer the client cannot read (e.g. an unknown error code): fail the request rather than wait forever.
+      waiter.reject(new RemoteError({ code: 'internal', message: 'Malformed response from Mindal' }));
+      return;
+    }
+    const response = value as Response;
     if ('error' in response) waiter.reject(new RemoteError(response.error));
     else waiter.resolve(response.result);
   }

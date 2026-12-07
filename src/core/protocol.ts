@@ -82,6 +82,9 @@ export type EventName = (typeof EVENTS)[number];
 /** Events about a workspace carry the workspace, all others the session (full object after the change). */
 export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : Session;
 
+/** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
+export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 // ---------------------------------------------------------------------------------------------
 // Errors
 
