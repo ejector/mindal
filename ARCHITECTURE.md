@@ -177,9 +177,10 @@ task lands; each task updates this file.
 
 ## Core
 
-`startCore({dataDir, shellOverride?, socketPath?, api?, home?, shellEnv?, loginEnv?, snapshotIntervalMs?, …})`
+`startCore({dataDir, shellOverride?, socketPath?, api?, beforeStart?, home?, shellEnv?, loginEnv?, snapshotIntervalMs?, …})`
 (`src/core/core.ts`) first takes the API socket when `api` is set (so a second core on the same
-data folder fails before it reads or writes the state), installs the shell-integration scripts
+data folder fails before it reads or writes the state), runs `beforeStart` (run-core writes its
+shim there), installs the shell-integration scripts
 into `<dataDir>/shell-integration`, creates the Model, the Persistence and the SessionHost
 (shell = the override or the default shell; exec sessions use the login environment captured
 once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), wires them, and at the
@@ -205,17 +206,19 @@ end starts serving the API (`core.api`):
   workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
   `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
   (`session.wait` and `events.subscribe` belong to a connection: the API server serves them).
-- `shutdown()`: closes the API server (pending requests are answered `internal` `Mindal is
-  shutting down`, the socket and `socket-path` are removed), saves every snapshot, then the state (running sessions stay `running` on disk
-  so they get a new shell after the restart), then kills every session; the sessions are killed
-  even when saving fails, and the failure then rejects `shutdown()`.
+- `shutdown()`: closes the API server (every request not answered yet is answered `internal`
+  `Mindal is shutting down`, the socket and `socket-path` are removed), saves every snapshot,
+  then the state (running sessions stay `running` on disk so they get a new shell after the
+  restart), then kills every session; the sessions are killed even when saving fails, and the
+  failure then rejects `shutdown()`.
 
 `run-core` (`src/core/run-core.ts`, bundled to `out/core/run-core.js`): `node
 out/core/run-core.js --data-dir <dir> [--shell "<command line>"]` (or `MINDAL_DATA_DIR`,
-`MINDAL_TEST_SHELL`); the data folder is required (exit 2 without it). It writes the `mindal`
-shim (plain `node` running `out/cli/mindal.js`) and starts the core with the API. It prints one JSON line
-`{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` and on SIGTERM/SIGINT/SIGHUP
-shuts the core down and exits 0.
+`MINDAL_TEST_SHELL`); the data folder is required (exit 2 without it). It starts the core with
+the API and writes the `mindal` shim (plain `node` running `out/cli/mindal.js`) once the socket
+is taken (`beforeStart`), so a core already serving the folder keeps its shim. It prints one
+JSON line `{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` and on
+SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 
 ## Data flow
 
@@ -234,18 +237,26 @@ shuts the core down and exits 0.
 
 ## Agent API and protocol
 
-- Transport (`ApiServer`, `src/core/api-server.ts`): `<dataDir>/mindal.sock`, created with mode
-  `0600` (umask around the bind, chmod after it); `/tmp/mindal-<uid>-<sha256(dataDir)[:12]>.sock`
-  if the path is over 100 bytes; Windows named pipe `\\.\pipe\mindal-<random>` (its
-  access rules are unverified). The path is written to `<dataDir>/socket-path` (`0600`) once the
-  core serves, and removed at shutdown if it still names this server's socket. On start an
-  existing socket file nobody answers on (1 s) is removed; a live one fails the start
-  (`Another Mindal is already running…`); a path that is not a socket or belongs to another user
-  fails too. Requests that arrive before the core serves wait for it.
+- Transport (`ApiServer`, `src/core/api-server.ts`): `<dataDir>/mindal.sock`, chmodded to `0600`
+  after the bind, with a umask of `0177` around the bind only when its folder is not private
+  (owned by the user, no group/other bits; Electron's `userData` is created `0700`), because the
+  umask is process-wide; `/tmp/mindal-<uid>-<sha256(dataDir)[:12]>.sock` if the path is over 100
+  bytes; Windows named pipe `\\.\pipe\mindal-<random>` (its access rules are unverified). The
+  path is written to `<dataDir>/socket-path` (`0600`) right after listening, and removed at
+  shutdown if it still names this server's socket. On start an existing socket file nobody
+  answers on (1 s) is removed; a live one fails the start (`Another Mindal is already
+  running…`); a path that is not a socket or belongs to another user fails too. For a pipe the
+  one named in `socket-path` is checked the same way. Requests that arrive before the core
+  serves wait for it; if the server closes first (startup failed) they are answered `Mindal is
+  shutting down`. Once listening, server errors (a failed accept: EMFILE, ENFILE) are logged (at
+  most every 10 s) and the server keeps serving.
 - Connections: requests run concurrently per connection; half-closed clients still get their
-  answers. A malformed line is answered `invalid_params` (id `null`, or the request's id when it
-  has one). A connection whose unread output passes 16 MiB (a subscriber that stopped reading)
-  is dropped.
+  answers. A client that exited also only ends its side, so while requests or a subscription
+  are pending after the end, an empty line is written every second: a client that is gone makes
+  the write fail, which closes the connection and cancels its waits. A malformed line is
+  answered `invalid_params` (id `null`, or the request's id when it has one). A connection whose
+  unread output passes 16 MiB (a subscriber that stopped reading) is dropped. At shutdown every
+  request not answered yet is answered `Mindal is shutting down` and its late result dropped.
 - `events.subscribe {workspace?}` → `{subscribed: true}`, then `{event, data}` lines for every
   model event (with `workspace`: only that workspace's events and its sessions' events). The
   workspace is resolved at subscribe time; a second subscribe on the connection replaces the
@@ -254,8 +265,8 @@ shuts the core down and exits 0.
   `statuses` and `exit`): with `statuses`, `{status}` at once if the session's `reported` status
   is one of them, else at the next `setStatus` that makes it so; the session exiting first is an
   `exited` error. With `exit`, `{exitCode}` at once if it has exited, else at its exit. A session
-  closed while waiting is `not_found`; `timeoutMs` (none if absent) gives `timeout`; the client
-  closing the connection cancels the wait.
+  closed while waiting is `not_found`; `timeoutMs` (none if absent, at most 2147483647) gives
+  `timeout`; the client closing the connection cancels the wait.
 - NDJSON: request `{id, method, params}` → `{id, result}` or `{id, error: {code, message}}`;
   error codes `invalid_params`, `not_found`, `ambiguous`, `timeout`, `exited`, `internal`.
   Lines are split on newline bytes (UTF-8 safe); blank lines are skipped, an invalid JSON line
@@ -272,7 +283,8 @@ shuts the core down and exits 0.
 it to Electron's `userData` before `ready`, and the CLI uses the same rule), else
 Electron's `userData`. Contents (as tasks land): `state.json`, `history/<sessionId>.snap`,
 `bin/mindal` + `bin/mindal.cmd` (the shims: they set `MINDAL_DATA_DIR` to this folder and run
-`out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ), `shell-integration/` (the scripts, rewritten at startup when
+`out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ),
+`shell-integration/` (the scripts, rewritten at startup when
 they differ), `mindal.sock`, `socket-path`.
 
 ## Persistence and restore
@@ -319,7 +331,7 @@ they differ), `mindal.sock`, `socket-path`.
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
 | Unit | vitest project `unit` | `tests/unit/` | postinstall script, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, SessionHost with a fake PTY (incl. readiness, write, press) |
-| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, shutdown) and the shim |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim |
 | E2E | Playwright `_electron` | `tests/e2e/` | the app launches with a temp `MINDAL_DATA_DIR` and shows its window |
 | Perf | Playwright `_electron` | `tests/perf/` | (Task 12) |
 
