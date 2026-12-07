@@ -88,6 +88,34 @@ test('a session an agent created ignores keys until Enter unlocks it; Enter is n
   await screenshot(window, 'lock-unlocked');
 });
 
+test("a program's terminal queries get exactly one reply in a shown session, locked or not", async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  // The terminal's replies arrive as input: `cat -v` prints them (until 1 s without input). A
+  // second reply from the window's xterm.js would arrive within that second, on the same line.
+  const query =
+    "stty -echo -icanon min 0 time 10; printf '\\033[6n\\033[c\\033]11;?\\033\\\\'; cat -v; stty sane; echo; echo replies-$((1+1))";
+  const oneReply = /^\^\[\[\d+;1R\^\[\[\?1;2c\^\[\]11;rgb:1e1e\/1e1e\/1e1e\^\[\\$/;
+  const replyLine = async (id: string): Promise<string | undefined> => {
+    const { text } = await mindalJson<{ text: string }>(dataDir, ['session', 'read', id]);
+    return /^replies-2$/m.test(text) ? text.split('\n').find((l) => l.startsWith('^[')) : undefined;
+  };
+
+  // Shown and unlocked: typed in the window.
+  await typeCommand(launched, query);
+  await expect.poll(() => replyLine(shell), { timeout: 10_000 }).toMatch(oneReply);
+
+  // Shown and locked: an agent's session, typed by the agent.
+  const worker = await newSession(dataDir, 'worker', { MINDAL_SESSION_ID: shell });
+  expect(worker.userInput).toBe('locked');
+  await sessionRow(window, 'worker').click();
+  await expectTerminalText(window, worker.id, /^\$ $/);
+  expect((await mindal(dataDir, ['session', 'write', worker.id, query])).code).toBe(0);
+  expect((await mindal(dataDir, ['session', 'press', worker.id, 'enter'])).code).toBe(0);
+  await expect.poll(() => replyLine(worker.id), { timeout: 10_000 }).toMatch(oneReply);
+});
+
 test('a Claude Code hook command run inside an app session sets its status', async () => {
   // `status set --hook` walks up from the CLI to the session's shell, whose parent is the app's
   // main process (`MINDAL_APP_PID`): an app session is inside Mindal, so the status is set.

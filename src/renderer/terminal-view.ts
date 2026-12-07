@@ -8,6 +8,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
+import { swallowQueries, TERMINAL_THEME } from '../core/terminal-queries';
 import type { SessionId } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
 import { droppedPathsText } from './drop';
@@ -19,13 +20,6 @@ export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
   isLocked(session: SessionId): boolean;
 }
-
-const THEME = {
-  background: '#1e1e1e',
-  foreground: '#cccccc',
-  cursor: '#cccccc',
-  selectionBackground: '#264f78',
-};
 
 export class TerminalView {
   readonly element: HTMLDivElement;
@@ -62,8 +56,10 @@ export class TerminalView {
       fontSize: 13,
       scrollback: 10_000,
       allowProposedApi: true,
-      theme: THEME,
+      theme: { ...TERMINAL_THEME },
     });
+    // Main's terminal answers the program's queries, shown or not, locked or not: this one answers none.
+    swallowQueries(this.terminal.parser);
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.open(host);
     this.loadWebgl();

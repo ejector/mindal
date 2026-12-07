@@ -20,9 +20,21 @@ export interface LaunchedApp {
   close(): Promise<void>;
 }
 
-/** Environment for the app: the test's own data folder, no variables leaked from a parent Mindal, Claude Code or dev server. */
+/**
+ * Environment for the app: the test's own data folder, no variables leaked from a parent Mindal,
+ * Claude Code or dev server, and a temp home folder (`<dataDir>/home`) with bash as the login
+ * shell, so the login-environment capture and the default workspace never use the user's own
+ * home and startup files.
+ */
 export function isolatedEnv(dataDir: string, extra: Record<string, string> = {}): Record<string, string> {
   const env = sanitizedEnv();
+  const home = join(dataDir, 'home');
+  mkdirSync(home, { recursive: true });
+  env.HOME = home;
+  env.SHELL = '/bin/bash';
+  delete env.ZDOTDIR;
+  delete env.BASH_ENV;
+  delete env.ENV;
   env.MINDAL_DATA_DIR = dataDir;
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   env.MINDAL_TEST_SHELL = TEST_SHELL;

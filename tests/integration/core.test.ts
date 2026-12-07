@@ -214,6 +214,22 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     expect(afterTwo.split('── restarted ·')).toHaveLength(2);
   });
 
+  it("answers a program's terminal queries in a locked session no window shows", async () => {
+    const core = await start(newDataDir());
+    const [owner] = await call<Session[]>(core, 'session.list');
+    const locked = await call<Session>(core, 'session.create', { workspace: 'default', owner: owner!.id });
+    expect(locked.userInput).toBe('locked');
+    // The terminal's replies arrive as input: `cat -v` prints them (until 1 s without input).
+    await run(
+      core,
+      locked.id,
+      "stty -echo -icanon min 0 time 10; printf '\\033[6n\\033[c\\033]11;?\\033\\\\'; cat -v; stty sane; echo; echo replies-$((1+1))",
+    );
+    const text = await waitForText(core, locked.id, /^replies-2$/m);
+    const line = text.split('\n').find((l) => l.startsWith('^['));
+    expect(line).toMatch(/^\^\[\[\d+;1R\^\[\[\?1;2c\^\[\]11;rgb:1e1e\/1e1e\/1e1e\^\[\\$/);
+  });
+
   it('sends session.created before the cwd the session host reports for a missing folder while starting it', async () => {
     const core = await start(newDataDir());
     const events: Array<{ event: string; cwd: string; state: string }> = [];

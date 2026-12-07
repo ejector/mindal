@@ -1,7 +1,7 @@
 // Per session: a PTY plus a headless terminal that receives every chunk of output.
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
-// backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd) and
-// OSC 133 (prompt marks: readiness for `write`).
+// backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
+// OSC 133 (prompt marks: readiness for `write`) and the replies to the program's terminal queries.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -14,6 +14,7 @@ import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
 import { execPlan, shellIntegration, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
+import { answerColorQueries } from './terminal-queries';
 
 // Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
 type HeadlessExports = typeof import('@xterm/headless');
@@ -173,6 +174,10 @@ export class HostedSession {
     this.terminal = new Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
     this.serializer = new SerializeAddon();
     this.terminal.loadAddon(this.serializer);
+    // Replies to the program's queries (cursor position, device attributes, colours) come from here,
+    // locked or not, shown or not; the window's xterm.js answers none (terminal-queries.ts).
+    this.terminal.onData((data) => this.input(data));
+    answerColorQueries(this.terminal.parser, (data) => this.input(data));
     // A closed session still parses output during the kill grace period: report nothing then.
     this.terminal.onTitleChange((title) => {
       if (!this.killRequested) host.report('onTitle', this.id, title);
