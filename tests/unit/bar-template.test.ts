@@ -6,6 +6,11 @@ import { barText, MAX_BAR_ITEMS, parseBarItems } from '../../src/core/bar';
 import {
   BAR_TEMPLATE_BLOCKS,
   COST_TITLE,
+  CRITICAL_USED_PERCENT,
+  DEFAULT_TEMPLATE_METER_WIDTH,
+  FIVE_HOUR_SECONDS,
+  LOW_USED_PERCENT,
+  WEEK_SECONDS,
   mergeText,
   renderBarTemplate,
   statusLineLimits,
@@ -33,8 +38,8 @@ const NOW = utc(12, 16, 25);
 const FIVE_HOUR_RESET = utc(12, 18, 40);
 /** Friday 18:40: 3d 2h 15m ahead. */
 const WEEK_RESET = utc(15, 18, 40);
-const FIVE_HOURS = 18_000;
-const WEEK = 604_800;
+const FIVE_HOURS = FIVE_HOUR_SECONDS;
+const WEEK = WEEK_SECONDS;
 
 const MAX: BarTemplatePlan = { kind: 'subscription', name: 'Max 5x', extraUsage: false };
 const MAX_EXTRA: BarTemplatePlan = { ...MAX, extraUsage: true };
@@ -83,8 +88,8 @@ function reds(items: BarItem[]): Array<{ text: string; title?: string }> {
   return items.flatMap((item) => (item.type === 'text' && item.color === 'red' ? [{ text: item.text, title: item.title }] : []));
 }
 
-const ESTIMATE_5H = "5-hour limit: reset at Tue 18:40; estimated until Claude's next answer";
-const ESTIMATE_WEEK = "Weekly limit: reset at Fri 18:40; estimated until Claude's next answer";
+const ESTIMATE_5H = "5-hour limit: reset at Tue 18:40; next reset estimated at Tue 23:40 until Claude's next answer";
+const ESTIMATE_WEEK = "Weekly limit: reset at Fri 18:40; next reset estimated at Fri 18:40 until Claude's next answer";
 
 describe('the default template', () => {
   it('shows a subscription plan with its limits: meter, percentage used and the reset time', () => {
@@ -276,6 +281,20 @@ describe('statusLineLimits and the limits given', () => {
     const none = renderBarTemplate(DEFAULT_BAR_TEMPLATE, { statusLine: FULL, plan: MAX, limits: {} }, NOW);
     expect(barText(none, NOW)).toBe('Max 5x');
   });
+
+  it('checks the limits given as it checks the status line\'s', () => {
+    const template = sub('{5h} │ {5h.used} {5h.left} │ {5h.reset}');
+    const draw = (limits: BarLimits): BarItem[] => {
+      const items = renderBarTemplate(template, { statusLine: {}, plan: MAX, limits }, NOW);
+      // Valid for the Model: no reset estimate past `MAX_BAR_TIME`.
+      expect(parseBarItems(JSON.parse(JSON.stringify(items)))).toEqual(items);
+      return items;
+    };
+    expect(barText(draw({ fiveHour: { used: 120, resetsAt: 8.6e12 } }), NOW)).toBe('▰▰▰▰▰▰▰▰▰▰ 100% │ 100% 0%');
+    expect(barText(draw({ fiveHour: { used: -5 } }), NOW)).toBe('▱▱▱▱▱▱▱▱▱▱ 0% │ 0% 100%');
+    expect(barText(draw({ fiveHour: { used: NaN, resetsAt: FIVE_HOUR_RESET } }), NOW)).toBe('18:40 │ 2h 15m');
+    expect(barText(draw({ fiveHour: { used: Infinity, resetsAt: -1 } }), NOW)).toBe('');
+  });
 });
 
 describe('the reset estimate', () => {
@@ -316,14 +335,27 @@ describe('the reset estimate', () => {
     expect(barText(items, NOW)).toBe('▱▱▱▱▱▱▱▱▱▱ 0% 21:24 │ 4h 59m');
     for (const item of items) expect(item).not.toHaveProperty('from');
     for (const item of items) expect(item).not.toHaveProperty('until');
-    expect(items[0]).toEqual({ type: 'meter', value: 0, width: 10, title: "5-hour limit: reset at Tue 16:24; estimated until Claude's next answer" });
+    expect(items[0]).toEqual({
+      type: 'meter',
+      value: 0,
+      width: 10,
+      title: "5-hour limit: reset at Tue 16:24; next reset estimated at Tue 21:24 until Claude's next answer",
+    });
     // At the reset moment: a full window ahead.
     expect(line(sub('{5h.reset}'), fiveHour(30, NOW))).toBe('5h 0m');
     expect(render(sub('{5h.reset}'), fiveHour(30, NOW))).toEqual([
-      { type: 'countdown', to: NOW + FIVE_HOURS, repeat: FIVE_HOURS, title: "5-hour limit: reset at Tue 16:25; estimated until Claude's next answer" },
+      {
+        type: 'countdown',
+        to: NOW + FIVE_HOURS,
+        repeat: FIVE_HOURS,
+        title: "5-hour limit: reset at Tue 16:25; next reset estimated at Tue 21:25 until Claude's next answer",
+      },
     ]);
-    // More than a window ago: the next reset of the chain.
+    // More than a window ago: the next reset of the chain; the tooltip names the latest passed one.
     expect(line(sub('{5h.reset} {5h.at}'), fiveHour(30, NOW - FIVE_HOURS - 60))).toBe('4h 59m 21:24');
+    expect(render(sub('{5h.at}'), fiveHour(30, NOW - FIVE_HOURS - 60))[0]).toMatchObject({
+      title: "5-hour limit: reset at Tue 16:24; next reset estimated at Tue 21:24 until Claude's next answer",
+    });
     expect(line(sub('{week.reset} {week.at}'), { rate_limits: { seven_day: { used_percentage: 99, resets_at: NOW - 3600 } } })).toBe('6d 23h Tue 15:25');
   });
 
@@ -346,6 +378,7 @@ describe('the reset estimate', () => {
 
 describe('template settings', () => {
   it('draws meters of the part used, 10 cells, by default', () => {
+    expect(DEFAULT_TEMPLATE_METER_WIDTH).toBe(10);
     expect(line(sub('{5h.meter} {week.meter} {context}'))).toBe('▰▰▰▰▱▱▱▱▱▱ ▰▰▰▰▰▰▰▱▱▱ ▰▰▰▰▱▱▱▱▱▱');
   });
 
@@ -365,8 +398,8 @@ describe('template settings', () => {
   it('shows a wrong setting as a red item whatever the plan, the default used', () => {
     const bad = render(`meters: both\nmeter width: 0\n${sub('{5h.meter}')}\napi: {plan}`, FULL);
     expect(reds(bad)).toEqual([
-      { text: 'bar.txt:1: meters "both"?', title: 'bar.txt:1: meters is used or left; used is used' },
-      { text: 'bar.txt:2: meter width "0"?', title: 'bar.txt:2: meter width is a whole number from 1 to 20; 10 is used' },
+      { text: 'bar.txt:1: meters "both"?', title: 'meters must be "used" or "left"; the default "used" is used' },
+      { text: 'bar.txt:2: meter width "0"?', title: 'meter width must be a whole number from 1 to 20; the default 10 is used' },
     ]);
     expect(barText(bad, NOW)).toBe('bar.txt:1: meters "both"? │ bar.txt:2: meter width "0"? │ ▰▰▰▰▱▱▱▱▱▱');
     expect(barText(render(`meters: both\napi: {plan}`, API_LINE, API), NOW)).toBe('bar.txt:1: meters "both"? │ API');
@@ -392,6 +425,7 @@ describe('colours', () => {
   };
 
   it('colours meters by the part used: yellow at 75 % or more, red at 90 % or more, in both modes', () => {
+    expect([LOW_USED_PERCENT, CRITICAL_USED_PERCENT]).toEqual([75, 90]);
     for (const settings of ['', 'meters: left\n']) {
       expect(meterColor(74, settings)).toBeUndefined();
       expect(meterColor(75, settings)).toBe('yellow');

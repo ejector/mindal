@@ -17,7 +17,8 @@
 #
 # In a line, text is shown as written, `│` is a separator, and blocks are filled in:
 #   {plan}          the plan: Max 5x, Pro, API, Bedrock, ...
-#   {5h}            the 5-hour limit as a meter, the percentage and the reset time: ▰▰▰▰▱▱▱▱▱▱ 42% 18:40
+#   {5h}            the 5-hour limit as a meter, the percentage and the reset time:
+#                   ▰▰▰▰▱▱▱▱▱▱ 42% 18:40
 #   {5h.meter}      the meter alone: ▰▰▰▰▱▱▱▱▱▱ (yellow at 75 % used or more, red at 90 % or more)
 #   {5h.percent}    the percentage the meter shows: 42% (used) or 58% (left)
 #   {5h.left}       the part left: 58%

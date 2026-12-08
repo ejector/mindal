@@ -3,7 +3,7 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dataDirFrom, defaultDataDir, discoverSocket, NotRunningError } from '../../src/cli/client';
 import {
   COMMANDS,
@@ -419,12 +419,23 @@ describe('reportedBarItems', () => {
   const dataDir = join(root, 'report-data');
   const claudeJson = { oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x' } };
   const env = claudeEnv(join(root, 'report'), { MINDAL_DATA_DIR: dataDir }, claudeJson);
+  /** Friday 15 January 2027, 08:00 UTC. */
   const now = 1_800_000_000;
+  // Clock times in UTC.
+  let savedTz: string | undefined;
+  beforeAll(() => {
+    savedTz = process.env.TZ;
+    process.env.TZ = 'UTC';
+  });
+  afterAll(() => {
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
+  });
 
   it('fills the default template with the plan from the config', () => {
     const statusLine = { rate_limits: { five_hour: { used_percentage: 50, resets_at: now + 3600 }, seven_day: { used_percentage: 80, resets_at: now + 86400 } } };
     const items = reportedBarItems(env, root, statusLine, now);
-    expect(barText(items, now)).toMatch(/^Max 5x │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% \d\d:\d\d │ Week ▰▰▰▰▰▰▰▰▱▱ 80% (\w{3} )?\d\d:\d\d$/);
+    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% 09:00 │ Week ▰▰▰▰▰▰▰▰▱▱ 80% Sat 08:00');
     expect(items.some((item) => item.type === 'meter' && item.color === 'yellow')).toBe(true);
     expect(barText(reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, { cost: { total_cost_usd: 1.5 } }, now), now)).toBe('API │ $1.50');
   });

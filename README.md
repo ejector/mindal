@@ -147,11 +147,12 @@ Code ends.
 
 The line comes from a template. `mindal bar customize` copies the default to `bar.txt` in the
 data folder and prints its path; edit it to move, remove or add blocks (`{model}`,
-`{context}`, `{cost}`, the countdown to a reset `{5h.reset}`, …), your own text and colours
-(`{plan|#ff8800}`), or its settings: `meters: left` for meters of the part left (shrinking, with
-the same colours: yellow at 25 % left, red at 10 %) and `meter width: 6` for shorter meters.
-Claude Code shows the edit after its next message. Deleting `bar.txt` brings back the default. `mindal skill show` describes the
-format, and Claude Code in a Mindal session can change the line when you ask it to.
+`{context}`, `{cost}`, the countdown to a reset `{5h.reset}` in whole minutes such as `2h 15m`,
+…), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left` for meters of
+the part left (shrinking, with the same colours: yellow at 25 % left, red at 10 %) and
+`meter width: 6` for shorter meters. Claude Code shows the edit after its next message.
+Deleting `bar.txt` brings back the default. `mindal skill show` describes the format, and
+Claude Code in a Mindal session can change the line when you ask it to.
 
 ## Keyboard shortcuts
 

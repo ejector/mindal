@@ -47,18 +47,18 @@ export const BAR_TEMPLATE_BLOCKS = [
 ] as const;
 
 /** What a meter and `{….percent}` show: the part used (grows) or the part left (shrinks). */
-export const BAR_METER_MODES = ['used', 'left'] as const;
-export type BarMeterMode = (typeof BAR_METER_MODES)[number];
+const BAR_METER_MODES = ['used', 'left'] as const;
+type BarMeterMode = (typeof BAR_METER_MODES)[number];
 
 /** The template's settings: lines `meters: used | left` and `meter width: <1–20>`. */
-export interface BarTemplateSettings {
+interface BarTemplateSettings {
   meters: BarMeterMode;
   meterWidth: number;
 }
 
 /** A template meter's width in cells unless `meter width` says otherwise. */
 export const DEFAULT_TEMPLATE_METER_WIDTH = 10;
-export const DEFAULT_BAR_TEMPLATE_SETTINGS: BarTemplateSettings = { meters: 'used', meterWidth: DEFAULT_TEMPLATE_METER_WIDTH };
+const DEFAULT_BAR_TEMPLATE_SETTINGS: BarTemplateSettings = { meters: 'used', meterWidth: DEFAULT_TEMPLATE_METER_WIDTH };
 
 /** The plan as the template needs it (`ClaudePlan` of `src/cli/claude-plan.ts` is one). */
 export interface BarTemplatePlan {
@@ -166,28 +166,44 @@ export function levelColor(usedPercent: number): BarColor | undefined {
 
 // ---- Data from the status line ----
 
-/** A `rate_limits` window (`five_hour` / `seven_day`), or undefined without one. */
-function statusLineWindow(rateLimits: Record<string, unknown>, key: string): BarLimitWindow | undefined {
-  const value = rateLimits[key];
-  if (!isRecord(value)) return undefined;
+/**
+ * A limit window from outside data, checked: the percent used clamped to 0–100, a reset time
+ * kept only when it is a positive number far enough inside a `Date` for the next resets too;
+ * undefined when neither is left.
+ */
+function checkedWindow(usedValue: unknown, resetsAtValue: unknown): BarLimitWindow | undefined {
   const window: BarLimitWindow = {};
-  const used = finite(value.used_percentage);
-  const resetsAt = finite(value.resets_at);
+  const used = finite(usedValue);
+  const resetsAt = finite(resetsAtValue);
   if (used !== undefined) window.used = clamp(used, 0, 100);
-  // Far enough inside a `Date` for the next resets too.
   if (resetsAt !== undefined && resetsAt > 0 && resetsAt <= MAX_BAR_TIME / 2) window.resetsAt = resetsAt;
   return window.used === undefined && window.resetsAt === undefined ? undefined : window;
 }
 
-/** The limit windows of a status line JSON (`rate_limits.five_hour`, `seven_day`): those with a number. */
-export function statusLineLimits(statusLine: unknown): BarLimits {
+/** `fiveHour` and `sevenDay` as `BarLimits`, those that are set. */
+function limitsOf(fiveHour: BarLimitWindow | undefined, sevenDay: BarLimitWindow | undefined): BarLimits {
   const limits: BarLimits = {};
-  if (!isRecord(statusLine) || !isRecord(statusLine.rate_limits)) return limits;
-  const fiveHour = statusLineWindow(statusLine.rate_limits, 'five_hour');
-  const sevenDay = statusLineWindow(statusLine.rate_limits, 'seven_day');
   if (fiveHour !== undefined) limits.fiveHour = fiveHour;
   if (sevenDay !== undefined) limits.sevenDay = sevenDay;
   return limits;
+}
+
+/** A `rate_limits` window (`five_hour` / `seven_day`), or undefined without one. */
+function statusLineWindow(rateLimits: Record<string, unknown>, key: string): BarLimitWindow | undefined {
+  const value = rateLimits[key];
+  return isRecord(value) ? checkedWindow(value.used_percentage, value.resets_at) : undefined;
+}
+
+/** The limit windows of a status line JSON (`rate_limits.five_hour`, `seven_day`): those with a number. */
+export function statusLineLimits(statusLine: unknown): BarLimits {
+  if (!isRecord(statusLine) || !isRecord(statusLine.rate_limits)) return {};
+  return limitsOf(statusLineWindow(statusLine.rate_limits, 'five_hour'), statusLineWindow(statusLine.rate_limits, 'seven_day'));
+}
+
+/** Limit windows given from outside (`BarTemplateData.limits`) through the status line's checks. */
+function checkedLimits(limits: BarLimits): BarLimits {
+  const window = (value: unknown): BarLimitWindow | undefined => (isRecord(value) ? checkedWindow(value.used, value.resetsAt) : undefined);
+  return limitsOf(window(limits.fiveHour), window(limits.sevenDay));
 }
 
 /** How a limit block draws its window. */
@@ -243,11 +259,10 @@ function windowParts(kind: LimitKind, state: WindowState, color: BarColor | unde
   const parts: WindowParts = {};
   const { title, shown } = state;
   if (state.used !== undefined) {
-    const used = Math.round(state.used);
     parts.meter = meterItem(state.used, settings, state.level, color, title, shown);
     parts.percent = textItem(`${percentShown(state.used, settings.meters)}%`, color, title, shown);
-    parts.used = textItem(`${used}%`, color, title, shown);
-    parts.left = textItem(`${100 - used}%`, color, title, shown);
+    parts.used = textItem(`${percentShown(state.used, 'used')}%`, color, title, shown);
+    parts.left = textItem(`${percentShown(state.used, 'left')}%`, color, title, shown);
   }
   if (state.target !== undefined) {
     const at: BarItem & { type: 'time' } = { type: 'time', at: state.target, day: kind.day };
@@ -277,12 +292,14 @@ function windowStates(kind: LimitKind, window: BarLimitWindow, settings: BarTemp
   if (resetsAt !== undefined) {
     const ahead = resetsAt > now;
     const next = ahead ? resetsAt + kind.length : resetsAt + (Math.floor((now - resetsAt) / kind.length) + 1) * kind.length;
+    // The reset the estimate starts from: the reported one, or the latest passed one in the chain.
+    const latest = next - kind.length;
     states.push({
       used: used === undefined ? undefined : 0,
       target: next,
       repeat: kind.length,
       level: false,
-      title: `${kind.label}: reset at ${localResetTime(resetsAt)}; estimated until Claude's next answer`,
+      title: `${kind.label}: reset at ${localResetTime(latest)}; next reset estimated at ${localResetTime(next)} until Claude's next answer`,
       shown: ahead ? { from: resetsAt } : {},
     });
   }
@@ -611,7 +628,7 @@ interface ParsedTemplate {
   duplicates: Map<BarTemplateKind, BarItem[]>;
 }
 
-/** The setting lines a template may have, before the plan kinds. */
+/** Setting keys, recognized on any line before the plan-kind check. */
 const SETTING_KEYS = ['meters', 'meter width'] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -623,7 +640,7 @@ function readSetting(key: SettingKey, value: string, where: string, settings: Ba
       settings.meters = value as BarMeterMode;
       return undefined;
     }
-    return barErrorItem(`${where}: meters ${quoted}?`, `${where}: meters is ${BAR_METER_MODES.join(' or ')}; ${DEFAULT_BAR_TEMPLATE_SETTINGS.meters} is used`);
+    return barErrorItem(`${where}: meters ${quoted}?`, `meters must be ${BAR_METER_MODES.map((mode) => `"${mode}"`).join(' or ')}; the default "${DEFAULT_BAR_TEMPLATE_SETTINGS.meters}" is used`);
   }
   const width = /^\d+$/.test(value) ? Number(value) : NaN;
   if (width >= MIN_METER_WIDTH && width <= MAX_METER_WIDTH) {
@@ -632,7 +649,7 @@ function readSetting(key: SettingKey, value: string, where: string, settings: Ba
   }
   return barErrorItem(
     `${where}: meter width ${quoted}?`,
-    `${where}: meter width is a whole number from ${MIN_METER_WIDTH} to ${MAX_METER_WIDTH}; ${DEFAULT_BAR_TEMPLATE_SETTINGS.meterWidth} is used`,
+    `meter width must be a whole number from ${MIN_METER_WIDTH} to ${MAX_METER_WIDTH}; the default ${DEFAULT_BAR_TEMPLATE_SETTINGS.meterWidth} is used`,
   );
 }
 
@@ -735,7 +752,7 @@ export function renderBarTemplate(text: string, data: BarTemplateData, now: numb
   const ctx: LineContext = {
     where: `${name}:${line?.number ?? 0}`,
     data,
-    limits: data.limits ?? statusLineLimits(data.statusLine),
+    limits: data.limits === undefined ? statusLineLimits(data.statusLine) : checkedLimits(data.limits),
     settings: parsed.settings,
     now,
   };

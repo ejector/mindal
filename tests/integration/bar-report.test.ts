@@ -113,7 +113,7 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     const meters = (await barItems(id)).filter((item) => item.type === 'meter');
     expect(meters).toEqual([
       expect.objectContaining({ value: 0.3, width: 10, until: fiveHour.resets_at, title: `5-hour limit: 30% used, resets ${utcClock(fiveHour.resets_at, true)}` }),
-      expect.objectContaining({ value: 0, width: 10, from: fiveHour.resets_at, title: expect.stringMatching(/estimated until Claude's next answer$/) }),
+      expect.objectContaining({ value: 0, width: 10, from: fiveHour.resets_at, title: expect.stringMatching(/; next reset estimated at .* until Claude's next answer$/) }),
       expect.objectContaining({ value: 0.1, width: 10, until: sevenDay.resets_at, title: `Weekly limit: 10% used, resets ${utcClock(sevenDay.resets_at, true)}` }),
       expect.objectContaining({ value: 0, width: 10, from: sevenDay.resets_at }),
     ]);

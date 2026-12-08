@@ -179,7 +179,8 @@ an item's from/until) it redraws; no report needed for the reset.
     estimate with `from: resetsAt`: meter of 0 used, `{…used}` `0%`, `{…left}` `100%`, countdown
     `{to: resetsAt + length, repeat: length}`, time `{at: resetsAt + length, repeat: length}`,
     percent `0%` / `100%`, level colour none, tooltip
-    `5-hour limit: reset at Tue 18:40; estimated until Claude's next answer`;
+    `5-hour limit: reset at Tue 18:40; next reset estimated at Tue 23:40 until Claude's next answer`
+    (with the reset passed, the latest reset of the chain and the next one);
   - reset already passed at report time: only the estimate, without `from`; its countdown is
     anchored at the old reset: `to` = old reset + n·length, the smallest n that puts it after
     `now` (`5h 0m` exactly at the reset moment, `4h 50m` ten minutes later).
@@ -405,3 +406,5 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - The window hides the bar, and `bar show` prints `(empty)`, while no item other than a separator is shown (all outside `from`/`until`); a bar of separators alone also draws no line. Proposed by: user agent (the behaviour), review (separators). Why: a script cannot tell "nothing shown" from an empty line, and a lone `│` strip means nothing.
 - The estimate after a reset draws the meter and percentages only when the report had the used percentage (as the reported part does); a window with only a reset time gets only the clock time and countdown estimate. Proposed by: coder. Why: the line keeps its shape through the reset.
 - The default line has no countdown any more, so the E2E check of a countdown ticking by the minute moves to Task 5 (a `bar.txt` with `{5h.reset}`); the `bar set` countdown E2E still runs. Proposed by: coder. Why: Task 5 lists that test.
+- Not done: a `{context.percent}` block following `meters` (with `meters: used`, the context meter shows the part used next to `{context.left}`). Proposed by: user agent. Why: beyond the task.
+- Not done: at 95 % used a 10-cell meter rounds to full and looks like the limit is hit. Proposed by: user agent. Why: beyond the task.
