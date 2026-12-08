@@ -14,6 +14,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
 - Title bar (page-drawn bar and menu) plan and decisions: [`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md)
 - Release builds (packaging, release workflow) plan and decisions: [`docs/plans/2026-12-08-release-builds.md`](docs/plans/2026-12-08-release-builds.md)
+- Shift+Enter (ESC CR for a new line in Claude Code) plan and decisions: [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -110,10 +111,11 @@ src/
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
-                        shortcuts.ts (key matching, no DOM), drop.ts (dropped files' paths
-                        quoted for the shell, no DOM), wheel.ts (wheel movement into rows
-                        for programs that track the mouse, no DOM), title.ts (bar and OS window titles,
-                        no DOM), menu-model.ts (the page menu's state, no DOM),
+                        shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
+                        drop.ts (dropped files' paths quoted for the shell, no DOM),
+                        wheel.ts (wheel movement into rows for programs that track the
+                        mouse, no DOM), title.ts (bar and OS window titles, no DOM),
+                        menu-model.ts (the page menu's state, no DOM),
                         title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
                         types)
