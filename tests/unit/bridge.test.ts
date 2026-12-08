@@ -154,6 +154,20 @@ describe('WindowBridge', () => {
     expect(bridge.attachedSessions()).toEqual([session.id]);
   });
 
+  it('sends output after a quiet period at once and output right after a flush with the period', async () => {
+    const { bridge, output, session, pty } = await setup({ flushMs: 60_000, quietFlushMs: 1 });
+    await bridge.invoke('session.snapshot', { session: session.id });
+    // Nothing was sent lately: an echo or a redraw goes out without waiting for the period.
+    pty.output('echo');
+    await vi.waitFor(() => expect(dataMessages(output).map((m) => m.data)).toEqual(['echo']));
+    // Right after a flush: it waits for the rest of the period, so busy output still goes in batches.
+    pty.output('more');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(dataMessages(output)).toHaveLength(1);
+    bridge.flush();
+    expect(dataMessages(output).map((m) => m.data)).toEqual(['echo', 'more']);
+  });
+
   it('a second snapshot drops what is pending and continues the numbering', async () => {
     const { bridge, output, session, pty } = await setup({ flushMs: 1000 });
     await bridge.invoke('session.snapshot', { session: session.id });

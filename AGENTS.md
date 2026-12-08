@@ -113,8 +113,9 @@ src/
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
                         drop.ts (dropped files' paths quoted for the shell, no DOM),
-                        title.ts (bar and OS window titles, no DOM), menu-model.ts (the page
-                        menu's state, no DOM),
+                        wheel.ts (wheel movement into rows for programs that track the
+                        mouse, no DOM), title.ts (bar and OS window titles, no DOM),
+                        menu-model.ts (the page menu's state, no DOM),
                         title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
                         types)
@@ -181,7 +182,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
-  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`); the menu
+  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`, `wheel.ts`); the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
