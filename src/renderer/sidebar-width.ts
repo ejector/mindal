@@ -15,8 +15,8 @@ export const SIDEBAR_WIDTH_KEY = 'mindal.sidebarWidth';
 
 /** The width shown for `width` in a window `windowWidth` wide, in whole pixels. */
 export function clampSidebarWidth(width: number, windowWidth: number): number {
-  const max = windowWidth - MIN_TERMINAL_WIDTH - SIDEBAR_BORDER;
-  return Math.round(Math.max(Math.min(width, max), MIN_SIDEBAR_WIDTH));
+  const max = Math.floor(windowWidth) - MIN_TERMINAL_WIDTH - SIDEBAR_BORDER;
+  return Math.max(Math.min(Math.round(width), max), MIN_SIDEBAR_WIDTH);
 }
 
 /**

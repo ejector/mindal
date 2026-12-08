@@ -47,7 +47,8 @@ describe('clampSidebarWidth', () => {
   it('rounds to whole pixels', () => {
     expect(clampSidebarWidth(240.4, 1200)).toBe(240);
     expect(clampSidebarWidth(240.6, 1200)).toBe(241);
-    expect(clampSidebarWidth(2000, 1200.7)).toBe(900);
+    // A fractional window keeps the terminal's 300 px: the maximum is rounded down.
+    expect(clampSidebarWidth(2000, 1200.7)).toBe(899);
   });
 });
 
