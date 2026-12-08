@@ -1,14 +1,45 @@
-// The bar template: the default lines per plan, every block, colours, dropped parts, escapes and
-// the red items for mistakes. Pure: no files.
-import { describe, expect, it } from 'vitest';
-import { barText, parseBarItems } from '../../src/core/bar';
-import { BAR_TEMPLATE_BLOCKS, COST_TITLE, renderBarTemplate, withBarErrors, type BarTemplatePlan } from '../../src/core/bar-template';
+// The bar template: the default lines per plan, every block, the settings, the reset estimate,
+// colours, dropped parts, escapes and the red items for mistakes. Pure: no files. Clock times are
+// in UTC (`TZ` set for this file).
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { barText, MAX_BAR_ITEMS, parseBarItems } from '../../src/core/bar';
+import {
+  BAR_TEMPLATE_BLOCKS,
+  COST_TITLE,
+  CRITICAL_USED_PERCENT,
+  DEFAULT_TEMPLATE_METER_WIDTH,
+  FIVE_HOUR_SECONDS,
+  LOW_USED_PERCENT,
+  WEEK_SECONDS,
+  mergeText,
+  renderBarTemplate,
+  statusLineLimits,
+  withBarErrors,
+  type BarLimits,
+  type BarTemplatePlan,
+} from '../../src/core/bar-template';
 import type { BarItem } from '../../src/core/types';
 import { DEFAULT_BAR_TEMPLATE } from '../../src/cli/bar-template-file';
 
-const NOW = 1_800_000_000;
-const FIVE_HOUR_RESET = NOW + 2 * 3600 + 15 * 60;
-const WEEK_RESET = NOW + 3 * 86_400 + 4 * 3600;
+let savedTz: string | undefined;
+beforeAll(() => {
+  savedTz = process.env.TZ;
+  process.env.TZ = 'UTC';
+});
+afterAll(() => {
+  if (savedTz === undefined) delete process.env.TZ;
+  else process.env.TZ = savedTz;
+});
+
+const utc = (day: number, hours: number, minutes: number): number => Date.UTC(2027, 0, day, hours, minutes) / 1000;
+/** Tuesday 12 January 2027, 16:25. */
+const NOW = utc(12, 16, 25);
+/** Tuesday 18:40: 2h 15m ahead. */
+const FIVE_HOUR_RESET = utc(12, 18, 40);
+/** Friday 18:40: 3d 2h 15m ahead. */
+const WEEK_RESET = utc(15, 18, 40);
+const FIVE_HOURS = FIVE_HOUR_SECONDS;
+const WEEK = WEEK_SECONDS;
 
 const MAX: BarTemplatePlan = { kind: 'subscription', name: 'Max 5x', extraUsage: false };
 const MAX_EXTRA: BarTemplatePlan = { ...MAX, extraUsage: true };
@@ -18,7 +49,7 @@ const FREE: BarTemplatePlan = { kind: 'free', name: 'Free', extraUsage: false };
 
 const LIMITS = {
   five_hour: { used_percentage: 42, resets_at: FIVE_HOUR_RESET },
-  seven_day: { used_percentage: 30, resets_at: WEEK_RESET },
+  seven_day: { used_percentage: 67, resets_at: WEEK_RESET },
 };
 const FULL = {
   rate_limits: LIMITS,
@@ -28,52 +59,89 @@ const FULL = {
 };
 const API_LINE = { cost: { total_cost_usd: 1.8412 }, model: { display_name: 'Sonnet' } };
 
-function render(text: string, statusLine: unknown, plan: BarTemplatePlan = MAX): BarItem[] {
-  const items = renderBarTemplate(text, { statusLine, plan }, NOW);
+const DEFAULT_LINE = 'Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40';
+
+function render(text: string, statusLine: unknown, plan: BarTemplatePlan = MAX, now = NOW): BarItem[] {
+  const items = renderBarTemplate(text, { statusLine, plan }, now);
   // Whatever the template gives is valid for the Model.
   expect(parseBarItems(JSON.parse(JSON.stringify(items)))).toEqual(items);
   return items;
 }
 
-function line(text: string, statusLine: unknown = FULL, plan: BarTemplatePlan = MAX): string {
-  return barText(render(text, statusLine, plan), NOW);
+/** The line as the window shows it at `at`, rendered at `now`. */
+function line(text: string, statusLine: unknown = FULL, plan: BarTemplatePlan = MAX, at = NOW, now = NOW): string {
+  return barText(render(text, statusLine, plan, now), at);
 }
 
 function sub(text: string): string {
   return `subscription: ${text}`;
 }
 
+function fiveHour(used: number | undefined, resetsAt: number | undefined): { rate_limits: { five_hour: Record<string, number> } } {
+  const window: Record<string, number> = {};
+  if (used !== undefined) window.used_percentage = used;
+  if (resetsAt !== undefined) window.resets_at = resetsAt;
+  return { rate_limits: { five_hour: window } };
+}
+
 function reds(items: BarItem[]): Array<{ text: string; title?: string }> {
   return items.flatMap((item) => (item.type === 'text' && item.color === 'red' ? [{ text: item.text, title: item.title }] : []));
 }
 
-function localTime(unixSeconds: number): string {
-  const date = new Date(unixSeconds * 1000);
-  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()];
-  return `${day} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
+const ESTIMATE_5H = "5-hour limit: reset at Tue 18:40; next reset estimated at Tue 23:40 until Claude's next answer";
+const ESTIMATE_WEEK = "Weekly limit: reset at Fri 18:40; next reset estimated at Fri 18:40 until Claude's next answer";
 
 describe('the default template', () => {
-  it('shows a subscription plan with its limits', () => {
-    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▰▰▱▱ 3d 4h');
+  it('shows a subscription plan with its limits: meter, percentage used and the reset time', () => {
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX)).toBe(DEFAULT_LINE);
+    const real5h = { title: '5-hour limit: 42% used, resets Tue 18:40', until: FIVE_HOUR_RESET };
+    const realWeek = { title: 'Weekly limit: 67% used, resets Fri 18:40', until: WEEK_RESET };
+    const est5h = { title: ESTIMATE_5H, from: FIVE_HOUR_RESET };
+    const estWeek = { title: ESTIMATE_WEEK, from: WEEK_RESET };
     expect(render(DEFAULT_BAR_TEMPLATE, FULL, MAX)).toEqual([
       { type: 'text', text: 'Max 5x ' },
       { type: 'separator' },
       { type: 'text', text: ' 5h ' },
-      { type: 'meter', value: 0.58, title: `5-hour limit: 58% left, resets ${localTime(FIVE_HOUR_RESET)}` },
+      { type: 'meter', value: 0.42, width: 10, ...real5h },
+      { type: 'meter', value: 0, width: 10, ...est5h },
       { type: 'text', text: ' ' },
-      { type: 'countdown', to: FIVE_HOUR_RESET, title: `5-hour limit: 58% left, resets ${localTime(FIVE_HOUR_RESET)}` },
+      { type: 'text', text: '42%', ...real5h },
+      { type: 'text', text: '0%', ...est5h },
+      { type: 'text', text: ' ' },
+      { type: 'time', at: FIVE_HOUR_RESET, day: 'never', ...real5h },
+      { type: 'time', at: FIVE_HOUR_RESET + FIVE_HOURS, day: 'never', repeat: FIVE_HOURS, ...est5h },
       { type: 'text', text: ' ' },
       { type: 'separator' },
       { type: 'text', text: ' Week ' },
-      { type: 'meter', value: 0.7, title: `Weekly limit: 70% left, resets ${localTime(WEEK_RESET)}` },
+      { type: 'meter', value: 0.67, width: 10, ...realWeek },
+      { type: 'meter', value: 0, width: 10, ...estWeek },
       { type: 'text', text: ' ' },
-      { type: 'countdown', to: WEEK_RESET, title: `Weekly limit: 70% left, resets ${localTime(WEEK_RESET)}` },
+      { type: 'text', text: '67%', ...realWeek },
+      { type: 'text', text: '0%', ...estWeek },
+      { type: 'text', text: ' ' },
+      { type: 'time', at: WEEK_RESET, day: 'auto', ...realWeek },
+      { type: 'time', at: WEEK_RESET + WEEK, day: 'auto', repeat: WEEK, ...estWeek },
     ]);
   });
 
+  it('shows a 5-hour reset after midnight without a day, a weekly reset today without a day', () => {
+    const late = utc(12, 22, 0);
+    const limits = {
+      rate_limits: { five_hour: { used_percentage: 42, resets_at: utc(13, 1, 30) }, seven_day: { used_percentage: 67, resets_at: utc(12, 23, 15) } },
+    };
+    expect(line(DEFAULT_BAR_TEMPLATE, limits, MAX, late, late)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 01:30 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% 23:15');
+  });
+
+  it('keeps the line through a reset: the estimate until the next answer', () => {
+    // At the 5-hour reset: nothing used, the next reset 5 hours later; the week as reported.
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX, FIVE_HOUR_RESET)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 23:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40');
+    // At the weekly reset: its next one a week later (another Friday: the day shows); the 5-hour
+    // estimate has rolled over 15 times since (18:40 + 75 h).
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX, WEEK_RESET)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 21:40 │ Week ▱▱▱▱▱▱▱▱▱▱ 0% Fri 18:40');
+  });
+
   it('adds the cost with extra usage on', () => {
-    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX_EXTRA)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▰▰▱▱ 3d 4h │ extra $4.20');
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX_EXTRA)).toBe(`${DEFAULT_LINE} │ extra $4.20`);
     const items = render(DEFAULT_BAR_TEMPLATE, FULL, MAX_EXTRA);
     expect(items[items.length - 1]).toEqual({ type: 'text', text: '$4.20', title: COST_TITLE });
   });
@@ -84,16 +152,16 @@ describe('the default template', () => {
   });
 
   it('shows the free plan with its limits when reported, else its name alone', () => {
-    expect(line(DEFAULT_BAR_TEMPLATE, FULL, FREE)).toBe('Free │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▰▰▱▱ 3d 4h');
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, FREE)).toBe(DEFAULT_LINE.replace('Max 5x', 'Free'));
     expect(render(DEFAULT_BAR_TEMPLATE, {}, FREE)).toEqual([{ type: 'text', text: 'Free' }]);
   });
 
   it('drops the parts without data', () => {
     expect(line(DEFAULT_BAR_TEMPLATE, {}, MAX)).toBe('Max 5x');
-    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: { five_hour: LIMITS.five_hour } }, MAX)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m');
-    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: { seven_day: LIMITS.seven_day } }, MAX)).toBe('Max 5x │ Week ▰▰▰▰▱▱ 3d 4h');
+    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: { five_hour: LIMITS.five_hour } }, MAX)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40');
+    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: { seven_day: LIMITS.seven_day } }, MAX)).toBe('Max 5x │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40');
     expect(line(DEFAULT_BAR_TEMPLATE, {}, API)).toBe('API');
-    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: LIMITS }, MAX_EXTRA)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▰▰▱▱ 3d 4h');
+    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: LIMITS }, MAX_EXTRA)).toBe(DEFAULT_LINE);
   });
 });
 
@@ -137,36 +205,42 @@ describe('blocks', () => {
   it('fills every block', () => {
     const cases: Array<[string, string]> = [
       ['{plan}', 'Max 5x'],
-      ['{5h}', '▰▰▰▱▱▱ 2h 15m'],
-      ['{5h.meter}', '▰▰▰▱▱▱'],
+      ['{5h}', '▰▰▰▰▱▱▱▱▱▱ 42% 18:40'],
+      ['{5h.meter}', '▰▰▰▰▱▱▱▱▱▱'],
+      ['{5h.percent}', '42%'],
       ['{5h.left}', '58%'],
       ['{5h.used}', '42%'],
+      ['{5h.at}', '18:40'],
       ['{5h.reset}', '2h 15m'],
-      ['{week}', '▰▰▰▰▱▱ 3d 4h'],
-      ['{week.meter}', '▰▰▰▰▱▱'],
-      ['{week.left}', '70%'],
-      ['{week.used}', '30%'],
-      ['{week.reset}', '3d 4h'],
+      ['{week}', '▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40'],
+      ['{week.meter}', '▰▰▰▰▰▰▰▱▱▱'],
+      ['{week.percent}', '67%'],
+      ['{week.left}', '33%'],
+      ['{week.used}', '67%'],
+      ['{week.at}', 'Fri 18:40'],
+      ['{week.reset}', '3d 2h'],
       ['{cost}', '$4.20'],
       ['{model}', 'Opus'],
-      ['{context}', '▰▰▰▰▱▱'],
+      ['{context}', '▰▰▰▰▱▱▱▱▱▱'],
       ['{context.left}', '63%'],
     ];
     expect(cases.map(([block]) => block)).toEqual(BAR_TEMPLATE_BLOCKS.map((name) => `{${name}}`));
     for (const [block, text] of cases) expect(line(sub(block)), block).toBe(text);
   });
 
-  it('gives tooltips: limits with the part left and the local reset time, cost, context', () => {
-    const title = (block: string): string | undefined => {
-      const item = render(sub(block), FULL)[0];
+  it('gives tooltips: limits with what the meter shows and the local reset time, cost, context', () => {
+    const title = (template: string): string | undefined => {
+      const item = render(template, FULL)[0];
       return item && item.type !== 'separator' ? item.title : undefined;
     };
-    expect(title('{5h.meter}')).toBe(`5-hour limit: 58% left, resets ${localTime(FIVE_HOUR_RESET)}`);
-    expect(title('{week.left}')).toBe(`Weekly limit: 70% left, resets ${localTime(WEEK_RESET)}`);
-    expect(title('{cost}')).toBe(COST_TITLE);
-    expect(title('{context}')).toBe('Context: 63% left');
-    expect(title('{context.left}')).toBe('Context: 63% left');
-    expect(localTime(FIVE_HOUR_RESET)).toMatch(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d\d:\d\d$/);
+    expect(title(sub('{5h.meter}'))).toBe('5-hour limit: 42% used, resets Tue 18:40');
+    expect(title(sub('{week.left}'))).toBe('Weekly limit: 67% used, resets Fri 18:40');
+    expect(title(`meters: left\n${sub('{5h.meter}')}`)).toBe('5-hour limit: 58% left, resets Tue 18:40');
+    expect(title(sub('{5h.at}'))).toBe('5-hour limit: 42% used, resets Tue 18:40');
+    expect(title(sub('{cost}'))).toBe(COST_TITLE);
+    expect(title(sub('{context}'))).toBe('Context: 37% used');
+    expect(title(`meters: left\n${sub('{context}')}`)).toBe('Context: 63% left');
+    expect(title(sub('{context.left}'))).toBe('Context: 63% left');
   });
 
   it('reads the context from used_percentage when remaining_percentage is missing', () => {
@@ -177,52 +251,212 @@ describe('blocks', () => {
     expect(line(sub('{model}'), { model: { id: 'claude-x' } })).toBe('claude-x');
   });
 
-  it('shows a window whose reset time has passed as unused, its countdown done', () => {
-    const passed = { rate_limits: { five_hour: { used_percentage: 95, resets_at: NOW - 60 } } };
-    expect(line(sub('{5h}'), passed)).toBe('▰▰▰▰▰▰ —');
-    expect(render(sub('{5h.meter}'), passed)).toEqual([{ type: 'meter', value: 1, title: '5-hour limit: 100% left' }]);
-  });
-
   it('shows a window with only one of its numbers', () => {
-    expect(line(sub('{5h}'), { rate_limits: { five_hour: { used_percentage: 50 } } })).toBe('▰▰▰▱▱▱');
-    expect(line(sub('{5h}'), { rate_limits: { five_hour: { resets_at: FIVE_HOUR_RESET } } })).toBe('2h 15m');
+    expect(line(sub('{5h}'), fiveHour(50, undefined))).toBe('▰▰▰▰▰▱▱▱▱▱ 50%');
+    expect(render(sub('{5h.meter}'), fiveHour(50, undefined))).toEqual([{ type: 'meter', value: 0.5, width: 10, title: '5-hour limit: 50% used' }]);
+    expect(line(sub('{5h}'), fiveHour(undefined, FIVE_HOUR_RESET))).toBe('18:40');
+    expect(line(sub('{5h} {5h.reset}'), fiveHour(undefined, FIVE_HOUR_RESET), MAX, FIVE_HOUR_RESET)).toBe('23:40 5h 0m');
   });
 
   it('treats garbled data as no data', () => {
     const garbled = { rate_limits: { five_hour: { used_percentage: 'lots' } }, cost: { total_cost_usd: -1 }, model: { display_name: ' ' } };
     expect(line(sub('a{5h}b│{cost}│{model}│{context}│c'), garbled)).toBe('c');
     expect(line(sub('{plan}│{cost}'), 'not an object')).toBe('Max 5x');
+    expect(line(sub('{5h}'), fiveHour(10, 9e15))).toBe('▰▱▱▱▱▱▱▱▱▱ 10%');
+  });
+});
+
+describe('statusLineLimits and the limits given', () => {
+  it('reads the windows of a status line', () => {
+    expect(statusLineLimits(FULL)).toEqual({ fiveHour: { used: 42, resetsAt: FIVE_HOUR_RESET }, sevenDay: { used: 67, resetsAt: WEEK_RESET } });
+    expect(statusLineLimits({ rate_limits: { five_hour: { used_percentage: 120 }, seven_day: { resets_at: -5 } } })).toEqual({ fiveHour: { used: 100 } });
+    expect(statusLineLimits({ rate_limits: 'x' })).toEqual({});
+    expect(statusLineLimits(null)).toEqual({});
+  });
+
+  it('draws the limits given instead of the status line\'s', () => {
+    const limits: BarLimits = { fiveHour: { used: 10, resetsAt: FIVE_HOUR_RESET } };
+    const items = renderBarTemplate(DEFAULT_BAR_TEMPLATE, { statusLine: FULL, plan: MAX, limits }, NOW);
+    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▱▱▱▱▱▱▱▱▱ 10% 18:40');
+    const none = renderBarTemplate(DEFAULT_BAR_TEMPLATE, { statusLine: FULL, plan: MAX, limits: {} }, NOW);
+    expect(barText(none, NOW)).toBe('Max 5x');
+  });
+
+  it('checks the limits given as it checks the status line\'s', () => {
+    const template = sub('{5h} │ {5h.used} {5h.left} │ {5h.reset}');
+    const draw = (limits: BarLimits): BarItem[] => {
+      const items = renderBarTemplate(template, { statusLine: {}, plan: MAX, limits }, NOW);
+      // Valid for the Model: no reset estimate past `MAX_BAR_TIME`.
+      expect(parseBarItems(JSON.parse(JSON.stringify(items)))).toEqual(items);
+      return items;
+    };
+    expect(barText(draw({ fiveHour: { used: 120, resetsAt: 8.6e12 } }), NOW)).toBe('▰▰▰▰▰▰▰▰▰▰ 100% │ 100% 0%');
+    expect(barText(draw({ fiveHour: { used: -5 } }), NOW)).toBe('▱▱▱▱▱▱▱▱▱▱ 0% │ 0% 100%');
+    expect(barText(draw({ fiveHour: { used: NaN, resetsAt: FIVE_HOUR_RESET } }), NOW)).toBe('18:40 │ 2h 15m');
+    expect(barText(draw({ fiveHour: { used: Infinity, resetsAt: -1 } }), NOW)).toBe('');
+  });
+});
+
+describe('the reset estimate', () => {
+  it('pairs each part: the real one until the reset, the estimate from it', () => {
+    const items = render(sub('{5h.meter}|{5h.used}|{5h.left}|{5h.percent}|{5h.reset}'), fiveHour(95, FIVE_HOUR_RESET));
+    expect(items).toEqual([
+      { type: 'meter', value: 0.95, width: 10, color: 'red', title: '5-hour limit: 95% used, resets Tue 18:40', until: FIVE_HOUR_RESET },
+      { type: 'meter', value: 0, width: 10, title: ESTIMATE_5H, from: FIVE_HOUR_RESET },
+      { type: 'text', text: '|' },
+      expect.objectContaining({ type: 'text', text: '95%', until: FIVE_HOUR_RESET }),
+      expect.objectContaining({ type: 'text', text: '0%', from: FIVE_HOUR_RESET }),
+      { type: 'text', text: '|' },
+      expect.objectContaining({ type: 'text', text: '5%', until: FIVE_HOUR_RESET }),
+      expect.objectContaining({ type: 'text', text: '100%', from: FIVE_HOUR_RESET }),
+      { type: 'text', text: '|' },
+      expect.objectContaining({ type: 'text', text: '95%', until: FIVE_HOUR_RESET }),
+      expect.objectContaining({ type: 'text', text: '0%', from: FIVE_HOUR_RESET }),
+      { type: 'text', text: '|' },
+      { type: 'countdown', to: FIVE_HOUR_RESET, title: '5-hour limit: 95% used, resets Tue 18:40', until: FIVE_HOUR_RESET },
+      { type: 'countdown', to: FIVE_HOUR_RESET + FIVE_HOURS, repeat: FIVE_HOURS, title: ESTIMATE_5H, from: FIVE_HOUR_RESET },
+    ]);
+    expect(barText(items, NOW)).toBe('▰▰▰▰▰▰▰▰▰▰|95%|5%|95%|2h 15m');
+    expect(barText(items, FIVE_HOUR_RESET)).toBe('▱▱▱▱▱▱▱▱▱▱|0%|100%|0%|5h 0m');
+    expect(barText(items, FIVE_HOUR_RESET + 600)).toBe('▱▱▱▱▱▱▱▱▱▱|0%|100%|0%|4h 50m');
+    // The estimate rolls over again at the next reset.
+    expect(barText(items, FIVE_HOUR_RESET + FIVE_HOURS + 60)).toBe('▱▱▱▱▱▱▱▱▱▱|0%|100%|0%|4h 59m');
+  });
+
+  it('shows the part left full in the estimate with meters: left', () => {
+    const template = `meters: left\n${sub('{5h}')}`;
+    expect(line(template, fiveHour(42, FIVE_HOUR_RESET))).toBe('▰▰▰▰▰▰▱▱▱▱ 58% 18:40');
+    expect(line(template, fiveHour(42, FIVE_HOUR_RESET), MAX, FIVE_HOUR_RESET)).toBe('▰▰▰▰▰▰▰▰▰▰ 100% 23:40');
+  });
+
+  it('shows only the estimate, anchored at the old reset, when the reset has passed', () => {
+    const passed = fiveHour(95, NOW - 60);
+    const items = render(sub('{5h} │ {5h.reset}'), passed);
+    expect(barText(items, NOW)).toBe('▱▱▱▱▱▱▱▱▱▱ 0% 21:24 │ 4h 59m');
+    for (const item of items) expect(item).not.toHaveProperty('from');
+    for (const item of items) expect(item).not.toHaveProperty('until');
+    expect(items[0]).toEqual({
+      type: 'meter',
+      value: 0,
+      width: 10,
+      title: "5-hour limit: reset at Tue 16:24; next reset estimated at Tue 21:24 until Claude's next answer",
+    });
+    // At the reset moment: a full window ahead.
+    expect(line(sub('{5h.reset}'), fiveHour(30, NOW))).toBe('5h 0m');
+    expect(render(sub('{5h.reset}'), fiveHour(30, NOW))).toEqual([
+      {
+        type: 'countdown',
+        to: NOW + FIVE_HOURS,
+        repeat: FIVE_HOURS,
+        title: "5-hour limit: reset at Tue 16:25; next reset estimated at Tue 21:25 until Claude's next answer",
+      },
+    ]);
+    // More than a window ago: the next reset of the chain; the tooltip names the latest passed one.
+    expect(line(sub('{5h.reset} {5h.at}'), fiveHour(30, NOW - FIVE_HOURS - 60))).toBe('4h 59m 21:24');
+    expect(render(sub('{5h.at}'), fiveHour(30, NOW - FIVE_HOURS - 60))[0]).toMatchObject({
+      title: "5-hour limit: reset at Tue 16:24; next reset estimated at Tue 21:24 until Claude's next answer",
+    });
+    expect(line(sub('{week.reset} {week.at}'), { rate_limits: { seven_day: { used_percentage: 99, resets_at: NOW - 3600 } } })).toBe('6d 23h Tue 15:25');
+  });
+
+  it('drops the level colour in the estimate but keeps a colour given', () => {
+    const low = fiveHour(95, FIVE_HOUR_RESET);
+    const meters = render(sub('{5h.meter}'), low);
+    expect(meters.map((item) => (item.type === 'meter' ? item.color : 'none'))).toEqual(['red', undefined]);
+    const blue = render(sub('{5h|blue}'), low).filter((item) => item.type !== 'text' || item.text !== ' ');
+    expect(blue).toHaveLength(6);
+    for (const item of blue) expect(item).toMatchObject({ color: 'blue' });
+  });
+
+  it('draws no estimate without a reset time', () => {
+    for (const item of render(sub('{5h}'), fiveHour(42, undefined))) {
+      expect(item).not.toHaveProperty('from');
+      expect(item).not.toHaveProperty('until');
+    }
+  });
+});
+
+describe('template settings', () => {
+  it('draws meters of the part used, 10 cells, by default', () => {
+    expect(DEFAULT_TEMPLATE_METER_WIDTH).toBe(10);
+    expect(line(sub('{5h.meter} {week.meter} {context}'))).toBe('▰▰▰▰▱▱▱▱▱▱ ▰▰▰▰▰▰▰▱▱▱ ▰▰▰▰▱▱▱▱▱▱');
+  });
+
+  it('meters: left shows the part left in meters and percentages, also the context meter', () => {
+    const template = `meters: left\n${sub('{5h} │ {week.percent} │ {context} │ {5h.used} {5h.left} {context.left}')}`;
+    expect(line(template)).toBe('▰▰▰▰▰▰▱▱▱▱ 58% 18:40 │ 33% │ ▰▰▰▰▰▰▱▱▱▱ │ 42% 58% 63%');
+    expect(render(template, FULL)[0]).toMatchObject({ type: 'meter', value: 0.58, width: 10 });
+  });
+
+  it('meter width sets the cells of every template meter', () => {
+    expect(line(`meter width: 6\n${sub('{5h.meter} {context}')}`)).toBe('▰▰▰▱▱▱ ▰▰▱▱▱▱');
+    expect(line(`meters: left\nmeter width: 6\n${sub('{5h.meter}')}`)).toBe('▰▰▰▱▱▱');
+    expect(line(`  meter width :  20  \n${sub('{5h.meter}')}`)).toBe('▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱');
+    expect(line(`meter width: 1\n${sub('{5h.meter}')}`)).toBe('▰');
+  });
+
+  it('shows a wrong setting as a red item whatever the plan, the default used', () => {
+    const bad = render(`meters: both\nmeter width: 0\n${sub('{5h.meter}')}\napi: {plan}`, FULL);
+    expect(reds(bad)).toEqual([
+      { text: 'bar.txt:1: meters "both"?', title: 'meters must be "used" or "left"; the default "used" is used' },
+      { text: 'bar.txt:2: meter width "0"?', title: 'meter width must be a whole number from 1 to 20; the default 10 is used' },
+    ]);
+    expect(barText(bad, NOW)).toBe('bar.txt:1: meters "both"? │ bar.txt:2: meter width "0"? │ ▰▰▰▰▱▱▱▱▱▱');
+    expect(barText(render(`meters: both\napi: {plan}`, API_LINE, API), NOW)).toBe('bar.txt:1: meters "both"? │ API');
+    for (const width of ['21', '2.5', 'abc', '', '-3']) {
+      expect(reds(render(`meter width: ${width}\n${sub('{plan}')}`, {})), width).toEqual([expect.objectContaining({ text: `bar.txt:1: meter width "${width}"?` })]);
+    }
+  });
+
+  it('uses the first line of a setting and shows a second one as a red item', () => {
+    const items = render(`meters: left\nmeters: used\nmeter width: 4\nmeter width: 8\n${sub('{5h.meter}')}`, FULL);
+    expect(reds(items)).toEqual([
+      { text: 'bar.txt:2: second "meters" line', title: 'Only the first "meters" line (line 1) is used' },
+      { text: 'bar.txt:4: second "meter width" line', title: 'Only the first "meter width" line (line 3) is used' },
+    ]);
+    expect(barText(items, NOW)).toMatch(/ │ ▰▰▱▱$/);
   });
 });
 
 describe('colours', () => {
-  it('colours meters by the part left: yellow at 25 % or less, red at 10 % or less', () => {
-    const meterColor = (used: number): string | undefined => {
-      const item = render(sub('{5h.meter}'), { rate_limits: { five_hour: { used_percentage: used, resets_at: FIVE_HOUR_RESET } } })[0];
-      return item?.type === 'meter' ? item.color : 'none';
-    };
-    expect(meterColor(74)).toBeUndefined();
-    expect(meterColor(75)).toBe('yellow');
-    expect(meterColor(89)).toBe('yellow');
-    expect(meterColor(90)).toBe('red');
-    expect(meterColor(100)).toBe('red');
-    // By the rounded part left the tooltip shows: 89.6 % used is "10% left".
-    expect(meterColor(89.4)).toBe('yellow');
-    expect(meterColor(89.6)).toBe('red');
-    expect(render(sub('{5h.meter}'), { rate_limits: { five_hour: { used_percentage: 89.6 } } })[0]).toMatchObject({ title: '5-hour limit: 10% left' });
+  const meterColor = (used: number, settings = ''): string | undefined => {
+    const item = render(`${settings}${sub('{5h.meter}')}`, fiveHour(used, FIVE_HOUR_RESET))[0];
+    return item?.type === 'meter' ? item.color : 'none';
+  };
+
+  it('colours meters by the part used: yellow at 75 % or more, red at 90 % or more, in both modes', () => {
+    expect([LOW_USED_PERCENT, CRITICAL_USED_PERCENT]).toEqual([75, 90]);
+    for (const settings of ['', 'meters: left\n']) {
+      expect(meterColor(74, settings)).toBeUndefined();
+      expect(meterColor(75, settings)).toBe('yellow');
+      expect(meterColor(89, settings)).toBe('yellow');
+      expect(meterColor(90, settings)).toBe('red');
+      expect(meterColor(100, settings)).toBe('red');
+      // By the rounded percent the tooltip shows: 89.6 % used is "90% used", "10% left".
+      expect(meterColor(89.4, settings)).toBe('yellow');
+      expect(meterColor(89.6, settings)).toBe('red');
+    }
+    expect(render(sub('{5h.meter}'), fiveHour(89.6, undefined))[0]).toMatchObject({ title: '5-hour limit: 90% used' });
+    expect(render(`meters: left\n${sub('{5h.meter}')}`, fiveHour(89.6, undefined))[0]).toMatchObject({ title: '5-hour limit: 10% left' });
     const context = render(sub('{context}'), { context_window: { remaining_percentage: 20 } })[0];
-    expect(context).toMatchObject({ type: 'meter', color: 'yellow' });
+    expect(context).toMatchObject({ type: 'meter', color: 'yellow', value: 0.8 });
+    const contextLeft = render(`meters: left\n${sub('{context}')}`, { context_window: { remaining_percentage: 9.6 } })[0];
+    expect(contextLeft).toMatchObject({ type: 'meter', color: 'red', value: 0.096 });
   });
 
   it('gives a block the colour after |, over the level colour', () => {
-    const low = { rate_limits: { five_hour: { used_percentage: 95, resets_at: FIVE_HOUR_RESET } } };
-    expect(render(sub('{5h|blue}'), low)).toEqual([
-      expect.objectContaining({ type: 'meter', color: 'blue' }),
-      { type: 'text', text: ' ' },
-      expect.objectContaining({ type: 'countdown', color: 'blue' }),
+    expect(render(sub('{5h.reset|blue}'), fiveHour(95, FIVE_HOUR_RESET))).toEqual([
+      expect.objectContaining({ type: 'countdown', color: 'blue', until: FIVE_HOUR_RESET }),
+      expect.objectContaining({ type: 'countdown', color: 'blue', from: FIVE_HOUR_RESET }),
     ]);
     expect(render(sub('{model|green}'), FULL)).toEqual([{ type: 'text', text: 'Opus', color: 'green' }]);
     expect(render(sub('{ plan | dim }'), FULL)).toEqual([{ type: 'text', text: 'Max 5x', color: 'dim' }]);
+  });
+
+  it('takes hex colours, stored lower-case', () => {
+    expect(render(sub('{plan|#FF8800}'), {})).toEqual([{ type: 'text', text: 'Max 5x', color: '#ff8800' }]);
+    expect(render(sub('{"extra"|#888}'), {})).toEqual([{ type: 'text', text: 'extra', color: '#888' }]);
+    expect(render(sub('{5h.meter| #0a0B0c }'), fiveHour(95, undefined))[0]).toMatchObject({ color: '#0a0b0c' });
   });
 
   it('colours quoted text, which is always shown', () => {
@@ -234,6 +468,19 @@ describe('colours', () => {
     expect(render(sub('{ "spaced" }'), {})).toEqual([{ type: 'text', text: 'spaced' }]);
     expect(render(sub('{\t"spaced" | green }'), {})).toEqual([{ type: 'text', text: 'spaced', color: 'green' }]);
     expect(line(sub('{"x"|yellow} │ {cost}'), {})).toBe('x');
+  });
+});
+
+describe('mergeText', () => {
+  it('merges neighbouring text items only with the same colour, tooltip and times shown', () => {
+    const a: BarItem = { type: 'text', text: 'a', title: 't' };
+    expect(mergeText([a, { type: 'text', text: 'b', title: 't' }])).toEqual([{ type: 'text', text: 'ab', title: 't' }]);
+    expect(mergeText([a, { type: 'text', text: 'b', title: 't', from: 5 }])).toHaveLength(2);
+    expect(mergeText([a, { type: 'text', text: 'b', title: 't', until: 5 }])).toHaveLength(2);
+    expect(mergeText([{ ...a, from: 1, until: 5 }, { type: 'text', text: 'b', title: 't', from: 1, until: 5 }])).toEqual([
+      { type: 'text', text: 'ab', title: 't', from: 1, until: 5 },
+    ]);
+    expect(mergeText([a, { type: 'text', text: 'b', title: 't', color: 'red' }])).toHaveLength(2);
   });
 });
 
@@ -291,7 +538,11 @@ describe('mistakes', () => {
   });
 
   it('shows an unknown colour as a red item', () => {
-    expect(reds(render(sub('{plan|pink}'), {}))).toEqual([{ text: '{plan|pink?}', title: 'bar.txt:1: unknown colour "pink"; colours: default, dim, green, yellow, red, blue' }]);
+    expect(reds(render(sub('{plan|pink}'), {}))).toEqual([
+      { text: '{plan|pink?}', title: 'bar.txt:1: unknown colour "pink"; colours: default, dim, green, yellow, red, blue, or a hex colour #rgb or #rrggbb' },
+    ]);
+    expect(reds(render(sub('{plan|#zz}'), {}))).toEqual([{ text: '{plan|#zz?}', title: expect.stringContaining('unknown colour "#zz"') }]);
+    expect(reds(render(sub('{"x"|#12345}'), {}))).toEqual([{ text: '{"x"|#12345?}', title: expect.stringContaining('unknown colour "#12345"') }]);
     expect(reds(render(sub('{"hi"|pink}'), {}))).toEqual([{ text: '{"hi"|pink?}', title: expect.stringContaining('unknown colour "pink"') }]);
   });
 
@@ -326,17 +577,17 @@ describe('mistakes', () => {
   });
 
   it('cuts a bar of too many items, the mistakes first and a red "…" last', () => {
-    const template = `${'bogus: x\n'.repeat(20)}subscription: {plan}`;
+    const template = `${'bogus: x\n'.repeat(40)}subscription: {plan}`;
     const items = render(template, {});
-    // 20 mistakes and the plan with their spaced separators make 81 items: 7 mistakes are kept.
+    // 40 mistakes and the plan with their spaced separators make 161 items: 15 mistakes are kept.
     const gap = [{ type: 'text', text: ' ' }, { type: 'separator' }, { type: 'text', text: ' ' }];
-    expect(items).toHaveLength(29);
+    expect(items).toHaveLength(61);
     expect(items[0]).toMatchObject({ type: 'text', text: 'bar.txt:1: unknown plan kind "bogus"', color: 'red' });
     expect(items.slice(1, 4)).toEqual(gap);
-    expect(items[24]).toMatchObject({ type: 'text', text: 'bar.txt:7: unknown plan kind "bogus"', color: 'red' });
-    expect(items.slice(-4)).toEqual([...gap, { type: 'text', text: '…', color: 'red', title: 'Too many items: 81; the bar shows at most 32' }]);
-    const blocks = render(sub('{5h} │ '.repeat(20)), FULL);
-    expect(blocks.length).toBeLessThanOrEqual(32);
+    expect(items[56]).toMatchObject({ type: 'text', text: 'bar.txt:15: unknown plan kind "bogus"', color: 'red' });
+    expect(items.slice(-4)).toEqual([...gap, { type: 'text', text: '…', color: 'red', title: 'Too many items: 161; the bar shows at most 64' }]);
+    const blocks = render(sub('{5h} │ '.repeat(40)), FULL);
+    expect(blocks.length).toBeLessThanOrEqual(MAX_BAR_ITEMS);
     expect(blocks[blocks.length - 1]).toMatchObject({ text: '…', color: 'red' });
     expect(blocks.slice(-4, -1)).toEqual(gap);
     const last = blocks[blocks.length - 5];
@@ -366,12 +617,26 @@ describe('withBarErrors', () => {
     expect(barText(withBarErrors([error, error], [item]), 0)).toBe('E │ E │ I');
   });
 
-  it('keeps at most 32 items', () => {
-    const items = withBarErrors([error], Array.from({ length: 40 }, () => item));
-    expect(items).toHaveLength(32);
+  it('keeps at most 64 items', () => {
+    const items = withBarErrors([error], Array.from({ length: 80 }, () => item));
+    expect(items).toHaveLength(64);
     expect(items.slice(0, 5)).toEqual([error, ...gap, item]);
     expect(items.slice(-4)).toEqual([...gap, expect.objectContaining({ text: '…', color: 'red' })]);
-    expect(barText(withBarErrors(Array.from({ length: 20 }, () => error), [item]), 0)).toMatch(/^E( │ E)+ │ …$/);
-    expect(withBarErrors([], Array.from({ length: 32 }, () => item))).toHaveLength(32);
+    expect(barText(withBarErrors(Array.from({ length: 40 }, () => error), [item]), 0)).toMatch(/^E( │ E)+ │ …$/);
+    expect(withBarErrors([], Array.from({ length: 64 }, () => item))).toHaveLength(64);
+  });
+
+  it('drops an item shown until a reset when the cut takes its estimate shown from it', () => {
+    const real: BarItem = { type: 'text', text: 'R', until: 100 };
+    const estimate: BarItem = { type: 'text', text: 'S', from: 100 };
+    const plain = (count: number): BarItem[] => Array.from({ length: count }, () => item);
+    // 60 items fit in front of the ` │ …` ending: the pair's real item is the 60th.
+    const items = withBarErrors([], [...plain(59), real, estimate, ...plain(10)]);
+    expect(items).not.toContainEqual(real);
+    expect(items.slice(-5)).toEqual([item, ...gap, expect.objectContaining({ text: '…', color: 'red' })]);
+    expect(barText(items, 0)).toBe(barText(items, 200));
+    // Both kept: nothing more goes.
+    const both = withBarErrors([], [...plain(58), real, estimate, ...plain(10)]);
+    expect(both.slice(-6)).toEqual([real, estimate, ...gap, expect.objectContaining({ text: '…' })]);
   });
 });

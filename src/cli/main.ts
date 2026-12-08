@@ -7,11 +7,14 @@
 // `{"error": {"code", "message"}}` to stdout with `--json`.
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
+import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
-import { barErrorItem, renderBarTemplate, withBarErrors } from '../core/bar-template';
+import { atomicWrite } from '../core/atomic-write';
+import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
+import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { ConnectionLostError, dataDirFrom, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
@@ -223,15 +226,38 @@ export function sessionEndKeepsBar(input: string): boolean {
 }
 
 /**
- * `bar report`'s items for a status line JSON: the plan of the Claude Code whose environment is
- * `env`, the bar template of the data folder (`<dataDir>/bar.txt`, else the default) filled in at
- * `now` (Unix seconds), checked as the Model checks them. A result the Model would refuse becomes
- * one red item, so the bar shows the mistake instead of keeping stale items.
+ * The limit windows a report draws and remembers (`memo.limits` of its `session.setBar`): the
+ * status line's (`rate_limits`), and a window it lacks taken from `previous`, the session's last
+ * report's windows read through the same checks (anything else in it is ignored). A previous
+ * window is kept only with a reset time: one without could never be aged out by an estimate, so
+ * it would show its old percentage for ever.
  */
-export function reportedBarItems(env: EnvVars, cwd: string, statusLine: unknown, now: number): BarItem[] {
+export function reportedLimits(statusLine: unknown, previous?: unknown): BarLimits {
+  const kept: BarLimits = {};
+  const checked = checkedLimits(previous);
+  if (checked.fiveHour?.resetsAt !== undefined) kept.fiveHour = checked.fiveHour;
+  if (checked.sevenDay?.resetsAt !== undefined) kept.sevenDay = checked.sevenDay;
+  return { ...kept, ...statusLineLimits(statusLine) };
+}
+
+/**
+ * `bar report`'s items for a status line JSON: the plan of the Claude Code whose environment is
+ * `env` (picked from this report alone), the bar template of the data folder (`<dataDir>/bar.txt`,
+ * else the default) filled in at `now` (Unix seconds) with `limits` (`reportedLimits`: the same
+ * value the report remembers; by default the status line's alone), checked as the Model checks
+ * them. A result the Model would refuse becomes one red item, so the bar shows the mistake instead
+ * of keeping stale items.
+ */
+export function reportedBarItems(
+  env: EnvVars,
+  cwd: string,
+  statusLine: unknown,
+  now: number,
+  limits: BarLimits = reportedLimits(statusLine),
+): BarItem[] {
   const plan = readClaudePlan(env, statusLine, cwd);
   const template = readBarTemplate(dataDirFrom(env, cwd));
-  const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine, plan }, now));
+  const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine, plan, limits }, now));
   try {
     return parseBarItems(items);
   } catch (error) {
@@ -468,11 +494,17 @@ export const COMMANDS: Command[] = [
       '--items is a JSON array of items, drawn back to back on one line:',
       '  {"type": "text", "text": "Max 5x "}                       the text, spaces kept',
       '  {"type": "meter", "value": 0.4, "width": 6}               ▰▰▱▱▱▱ (value 0–1, width 1–20)',
-      '  {"type": "countdown", "to": <Unix seconds>, "done": "—"}  the time left, e.g. 2h 15m',
+      '  {"type": "countdown", "to": <Unix seconds>, "done": "—"}  the time left in minutes, e.g. 2h 15m',
+      '  {"type": "time", "at": <Unix seconds>, "day": "auto"}     the local time, 18:40 or Fri 18:40',
       '  {"type": "separator"}                                     │',
-      'Every item but a separator may have "color" and "title" (a tooltip); colors:',
-      `${BAR_COLORS.join(', ')}. At most ${MAX_BAR_ITEMS} items; a text or "done" at most ${MAX_BAR_TEXT}`,
-      `characters, a title at most ${MAX_BAR_TITLE}; unknown keys are dropped.`,
+      'A countdown shows 0m under a minute and "done" once "to" is reached. A time shows its',
+      'weekday when it is not today ("day": "auto", the default) or never ("day": "never").',
+      'A countdown or time with "repeat" (seconds, 60 to a year) rolls on past its time to the',
+      'next "to"/"at" + k·repeat. Every item but a separator may have "color" (a name or a hex',
+      'colour #rgb / #rrggbb), "title" (a tooltip) and "from"/"until" (Unix seconds: shown while',
+      `from ≤ now < until). Colour names: ${BAR_COLORS.join(', ')}. At most ${MAX_BAR_ITEMS} items;`,
+      `a text or "done" at most ${MAX_BAR_TEXT} characters, a title at most ${MAX_BAR_TITLE}; unknown`,
+      'keys are dropped.',
       '[] clears the bar, as `mindal bar clear` does.',
       ...SESSION_REF_DETAILS,
     ],
@@ -487,13 +519,19 @@ export const COMMANDS: Command[] = [
     noun: 'bar',
     verb: 'show',
     summary: "Print a session's bar as text",
-    details: ['Prints (empty) when the session has no bar; --json prints the items.', ...SESSION_REF_DETAILS],
+    details: [
+      'Prints the line as the window shows it now: the items with from ≤ now < until, in this',
+      "computer's local time; (empty) when the session has no bar or no item is shown now (the",
+      'window then draws no line). --json prints all the items,',
+      'those not shown now too.',
+      ...SESSION_REF_DETAILS,
+    ],
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE],
     run: async (ctx) => {
       const session = (await ctx.call('session.get', sessionRef(ctx))) as Session;
-      const text = barText(session.bar, Date.now() / 1000);
-      return { json: session.bar, text: session.bar.length === 0 ? '(empty)' : text };
+      const now = Date.now() / 1000;
+      return { json: session.bar, text: barShown(session.bar, now) ? barText(session.bar, now) : '(empty)' };
     },
   },
   {
@@ -513,8 +551,9 @@ export const COMMANDS: Command[] = [
       'Claude Code runs it as its status line (`mindal setup claude` installs it) with the status',
       'line JSON on stdin. It works out the plan (subscription, API key, cloud provider), fills in',
       'the bar template (<data folder>/bar.txt, else the built-in default; see `mindal bar',
-      'customize`) and sets the bar of $MINDAL_SESSION_ID. Prints nothing; does nothing outside a',
-      'Mindal session or for a claude started by another claude in the session.',
+      'customize`) and sets the bar of $MINDAL_SESSION_ID. A limit window (5h, week) the status line',
+      'lacks is kept from the session\'s previous report (estimated after its reset). Prints nothing;',
+      'does nothing outside a Mindal session or for a claude started by another claude in the session.',
     ],
     args: [],
     options: [],
@@ -529,8 +568,12 @@ export const COMMANDS: Command[] = [
         throw new UsageError("stdin is not JSON: bar report reads Claude Code's status line JSON", 'mindal bar report');
       }
       if (!hookShouldReport({ env: ctx.env })) return silent({ reported: false });
-      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000);
-      await ctx.call('session.setBar', { session, items });
+      // The last report's windows: a window this report lacks is kept (estimated after its reset).
+      const bar = await ctx.call('session.getBar', { session });
+      const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
+      const limits = reportedLimits(statusLine, previous);
+      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
+      await ctx.call('session.setBar', { session, items, memo: { limits } });
       return silent({ reported: true });
     },
   },
@@ -554,7 +597,10 @@ export const COMMANDS: Command[] = [
     noun: 'events',
     verb: '',
     summary: 'Print events as JSON lines until interrupted',
-    details: ['Each line is {"event": "<name>", "data": <the workspace or session after the change>}.'],
+    details: [
+      'Each line is {"event": "<name>", "data": <the workspace or session after the change>};',
+      'settings.changed (without --workspace) carries {"values", "errors"} of settings.yaml.',
+    ],
     args: [],
     options: [{ name: 'workspace', value: 'W', help: 'only the events of this workspace (ID or name)' }],
     run: async (ctx) => {
@@ -563,6 +609,67 @@ export const COMMANDS: Command[] = [
       await client.subscribe(workspace === undefined ? {} : { workspace }, (message: EventMessage) => ctx.print(JSON.stringify(message)));
       await client.closed;
       throw new ConnectionLostError();
+    },
+  },
+  {
+    noun: 'settings',
+    verb: '',
+    summary: 'Print the app settings (settings.yaml) and their values',
+    details: [
+      `Prints the path of <data folder>/${SETTINGS_FILE}, each setting's value with its default and`,
+      'range, and the problems of the file (a wrong value gives the default). Mindal creates the',
+      'file with the defaults and comments at its first start and applies saved changes at once.',
+      "Change one with 'mindal settings set <key> <value>'. Works without a running Mindal.",
+      '',
+      'Settings:',
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.comment} (default ${String(spec.default)})`),
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const dataDir = dataDirFrom(ctx.env, ctx.cwd);
+      const path = settingsPath(dataDir);
+      const { text, state } = readSettingsFile(dataDir);
+      return { json: { path, values: state.values, errors: state.errors }, text: settingsReport(path, text === null, state) };
+    },
+  },
+  {
+    noun: 'settings',
+    verb: 'set',
+    summary: 'Change one app setting in settings.yaml',
+    details: [
+      `Writes <value> for <key> into <data folder>/${SETTINGS_FILE} (created from the default when`,
+      "missing), keeping the file's comments and other keys; a running Mindal applies it at once.",
+      'An unknown key or a wrong value is refused, and so is a file whose YAML does not parse: it',
+      'is left as it is. Works without a running Mindal.',
+      '',
+      'Settings:',
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.range} (default ${String(spec.default)})`),
+      '',
+      "Example: mindal settings set bar.height 30; mindal settings set bar.color '#ffffff'",
+    ],
+    args: [
+      { name: 'key', help: `the setting: ${SETTINGS.map((spec) => spec.key).join(', ')}` },
+      { name: 'value', help: 'its new value' },
+    ],
+    options: [],
+    run: async (ctx) => {
+      const dataDir = dataDirFrom(ctx.env, ctx.cwd);
+      const path = settingsPath(dataDir);
+      const { text } = readSettingsFile(dataDir);
+      let edited: string;
+      try {
+        edited = setSettingInText(text ?? DEFAULT_SETTINGS_TEXT, ctx.args.key!, ctx.args.value!);
+      } catch (error) {
+        if (error instanceof MindalError && error.code === 'invalid_params') throw new UsageError(error.message, 'mindal settings set');
+        throw error;
+      }
+      mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      // Through a symbolic link to the linked file, so the link stays.
+      atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
+      const state = parseSettings(edited);
+      const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
+      return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };
     },
   },
   {
@@ -595,6 +702,37 @@ export const COMMANDS: Command[] = [
 ];
 
 const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
+
+/** The settings file's text (null when there is none) and the settings it gives; a file that cannot be read is an error. */
+function readSettingsFile(dataDir: string): { text: string | null; state: SettingsState } {
+  let text: string | null;
+  try {
+    text = readSettingsText(dataDir);
+  } catch (error) {
+    throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
+  }
+  return { text, state: parseSettings(text ?? '') };
+}
+
+/** A file's permission bits, or undefined when it does not exist. */
+function fileMode(path: string): number | undefined {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `mindal settings`' text: the path, each setting's value, default and range, the problems. */
+function settingsReport(path: string, missing: boolean, state: SettingsState): string {
+  const lines = [`Settings: ${path}${missing ? ' (not there yet: the defaults)' : ''}`];
+  const width = Math.max(...SETTINGS.map((spec) => spec.key.length));
+  for (const spec of SETTINGS) {
+    lines.push(`  ${`${spec.key}:`.padEnd(width + 1)} ${String(spec.get(state.values))}  (default ${String(spec.default)}, ${spec.range})`);
+  }
+  if (state.errors.length > 0) lines.push('Problems:', ...state.errors.map((e) => `  ${e}`));
+  return lines.join('\n');
+}
 
 function commandName(command: Command): string {
   return command.verb ? `mindal ${command.noun} ${command.verb}` : `mindal ${command.noun}`;
@@ -717,7 +855,8 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
       if (!NOUNS.includes(arg)) throw new UsageError(`Unknown command: ${arg}`);
       noun = arg;
       command = COMMANDS.find((c) => c.noun === noun && c.verb === '');
-    } else if (command === undefined) {
+    } else if (command === undefined || (command.verb === '' && words.length === 0 && COMMANDS.some((c) => c.noun === noun && c.verb === arg))) {
+      // A noun that is a command itself (`settings`) may still take a verb (`settings set`).
       command = COMMANDS.find((c) => c.noun === noun && c.verb === arg);
       if (!command) throw new UsageError(`Unknown command: ${noun} ${arg}`, `mindal ${noun}`);
     } else {

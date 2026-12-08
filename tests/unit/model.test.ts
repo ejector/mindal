@@ -584,7 +584,7 @@ describe('bars', () => {
     model.setBar({ session: a.id, items });
     events.length = 0;
     model.setExited(a.id, 0);
-    expect(events.map((e) => [e.event, e.data.id, (e.data as { bar: unknown[] }).bar])).toEqual([
+    expect(events.map((e) => [e.event, (e.data as { id: string }).id, (e.data as { bar: unknown[] }).bar])).toEqual([
       ['session.bar', a.id, []],
       ['session.exited', a.id, []],
     ]);
@@ -606,6 +606,62 @@ describe('bars', () => {
     expect(model.setBar({ session: s.id, items: [] }).bar).toEqual([]);
     expect(events).toEqual([]);
     expect(model.getSession(s.id)!.bar).toEqual([]);
+  });
+
+  it('keeps the memo of the last setBar for getBar, never in the session, events or the saved state', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    expect(model.getBar({ session: s.id })).toEqual({ items: [], memo: null });
+    events.length = 0;
+    const memo = { limits: { fiveHour: { used: 42, resetsAt: 5000 } } };
+    const updated = model.setBar({ session: s.id, items, memo });
+    expect(updated).not.toHaveProperty('memo');
+    expect(model.getBar({ session: 'shell', workspace: 'w' })).toEqual({ items, memo });
+    expect(JSON.stringify(events)).not.toContain('resetsAt');
+    expect(JSON.stringify(model.exportState())).not.toContain('resetsAt');
+    // A copy: changing what was given or returned changes nothing kept.
+    memo.limits.fiveHour.used = 1;
+    (model.getBar({ session: s.id }).memo as typeof memo).limits.fiveHour.used = 2;
+    expect(model.getBar({ session: s.id }).memo).toEqual({ limits: { fiveHour: { used: 42, resetsAt: 5000 } } });
+    // Replaced on the next setBar, removed when it has none (or null); the same items send nothing.
+    model.setBar({ session: s.id, items, memo: 'next' });
+    expect(model.getBar({ session: s.id }).memo).toBe('next');
+    model.setBar({ session: s.id, items });
+    expect(model.getBar({ session: s.id }).memo).toBeNull();
+    model.setBar({ session: s.id, items, memo: 'again' });
+    model.setBar({ session: s.id, items, memo: null });
+    expect(model.getBar({ session: s.id }).memo).toBeNull();
+    expect(events.map((e) => e.event)).toEqual(['session.bar']);
+    expectError(() => model.getBar({ session: 's_none' }), 'not_found');
+  });
+
+  it('clears the memo with the bar: items [] and exit', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.setBar({ session: s.id, items, memo: { a: 1 } });
+    model.setBar({ session: s.id, items: [], memo: { a: 1 } });
+    expect(model.getBar({ session: s.id })).toEqual({ items: [], memo: null });
+    model.setBar({ session: s.id, items, memo: { a: 1 } });
+    model.setExited(s.id, 0);
+    expect(model.getBar({ session: s.id })).toEqual({ items: [], memo: null });
+  });
+
+  it('refuses a memo over 4 KB as JSON without changing the bar or the memo', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.setBar({ session: s.id, items, memo: 'kept' });
+    events.length = 0;
+    // 4096 bytes as JSON is accepted (the quotes count), one more is not; bytes, not characters.
+    const fits = 'x'.repeat(4094);
+    expectError(() => model.setBar({ session: s.id, items: [], memo: `${fits}x` }), 'invalid_params');
+    expectError(() => model.setBar({ session: s.id, items: [], memo: 'é'.repeat(2048) }), 'invalid_params');
+    expect(events).toEqual([]);
+    expect(model.getBar({ session: s.id })).toEqual({ items, memo: 'kept' });
+    model.setBar({ session: s.id, items, memo: fits });
+    expect(model.getBar({ session: s.id }).memo).toBe(fits);
   });
 
   it('is not exported, and loaded sessions start without one', () => {
