@@ -11,7 +11,7 @@
 // one neighbouring separator. Mistakes become red items naming the problem; the rest is drawn.
 // The template has no code: nothing in it can run.
 // No Node APIs: the renderer and the CLI may import this module.
-import { MAX_BAR_TEXT, MAX_BAR_TITLE } from './bar';
+import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE } from './bar';
 import { BAR_COLORS, type BarColor, type BarItem } from './types';
 
 /** The plan kinds a template line may be for. */
@@ -83,22 +83,26 @@ function codePoints(text: string): string[] {
   return [...text];
 }
 
+/** `text` cut to at most `max` characters (code points), ending with `…` when cut. */
 function shorten(text: string, max: number): string {
   const chars = codePoints(text);
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
 }
 
-/** A text item with only the fields that are set. */
+/**
+ * A text item with only the fields that are set, text and tooltip shortened to the Model's limits
+ * (block data such as the model or plan name comes from outside and has no limit of its own).
+ */
 function textItem(text: string, color?: BarColor, title?: string): BarItem {
-  const item: BarItem & { type: 'text' } = { type: 'text', text };
+  const item: BarItem & { type: 'text' } = { type: 'text', text: shorten(text, MAX_BAR_TEXT) };
   if (color !== undefined) item.color = color;
-  if (title !== undefined) item.title = title;
+  if (title !== undefined) item.title = shorten(title, MAX_BAR_TITLE);
   return item;
 }
 
-/** A red item for a mistake in the template, the explanation in its tooltip when given. */
-function errorItem(text: string, title?: string): BarItem {
-  return textItem(shorten(text, MAX_BAR_TEXT), 'red', title === undefined ? undefined : shorten(title, MAX_BAR_TITLE));
+/** A red item for a mistake (in the template or its file), the explanation in its tooltip when given. */
+export function barErrorItem(text: string, title?: string): BarItem {
+  return textItem(text, 'red', title);
 }
 
 /** `HH:MM` on a weekday, in local time: `Tue 18:40`. */
@@ -146,9 +150,10 @@ function windowTitle(window: LimitWindow, now: number): string {
   return parts.length > 0 ? `${window.label}: ${parts.join(', ')}` : window.label;
 }
 
-function meterItem(leftPercent: number, color: BarColor | undefined, title: string): BarItem {
+/** A meter of `leftPercent`; its level colour follows `shownLeft`, the rounded percent the text shows. */
+function meterItem(leftPercent: number, shownLeft: number, color: BarColor | undefined, title: string): BarItem {
   const item: BarItem & { type: 'meter' } = { type: 'meter', value: clamp(leftPercent, 0, 100) / 100 };
-  const shown = color ?? levelColor(leftPercent);
+  const shown = color ?? levelColor(shownLeft);
   if (shown !== undefined) item.color = shown;
   item.title = title;
   return item;
@@ -157,8 +162,9 @@ function meterItem(leftPercent: number, color: BarColor | undefined, title: stri
 function windowBlock(part: string, window: LimitWindow | undefined, color: BarColor | undefined, now: number): BarItem[] {
   if (window === undefined) return [];
   const title = windowTitle(window, now);
-  const meter = window.used === undefined ? undefined : meterItem(100 - window.used, color, title);
-  const left = window.used === undefined ? undefined : textItem(`${100 - Math.round(window.used)}%`, color, title);
+  const shownLeft = window.used === undefined ? undefined : 100 - Math.round(window.used);
+  const meter = window.used === undefined ? undefined : meterItem(100 - window.used, 100 - Math.round(window.used), color, title);
+  const left = shownLeft === undefined ? undefined : textItem(`${shownLeft}%`, color, title);
   const used = window.used === undefined ? undefined : textItem(`${Math.round(window.used)}%`, color, title);
   let reset: BarItem | undefined;
   if (window.resetsAt !== undefined) {
@@ -207,8 +213,9 @@ function contextLeft(statusLine: unknown): number | undefined {
 function contextBlock(part: string | undefined, statusLine: unknown, color: BarColor | undefined): BarItem[] {
   const left = contextLeft(statusLine);
   if (left === undefined) return [];
-  const title = `Context: ${Math.round(left)}% left`;
-  return part === 'left' ? [textItem(`${Math.round(left)}%`, color, title)] : [meterItem(left, color, title)];
+  const shownLeft = Math.round(left);
+  const title = `Context: ${shownLeft}% left`;
+  return part === 'left' ? [textItem(`${shownLeft}%`, color, title)] : [meterItem(left, shownLeft, color, title)];
 }
 
 /** A block's items (empty: no data), or undefined for an unknown block. */
@@ -269,8 +276,10 @@ function blockEnd(line: string, start: number): number {
 /** Reads the block that starts with the `{` at `start`: its token and the index after it. */
 function readBlock(line: string, start: number, ctx: LineContext): { token: Token; end: number } {
   let i = start + 1;
+  // `{ "text" }` as well as `{"text"}`, like `{ plan }`.
+  while (line[i] === ' ' || line[i] === '\t') i++;
   const unclosed = (shown: string, end: number): { token: Token; end: number } => ({
-    token: { type: 'error', item: errorItem(`{${shorten(shown.trim(), QUOTE_LIMIT)}?`, `${ctx.where}: "{" without a closing "}"`) },
+    token: { type: 'error', item: barErrorItem(`{${shorten(shown.trim(), QUOTE_LIMIT)}?`, `${ctx.where}: "{" without a closing "}"`) },
     end,
   });
 
@@ -294,31 +303,32 @@ function readBlock(line: string, start: number, ctx: LineContext): { token: Toke
     }
     if (!closed) {
       return {
-        token: { type: 'error', item: errorItem(`{"${shorten(text, QUOTE_LIMIT)}?`, `${ctx.where}: a quoted text without its closing quote`) },
+        token: { type: 'error', item: barErrorItem(`{"${shorten(text, QUOTE_LIMIT)}?`, `${ctx.where}: a quoted text without its closing quote`) },
         end: line.length,
       };
     }
     const end = blockEnd(line, i);
     if (line[end] !== '}') return unclosed(`"${text}"${line.slice(i, end)}`, end);
-    const rest = line.slice(i, end);
+    const raw = line.slice(i, end);
+    const rest = raw.trimStart();
     if (rest !== '' && !rest.startsWith('|')) {
       return {
-        token: { type: 'error', item: errorItem(`{"${shorten(text, QUOTE_LIMIT)}"${shorten(rest, QUOTE_LIMIT)}?}`, `${ctx.where}: expected "|colour" or "}" after the quoted text`) },
+        token: { type: 'error', item: barErrorItem(`{"${shorten(text, QUOTE_LIMIT)}"${shorten(raw, QUOTE_LIMIT)}?}`, `${ctx.where}: expected "|colour" or "}" after the quoted text`) },
         end: end + 1,
       };
     }
     const color = parseColor(rest === '' ? undefined : rest.slice(1));
     if (color === null) {
       return {
-        token: { type: 'error', item: errorItem(`{"${shorten(text, QUOTE_LIMIT)}"${shorten(rest, QUOTE_LIMIT)}?}`, `${ctx.where}: unknown colour "${shorten(rest.slice(1).trim(), QUOTE_LIMIT)}"; ${COLORS_HINT}`) },
+        token: { type: 'error', item: barErrorItem(`{"${shorten(text, QUOTE_LIMIT)}"${shorten(raw, QUOTE_LIMIT)}?}`, `${ctx.where}: unknown colour "${shorten(rest.slice(1).trim(), QUOTE_LIMIT)}"; ${COLORS_HINT}`) },
         end: end + 1,
       };
     }
     return { token: { type: 'item', item: textItem(text, color) }, end: end + 1 };
   }
 
-  const end = blockEnd(line, i);
-  const inner = line.slice(i, end);
+  const end = blockEnd(line, start + 1);
+  const inner = line.slice(start + 1, end);
   if (line[end] !== '}') return unclosed(inner, end);
   const bar = inner.indexOf('|');
   const name = (bar < 0 ? inner : inner.slice(0, bar)).trim();
@@ -326,12 +336,12 @@ function readBlock(line: string, start: number, ctx: LineContext): { token: Toke
   const shown = `{${shorten(inner.trim(), QUOTE_LIMIT)}?}`;
   if (color === null) {
     const raw = inner.slice(bar + 1).trim();
-    return { token: { type: 'error', item: errorItem(shown, `${ctx.where}: unknown colour "${shorten(raw, QUOTE_LIMIT)}"; ${COLORS_HINT}`) }, end: end + 1 };
+    return { token: { type: 'error', item: barErrorItem(shown, `${ctx.where}: unknown colour "${shorten(raw, QUOTE_LIMIT)}"; ${COLORS_HINT}`) }, end: end + 1 };
   }
   const items = blockItems(name, color, ctx.data, ctx.now);
   if (items === undefined) {
     return {
-      token: { type: 'error', item: errorItem(shown, `${ctx.where}: unknown block "${shorten(name, QUOTE_LIMIT)}"; blocks: ${BAR_TEMPLATE_BLOCKS.join(', ')}`) },
+      token: { type: 'error', item: barErrorItem(shown, `${ctx.where}: unknown block "${shorten(name, QUOTE_LIMIT)}"; blocks: ${BAR_TEMPLATE_BLOCKS.join(', ')}`) },
       end: end + 1,
     };
   }
@@ -421,17 +431,30 @@ function renderLine(line: string, ctx: LineContext): BarItem[] {
     const blocks = part.filter((token) => token.type === 'block');
     return blocks.length === 0 || blocks.some((block) => block.items.length > 0) || part.some((token) => token.type === 'error');
   });
-  const kept: Token[][] = [];
-  parts.forEach((part, index) => {
-    if (!keep[index]) return;
-    let tokens = part;
-    // The line's edge moved: the spaces that stood next to a dropped part's separator go too.
-    if (kept.length === 0 && index > 0) tokens = trimEdge(tokens, 'start');
-    if (keep.slice(index + 1).every((k) => !k) && index < parts.length - 1) tokens = trimEdge(tokens, 'end');
-    kept.push(tokens);
-  });
+  const kept = parts.flatMap((tokens, index) => (keep[index] ? [{ tokens, index }] : []));
+  // The line's edge moved: the spaces that stood next to a dropped part's separator go too, and a
+  // part left with nothing to draw goes with its separator (no separator at the line's edge).
+  const drawsNothing = (tokens: Token[]): boolean => tokens.every((token) => token.type === 'block' && token.items.length === 0);
+  while (kept[0] !== undefined && kept[0].index > 0) {
+    const tokens = trimEdge(kept[0].tokens, 'start');
+    if (!drawsNothing(tokens)) {
+      kept[0] = { ...kept[0], tokens };
+      break;
+    }
+    kept.shift();
+  }
+  while (kept.length > 0) {
+    const last = kept[kept.length - 1];
+    if (last === undefined || last.index >= parts.length - 1) break;
+    const tokens = trimEdge(last.tokens, 'end');
+    if (!drawsNothing(tokens)) {
+      kept[kept.length - 1] = { ...last, tokens };
+      break;
+    }
+    kept.pop();
+  }
   const items: BarItem[] = [];
-  kept.forEach((tokens, index) => {
+  kept.forEach(({ tokens }, index) => {
     if (index > 0) items.push({ type: 'separator' });
     for (const token of tokens) {
       if (token.type === 'text') items.push(...textItems(token.text));
@@ -459,26 +482,26 @@ interface ParsedTemplate {
 
 function parseTemplate(text: string, name: string): ParsedTemplate {
   const parsed: ParsedTemplate = { lines: new Map(), errors: [], duplicates: new Map() };
-  const rows = text.replace(/^﻿/, '').split(/\r\n|\r|\n/);
+  const rows = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
   rows.forEach((row, index) => {
     const number = index + 1;
     const trimmed = row.trim();
     if (trimmed === '' || trimmed.startsWith('#')) return;
     const colon = row.indexOf(':');
     if (colon < 0) {
-      parsed.errors.push(errorItem(`${name}:${number}: no plan kind`, `A line starts with a plan kind and ":" (${BAR_TEMPLATE_KINDS.join(', ')})`));
+      parsed.errors.push(barErrorItem(`${name}:${number}: no plan kind`, `A line starts with a plan kind and ":" (${BAR_TEMPLATE_KINDS.join(', ')})`));
       return;
     }
     const kind = row.slice(0, colon).trim();
     if (!(BAR_TEMPLATE_KINDS as readonly string[]).includes(kind)) {
-      parsed.errors.push(errorItem(`${name}:${number}: unknown plan kind "${shorten(kind, QUOTE_LIMIT)}"`, `Plan kinds: ${BAR_TEMPLATE_KINDS.join(', ')}`));
+      parsed.errors.push(barErrorItem(`${name}:${number}: unknown plan kind "${shorten(kind, QUOTE_LIMIT)}"`, `Plan kinds: ${BAR_TEMPLATE_KINDS.join(', ')}`));
       return;
     }
     const known = kind as BarTemplateKind;
     const first = parsed.lines.get(known);
     if (first !== undefined) {
       const list = parsed.duplicates.get(known) ?? [];
-      list.push(errorItem(`${name}:${number}: second "${known}" line`, `Only the first "${known}" line (line ${first.number}) is used`));
+      list.push(barErrorItem(`${name}:${number}: second "${known}" line`, `Only the first "${known}" line (line ${first.number}) is used`));
       parsed.duplicates.set(known, list);
       return;
     }
@@ -501,7 +524,10 @@ function kindsFor(plan: BarTemplatePlan): BarTemplateKind[] {
   }
 }
 
-/** `errors` in front of `items`, each followed by a separator. */
+/**
+ * `errors` in front of `items`, each followed by a separator; at most `MAX_BAR_ITEMS` items in all
+ * (the Model takes no more): past that the rest is cut and a red `…` item says so.
+ */
 export function withBarErrors(errors: readonly BarItem[], items: readonly BarItem[]): BarItem[] {
   const result: BarItem[] = [];
   for (const error of errors) {
@@ -510,14 +536,18 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
   }
   if (result.length > 0 && items.length > 0) result.push({ type: 'separator' });
   result.push(...items);
-  return result;
+  if (result.length <= MAX_BAR_ITEMS) return result;
+  const shown = result.slice(0, MAX_BAR_ITEMS - 2);
+  while (shown[shown.length - 1]?.type === 'separator') shown.pop();
+  shown.push({ type: 'separator' }, barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`));
+  return shown;
 }
 
 /**
  * The bar items for `data` from a template's `text` at `now` (Unix seconds). The plan's line is
  * `extra` (with extra usage on) or `subscription`, `free` or else `subscription`, `cloud` or else
  * `api`, `api`; without one, `{plan}`. An empty line means no bar for that plan. Mistakes in the
- * template become red items in front of the line.
+ * template become red items in front of the line; the bar has at most `MAX_BAR_ITEMS` items.
  */
 export function renderBarTemplate(text: string, data: BarTemplateData, now: number, options: BarTemplateOptions = {}): BarItem[] {
   const name = options.name ?? 'bar.txt';

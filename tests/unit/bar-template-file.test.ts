@@ -1,6 +1,7 @@
 // The bar template on disk: the user's `<dataDir>/bar.txt` or the default, `customizeBar`. Temp
 // folders only.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -65,7 +66,33 @@ describe('readBarTemplate', () => {
     const template = readBarTemplate(dir);
     expect(template.text).toBe(DEFAULT_BAR_TEMPLATE);
     expect(template.path).toBeNull();
-    expect(template.errors).toEqual([expect.objectContaining({ type: 'text', color: 'red', text: expect.stringMatching(/^bar\.txt: .*EISDIR.*; the default is used$/) })]);
+    // POSIX opens a folder and finds it is no file; Windows refuses to open it.
+    expect(template.errors).toEqual([
+      expect.objectContaining({ type: 'text', color: 'red', text: expect.stringMatching(/^bar\.txt: (not a regular file,|.*EISDIR.*;) the default is used$/) }),
+    ]);
+  });
+
+  it.skipIf(process.platform === 'win32')('does not read a FIFO or a device, which would block or never end', () => {
+    const fifo = dataDir();
+    execFileSync('mkfifo', [join(fifo, 'bar.txt')]);
+    expect(readBarTemplate(fifo)).toEqual({
+      text: DEFAULT_BAR_TEMPLATE,
+      path: null,
+      errors: [{ type: 'text', text: 'bar.txt: not a regular file, the default is used', color: 'red', title: 'bar.txt: not a regular file, the default is used' }],
+    });
+    const device = dataDir();
+    symlinkSync('/dev/zero', join(device, 'bar.txt'));
+    expect(readBarTemplate(device).errors).toEqual([expect.objectContaining({ text: 'bar.txt: not a regular file, the default is used' })]);
+  });
+
+  it('shortens a long error message by characters', () => {
+    const dir = join(root, `${'é'.repeat(150)}`);
+    mkdirSync(dir);
+    mkdirSync(join(dir, 'bar.txt'));
+    const [error] = readBarTemplate(dir).errors;
+    if (error?.type !== 'text') throw new Error('no error item');
+    expect([...error.text].length).toBeLessThanOrEqual(200);
+    expect([...(error.title ?? '')].length).toBeLessThanOrEqual(500);
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports a file without read permission', () => {

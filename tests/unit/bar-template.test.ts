@@ -206,6 +206,10 @@ describe('colours', () => {
     expect(meterColor(89)).toBe('yellow');
     expect(meterColor(90)).toBe('red');
     expect(meterColor(100)).toBe('red');
+    // By the rounded part left the tooltip shows: 89.6 % used is "10% left".
+    expect(meterColor(89.4)).toBe('yellow');
+    expect(meterColor(89.6)).toBe('red');
+    expect(render(sub('{5h.meter}'), { rate_limits: { five_hour: { used_percentage: 89.6 } } })[0]).toMatchObject({ title: '5-hour limit: 10% left' });
     const context = render(sub('{context}'), { context_window: { remaining_percentage: 20 } })[0];
     expect(context).toMatchObject({ type: 'meter', color: 'yellow' });
   });
@@ -227,6 +231,8 @@ describe('colours', () => {
       { type: 'text', text: ' Max 5x' },
     ]);
     expect(render(sub('{"plain"}'), {})).toEqual([{ type: 'text', text: 'plain' }]);
+    expect(render(sub('{ "spaced" }'), {})).toEqual([{ type: 'text', text: 'spaced' }]);
+    expect(render(sub('{\t"spaced" | green }'), {})).toEqual([{ type: 'text', text: 'spaced', color: 'green' }]);
     expect(line(sub('{"x"|yellow} │ {cost}'), {})).toBe('x');
   });
 });
@@ -250,9 +256,26 @@ describe('text and escapes', () => {
     expect(line(sub('{cost} │ {model}'), {})).toBe('');
   });
 
+  it('leaves no separator at the edge of the line after dropping a part', () => {
+    expect(line(sub('{cost} │ │ A'), {})).toBe('A');
+    expect(line(sub('A │ │ {cost}'), {})).toBe('A');
+    expect(line(sub('{cost} │  │ │ A │ {5h}'), {})).toBe('A');
+    expect(line(sub('│ A'), {})).toBe('│ A');
+  });
+
   it('splits long text into items the Model accepts', () => {
     const items = render(sub('x'.repeat(450)), {});
     expect(items.map((item) => (item.type === 'text' ? item.text.length : 0))).toEqual([200, 200, 50]);
+  });
+
+  it('shortens long quoted text, plan and model names to the length the Model accepts', () => {
+    const long = (char: string): string => char.repeat(250);
+    const [quoted] = render(sub(`{"${long('q')}"|blue}`), {});
+    expect(quoted).toEqual({ type: 'text', text: `${'q'.repeat(199)}…`, color: 'blue' });
+    const [model] = render(sub('{model}'), { model: { display_name: long('m') } });
+    expect(model).toEqual({ type: 'text', text: `${'m'.repeat(199)}…` });
+    const [plan] = render(sub('{plan}'), {}, { ...MAX, name: long('😀') });
+    expect(plan).toEqual({ type: 'text', text: `${'😀'.repeat(199)}…` });
   });
 });
 
@@ -302,6 +325,21 @@ describe('mistakes', () => {
     expect(barText(render('api:\nbogus: x', {}, API), NOW)).toBe('bar.txt:2: unknown plan kind "bogus"');
   });
 
+  it('cuts a bar of too many items, the mistakes first and a red "…" last', () => {
+    const template = `${'bogus: x\n'.repeat(20)}subscription: {plan}`;
+    const items = render(template, {});
+    // 20 mistakes and the plan with their separators make 41 items: 15 mistakes are kept.
+    expect(items).toHaveLength(31);
+    expect(items[0]).toMatchObject({ type: 'text', text: 'bar.txt:1: unknown plan kind "bogus"', color: 'red' });
+    expect(items[28]).toMatchObject({ type: 'text', text: 'bar.txt:15: unknown plan kind "bogus"', color: 'red' });
+    expect(items.slice(-2)).toEqual([{ type: 'separator' }, { type: 'text', text: '…', color: 'red', title: 'Too many items: 41; the bar shows at most 32' }]);
+    const blocks = render(sub('{5h} │ '.repeat(20)), FULL);
+    expect(blocks.length).toBeLessThanOrEqual(32);
+    expect(blocks[blocks.length - 1]).toMatchObject({ text: '…', color: 'red' });
+    expect(blocks[blocks.length - 2]).toEqual({ type: 'separator' });
+    expect(blocks[blocks.length - 3]?.type).not.toBe('separator');
+  });
+
   it('names the template as told and shortens long names', () => {
     const items = renderBarTemplate(`subscription: {${'n'.repeat(100)}}`, { statusLine: {}, plan: MAX }, NOW, { name: 'my.txt' });
     const [error] = reds(items);
@@ -318,5 +356,13 @@ describe('withBarErrors', () => {
     expect(withBarErrors([], [item])).toEqual([item]);
     expect(withBarErrors([error], [])).toEqual([error]);
     expect(withBarErrors([error, error], [item])).toEqual([error, { type: 'separator' }, error, { type: 'separator' }, item]);
+  });
+
+  it('keeps at most 32 items', () => {
+    const items = withBarErrors([error], Array.from({ length: 40 }, () => item));
+    expect(items).toHaveLength(32);
+    expect(items.slice(0, 3)).toEqual([error, { type: 'separator' }, item]);
+    expect(items.slice(-2)).toEqual([{ type: 'separator' }, expect.objectContaining({ text: '…', color: 'red' })]);
+    expect(withBarErrors([], Array.from({ length: 32 }, () => item))).toHaveLength(32);
   });
 });

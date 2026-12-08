@@ -1,8 +1,9 @@
 // The session bar's template on disk: `<dataDir>/bar.txt` when the user has one (`mindal bar
 // customize` copies the default there for editing), else the built-in default (`bar-default.txt`).
-import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
+import { barErrorItem } from '../core/bar-template';
 import type { BarItem } from '../core/types';
 import defaultTemplate from './bar-default.txt?raw';
 
@@ -28,21 +29,49 @@ export function barTemplatePath(dataDir: string): string {
 
 function errorItem(message: string): BarItem {
   const text = `${BAR_TEMPLATE_FILE}: ${message}`;
-  return { type: 'text', text: text.length > 120 ? `${text.slice(0, 119)}…` : text, color: 'red', title: text.slice(0, 500) };
+  return barErrorItem(text, text);
+}
+
+/** At most `max` bytes of the open file `fd`, read from its start. */
+function readUpTo(fd: number, max: number): Buffer {
+  const buffer = Buffer.alloc(max);
+  let length = 0;
+  while (length < max) {
+    const read = readSync(fd, buffer, length, max - length, length);
+    if (read === 0) break;
+    length += read;
+  }
+  return buffer.subarray(0, length);
 }
 
 /**
  * The template to use: `<dataDir>/bar.txt` if it exists, else the default. A file that cannot be
- * read or is larger than 64 KB gives the default with a red item saying why.
+ * read, is not a regular file (a FIFO or a device would block the read or never end) or is larger
+ * than 64 KB gives the default with a red item saying why.
  */
 export function readBarTemplate(dataDir: string): BarTemplate {
   const path = barTemplatePath(dataDir);
+  const tooLarge = (): BarTemplate => ({
+    text: DEFAULT_BAR_TEMPLATE,
+    path: null,
+    errors: [errorItem(`larger than ${MAX_BAR_TEMPLATE_BYTES / 1024} KB, the default is used`)],
+  });
   try {
-    const size = statSync(path).size;
-    if (size > MAX_BAR_TEMPLATE_BYTES) {
-      return { text: DEFAULT_BAR_TEMPLATE, path: null, errors: [errorItem(`larger than ${MAX_BAR_TEMPLATE_BYTES / 1024} KB, the default is used`)] };
+    // Non-blocking: opening a FIFO without a writer would wait; the type is checked on the open file.
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stats = fstatSync(fd);
+      if (!stats.isFile()) {
+        return { text: DEFAULT_BAR_TEMPLATE, path: null, errors: [errorItem('not a regular file, the default is used')] };
+      }
+      if (stats.size > MAX_BAR_TEMPLATE_BYTES) return tooLarge();
+      // The file may grow after the fstat: one byte more than allowed tells.
+      const bytes = readUpTo(fd, MAX_BAR_TEMPLATE_BYTES + 1);
+      if (bytes.length > MAX_BAR_TEMPLATE_BYTES) return tooLarge();
+      return { text: bytes.toString('utf8'), path, errors: [] };
+    } finally {
+      closeSync(fd);
     }
-    return { text: readFileSync(path, 'utf8'), path, errors: [] };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { text: DEFAULT_BAR_TEMPLATE, path: null, errors: [] };
     return { text: DEFAULT_BAR_TEMPLATE, path: null, errors: [errorItem(`${(error as Error).message}; the default is used`)] };
