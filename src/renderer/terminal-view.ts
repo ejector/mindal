@@ -2,11 +2,12 @@
 // another one is shown). A view attaches with a snapshot of the session's headless terminal and
 // then applies the live output in order (`OutputGate`); `resync` fetches a new snapshot. A session
 // an agent locked shows the lock line below the terminal, which gives up that height (fewer rows)
-// while it is shown; the app's shortcuts pass through to the menu. Files dropped on the terminal
-// area type their quoted paths into the shown session, like typed input; a file dropped elsewhere
-// in the window does nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a
-// terminal hyperlink (OSC 8) opens it through main. The wheel over a program that tracks the
-// mouse sends one wheel report per two rows scrolled (`WheelRows`).
+// while it is shown; the app's shortcuts pass through to the menu, and Shift+Enter sends ESC CR
+// (a new line in Claude Code's prompt). Files dropped on the terminal area type their quoted
+// paths into the shown session, like typed input; a file dropped elsewhere in the window does
+// nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a terminal hyperlink
+// (OSC 8) opens it through main. The wheel over a program that tracks the mouse sends one wheel
+// report per two rows scrolled (`WheelRows`).
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
@@ -16,7 +17,7 @@ import type { OutputMessage, SnapshotResult } from '../preload/messages';
 import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
-import { flashesLockLine, isAppShortcut } from './shortcuts';
+import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
 
 export interface TerminalOptions {
@@ -122,9 +123,21 @@ export class TerminalView {
     this.lockLine = new LockLine(this.element);
     this.setLocked(options.isLocked(session));
 
-    // The app's shortcuts are not the program's keys: xterm.js neither sends nor cancels them,
-    // so the app menu's accelerators see them.
-    this.terminal.attachCustomKeyEventHandler((event) => !isAppShortcut(event, window.mindal.platform));
+    // One handler (a second call would replace it). The app's shortcuts are not the program's
+    // keys: xterm.js neither sends nor cancels them, so the app menu's accelerators see them.
+    // Keys with bytes of our own (Shift+Enter) are sent here, on keydown, as typed input (it
+    // scrolls to the bottom and flashes the lock line like any key); xterm.js gets neither the
+    // keydown nor the keypress, so it sends no `\r`.
+    this.terminal.attachCustomKeyEventHandler((event) => {
+      if (isAppShortcut(event, window.mindal.platform)) return false;
+      const data = keyInput(event);
+      if (data === null) return true;
+      if (event.type === 'keydown') {
+        event.preventDefault();
+        this.terminal.input(data, true);
+      }
+      return false;
+    });
     this.terminal.attachCustomWheelEventHandler((event) => this.wheel(event));
     this.terminal.onData((data) => this.input(data));
     // X10 mouse reports (bytes over 127 that are not UTF-8): main writes them byte for byte.

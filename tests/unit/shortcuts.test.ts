@@ -1,10 +1,22 @@
 // The keyboard shortcuts: the per-OS table, the key matcher, the commands the window runs, the
-// keys let through xterm.js, the menu built from the table, and the lock line's flash rule.
+// keys let through xterm.js, the menu built from the table, Shift+Enter's bytes, and the lock
+// line's flash rule.
 import { describe, expect, it } from 'vitest';
 import { menuTemplate } from '../../src/main/menu';
 import type { MenuItemConstructorOptions } from 'electron';
 import { appAccelerators, isAppCommand, SHORTCUTS, type AppCommand } from '../../src/preload/commands';
-import { commandFor, flashesLockLine, isAppShortcut, isRenameKey, matchesAccelerator, parseAccelerator, type KeyLike } from '../../src/renderer/shortcuts';
+import {
+  commandFor,
+  flashesLockLine,
+  isAppShortcut,
+  isRenameKey,
+  keyInput,
+  matchesAccelerator,
+  parseAccelerator,
+  SHIFT_ENTER_INPUT,
+  type KeyInputEvent,
+  type KeyLike,
+} from '../../src/renderer/shortcuts';
 
 /** A key event: `code` and modifiers; `key` defaults to the code's character. */
 function key(code: string, mods: Partial<Pick<KeyLike, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>> = {}, keyName?: string): KeyLike {
@@ -226,9 +238,51 @@ describe('menuTemplate', () => {
   });
 });
 
+describe('keyInput', () => {
+  /** A key event of `type` for `code`/`key` with modifiers. */
+  function ev(type: string, code: string, keyName: string, mods: Partial<KeyInputEvent> = {}): KeyInputEvent {
+    return { ...key(code, {}, keyName), type, ...mods };
+  }
+
+  it('turns Shift+Enter into ESC CR on keydown and keypress, not on keyup', () => {
+    expect(SHIFT_ENTER_INPUT).toBe('\x1b\r');
+    expect(keyInput(ev('keydown', 'Enter', 'Enter', { shiftKey: true }))).toBe('\x1b\r');
+    expect(keyInput(ev('keypress', 'Enter', 'Enter', { shiftKey: true }))).toBe('\x1b\r');
+    expect(keyInput(ev('keyup', 'Enter', 'Enter', { shiftKey: true }))).toBeNull();
+  });
+
+  it('counts Shift+NumpadEnter (its key is Enter too)', () => {
+    expect(keyInput(ev('keydown', 'NumpadEnter', 'Enter', { shiftKey: true }))).toBe('\x1b\r');
+  });
+
+  it('leaves Enter, Enter with other modifiers and other keys to xterm.js', () => {
+    const cases: Partial<KeyInputEvent>[] = [
+      {},
+      { ctrlKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { shiftKey: true, ctrlKey: true },
+      { shiftKey: true, altKey: true },
+      { shiftKey: true, metaKey: true },
+    ];
+    for (const mods of cases) {
+      expect(keyInput(ev('keydown', 'Enter', 'Enter', mods)), JSON.stringify(mods)).toBeNull();
+      expect(keyInput(ev('keypress', 'Enter', 'Enter', mods)), JSON.stringify(mods)).toBeNull();
+    }
+    expect(keyInput(ev('keydown', 'KeyA', 'A', { shiftKey: true }))).toBeNull();
+  });
+
+  it('leaves Shift+Enter to xterm.js while an IME composes', () => {
+    expect(keyInput(ev('keydown', 'Enter', 'Enter', { shiftKey: true, isComposing: true }))).toBeNull();
+    expect(keyInput(ev('keydown', 'Enter', 'Enter', { shiftKey: true, keyCode: 229 }))).toBeNull();
+    expect(keyInput(ev('keydown', 'Enter', 'Enter', { shiftKey: true, isComposing: false, keyCode: 13 }))).toBe('\x1b\r');
+  });
+});
+
 describe('flashesLockLine', () => {
   it('flashes on typed input, not on Enter (which unlocks) or focus reports', () => {
     expect(flashesLockLine('x')).toBe(true);
+    expect(flashesLockLine(SHIFT_ENTER_INPUT)).toBe(true);
     expect(flashesLockLine('\x1b[A')).toBe(true);
     expect(flashesLockLine('pasted text')).toBe(true);
     expect(flashesLockLine('\r')).toBe(false);

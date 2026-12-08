@@ -3,7 +3,8 @@
 // accelerator acts on it as well (Electron gives the menu only the keys the page left unhandled).
 // The terminal's key handler asks `isAppShortcut`: xterm.js neither sends those keys to the
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
-// (unit-tested with plain objects). Also: which input flashes the lock line.
+// (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
+// (Shift+Enter), and which input flashes the lock line.
 import { acceleratorFor, appAccelerators, SHORTCUTS, type AppCommand } from '../preload/commands';
 import { FOCUS_REPORTS, UNLOCK_KEY } from '../preload/messages';
 
@@ -105,6 +106,34 @@ export function commandFor(event: KeyLike, platform: string): AppCommand | null 
 export function isRenameKey(event: KeyLike, platform: string): boolean {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
   return platform === 'darwin' ? event.key === 'Enter' : event.key === 'F2';
+}
+
+/**
+ * What Shift+Enter sends to the program: ESC CR. Claude Code reads these bytes as "new line" in
+ * its prompt; they are what its `/terminal-setup` makes VS Code's terminal send for Shift+Enter
+ * (`workbench.action.terminal.sendSequence` with `"\u001b\r"`). xterm.js 6 has no kitty keyboard
+ * protocol, through which Ghostty, Kitty and iTerm2 report Shift+Enter, and on its own sends `\r`.
+ */
+export const SHIFT_ENTER_INPUT = '\x1b\r';
+
+/** The parts of a key event `keyInput` reads. */
+export interface KeyInputEvent extends KeyLike {
+  type: string;
+  isComposing?: boolean;
+  keyCode?: number;
+}
+
+/**
+ * The bytes the terminal sends for a key instead of xterm.js's own, or null to leave the key to
+ * xterm.js. Only Shift+Enter (no Ctrl, Alt or Meta; NumpadEnter too) on keydown and keypress
+ * (xterm.js sends on either; keyup sends nothing), and not while an IME composes (an IME may
+ * commit with Shift+Enter).
+ */
+export function keyInput(event: KeyInputEvent): string | null {
+  if (event.type !== 'keydown' && event.type !== 'keypress') return null;
+  if (event.isComposing === true || event.keyCode === 229) return null;
+  if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return null;
+  return SHIFT_ENTER_INPUT;
 }
 
 /** A mouse report: X10/normal (`ESC [ M` + 3 bytes) or SGR (`ESC [ <` b;x;y `M`/`m`). */
