@@ -1,6 +1,6 @@
 // The app's lifecycle rules, without Electron values (unit-tested): what closing the window does
-// per OS, the tray's icon and menu, the quit confirmation and when a crashed window reloads.
-// `index.ts`, `window.ts` and `tray.ts` apply them.
+// per OS, the tray's icon and menu, the quit confirmation, the close confirmation's texts and when
+// a crashed window reloads. `index.ts`, `window.ts`, `tray.ts` and `bridge.ts` apply them.
 import type { MenuItemConstructorOptions } from 'electron';
 
 /**
@@ -72,4 +72,42 @@ export class CrashReloads {
 /** The window's message after a corrupted state file was reset. */
 export function corruptStateNotice(copy: string): string {
   return `The saved state was corrupted and has been reset. A copy was kept at ${copy}.`;
+}
+
+/** A close confirmation's text: the message box's message and its detail line. */
+export interface CloseQuestion {
+  message: string;
+  detail: string;
+}
+
+/** A program that runs in a session; `program` is `''` when its name is unknown. */
+export interface RunningProgram {
+  session: string;
+  program: string;
+}
+
+/**
+ * The question before closing session `session` while `program` runs in it (`''`: a program
+ * whose name is unknown, e.g. on Windows).
+ */
+export function closeSessionQuestion(session: string, program: string): CloseQuestion {
+  return {
+    message: `Close session "${session}"?`,
+    detail: program === '' ? 'A program is still running.' : `"${program}" is still running.`,
+  };
+}
+
+/** The question before closing workspace `workspace` while programs run in its sessions `running` (not empty). */
+export function closeWorkspaceQuestion(workspace: string, running: RunningProgram[]): CloseQuestion {
+  const message = `Close workspace "${workspace}"?`;
+  const [only] = running;
+  if (running.length === 1 && only) {
+    const detail =
+      only.program === ''
+        ? `A program is still running in session "${only.session}".`
+        : `"${only.program}" is still running in session "${only.session}".`;
+    return { message, detail };
+  }
+  const list = running.map((r) => (r.program === '' ? `"${r.session}"` : `"${r.session}" (${r.program})`)).join(', ');
+  return { message, detail: `Programs are still running in ${running.length} sessions: ${list}.` };
 }

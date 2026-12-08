@@ -13,6 +13,8 @@ class FakePty implements PtyProcess {
   readonly sizes: Array<[number, number]> = [];
   /** When set, `kill` records the signal and then throws it synchronously. */
   killError: Error | null = null;
+  /** Set by a test to tell the foreground program (absent: the PTY cannot tell, like a fake without it). */
+  foreground?: () => Promise<string | null | undefined>;
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(readonly options: PtySpawnOptions) {}
@@ -656,6 +658,75 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     await pressed;
     expect(backend.last().written).toEqual(['\r']);
     expect(s.state).toBe('running');
+  });
+});
+
+describe('HostedSession.runningProgram (fake PTY)', () => {
+  it('reports the foreground program the PTY names, null when the shell is in front', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.foreground = async () => 'claude';
+    expect(await s.runningProgram()).toBe('claude');
+    p.foreground = async () => null;
+    // The PTY's answer wins over the OSC 133 marks.
+    p.output('\x1b]133;C\x07');
+    expect(await s.runningProgram()).toBeNull();
+    p.foreground = async () => '';
+    expect(await s.runningProgram()).toBe('');
+  });
+
+  it('without a foreground answer, a command runs between OSC 133 C and the next D or A', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.foreground = async () => undefined;
+    p.output('\x1b]133;A\x07$ \x1b]133;B\x07');
+    expect(await s.runningProgram()).toBeNull();
+    p.output('sleep 100\r\n\x1b]133;C\x07');
+    expect(await s.runningProgram()).toBe('');
+    p.output('\x1b]133;D;0\x07');
+    expect(await s.runningProgram()).toBeNull();
+    p.output('\x1b]133;C;cmdline=x\x07');
+    expect(await s.runningProgram()).toBe('');
+    p.output('\x1b]133;A\x07$ ');
+    expect(await s.runningProgram()).toBeNull();
+    // A PTY without `foreground` (and one whose check fails) is decided by the marks too.
+    delete p.foreground;
+    p.output('\x1b]133;C\x07');
+    expect(await s.runningProgram()).toBe('');
+    p.foreground = () => Promise.reject(new Error('ps failed'));
+    expect(await s.runningProgram()).toBe('');
+  });
+
+  it('is null once the session has exited, and before its process started', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.foreground = async () => 'sleep';
+    p.output('\x1b]133;C\x07');
+    p.exit({ exitCode: 0 });
+    expect(await s.runningProgram()).toBeNull();
+
+    // An exec session waits for the login environment before it spawns.
+    let release!: (env: Env) => void;
+    const { host: waiting } = makeHost({ loginEnv: new Promise<Env>((resolve) => (release = resolve)) });
+    const pending = waiting.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat' });
+    expect(pending.state).toBe('starting');
+    expect(await pending.runningProgram()).toBeNull();
+    release({});
+  });
+
+  it('is null when the session exits while the foreground check runs', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    let answer!: (name: string) => void;
+    p.foreground = () => new Promise((resolve) => (answer = resolve));
+    const check = s.runningProgram();
+    p.exit({ exitCode: 0 });
+    answer('sleep');
+    expect(await check).toBeNull();
   });
 });
 

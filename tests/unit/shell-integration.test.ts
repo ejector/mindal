@@ -34,6 +34,15 @@ describe('installShellIntegration', () => {
       expect(script, relative).toContain('MINDAL_BIN');
     }
   });
+
+  it('every script marks a running command with OSC 133 C (pwsh through PSReadLine, as VS Code does)', () => {
+    for (const relative of ['zsh/mindal.zsh', 'bash/mindal.bash', 'fish/fish/vendor_conf.d/mindal.fish', 'pwsh/mindal.ps1']) {
+      expect(SHELL_INTEGRATION_FILES[relative], relative).toMatch(/133;C/);
+    }
+    const pwsh = SHELL_INTEGRATION_FILES['pwsh/mindal.ps1']!;
+    expect(pwsh).toMatch(/if \(Get-Module -Name PSReadLine\)/);
+    expect(pwsh).toMatch(/function global:PSConsoleHostReadLine/);
+  });
 });
 
 describe('shellKind', () => {

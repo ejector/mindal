@@ -3,6 +3,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   closeBehavior,
+  closeSessionQuestion,
+  closeWorkspaceQuestion,
   corruptStateNotice,
   CrashReloads,
   quitConfirmMessage,
@@ -40,6 +42,43 @@ describe('lifecycle', () => {
     expect(quitConfirmMessage(0)).toBeNull();
     expect(quitConfirmMessage(1)).toBe('1 session is running. Quit?');
     expect(quitConfirmMessage(3)).toBe('3 sessions are running. Quit?');
+  });
+
+  it('asks before closing a session, naming what runs in it', () => {
+    expect(closeSessionQuestion('shell', 'claude')).toEqual({
+      message: 'Close session "shell"?',
+      detail: '"claude" is still running.',
+    });
+    expect(closeSessionQuestion('shell', '')).toEqual({
+      message: 'Close session "shell"?',
+      detail: 'A program is still running.',
+    });
+  });
+
+  it('asks before closing a workspace, naming the sessions and what runs in them', () => {
+    expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: 'claude' }])).toEqual({
+      message: 'Close workspace "main"?',
+      detail: '"claude" is still running in session "agent".',
+    });
+    expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: '' }]).detail).toBe(
+      'A program is still running in session "agent".',
+    );
+    expect(
+      closeWorkspaceQuestion('main', [
+        { session: 'agent', program: 'claude' },
+        { session: 'build', program: 'npm' },
+      ]),
+    ).toEqual({
+      message: 'Close workspace "main"?',
+      detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).',
+    });
+    expect(
+      closeWorkspaceQuestion('main', [
+        { session: 'agent', program: '' },
+        { session: 'build', program: 'npm' },
+        { session: 'ssh', program: 'ssh' },
+      ]).detail,
+    ).toBe('Programs are still running in 3 sessions: "agent", "build" (npm), "ssh" (ssh).');
   });
 
   it('reloads a crashed window at most three times a minute', () => {

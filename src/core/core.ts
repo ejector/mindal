@@ -6,7 +6,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, type ModelState, type Params } from './model';
+import { Model, programName, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
@@ -74,6 +74,13 @@ export interface Core {
   readonly corruptStateCopy: string | null;
   /** Runs a protocol method; rejects with a `MindalError` (`invalid_params` for an unknown method). */
   dispatch: Dispatch;
+  /**
+   * The programs that closing these sessions would stop (the window asks before closing them; not
+   * part of the agent API): a running exec session's program, the program in a shell's
+   * foreground (`''` when its name is unknown). Sessions with nothing running, exited or unknown
+   * ones are left out. The sessions are checked in parallel.
+   */
+  runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -260,6 +267,18 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   snapshotTimer.unref();
 
   const dispatch = createDispatch(model, host);
+
+  const runningPrograms = async (ids: Iterable<SessionId>): Promise<Map<SessionId, string>> => {
+    const checks = [...new Set(ids)].map(async (id): Promise<[SessionId, string | null]> => {
+      const session = model.getSession(id);
+      if (!session || session.state !== 'running') return [id, null];
+      if (session.mode === 'exec' && session.exec !== null) return [id, programName(session.exec)];
+      return [id, (await host.get(id)?.runningProgram()) ?? null];
+    });
+    const running = new Map<SessionId, string>();
+    for (const [id, program] of await Promise.all(checks)) if (program !== null) running.set(id, program);
+    return running;
+  };
   api?.serve({ model, dispatch });
 
   let shutdownPromise: Promise<void> | null = null;
@@ -284,7 +303,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return shutdownPromise;
   };
 
-  return { model, host, persistence, dataDir, binDir, socketPath, api, corruptStateCopy, dispatch, saveSnapshots: () => runRound(), shutdown };
+  return { model, host, persistence, dataDir, binDir, socketPath, api, corruptStateCopy, dispatch, runningPrograms, saveSnapshots: () => runRound(), shutdown };
 }
 
 /**
