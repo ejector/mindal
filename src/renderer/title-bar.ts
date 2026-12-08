@@ -206,11 +206,11 @@ class MenuView {
     this.rows = this.model.items.map((item, index) => {
       const row = document.createElement('div');
       if (item.kind === 'separator') {
-        row.className = 'titlebar-menu-separator';
+        row.className = 'titlebar-menu-separator menu-separator';
         row.setAttribute('role', 'separator');
         return row;
       }
-      row.className = 'titlebar-menu-entry';
+      row.className = 'titlebar-menu-entry menu-entry';
       row.id = `titlebar-menu-${open}-${index}`;
       row.setAttribute('role', 'menuitem');
       row.dataset.id = item.id;
@@ -219,10 +219,10 @@ class MenuView {
         row.setAttribute('aria-disabled', 'true');
       }
       const label = document.createElement('span');
-      label.className = 'titlebar-menu-label';
+      label.className = 'titlebar-menu-label menu-label';
       label.textContent = item.label;
       const accelerator = document.createElement('span');
-      accelerator.className = 'titlebar-menu-accelerator';
+      accelerator.className = 'titlebar-menu-accelerator menu-accelerator';
       accelerator.textContent = item.accelerator ?? '';
       row.append(label, accelerator);
       row.addEventListener('pointerenter', () => {
@@ -250,7 +250,7 @@ class MenuView {
 
   private createList(): HTMLElement {
     const list = document.createElement('div');
-    list.className = 'titlebar-dropdown';
+    list.className = 'titlebar-dropdown menu-list';
     list.setAttribute('role', 'menu');
     list.tabIndex = -1;
     // Presses inside the list keep the focus in it.

@@ -10,7 +10,7 @@ import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } fro
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
 import type { CloseQuestion } from '../../src/main/lifecycle';
-import type { OutputMessage, PageMenu, SnapshotResult, WindowState } from '../../src/preload/messages';
+import type { OutputMessage, PageMenu, PageMenuItem, SnapshotResult, WindowState } from '../../src/preload/messages';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -287,6 +287,65 @@ describe('WindowBridge', () => {
     expect(ran).toEqual(['edit.copy']);
     // Without a menu, no item exists.
     await expect((await setup()).bridge.invoke('app.runMenuItem', { id: 'edit.copy' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('pops up a native context menu and answers the picked id', async () => {
+    const calls: unknown[][] = [];
+    const items: PageMenuItem[] = [
+      { kind: 'item', id: 'session.rename', label: 'Rename…', accelerator: null, enabled: true },
+      { kind: 'separator' },
+      { kind: 'item', id: 'session.close', label: 'Close Session', accelerator: null, enabled: false },
+    ];
+    let picked: string | null = 'session.rename';
+    const { bridge } = await setup({
+      appMenu: () => null,
+      popupMenu: async (...args) => {
+        calls.push(args);
+        return picked;
+      },
+    });
+    expect(await bridge.invoke('app.contextMenu', { items, x: 10.4, y: 20.6 })).toBe('session.rename');
+    expect(calls).toEqual([[items, 10, 21]]);
+    picked = null;
+    expect(await bridge.invoke('app.contextMenu', { items, x: 0, y: 0 })).toBeNull();
+    // Missing accelerator and enabled: no shortcut, enabled.
+    await bridge.invoke('app.contextMenu', { items: [{ kind: 'item', id: 'a', label: 'A' }], x: 1, y: 2 });
+    expect(calls[2]).toEqual([[{ kind: 'item', id: 'a', label: 'A', accelerator: null, enabled: true }], 1, 2]);
+  });
+
+  it('refuses a native context menu where the page draws its menus, and bad params', async () => {
+    const menu: PageMenu = [{ label: 'File', items: [] }];
+    const popped: unknown[] = [];
+    const popupMenu = async (items: PageMenuItem[]) => (popped.push(items), null);
+    const item: PageMenuItem = { kind: 'item', id: 'a', label: 'A', accelerator: null, enabled: true };
+    const paged = (await setup({ appMenu: () => menu, popupMenu })).bridge;
+    await expect(paged.invoke('app.contextMenu', { items: [item], x: 1, y: 1 })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    const { bridge } = await setup({ appMenu: () => null, popupMenu });
+    const bad: unknown[] = [
+      undefined,
+      {},
+      { items: [], x: 1, y: 1 },
+      { items: 'a', x: 1, y: 1 },
+      { items: Array.from({ length: 65 }, () => item), x: 1, y: 1 },
+      { items: [item], x: '1', y: 1 },
+      { items: [item], x: 1, y: Number.NaN },
+      { items: [item], x: 1 },
+      { items: [null], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: '', label: 'A' }], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: 'a', label: '' }], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: 'a', label: 'A', enabled: 'yes' }], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: 'a', label: 'A', accelerator: 3 }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', id: 'a', label: 'A' }], x: 1, y: 1 },
+    ];
+    for (const params of bad) {
+      await expect(bridge.invoke('app.contextMenu', params as Record<string, unknown>)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(popped).toEqual([]);
+    // Without native menus (no `popupMenu`): refused.
+    await expect((await setup()).bridge.invoke('app.contextMenu', { items: [item], x: 1, y: 1 })).rejects.toMatchObject({
+      code: 'internal',
+    });
   });
 
   it("serves the window's state", async () => {

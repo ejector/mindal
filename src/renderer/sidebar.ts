@@ -1,12 +1,16 @@
 // Sidebar: workspaces (name, add-session and close buttons) and their sessions (name, title as
 // secondary text, status indicator, close button; exited sessions dimmed). Click selects;
-// double-click renames inline (Enter or leaving the field saves, Esc cancels).
+// double-click renames inline (Enter or leaving the field saves, Esc cancels). Right-click opens
+// a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
+// without selecting the row or moving the focus; the row is outlined while the menu is open.
 //
 // Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
 // Up/Down then move through workspaces and sessions (a session is selected as it is reached),
 // Enter on macOS / F2 on Windows and Linux renames the item, Esc goes back to the terminal (as
 // does Enter on Windows and Linux). Clicking a session puts the focus into its terminal.
 import type { Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
+import type { PageMenuItem } from '../preload/messages';
+import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU } from './context-menu';
 import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
 
@@ -23,6 +27,8 @@ export interface SidebarActions {
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
   renameWorkspace(id: WorkspaceId, name: string): Promise<void>;
+  /** Shows a context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
+  contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null>;
 }
 
 type Editing = { kind: 'workspace' | 'session'; id: string };
@@ -212,6 +218,7 @@ export class Sidebar {
         this.focusList({ kind: 'workspace', id: ws.id });
       });
       row.addEventListener('dblclick', () => this.startRename('workspace', ws.id));
+      this.listenForContextMenu(row, 'workspace', ws.id);
       item = { group, row, name };
       this.workspaceItems.set(ws.id, item);
     }
@@ -243,6 +250,7 @@ export class Sidebar {
         this.actions.selectSession(session.id, true);
       });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
+      this.listenForContextMenu(row, 'session', session.id);
       item = { row, name, title, status };
       this.sessionItems.set(session.id, item);
     }
@@ -260,6 +268,48 @@ export class Sidebar {
     const tooltip = session.title ? `${session.name} — ${session.title}` : session.name;
     if (row.title !== tooltip) row.title = tooltip;
     return row;
+  }
+
+  /**
+   * Right-click on an item's row opens its context menu. The right button's press does not move
+   * the focus (the terminal keeps it), and no menu opens while a name is being edited.
+   */
+  private listenForContextMenu(row: HTMLElement, kind: Item['kind'], id: string): void {
+    row.addEventListener('mousedown', (event) => {
+      if (event.button === 2 && !this.editing) event.preventDefault();
+    });
+    row.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      if (this.editing) return;
+      void this.openContextMenu(row, kind, id, event.clientX, event.clientY);
+    });
+  }
+
+  private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
+    row.classList.add('context-target');
+    let picked: string | null;
+    try {
+      picked = await this.actions.contextMenu(kind === 'session' ? SESSION_MENU : WORKSPACE_MENU, x, y);
+    } finally {
+      row.classList.remove('context-target');
+    }
+    switch (picked) {
+      case CONTEXT_ITEM.sessionRename:
+        this.startRename('session', id);
+        break;
+      case CONTEXT_ITEM.sessionClose:
+        this.actions.closeSession(id);
+        break;
+      case CONTEXT_ITEM.workspaceNewSession:
+        this.actions.newSession(id);
+        break;
+      case CONTEXT_ITEM.workspaceRename:
+        this.startRename('workspace', id);
+        break;
+      case CONTEXT_ITEM.workspaceClose:
+        this.actions.closeWorkspace(id);
+        break;
+    }
   }
 
   /** The status indicator: animated for `working`, a badge for `blocked`, `done` and `error`, nothing for `idle`. */

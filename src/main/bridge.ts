@@ -9,7 +9,9 @@
 //   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
 //   hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
 //   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
-//   as the native menu does) and `app.windowState` (full screen or not). The window closes
+//   as the native menu does) and `app.windowState` (full screen or not). Where the page draws no
+//   menu (macOS), `app.contextMenu` pops up a sidebar row's context menu as a native menu and
+//   answers the picked item's id (null: none). The window closes
 //   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user
 //   first (`confirmClose`) when a program runs in a session that would close; the agent API's
 //   `session.close` / `workspace.close` never ask.
@@ -41,6 +43,7 @@ import {
   UNLOCK_KEY,
   type OutputMessage,
   type PageMenu,
+  type PageMenuItem,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -76,6 +79,11 @@ export interface BridgeOptions {
   runMenuItem?: (id: string) => boolean;
   /** The window's state for the title bar. */
   windowState?: () => WindowStateMessage;
+  /**
+   * Pops up `items` as a native context menu at (`x`, `y`) in the window: the picked item's id
+   * once the menu has closed, or null. Not used where the page draws its menus (`appMenu`).
+   */
+  popupMenu?: (items: PageMenuItem[], x: number, y: number) => Promise<string | null>;
   /**
    * Asks the user whether to close a session or workspace a program runs in: true closes it.
    * `signal` aborts the question (an agent closed the target meanwhile). Absent: closes without asking.
@@ -119,6 +127,40 @@ function requiredNumber(params: Params, key: string): number {
     throw new MindalError('invalid_params', `${key} must be a positive number`);
   }
   return value;
+}
+
+/** A coordinate in the window (`app.contextMenu`): a finite number, rounded to a pixel. */
+function coordinate(params: Params, key: string): number {
+  const value = params?.[key];
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new MindalError('invalid_params', `${key} must be a number`);
+  return Math.round(value);
+}
+
+/** The most items a context menu takes. */
+const MAX_MENU_ITEMS = 64;
+
+/** The items of a context menu (`app.contextMenu`), checked: separators and items with an id and a label. */
+function menuItems(value: unknown): PageMenuItem[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
+    throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
+  }
+  return value.map((raw: unknown): PageMenuItem => {
+    const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    if (item.kind === 'separator') return { kind: 'separator' };
+    const { id, label, accelerator, enabled } = item;
+    if (
+      item.kind !== 'item' ||
+      typeof id !== 'string' ||
+      id === '' ||
+      typeof label !== 'string' ||
+      label === '' ||
+      !(accelerator === null || accelerator === undefined || typeof accelerator === 'string') ||
+      !(enabled === undefined || typeof enabled === 'boolean')
+    ) {
+      throw new MindalError('invalid_params', 'each item must be a separator or an item with an id and a label');
+    }
+    return { kind: 'item', id, label, accelerator: accelerator ?? null, enabled: enabled ?? true };
+  });
 }
 
 /** The link schemes `app.openLink` opens (as VS Code's terminal: web pages and mail). */
@@ -208,6 +250,8 @@ export class WindowBridge {
         return this.runMenuItem(params);
       case 'app.windowState':
         return this.options.windowState?.() ?? { fullScreen: false };
+      case 'app.contextMenu':
+        return this.contextMenu(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -368,6 +412,16 @@ export class WindowBridge {
     if (typeof id !== 'string' || id === '') throw new MindalError('invalid_params', 'id must be a non-empty string');
     if (!this.options.runMenuItem?.(id)) throw new MindalError('not_found', `No menu item ${id}`);
     return { ok: true };
+  }
+
+  /** A context menu popped up natively (macOS): the picked item's id, or null. */
+  private async contextMenu(params: Params): Promise<string | null> {
+    if (this.options.appMenu?.()) throw new MindalError('invalid_params', 'The page draws its own menus');
+    const items = menuItems(params?.items);
+    const x = coordinate(params, 'x');
+    const y = coordinate(params, 'y');
+    if (!this.options.popupMenu) throw new MindalError('internal', 'Menus cannot be shown here');
+    return this.options.popupMenu(items, x, y);
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */

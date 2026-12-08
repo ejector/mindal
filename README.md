@@ -55,6 +55,9 @@ a program other than the shell runs in it, e.g. `Close session "shell"? "claude"
 running.`; an idle shell or an exited session closes at once. `mindal session close` and
 `mindal workspace close` never ask.
 
+Right-click a session in the sidebar to rename or close it, or a workspace to add a session to
+it, rename or close it.
+
 ## The `mindal` CLI
 
 Every session gets the `mindal` command on its `PATH`: Mindal writes a small shim to

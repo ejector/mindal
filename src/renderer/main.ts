@@ -10,9 +10,11 @@ import {
   TITLE_BAR_HEIGHT,
   TRAFFIC_LIGHT_GAP,
   type PageMenu,
+  type PageMenuItem,
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
+import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
@@ -122,6 +124,21 @@ async function closeAsking(method: string, params: Record<string, unknown>): Pro
   else terminals.focus();
 }
 
+/**
+ * The page menu (Windows and Linux): main describes the installed app menu, or null on macOS. It
+ * also decides how context menus are shown: drawn by the page where it draws the app menu, native
+ * otherwise.
+ */
+const pageMenuAnswer = run<PageMenu | null>('app.menu');
+
+/** A context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
+async function contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null> {
+  if (await pageMenuAnswer) {
+    return new Promise((resolve) => showPopupMenu(items, x, y, { run: resolve, closed: () => resolve(null) }));
+  }
+  return (await run<string | null>('app.contextMenu', { items, x, y })) ?? null;
+}
+
 const actions = {
   /** The user opens a session (click, shortcut, keyboard in the sidebar). */
   selectSession(id: SessionId, focusTerminal = true): void {
@@ -174,6 +191,7 @@ const sidebar = new Sidebar(
     ...actions,
     newSession: (workspace) => void actions.newSession(workspace),
     newWorkspace: () => void actions.newWorkspace(),
+    contextMenu,
   },
   api.platform,
 );
@@ -237,9 +255,8 @@ api.onWindowState((message) => {
 void run<WindowStateMessage>('app.windowState').then((message) => {
   if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
 });
-// The page menu (Windows and Linux): main describes the installed app menu, or null on macOS.
-// An item runs with the terminal focused, so Copy and Paste act on it.
-void run<PageMenu | null>('app.menu').then((menu) => {
+// The page menu's items run with the terminal focused, so Copy and Paste act on it.
+void pageMenuAnswer.then((menu) => {
   if (!menu) return;
   titleBar.setMenu(menu, {
     run: (id) => {

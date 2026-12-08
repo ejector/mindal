@@ -1,6 +1,9 @@
 // Closing a session or workspace from the window asks first while a program runs in it (the ×
-// buttons, the Close Session shortcut); an idle shell closes at once, and the CLI never asks. The
-// native question is replaced in main through `app.evaluate`, as in `lifecycle.spec.ts`.
+// buttons, the Close Session shortcut, the sidebar's context menu); an idle shell closes at once,
+// and the CLI never asks. The native question is replaced in main through `app.evaluate`, as in
+// `lifecycle.spec.ts`. The sidebar's context menu is tested as the page draws it
+// (`MINDAL_TEST_PAGE_MENU=1` on macOS too), and on macOS as a native menu with `Menu.popup`
+// replaced in main.
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
@@ -12,6 +15,7 @@ import {
   mindalJson,
   readySelectedSession,
   screenshot,
+  selectedSession,
   sessionRow,
   workspaceGroup,
   windows,
@@ -34,9 +38,12 @@ test.afterEach(async () => {
   launched = null;
 });
 
-/** The app without the test switch that answers questions, so the close question is asked. */
-async function launchAsking(): Promise<LaunchedApp> {
-  launched = await launchApp({ env: { MINDAL_TEST_AUTO_CONFIRM: '' } });
+/**
+ * The app without the test switch that answers questions, so the close question is asked;
+ * `pageMenu`: the page draws its menus (the context menu too) on every OS.
+ */
+async function launchAsking({ pageMenu = false } = {}): Promise<LaunchedApp> {
+  launched = await launchApp({ env: { MINDAL_TEST_AUTO_CONFIRM: '', ...(pageMenu ? { MINDAL_TEST_PAGE_MENU: '1' } : {}) } });
   return launched;
 }
 
@@ -292,4 +299,194 @@ test("an agent's close while the question is open takes the question away", asyn
   await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'next']);
   await clickSessionClose(window, 'next');
   await expect(sessionRow(window, 'next')).toHaveCount(0);
+});
+
+/** The page-drawn context menu. */
+function contextMenu(window: Page) {
+  return window.locator('.context-menu');
+}
+
+/** An item of the open context menu, by its label. */
+function contextItem(window: Page, label: string) {
+  return contextMenu(window).locator('.context-menu-entry', { hasText: new RegExp(`^${label}$`) });
+}
+
+/** The labels of the open context menu's items. */
+function contextLabels(window: Page): Promise<string[]> {
+  return contextMenu(window).locator('.menu-label').allTextContents();
+}
+
+/** Right-clicks a session's row. */
+async function rightClickSession(window: Page, name: string): Promise<void> {
+  await sessionRow(window, name).locator('.session-name').click({ button: 'right' });
+  await expect(contextMenu(window)).toBeVisible();
+}
+
+/** Right-clicks a workspace's row. */
+async function rightClickWorkspace(window: Page, name: string): Promise<void> {
+  await workspaceGroup(window, name).locator('.workspace-name').click({ button: 'right' });
+  await expect(contextMenu(window)).toBeVisible();
+}
+
+const terminalFocused = (window: Page) => window.locator('.xterm-helper-textarea:focus');
+
+test.describe('the sidebar context menu (drawn by the page)', () => {
+  test("a session's menu: outlined row, no selection change; Escape and a press outside close it", async () => {
+    const launch = await launchAsking({ pageMenu: true });
+    const { window, dataDir } = launch;
+    const shell = await readySelectedSession(launch);
+    await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other']);
+    await expect(sessionRow(window, 'other')).toBeVisible();
+    await sessionRow(window, 'shell').click();
+    await expect(terminalFocused(window)).toHaveCount(1);
+
+    await rightClickSession(window, 'other');
+    expect(await contextLabels(window)).toEqual(['Rename…', 'Close Session']);
+    await expect(sessionRow(window, 'other')).toHaveClass(/context-target/);
+    await expect(contextMenu(window)).toBeFocused();
+    expect(await selectedSession(window)).toBe(shell);
+    // Inside the window, at the mouse.
+    const box = (await contextMenu(window).boundingBox())!;
+    const row = (await sessionRow(window, 'other').boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(row.y);
+    expect(box.y).toBeLessThan(row.y + row.height);
+    await contextItem(window, 'Close Session').hover();
+    await screenshot(window, 'context-menu-session');
+
+    // Escape closes it and gives the focus back to the terminal.
+    await window.keyboard.press('Escape');
+    await expect(contextMenu(window)).toHaveCount(0);
+    await expect(sessionRow(window, 'other')).not.toHaveClass(/context-target/);
+    await expect(terminalFocused(window)).toHaveCount(1);
+
+    // A press outside (on nothing that takes the focus) closes it; the terminal keeps the focus.
+    await rightClickSession(window, 'other');
+    await window.locator('.sidebar-title').click();
+    await expect(contextMenu(window)).toHaveCount(0);
+    await expect(terminalFocused(window)).toHaveCount(1);
+
+    // A right-click on another row replaces the menu.
+    await rightClickSession(window, 'other');
+    await rightClickWorkspace(window, 'default');
+    await expect(contextMenu(window)).toHaveCount(1);
+    expect(await contextLabels(window)).toEqual(['New Session', 'Rename…', 'Close Workspace']);
+    await expect(sessionRow(window, 'other')).not.toHaveClass(/context-target/);
+    await window.keyboard.press('Escape');
+    await expect(terminalFocused(window)).toHaveCount(1);
+    expect(await selectedSession(window)).toBe(shell);
+  });
+
+  test('Rename… starts the inline rename; the keyboard picks items', async () => {
+    const launch = await launchAsking({ pageMenu: true });
+    const { window, dataDir } = launch;
+    const shell = await readySelectedSession(launch);
+    await rightClickSession(window, 'shell');
+    await contextItem(window, 'Rename…').click();
+    await expect(contextMenu(window)).toHaveCount(0);
+    const input = window.locator('.rename-input');
+    await expect(input).toBeFocused();
+    await input.fill('renamed');
+    await input.press('Enter');
+    await expect(sessionRow(window, 'renamed')).toBeVisible();
+    expect(await sessionNames(dataDir)).toEqual(['renamed']);
+
+    // Up/Down, End and Home move over the items; Enter runs the active one (Rename…).
+    await rightClickWorkspace(window, 'default');
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) await window.keyboard.press(key);
+    await expect(contextMenu(window).locator('.menu-entry.active')).toHaveText('New Session');
+    await window.keyboard.press('End');
+    await expect(contextMenu(window).locator('.menu-entry.active')).toHaveText('Close Workspace');
+    await window.keyboard.press('Home');
+    await window.keyboard.press('ArrowDown');
+    await window.keyboard.press('Enter');
+    await expect(window.locator('.rename-input')).toBeFocused();
+    await window.keyboard.press('Escape');
+    await expect(window.locator('.rename-input')).toHaveCount(0);
+    // No menu while a name is being edited.
+    const row = window.locator(`.session[data-id="${shell}"]`);
+    await row.dblclick();
+    await expect(window.locator('.rename-input')).toBeFocused();
+    await row.click({ button: 'right' });
+    await expect(contextMenu(window)).toHaveCount(0);
+    await expect(window.locator('.rename-input')).toBeFocused();
+  });
+
+  test('Close Session closes an idle shell at once and asks while a program runs', async () => {
+    const launch = await launchAsking({ pageMenu: true });
+    const { app, window, dataDir } = launch;
+    const shell = await readySelectedSession(launch);
+    await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'idle']);
+    await expect(sessionRow(window, 'idle')).toBeVisible();
+
+    // Idle: no question (one would stay open).
+    await stubQuestion(app, null);
+    await rightClickSession(window, 'idle');
+    await contextItem(window, 'Close Session').click();
+    await expect(sessionRow(window, 'idle')).toHaveCount(0);
+    expect(await asked(app)).toEqual([]);
+
+    // A program runs: asks; Cancel keeps it, Close closes it.
+    await runProgram(launch, shell);
+    await stubQuestion(app, 1);
+    await rightClickSession(window, 'shell');
+    await contextItem(window, 'Close Session').click();
+    await expect.poll(() => asked(app)).toEqual([sessionQuestion('shell')]);
+    expect(await sessionNames(dataDir)).toEqual(['shell']);
+    await stubQuestion(app, 0);
+    await rightClickSession(window, 'shell');
+    await contextItem(window, 'Close Session').click();
+    await expect(sessionRow(window, 'shell')).toHaveCount(0);
+    expect(await asked(app)).toHaveLength(2);
+    await expect(window.locator('.error-bar')).toBeHidden();
+  });
+
+  test("a workspace's menu adds a session and closes the workspace", async () => {
+    const launch = await launchAsking({ pageMenu: true });
+    const { app, window, dataDir } = launch;
+    await readySelectedSession(launch);
+    await mindalJson<Workspace>(dataDir, ['workspace', 'new', 'extra', '--cwd', join(dataDir, 'home')]);
+    await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'extra', '--name', 'first']);
+    await expect(sessionRow(window, 'first')).toBeVisible();
+
+    await rightClickWorkspace(window, 'extra');
+    await contextItem(window, 'New Session').hover();
+    await screenshot(window, 'context-menu-workspace');
+    await contextItem(window, 'New Session').click();
+    await expect(workspaceGroup(window, 'extra').locator('.session')).toHaveCount(2);
+    const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list', '--workspace', 'extra']);
+    expect(sessions).toHaveLength(2);
+    expect(await selectedSession(window)).toBe(sessions[1]!.id);
+
+    // Idle shells only: closes without a question.
+    await stubQuestion(app, null);
+    await rightClickWorkspace(window, 'extra');
+    await contextItem(window, 'Close Workspace').click();
+    await expect(workspaceGroup(window, 'extra')).toHaveCount(0);
+    expect(await asked(app)).toEqual([]);
+  });
+});
+
+test('on macOS the context menu is a native menu', async () => {
+  test.skip(!mac, 'the page draws the context menu off macOS');
+  const launch = await launchAsking();
+  const { app, window, dataDir } = launch;
+  await readySelectedSession(launch);
+  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other']);
+  await expect(sessionRow(window, 'other')).toBeVisible();
+  await stubQuestion(app, null);
+  // The native popup records its labels and picks Close Session, then closes.
+  await app.evaluate(({ Menu }) => {
+    const g = globalThis as { popups?: string[][] };
+    g.popups = [];
+    Menu.prototype.popup = function (this: Electron.Menu, options?: Electron.PopupOptions) {
+      g.popups!.push(this.items.map((item) => (item.type === 'separator' ? '-' : item.label)));
+      (this.items.find((item) => item.label === 'Close Session')?.click as (() => void) | undefined)?.();
+      options?.callback?.();
+    };
+  });
+  await sessionRow(window, 'other').locator('.session-name').click({ button: 'right' });
+  await expect(sessionRow(window, 'other')).toHaveCount(0);
+  expect(await app.evaluate(() => (globalThis as { popups?: string[][] }).popups)).toEqual([['Rename…', 'Close Session']]);
+  await expect(contextMenu(window)).toHaveCount(0);
+  expect(await sessionNames(dataDir)).toEqual(['shell']);
 });

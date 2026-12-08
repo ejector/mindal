@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import type { PageMenu } from '../preload/messages';
+import type { PageMenu, PageMenuItem } from '../preload/messages';
 import { appPage } from './app-page';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
@@ -116,6 +116,25 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
 }
 
 /**
+ * A sidebar row's context menu as a native menu (macOS) at (`x`, `y`) in `window`: resolves with
+ * the picked item's id (null: none) once the menu has closed, so the page runs the item after it.
+ */
+function popupMenu(items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null): Promise<string | null> {
+  return new Promise((resolve) => {
+    let picked: string | null = null;
+    const menu = Menu.buildFromTemplate(
+      items.map((item): Electron.MenuItemConstructorOptions =>
+        item.kind === 'separator'
+          ? { type: 'separator' }
+          : { label: item.label, enabled: item.enabled, click: () => (picked = item.id) },
+      ),
+    );
+    const target = window && !window.isDestroyed() ? window : undefined;
+    menu.popup({ window: target, x, y, callback: () => resolve(picked) });
+  });
+}
+
+/**
  * Asks before closing a session or workspace a program runs in: Close (the default, as VS Code's
  * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS, on the window
  * shown first when it is hidden or minimized. `signal` takes the question away (an agent closed
@@ -191,6 +210,7 @@ async function start(): Promise<void> {
       appMenu,
       runMenuItem,
       windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
+      popupMenu,
       confirmClose,
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
