@@ -1,6 +1,6 @@
 // Renderer entry: the window's state (from `app.state` and Model events), the title bar, the
 // sidebar, the terminal area and the app menu's commands. Everything is asked of main; the window stores
-// nothing.
+// only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
@@ -10,13 +10,16 @@ import {
   TITLE_BAR_HEIGHT,
   TRAFFIC_LIGHT_GAP,
   type PageMenu,
+  type PageMenuItem,
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
+import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
 import { SessionBar } from './session-bar';
+import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
 import { TERMINAL_FONT_FAMILY, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
@@ -114,6 +117,38 @@ function markShownSeen(opened: boolean): void {
   );
 }
 
+/**
+ * A close from the window (`app.closeSession` / `app.closeWorkspace`). When the user keeps it at
+ * the question, the focus goes back where it was (the terminal after the shortcut). A sidebar
+ * button (the × that started the close, focused by its click) does not count: the terminal gets
+ * the focus then.
+ */
+async function closeAsking(method: string, params: Record<string, unknown>): Promise<void> {
+  const before = document.activeElement;
+  const result = await run<{ closed: boolean }>(method, params);
+  if (result?.closed !== false) return;
+  const sidebarButton = before instanceof HTMLButtonElement && sidebarElement.contains(before);
+  if (before instanceof HTMLElement && before.isConnected && before !== document.body && !sidebarButton) before.focus();
+  else terminals.focus();
+}
+
+/**
+ * The page menu (Windows and Linux): main describes the installed app menu, or null on macOS. It
+ * also decides how context menus are shown: drawn by the page where it draws the app menu, native
+ * otherwise.
+ */
+const pageMenuAnswer = run<PageMenu | null>('app.menu');
+
+/** A context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
+async function contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null> {
+  if (await pageMenuAnswer) {
+    return new Promise((resolve) =>
+      showPopupMenu(items, x, y, { run: resolve, closed: () => resolve(null), focusFallback: () => terminals.focus() }),
+    );
+  }
+  return (await run<string | null>('app.contextMenu', { items, x, y })) ?? null;
+}
+
 const actions = {
   /** The user opens a session (click, shortcut, keyboard in the sidebar). */
   selectSession(id: SessionId, focusTerminal = true): void {
@@ -143,11 +178,13 @@ const actions = {
     state.select(created.session.id);
     terminals.focus();
   },
+  /** Closes a session; main asks first when a program runs in it. */
   closeSession(id: SessionId | null = state.selected): void {
-    if (id !== null) void run('session.close', { session: id });
+    if (id !== null) void closeAsking('app.closeSession', { session: id });
   },
+  /** Closes a workspace; main asks first when a program runs in one of its sessions. */
   closeWorkspace(id: WorkspaceId): void {
-    void run('workspace.close', { workspace: id });
+    void closeAsking('app.closeWorkspace', { workspace: id });
   },
   async renameSession(id: SessionId, name: string): Promise<void> {
     await run('session.rename', { session: id, name });
@@ -164,8 +201,14 @@ const sidebar = new Sidebar(
     ...actions,
     newSession: (workspace) => void actions.newSession(workspace),
     newWorkspace: () => void actions.newWorkspace(),
+    contextMenu,
   },
   api.platform,
+);
+// The sidebar's right edge resizes it; the width is the one thing the window keeps itself. While
+// it is dragged, the shown terminal's column changes are paced.
+new SidebarSash(document.getElementById('sidebar-sash')!, sidebarElement, window.localStorage, (dragging) =>
+  terminals.setColumnPacing(dragging),
 );
 
 state.onChange(() => {
@@ -230,9 +273,8 @@ api.onWindowState((message) => {
 void run<WindowStateMessage>('app.windowState').then((message) => {
   if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
 });
-// The page menu (Windows and Linux): main describes the installed app menu, or null on macOS.
-// An item runs with the terminal focused, so Copy and Paste act on it.
-void run<PageMenu | null>('app.menu').then((menu) => {
+// The page menu's items run with the terminal focused, so Copy and Paste act on it.
+void pageMenuAnswer.then((menu) => {
   if (!menu) return;
   titleBar.setMenu(menu, {
     run: (id) => {
@@ -264,6 +306,7 @@ Object.defineProperty(window, 'mindalDebug', {
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
     terminalSize: (session: SessionId): { cols: number; rows: number } | null => terminals.view(session)?.size ?? null,
     bar: (): string => sessionBar.text(),
+    cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
   },
 });
 

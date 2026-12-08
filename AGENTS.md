@@ -15,6 +15,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Title bar (page-drawn bar and menu) plan and decisions: [`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md)
 - Release builds (packaging, release workflow) plan and decisions: [`docs/plans/2026-12-08-release-builds.md`](docs/plans/2026-12-08-release-builds.md)
 - Shift+Enter (ESC CR for a new line in Claude Code) plan and decisions: [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md)
+- Close confirmation and sidebar context menu plan and decisions: [`docs/plans/2026-12-08-close-confirm.md`](docs/plans/2026-12-08-close-confirm.md)
 - Session bar (per-session Claude plan, limits and cost under the terminal) plan and decisions: [`docs/plans/2026-12-08-session-bar.md`](docs/plans/2026-12-08-session-bar.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
@@ -55,7 +56,7 @@ Tests must never touch the real user setup:
   `extra`.
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
-- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit confirmation) and writes
+- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and writes
   screenshots to `test-results/screenshots/`.
 
 ## Commands
@@ -129,10 +130,17 @@ src/
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
-                        title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
-                        terminal-view.ts, lock-line.ts, session-bar.ts (the selected
-                        session's bar under the terminal), styles.css (own tsconfig with DOM
-                        types)
+                        context-menu.ts (the sidebar's context menu items and the popup's
+                        state, no DOM), popup-menu.ts (the page-drawn context menu's DOM),
+                        menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
+                        title-bar.ts and popup-menu.ts),
+                        sidebar-width.ts (the sidebar's width limits and saved value,
+                        no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
+                        kept in localStorage), column-pacer.ts (the terminal's column
+                        changes paced during a sidebar drag, no DOM), title-bar.ts (the
+                        title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
+                        lock-line.ts, session-bar.ts (the selected session's bar under the
+                        terminal), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`), claude-plan.ts
@@ -203,7 +211,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
-  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`, `wheel.ts`); the menu
+  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
+  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`); the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -219,8 +228,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given,
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
-  text; `attaches(session)` counts a view's snapshots, `terminalSize(session)` gives its cols and
-  rows, `bar()` the session bar's text).
+  text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
+  `terminalSize(session)` its cols and rows, `bar()` the session bar's text).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the
@@ -241,6 +250,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   off macOS only, with keys sent from main by `webContents.sendInputEvent` (Playwright's CDP
   keys never reach accelerators; on macOS synthesized keys do not reach the app menu's key
   equivalents either); those tests and the window-buttons checks run only in CI.
+- Close confirmation and context menu E2E (`tests/e2e/close-confirm.spec.ts`): launched with
+  `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
+  (it records the questions). `MINDAL_TEST_PAGE_MENU=1` makes the page draw the sidebar's context
+  menu too, so its tests and screenshots run on every OS; the native context menu (macOS) is
+  tested with `Menu.prototype.popup` replaced in main (it records the labels and clicks an item,
+  before or after the close callback); Ctrl+click is checked there as macOS's secondary click.
 
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs

@@ -15,6 +15,8 @@
   --selected: #37373d;
   --selected-focus: #04395e;
   --accent: #3794ff;
+  /* The sash's line: a light grey, quieter than --accent in a terminal app. */
+  --sash-hover: #9d9d9d;
   --error: #f14c4c;
   --blocked: #e9a23b;
   --done: #3fb950;
@@ -159,12 +161,11 @@ body {
   background: rgba(255, 255, 255, 0.1);
 }
 
-/* The open list: a dark dropdown below its top-level item, above the sidebar and the terminal. */
-.titlebar-dropdown {
+/* A menu's list: the page menu's open list (`.titlebar-dropdown`) and the sidebar's context menu
+   (`.context-menu`), dark, above the sidebar and the terminal. */
+.menu-list {
   position: fixed;
   z-index: 1000;
-  min-width: 220px;
-  max-height: calc(100vh - var(--titlebar-height) - 8px);
   overflow-y: auto;
   box-sizing: border-box;
   padding: 4px;
@@ -178,7 +179,19 @@ body {
   -webkit-app-region: no-drag;
 }
 
-.titlebar-menu-entry {
+/* The page menu's open list, below its top-level item. */
+.titlebar-dropdown {
+  min-width: 220px;
+  max-height: calc(100vh - var(--titlebar-height) - 8px);
+}
+
+/* The sidebar's context menu, at the mouse. */
+.context-menu {
+  min-width: 180px;
+  max-height: calc(100vh - 8px);
+}
+
+.menu-entry {
   display: flex;
   align-items: center;
   gap: 24px;
@@ -189,33 +202,33 @@ body {
   cursor: default;
 }
 
-.titlebar-menu-entry.active {
+.menu-entry.active {
   background: var(--selected-focus);
   color: #fff;
 }
 
-.titlebar-menu-entry.disabled {
+.menu-entry.disabled {
   color: #6b6b6b;
 }
 
-.titlebar-menu-label {
+.menu-label {
   flex: 1;
 }
 
-.titlebar-menu-accelerator {
+.menu-accelerator {
   color: var(--text-dim);
   text-align: right;
 }
 
-.titlebar-menu-entry.active .titlebar-menu-accelerator {
+.menu-entry.active .menu-accelerator {
   color: #ddd;
 }
 
-.titlebar-menu-entry.disabled .titlebar-menu-accelerator {
+.menu-entry.disabled .menu-accelerator {
   color: #555;
 }
 
-.titlebar-menu-separator {
+.menu-separator {
   height: 1px;
   margin: 4px 0;
   background: #454545;
@@ -326,6 +339,13 @@ body {
 
 .sidebar-list:focus .session.selected.cursor {
   background: var(--selected-focus);
+}
+
+/* The row a context menu is open for (right-click does not select it). */
+.workspace-row.context-target,
+.session.context-target {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 /* Status indicators: working spins, blocked/done/error are badges, idle shows nothing. */
@@ -441,6 +461,51 @@ body {
   border-radius: 2px;
   padding: 0 3px;
   outline: none;
+}
+
+/* The sidebar's drag handle: a zero-width item between the sidebar and the terminal area. Its
+   ::before is the hit area (events on a pseudo-element go to its element): the sidebar's 1 px
+   border and 3 px of the terminal area's empty 8 px inset, never the sidebar's scrollbar or
+   xterm.js. Its z-index stays below every overlay over the sidebar or the terminal (the page
+   menu's lists, the error bar): a new overlay keeps a higher one. No -webkit-app-region: it
+   never drags the window. */
+#sidebar-sash {
+  flex: none;
+  width: 0;
+  position: relative;
+  z-index: 5;
+  cursor: ew-resize;
+  /* A touch or pen drag stays a drag: no pan gesture takes it over with a pointercancel. */
+  touch-action: none;
+}
+
+#sidebar-sash::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 4px;
+  background: transparent;
+  transition: background-color 0.1s ease-out;
+}
+
+/* The line: after a short hover (as VS Code's sash), at once while dragging. */
+#sidebar-sash:hover::before {
+  background: var(--sash-hover);
+  transition-delay: 300ms;
+}
+
+#sidebar-sash.dragging::before {
+  background: var(--sash-hover);
+  transition: none;
+}
+
+/* While dragging: the resize cursor on the whole page, no text selection. */
+body.sidebar-resizing,
+body.sidebar-resizing * {
+  cursor: ew-resize !important;
+  user-select: none !important;
 }
 
 /* Terminal area */
@@ -595,6 +660,8 @@ body {
   background: #5a1d1d;
   border: 1px solid var(--error);
   color: #fff;
+  /* Above the sidebar's sash, which it may cross in a narrow window. */
+  z-index: 10;
 }
 
 /* Above the session bar while it is shown. */

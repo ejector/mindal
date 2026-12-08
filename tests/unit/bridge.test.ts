@@ -1,20 +1,23 @@
 // The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
-// new workspaces from the folder picker, the page menu and the window state.
+// new workspaces from the folder picker, the page menu, the window state and the close confirmation.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
-import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
-import type { OutputMessage, PageMenu, SnapshotResult, WindowState } from '../../src/preload/messages';
+import type { CloseQuestion } from '../../src/main/lifecycle';
+import type { OutputMessage, PageMenu, PageMenuItem, SnapshotResult, WindowState } from '../../src/preload/messages';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
   readonly written: Array<string | Buffer> = [];
   readonly sizes: Array<[number, number]> = [];
+  /** What `foreground()` answers: the program in front of the shell, null (the shell), undefined (unknown). */
+  foregroundName: string | null | undefined = null;
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(readonly options: PtySpawnOptions) {}
@@ -34,6 +37,9 @@ class FakePty implements PtyProcess {
   }
   kill(): void {
     for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
+  }
+  async foreground(): Promise<string | null | undefined> {
+    return this.foregroundName;
   }
   output(data: string): void {
     for (const l of this.dataListeners) l(data);
@@ -294,6 +300,65 @@ describe('WindowBridge', () => {
     await expect((await setup()).bridge.invoke('app.runMenuItem', { id: 'edit.copy' })).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('pops up a native context menu and answers the picked id', async () => {
+    const calls: unknown[][] = [];
+    const items: PageMenuItem[] = [
+      { kind: 'item', id: 'session.rename', label: 'Rename…', accelerator: null, enabled: true },
+      { kind: 'separator' },
+      { kind: 'item', id: 'session.close', label: 'Close Session', accelerator: null, enabled: false },
+    ];
+    let picked: string | null = 'session.rename';
+    const { bridge } = await setup({
+      appMenu: () => null,
+      popupMenu: async (...args) => {
+        calls.push(args);
+        return picked;
+      },
+    });
+    expect(await bridge.invoke('app.contextMenu', { items, x: 10.4, y: 20.6 })).toBe('session.rename');
+    expect(calls).toEqual([[items, 10, 21]]);
+    picked = null;
+    expect(await bridge.invoke('app.contextMenu', { items, x: 0, y: 0 })).toBeNull();
+    // Missing accelerator and enabled: no shortcut, enabled.
+    await bridge.invoke('app.contextMenu', { items: [{ kind: 'item', id: 'a', label: 'A' }], x: 1, y: 2 });
+    expect(calls[2]).toEqual([[{ kind: 'item', id: 'a', label: 'A', accelerator: null, enabled: true }], 1, 2]);
+  });
+
+  it('refuses a native context menu where the page draws its menus, and bad params', async () => {
+    const menu: PageMenu = [{ label: 'File', items: [] }];
+    const popped: unknown[] = [];
+    const popupMenu = async (items: PageMenuItem[]) => (popped.push(items), null);
+    const item: PageMenuItem = { kind: 'item', id: 'a', label: 'A', accelerator: null, enabled: true };
+    const paged = (await setup({ appMenu: () => menu, popupMenu })).bridge;
+    await expect(paged.invoke('app.contextMenu', { items: [item], x: 1, y: 1 })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    const { bridge } = await setup({ appMenu: () => null, popupMenu });
+    const bad: unknown[] = [
+      undefined,
+      {},
+      { items: [], x: 1, y: 1 },
+      { items: 'a', x: 1, y: 1 },
+      { items: Array.from({ length: 65 }, () => item), x: 1, y: 1 },
+      { items: [item], x: '1', y: 1 },
+      { items: [item], x: 1, y: Number.NaN },
+      { items: [item], x: 1 },
+      { items: [null], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: '', label: 'A' }], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: 'a', label: '' }], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: 'a', label: 'A', enabled: 'yes' }], x: 1, y: 1 },
+      { items: [{ kind: 'item', id: 'a', label: 'A', accelerator: 3 }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', id: 'a', label: 'A' }], x: 1, y: 1 },
+    ];
+    for (const params of bad) {
+      await expect(bridge.invoke('app.contextMenu', params as Record<string, unknown>)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(popped).toEqual([]);
+    // Without native menus (no `popupMenu`): refused.
+    await expect((await setup()).bridge.invoke('app.contextMenu', { items: [item], x: 1, y: 1 })).rejects.toMatchObject({
+      code: 'internal',
+    });
+  });
+
   it("serves the window's state", async () => {
     let fullScreen = false;
     const { bridge } = await setup({ windowState: () => ({ fullScreen }) });
@@ -374,6 +439,228 @@ describe('WindowBridge', () => {
     const created = (await bridge.invoke('workspace.new', undefined)) as { workspace: Workspace; session: Session };
     expect(created.workspace).toMatchObject({ name: 'home', cwd: picked, sessions: [created.session.id] });
     expect(created.session).toMatchObject({ workspace: created.workspace.id, name: 'shell', cwd: picked, owner: 'user' });
+  });
+
+  describe('closing from the window', () => {
+    /** A `confirmClose` that records the questions and answers them with `answer` (a pending promise: never). */
+    function asker(answer: boolean | 'pending' = true) {
+      const asked: Array<{ question: CloseQuestion; signal: AbortSignal }> = [];
+      const confirmClose = vi.fn((question: CloseQuestion, signal: AbortSignal) => {
+        asked.push({ question, signal });
+        if (answer !== 'pending') return Promise.resolve(answer);
+        // Like Electron's message box: an aborted question is answered as cancelled.
+        return new Promise<boolean>((resolve) => signal.addEventListener('abort', () => resolve(false)));
+      });
+      return { asked, confirmClose };
+    }
+    const ids = (core: Core) => core.model.listSessions().map((s) => s.id);
+
+    it('closes an idle shell without asking', async () => {
+      const { asked, confirmClose } = asker(false);
+      const { core, bridge, session } = await setup({ confirmClose });
+      expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: true });
+      expect(asked).toEqual([]);
+      expect(ids(core)).toEqual([]);
+    });
+
+    it('asks before closing a session a program runs in: Cancel keeps it, Close closes it', async () => {
+      let answer = false;
+      const confirmClose = vi.fn(async () => answer);
+      const { core, bridge, session, pty } = await setup({ confirmClose });
+      pty.foregroundName = 'claude';
+      expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: false });
+      expect(confirmClose).toHaveBeenCalledWith(
+        { message: 'Close session "shell"?', detail: '"claude" is still running.' },
+        expect.any(AbortSignal),
+      );
+      expect(ids(core)).toEqual([session.id]);
+      expect(pty.written).toEqual([]);
+
+      answer = true;
+      expect(await bridge.invoke('app.closeSession', { session: 'shell', workspace: 'default' })).toEqual({ closed: true });
+      expect(ids(core)).toEqual([]);
+    });
+
+    it('asks for a running exec session and a program found only by the OSC 133 marks', async () => {
+      const { asked, confirmClose } = asker(false);
+      const { core, backend, bridge, pty, session } = await setup({ confirmClose });
+      const exec = (await core.dispatch('session.create', { workspace: 'default', exec: 'sleep 100' })) as Session;
+      expect(await bridge.invoke('app.closeSession', { session: exec.id })).toEqual({ closed: false });
+      expect(asked[0]!.question).toEqual({ message: 'Close session "sleep"?', detail: '"sleep" is still running.' });
+
+      // The foreground is unknown (Windows): a command line between C and D counts, name unknown.
+      pty.foregroundName = undefined;
+      pty.output('\x1b]133;C\x07');
+      expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: false });
+      expect(asked[1]!.question.detail).toBe('A program is still running.');
+
+      // The exec program exited: no question.
+      backend.spawned[1]!.kill();
+      await vi.waitFor(() => expect(core.model.getSession(exec.id)?.state).toBe('exited'));
+      expect(await bridge.invoke('app.closeSession', { session: exec.id })).toEqual({ closed: true });
+      expect(asked).toHaveLength(2);
+    });
+
+    it('asks before closing a workspace only when a program runs in one of its sessions', async () => {
+      const { asked, confirmClose } = asker(false);
+      const { core, backend, bridge, pty } = await setup({ confirmClose });
+      const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
+      const agent = (await core.dispatch('session.create', { workspace: ws.id, name: 'agent' })) as Session;
+      await core.dispatch('session.create', { workspace: ws.id, name: 'idle' });
+      backend.spawned.at(-2)!.foregroundName = 'claude';
+      pty.foregroundName = 'vim'; // in another workspace: not asked about
+
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
+      expect(asked.map((a) => a.question)).toEqual([
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
+      ]);
+      expect(core.model.getWorkspace(ws.id)).toBeDefined();
+
+      // Idle shells only: closes at once.
+      backend.spawned.at(-2)!.foregroundName = null;
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: ws.id })).toEqual({ closed: true });
+      expect(asked).toHaveLength(1);
+      expect(core.model.getWorkspace(ws.id)).toBeUndefined();
+      expect(core.model.getSession(agent.id)).toBeUndefined();
+    });
+
+    it('closes a workspace once the user confirms', async () => {
+      const { asked, confirmClose } = asker(true);
+      const { core, backend, bridge } = await setup({ confirmClose });
+      const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
+      await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
+      await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
+      backend.spawned.at(-2)!.foregroundName = 'claude';
+      backend.spawned.at(-1)!.foregroundName = 'npm';
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
+      expect(asked[0]!.question.detail).toBe('Programs are still running in 2 sessions: "agent" (claude), "build" (npm).');
+      expect(core.model.getWorkspace(ws.id)).toBeUndefined();
+    });
+
+    it('asks again when a program the question did not name runs once Close is confirmed', async () => {
+      const answers: Array<() => Promise<boolean>> = [];
+      const asked: CloseQuestion[] = [];
+      const confirmClose = vi.fn((question: CloseQuestion) => {
+        asked.push(question);
+        return answers.shift()!();
+      });
+      const { core, backend, bridge } = await setup({ confirmClose });
+      const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
+      await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
+      backend.spawned.at(-1)!.foregroundName = 'claude';
+
+      // While the question is open, an agent adds a session that runs a build: asked again with
+      // both; Cancel keeps the workspace.
+      answers.push(async () => {
+        await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
+        backend.spawned.at(-1)!.foregroundName = 'npm';
+        return true;
+      });
+      answers.push(async () => false);
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
+      expect(asked).toEqual([
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
+        { message: 'Close workspace "main"?', detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).' },
+      ]);
+      expect(core.model.getWorkspace(ws.id)).toBeDefined();
+
+      // A named program that ended meanwhile, or the same programs again, ask no more: closed.
+      answers.push(async () => {
+        backend.spawned.at(-1)!.foregroundName = null;
+        return true;
+      });
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
+      expect(asked).toHaveLength(3);
+      expect(core.model.getWorkspace(ws.id)).toBeUndefined();
+    });
+
+    it('takes the question away when an agent closes the target, and counts that as closed', async () => {
+      const { asked, confirmClose } = asker('pending');
+      const { core, backend, bridge, session, pty } = await setup({ confirmClose });
+      pty.foregroundName = 'claude';
+      const dispatch = vi.spyOn(core, 'dispatch');
+      const closing = bridge.invoke('app.closeSession', { session: session.id });
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      await core.dispatch('session.close', { session: session.id }); // the agent
+      expect(asked[0]!.signal.aborted).toBe(true);
+      expect(await closing).toEqual({ closed: true });
+      expect(dispatch).toHaveBeenCalledTimes(1); // the agent's close only
+
+      // A workspace: its own close by an agent takes its question away.
+      const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
+      await core.dispatch('session.create', { workspace: ws.id });
+      backend.spawned.at(-1)!.foregroundName = 'npm';
+      const closingWs = bridge.invoke('app.closeWorkspace', { workspace: ws.id });
+      await vi.waitFor(() => expect(asked).toHaveLength(2));
+      await core.dispatch('workspace.close', { workspace: ws.id });
+      expect(await closingWs).toEqual({ closed: true });
+    });
+
+    it('counts a session that vanished during the check or the close as closed', async () => {
+      const { asked, confirmClose } = asker(true);
+      const { core, bridge, session, pty } = await setup({ confirmClose });
+      pty.foregroundName = 'claude';
+      // Closed by an agent while the programs were being checked: no question.
+      const check = core.runningPrograms.bind(core);
+      vi.spyOn(core, 'runningPrograms').mockImplementationOnce(async (sessionIds) => {
+        const running = await check(sessionIds);
+        await core.dispatch('session.close', { session: session.id });
+        return running;
+      });
+      expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: true });
+      expect(asked).toEqual([]);
+
+      // The close itself finds nothing: closed.
+      const other = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
+      vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('not_found', 'gone'));
+      expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: true });
+      // Other errors still fail the request; an unknown session is not found, as before.
+      vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('internal', 'broken'));
+      await expect(bridge.invoke('app.closeSession', { session: other.id })).rejects.toMatchObject({ code: 'internal' });
+      await expect(bridge.invoke('app.closeSession', { session: 's_none' })).rejects.toMatchObject({ code: 'not_found' });
+      await expect(bridge.invoke('app.closeWorkspace', { workspace: 'nope' })).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it('refuses another close while a question is open', async () => {
+      const { asked, confirmClose } = asker('pending');
+      const { core, backend, bridge, session, pty } = await setup({ confirmClose });
+      pty.foregroundName = 'claude';
+      const other = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
+      backend.spawned.at(-1)!.foregroundName = 'npm';
+      const first = bridge.invoke('app.closeSession', { session: session.id });
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: false });
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'default' })).toEqual({ closed: false });
+      expect(asked).toHaveLength(1);
+      // An idle session still closes at once.
+      const idle = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
+      expect(await bridge.invoke('app.closeSession', { session: idle.id })).toEqual({ closed: true });
+
+      // The window goes away: the question too, nothing closes.
+      bridge.dispose();
+      expect(asked[0]!.signal.aborted).toBe(true);
+      expect(await first).toEqual({ closed: false });
+      expect(core.model.getSession(session.id)).toBeDefined();
+    });
+
+    it('closes without asking when there is no confirmation, and through the agent methods', async () => {
+      const { asked, confirmClose } = asker(false);
+      const { core, backend, bridge, pty } = await setup({ confirmClose });
+      pty.foregroundName = 'claude';
+      // `session.close` / `workspace.close` (the agent API's methods) never ask.
+      const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
+      await core.dispatch('session.create', { workspace: ws.id });
+      backend.spawned.at(-1)!.foregroundName = 'npm';
+      await bridge.invoke('session.close', { session: core.model.listSessions()[0]!.id });
+      await bridge.invoke('workspace.close', { workspace: ws.id });
+      expect(asked).toEqual([]);
+      expect(ids(core)).toEqual([]);
+
+      const plain = await setup();
+      plain.pty.foregroundName = 'claude';
+      expect(await plain.bridge.invoke('app.closeSession', { session: plain.session.id })).toEqual({ closed: true });
+      expect(ids(plain.core)).toEqual([]);
+    });
   });
 
   it('stops after dispose', async () => {

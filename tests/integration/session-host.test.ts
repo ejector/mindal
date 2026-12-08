@@ -84,6 +84,23 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     expect(events.cwd).toEqual(['/tmp/osc dir']);
   });
 
+  it('tells the program in the shell\'s foreground: none when idle, sleep while it runs', async () => {
+    const s = makeHost().start(shell());
+    s.input(`echo ready\r`);
+    await waitForLine(s, (l) => l === 'ready');
+    expect(await s.runningProgram()).toBeNull();
+    s.input(`sleep 100\r`);
+    await vi.waitFor(async () => expect(await s.runningProgram()).toBe('sleep'), { timeout: 10_000, interval: 50 });
+    // A background job is not what a close would interrupt.
+    s.input('\x03');
+    s.input(`echo after-int\r`);
+    await waitForLine(s, (l) => l === 'after-int');
+    s.input(`sleep 100 &\r`);
+    s.input(`echo bg-started\r`);
+    await waitForLine(s, (l) => l === 'bg-started');
+    expect(await s.runningProgram()).toBeNull();
+  });
+
   it('reports an exec exit code with the exit line in the terminal and the output stream', async () => {
     const s = makeHost().start(exec(`sh -c 'echo before; exit 3'`));
     const chunks: string[] = [];
@@ -116,9 +133,11 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
   });
 
   it('gives sessions the Mindal variables and removes inherited Claude Code, Mindal and Electron ones', async () => {
-    const s = makeHost().start(exec('env'));
-    await s.whenExited();
-    await s.flush();
+    // The process stays alive after printing, and the test waits for the end marker, not the
+    // exit: on Linux the last output of a process that exits at once can be lost with the PTY's
+    // hangup (in CI the tail of `env`'s output once went missing).
+    const s = makeHost().start(exec('env; echo env-printed; sleep 5'));
+    await waitForLine(s, (line) => line === 'env-printed');
     const lines = s.readText();
     const env = Object.fromEntries(lines.filter((l) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
     expect(env).toMatchObject({
