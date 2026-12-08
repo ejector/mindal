@@ -87,6 +87,9 @@ src/
     bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
                         of a meter, a countdown and the line (no Node APIs: the renderer
                         and the CLI import it)
+    bar-template.ts     renderBarTemplate(): bar items from a template's line for the plan
+                        (`{blocks}` from the status line JSON, `|colour`, empty parts
+                        dropped, mistakes as red items; no Node APIs)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal; the window's xterm.js swallows them (no Node APIs: the
                         renderer imports it, and the theme colours from it)
@@ -126,7 +129,9 @@ src/
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`), claude-plan.ts
                         (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
-                        and the status line JSON)
+                        and the status line JSON), bar-default.txt (the built-in bar template,
+                        bundled with `?raw`), bar-template-file.ts (`<dataDir>/bar.txt` or the
+                        default; `bar customize` copies the default there)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 .github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
