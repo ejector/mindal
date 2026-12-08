@@ -145,10 +145,10 @@ tests stay isolated and a relaunch with the same data folder keeps the width.
 - [x] `npm run typecheck` passes; `npm run build` works
 
 ### Task 3: E2E test and docs
-- [ ] Add `tests/e2e/sidebar-resize.spec.ts`: default 240 at first launch; hover gives `cursor: ew-resize` on the sash; drag +100 px makes the sidebar's computed `width` 100 px larger and lowers the shown terminal's `cols`, and typing a command right after the drag reaches the shown terminal (its echo appears); drag far left → 160; drag far right → `#terminal-area` ≥ 300 and < 310 px; double-click → 240; with enough workspaces to make the list scroll, a press-and-drag 3 px inside the sidebar's right edge leaves the width unchanged; with `MINDAL_TEST_PAGE_MENU=1` and the File list open, the point on the sidebar's border inside the list belongs to the list (`elementFromPoint`) and a click there does not change the width; a dragged width survives a relaunch with the same `dataDir`; screenshot `sidebar-resized`
-- [ ] Run `npm run test:e2e` (all specs) and look at the new screenshot
-- [ ] Update `ARCHITECTURE.md` (renderer modules, the sash and the stored width, the test lists) and `AGENTS.md` (source layout, the list of DOM-free renderer modules)
-- [ ] `npm run typecheck` and `npm test` pass
+- [x] Add `tests/e2e/sidebar-resize.spec.ts`: default 240 at first launch; hover gives `cursor: ew-resize` on the sash; drag +100 px makes the sidebar's computed `width` 100 px larger and lowers the shown terminal's `cols`, and typing a command right after the drag reaches the shown terminal (its echo appears); drag far left → 160; drag far right → `#terminal-area` ≥ 300 and < 310 px; double-click → 240; with enough workspaces to make the list scroll, a press-and-drag 3 px inside the sidebar's right edge leaves the width unchanged; with `MINDAL_TEST_PAGE_MENU=1` and the File list open, the point on the sidebar's border inside the list belongs to the list (`elementFromPoint`) and a click there does not change the width; a dragged width survives a relaunch with the same `dataDir`; screenshot `sidebar-resized`
+- [x] Run `npm run test:e2e` (all specs) and look at the new screenshot
+- [x] Update `ARCHITECTURE.md` (renderer modules, the sash and the stored width, the test lists) and `AGENTS.md` (source layout, the list of DOM-free renderer modules)
+- [x] `npm run typecheck` and `npm test` pass
 
 ## Decisions
 - The chosen width is kept across reloads and restarts in the renderer's `localStorage` (Electron keeps it in `userData`, the data folder), not in main or `state.json`: VS Code keeps its sidebar width too, and nothing in core, the protocol or IPC has to change. Proposed by: architect. Why: a width lost on every relaunch looks broken; tests stay isolated through `MINDAL_DATA_DIR`.

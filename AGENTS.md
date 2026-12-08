@@ -116,7 +116,10 @@ src/
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
-                        title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
+                        sidebar-width.ts (the sidebar's width limits and saved value,
+                        no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
+                        kept in localStorage), title-bar.ts (the title bar and the page
+                        menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
                         types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
@@ -182,7 +185,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
-  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`, `wheel.ts`); the menu
+  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`, `wheel.ts`,
+  `sidebar-width.ts`); the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -197,7 +201,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
   the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
-  `attaches(session)` counts a view's snapshots).
+  `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the
