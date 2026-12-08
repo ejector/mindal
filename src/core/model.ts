@@ -6,15 +6,18 @@ import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import { splitShellWords } from './shell';
-import { parseBarItems } from './bar';
+import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
+import { defaultSettings } from './settings-table';
 import {
   MindalError,
   STATUS_STATES,
+  type BarItem,
   type EventData,
   type EventMessage,
   type EventName,
   type Session,
   type SessionId,
+  type SettingsState,
   type StatusState,
   type UserInput,
   type Workspace,
@@ -65,6 +68,26 @@ function clone<T>(value: T): T {
 
 // ---------------------------------------------------------------------------------------------
 // Parameter helpers
+
+/**
+ * `setBar`'s `memo`: undefined when absent or null, else the JSON value (a copy through JSON, so
+ * only what the wire carries is kept); `invalid_params` when it is not JSON or longer than
+ * `MAX_BAR_MEMO_BYTES` serialized.
+ */
+function barMemo(value: unknown): unknown {
+  if (value === undefined || value === null) return undefined;
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    text = undefined;
+  }
+  if (text === undefined) throw new MindalError('invalid_params', 'memo must be a JSON value');
+  if (new TextEncoder().encode(text).length > MAX_BAR_MEMO_BYTES) {
+    throw new MindalError('invalid_params', `memo must be at most ${MAX_BAR_MEMO_BYTES} bytes as JSON`);
+  }
+  return JSON.parse(text);
+}
 
 function optionalString(params: Params, key: string): string | undefined {
   const value = params?.[key];
@@ -141,6 +164,11 @@ export class Model {
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
   private readonly reported = new Map<SessionId, StatusState | null>();
   /**
+   * The `memo` of each session's last `setBar` (what its drawer keeps between reports, e.g. the
+   * last limit windows of `bar report`). Not in the `Session` wire shape, events or `state.json`.
+   */
+  private readonly barMemos = new Map<SessionId, unknown>();
+  /**
    * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
    * never name a new session. Grows by one short ID per close (about 14 bytes of `state.json`,
    * some 0.5 MB after 36,000 closes), which the debounced state save writes in full.
@@ -152,8 +180,11 @@ export class Model {
   /** Events raised while an event is being sent: they go out after it (see `emitEvent`). */
   private readonly pending: EventMessage[] = [];
   private sending = false;
+  /** The app settings in use (`settings.yaml`); never saved in `state.json`. */
+  private settings: SettingsState;
 
   constructor(options: ModelOptions = {}) {
+    this.settings = { values: defaultSettings(), errors: [] };
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
@@ -408,6 +439,7 @@ export class Model {
     const ws = this.workspaces.get(s.workspace);
     this.sessions.delete(id);
     this.reported.delete(id);
+    this.barMemos.delete(id);
     this.retired.add(id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
     this.emitEvent('session.closed', s);
@@ -477,23 +509,49 @@ export class Model {
   // Bars
 
   /**
-   * `{session, workspace?, items}`: the session's bar (`parseBarItems` checks and normalizes the
-   * items; `[]` clears it). Emits `session.bar` only when the items changed: Claude Code reports
-   * after every message, mostly the same line. An exited session keeps an empty bar (`setExited`
-   * cleared it): items for it are refused with `exited`, as `write` is (a status line run still in
-   * flight when the process exits arrives too late); `[]` is accepted.
+   * `{session, workspace?, items, memo?}`: the session's bar (`parseBarItems` checks and
+   * normalizes the items; `[]` clears it). Emits `session.bar` only when the items changed: Claude
+   * Code reports after every message, mostly the same line. An exited session keeps an empty bar
+   * (`setExited` cleared it): items for it are refused with `exited`, as `write` is (a status line
+   * run still in flight when the process exits arrives too late); `[]` is accepted.
+   * `memo` is any JSON value of at most `MAX_BAR_MEMO_BYTES` serialized, kept with the session for
+   * `getBar` (never shown, sent or saved): replaced on every call, removed when absent or null and
+   * whenever the bar is cleared (`[]`, exit).
    */
   setBar(params: Params): Session {
     const s = this.findSession(params);
     const items = parseBarItems(params?.items);
+    const memo = barMemo(params?.memo);
     if (s.state === 'exited' && items.length > 0) {
       throw new MindalError('exited', `Session ${s.id} has exited`);
     }
+    if (memo === undefined || items.length === 0) this.barMemos.delete(s.id);
+    else this.barMemos.set(s.id, memo);
     if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
       s.bar = items;
       this.emitEvent('session.bar', s);
     }
     return clone(s);
+  }
+
+  /** `{session, workspace?}`: the session's bar items and the `memo` of its last `setBar` (null when none). */
+  getBar(params: Params): { items: BarItem[]; memo: unknown } {
+    const s = this.findSession(params);
+    return { items: clone(s.bar), memo: this.barMemos.has(s.id) ? clone(this.barMemos.get(s.id)) : null };
+  }
+
+  /** The app settings in use and the problems of their file. */
+  getSettings(): SettingsState {
+    return clone(this.settings);
+  }
+
+  /**
+   * The app settings were read again (the core watches `settings.yaml`): kept and sent as
+   * `settings.changed`, also when nothing changed, so every save of a file with errors shows them.
+   */
+  setSettings(state: SettingsState): void {
+    this.settings = clone(state);
+    this.emitEvent('settings.changed', this.settings);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -517,6 +575,7 @@ export class Model {
     const s = this.sessions.get(id);
     if (!s || s.state === 'exited') return;
     // The program that drew the bar is gone with the process.
+    this.barMemos.delete(id);
     if (s.bar.length > 0) {
       s.bar = [];
       this.emitEvent('session.bar', s);

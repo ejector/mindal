@@ -110,14 +110,15 @@ mindal status set <s> error --msg "build failed"
 
 Under the terminal of the selected session the window draws one line, the session bar: for a
 Claude Code session, its plan and either the subscription limits or the money spent, e.g.
-`Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h` or `API │ $1.84`. A session with an empty bar
+`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter, percentage used and
+reset time of each limit) or `API │ $1.84`. A session with an empty bar
 has no line. Claude Code fills it in through its status line command `mindal bar report`
 (`mindal setup claude` installs it), which runs after every Claude message. The bar is cleared
 when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's program
 exits; bars are not kept across a restart of Mindal.
 
 ```sh
-mindal bar show <s>                 # the bar as text, or (empty); --json: the items
+mindal bar show <s>                 # the bar as text, or (empty); --json: all the items
 mindal bar set <s> --items '[{"type": "text", "text": "build "}, {"type": "meter", "value": 0.4}]'
 mindal bar clear <s>                # empty bar: the line goes
 mindal bar customize                # copies the default template to bar.txt, prints its path
@@ -134,14 +135,27 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
 - `{"type": "meter", "value": 0.4, "width": 6}`: `value` 0–1 (clamped) as `▰▰▱▱▱▱`; `width` in
   cells, 1–20, default 6;
 - `{"type": "countdown", "to": 1798761600, "done": "—"}`: the time left until `to` (Unix
-  seconds) as `1d 4h`, `2h 15m`, `15m 30s` or `45s`, counted down every second; `done` (default
-  `—`) once the time is reached;
+  seconds) in whole minutes as `1d 4h`, `2h 15m` or `15m` (`0m` under a minute), redrawn when the
+  shown minute changes; `done` (default `—`) once the time is reached;
+- `{"type": "time", "at": 1798761600, "day": "auto"}`: `at` (Unix seconds) as the window's local
+  time, 24-hour: `18:40` when it is today, `Fri 18:40` on another day; `"day": "never"` always
+  shows `18:40` alone;
 - `{"type": "separator"}`: `│`, dim.
 
+A countdown or a time may have `"repeat"` (seconds, 60 to one year): once its time is reached it
+moves on to the next `to + k·repeat` (`at + k·repeat`), so a countdown starts again from the full
+`repeat` and never shows `done`.
+
 Every item but a separator may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
-`blue`) and `"title"` (a tooltip). At most 32 items; a text or `done` at most 200 characters, a
+`blue`, or a hex colour `#rgb` / `#rrggbb` such as `"#ff8800"`), `"title"` (a tooltip) and
+`"from"` / `"until"` (Unix seconds): the item is shown while `from ≤ now < until` (either may be
+left out), so a line can switch at a given time without a new `bar set`, e.g. a meter `"until":
+T` followed by another `"from": T`. When no item but separators is shown, the line goes, as for
+an empty bar, and `bar show` prints `(empty)`. At most 64 items; a text or `done` at most 200 characters, a
 title at most 500; control characters are removed and unknown keys dropped. `bar set` with a bad
-item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar.
+item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar. `bar show`
+prints the line as the window shows it at that moment (in this computer's local time); `bar show
+--json` prints all the items, those outside their `from`/`until` too.
 
 ### The bar template
 
@@ -152,10 +166,12 @@ its next message, when it runs the status line again. Deleting `bar.txt` brings 
 default. The template holds no code: only text and the blocks below, so a block that needs a new
 kind of data needs a Mindal update.
 
-One line per plan kind, `kind: line`; lines starting with `#` and blank lines are ignored. The
-default:
+One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
+starting with `#` and blank lines are ignored. The default:
 
 ```text
+meters: used
+meter width: 10
 subscription: {plan} │ 5h {5h} │ Week {week}
 extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
 api: {plan} │ {cost}
@@ -177,42 +193,64 @@ The spaces right after `kind:` are not part of the line.
 
 In a line, text is shown as written (spaces kept), `│` (U+2502, not `|`) is a separator, and
 `{blocks}` are filled in from Claude Code's status line. With 42% of the 5-hour limit used and
-2h 15m to its reset, 75% of the weekly limit used and 3d 4h to its reset, a cost of $1.84, the
-model Opus and 63% of the context left:
+its reset at 18:40 (in 2h 15m), 75% of the weekly limit used and its reset on Friday at 18:40
+(in 3d 2h), a cost of $1.84, the model Opus and 63% of the context left, on a Tuesday at 16:25,
+with the default settings:
 
 | Block | Shows | Example |
 | --- | --- | --- |
 | `{plan}` | the plan's name | `Max 5x` |
-| `{5h}` | `{5h.meter}`, a space and `{5h.reset}` | `▰▰▰▱▱▱ 2h 15m` |
-| `{5h.meter}` | the part of the 5-hour limit left, 6 cells | `▰▰▰▱▱▱` |
+| `{5h}` | `{5h.meter}`, `{5h.percent}` and `{5h.at}`, a space between | `▰▰▰▰▱▱▱▱▱▱ 42% 18:40` |
+| `{5h.meter}` | the part of the 5-hour limit used (left with `meters: left`), `meter width` cells | `▰▰▰▰▱▱▱▱▱▱` |
+| `{5h.percent}` | the percentage the meter shows | `42%` |
 | `{5h.left}` | the part of the 5-hour limit left | `58%` |
 | `{5h.used}` | the part of the 5-hour limit used | `42%` |
-| `{5h.reset}` | the time to the 5-hour limit's reset, counted down | `2h 15m` |
-| `{week}` | the same for the weekly limit; also `{week.meter}`, `{week.left}`, `{week.used}`, `{week.reset}` | `▰▰▱▱▱▱ 3d 4h` |
+| `{5h.at}` | the 5-hour limit's reset time in local time, 24-hour, never with a day | `18:40` |
+| `{5h.reset}` | the time to the 5-hour limit's reset, counted down in minutes | `2h 15m` |
+| `{week}` | the same for the weekly limit, whose reset time has the weekday when it is not today; also `{week.meter}`, `{week.percent}`, `{week.left}`, `{week.used}`, `{week.at}`, `{week.reset}` | `▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40` |
 | `{cost}` | this Claude session's estimated cost at API prices (not the bill) | `$1.84` |
 | `{model}` | the model's name | `Opus` |
-| `{context}` | the part of the context window left, 6 cells | `▰▰▰▰▱▱` |
+| `{context}` | the part of the context window used (left with `meters: left`), `meter width` cells | `▰▰▰▰▱▱▱▱▱▱` |
 | `{context.left}` | the part of the context window left | `63%` |
 
-- Meters (`{5h}`, `{5h.meter}`, `{week}`, `{week.meter}`, `{context}`) are yellow at 25% left
-  or less and red at 10% or less; the limit blocks have a tooltip with the part left and the
-  local reset time, `{cost}` one saying it is an estimate.
+- Settings, one line each anywhere in the file: `meters: used` or `meters: left` says what the
+  meters (also `{context}`) and `{5h.percent}` / `{week.percent}` show: the part used, growing,
+  or the part left, shrinking (`{5h.used}`, `{5h.left}` and `{context.left}` stay as they are);
+  `meter width: <1–20>` gives the cells per meter. Without a line: `used` and 10. A wrong value or
+  a second line of a setting shows as a red item and the default is used. They apply to the
+  template only: meters drawn with `bar set` keep their own `width` (default 6) and `value`.
+  Meters and blocks live in the template; nothing in it changes the bar's height, text size or
+  text colour: those are app settings (see Settings).
+- Meters have level colours, the same in both modes: with `meters: used`, yellow at 75% used or
+  more and red at 90% or more; with `meters: left`, yellow at 25% left or less and red at 10% or
+  less. The limit blocks have a tooltip with what the meter shows and the local reset time
+  (`5-hour limit: 42% used, resets Tue 18:40`), `{cost}` one saying it is an estimate.
+- When a limit's reset time passes, the line switches on its own to an estimate until Claude's
+  next answer brings the real numbers: nothing used (`0%` and an empty meter; `100%` and a full
+  meter with `meters: left`, `{….left}` `100%`), no level colour, the next reset 5 hours (7 days)
+  after the old one by the clock and in `{….reset}` (`5h 0m` at the reset moment), rolling over
+  again; its tooltip says it is an estimate. Each limit item is drawn twice for this: the
+  reported one `until` the reset and the estimate `from` it (`bar show --json` lists both).
+- A report without a limit window (5h or week) that the session's previous report had keeps
+  that window: as it was until its reset time, the estimate after it. The plan, and so the line,
+  comes from the current report alone (a session switched to an API key shows `API │ $…`).
 - Colours: `{model|blue}` colours a block (and replaces a meter's level colour);
-  `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`.
+  `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`;
+  or a hex colour `#rgb` / `#rrggbb`: `{plan|#ff8800}`, `{"extra"|#888}`.
 - Escapes: in text, `{{` and `}}` are a literal `{` and `}`; inside `{"…"}`, `\"` is `"` and `\\` is `\`.
 - Empty blocks vanish: the line is split at `│` into parts, and a part whose blocks all have no
   data goes with its text and one separator (`│ 5h {5h}` goes when Claude reports no 5-hour
   limit; the free plan without limits shows `Free`). A part without blocks always stays.
-- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a `{` without
-  its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
+- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a wrong
+  setting, a `{` without its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
   --json` prints it as `title`); the rest of the line is still drawn. A `bar.txt` that cannot be
   read, is over 64 KB or is not a regular file gives the default with a red item.
 
 To check an edit without waiting for your next message, feed `bar report` a status line JSON of
 your own and read the bar in the same Bash call: Claude Code runs the status line again after a
 tool result, and the real one then replaces yours. This JSON has limits that reset in 2h 15m and
-3d 4h (without `resets_at`, the `.reset` blocks and the countdowns of `{5h}` and `{week}` show
-nothing):
+3d 4h (without `resets_at`, the `.at` and `.reset` blocks and the reset times of `{5h}` and
+`{week}` show nothing; a `resets_at` in the past shows the estimate after a reset):
 
 ```sh
 printf '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
@@ -231,13 +269,18 @@ Examples of edits to `bar.txt` (change the line of each kind the user wants, usu
 `subscription`, and `extra` too, which a subscription with extra usage uses instead):
 
 - Add the model's name: `subscription: {plan} │ {model|blue} │ 5h {5h} │ Week {week}` →
-  `Max 5x │ Opus │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h`.
-- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context} {context.left}`
-  → `Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h │ Context ▰▰▰▰▱▱ 63%`.
+  `Max 5x │ Opus │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40`.
+- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context.left}`
+  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ Context 63%`.
+- Show the time to each reset instead of its clock time:
+  `subscription: {plan} │ 5h {5h.meter} {5h.percent} {5h.reset} │ Week {week.meter} {week.percent} {week.reset}`
+  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 2h 15m │ Week ▰▰▰▰▰▰▰▰▱▱ 75% 3d 2h`.
 - Always show the cost (the `extra`, `api` and `cloud` lines already do):
   `subscription: {plan} │ 5h {5h} │ Week {week} │ {cost}` and
   `free: {plan} │ 5h {5h} │ Week {week} │ {cost}` →
-  `Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h │ $1.84`.
+  `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
+- Meters of the part left, 6 cells: change the setting lines to `meters: left` and
+  `meter width: 6` → `Max 5x │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
 
 ### A status line of the user's own
 
@@ -256,6 +299,36 @@ It goes into `statusLine.command` of `settings.json` in `$CLAUDE_CONFIG_DIR` or 
 (`setup claude` prints it JSON-encoded, ready to paste there). `MINDAL_SESSION_ID` is inherited:
 there is nothing to pass. Outside Mindal it runs only the user's command.
 
+## Settings
+
+Mindal's app settings are in `settings.yaml` in its data folder (Mindal creates it with the
+defaults and comments at its first start). Where each bar setting lives: the bar's height, text
+size and text colour are here (`mindal settings`); its meters and blocks are in the bar template
+(`bar.txt`, see above).
+
+```sh
+mindal settings                         # the file's path, each value with its default and range, problems
+mindal settings set bar.height 30       # changes one value, keeping the file's comments
+mindal settings set bar.color '#ffffff'
+```
+
+| Key | Default | Value |
+| --- | --- | --- |
+| `bar.height` | 28 | the session bar's height, a whole number of px from 20 to 48 |
+| `bar.font-size` | 12 | the session bar's text size, a whole number of px from 9 to 20 |
+| `bar.color` | `#d4d4d4` | the colour of the bar's text without a colour of its own, `#rgb` or `#rrggbb`; dim text, separators and the level colours keep theirs |
+
+The open window applies a saved change at once; both commands work without a running Mindal.
+`settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
+refuses a `settings.yaml` that does not parse (a half-done hand edit): it names the YAML problem
+and its line and leaves the file as it is; show that error to the person rather than rewriting
+the file. A hand edit with a problem shows a message at the bottom of the window, and
+`mindal settings` lists the problems: a wrong value gives that setting's default, broken YAML
+gives all the defaults, and an unknown key is only reported.
+`mindal settings --json` prints `{"path", "values", "errors"}`, with the values under the file's
+keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}}`.
+In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment.
+
 ## Output and exit codes
 
 Every command takes `--json` (the result as JSON; errors as `{"error": {"code", "message"}}`)
@@ -269,5 +342,6 @@ and `--help`.
 | 3 | the workspace or session was not found, or the name is ambiguous |
 | 4 | Mindal is not running |
 
-Other commands: `mindal events` prints events as JSON lines until interrupted;
+Other commands: `mindal events` prints events as JSON lines until interrupted
+(`settings.changed` carries the settings in use and the file's problems);
 `mindal <command> --help` describes each command.

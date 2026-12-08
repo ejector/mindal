@@ -1,18 +1,23 @@
 // The bar template: what `mindal bar report` draws in a session's bar. A text file (the built-in
-// default or the user's `<dataDir>/bar.txt`) with one line per plan kind:
+// default or the user's `<dataDir>/bar.txt`) with settings and one line per plan kind:
 //
 //   # a comment
+//   meters: used
+//   meter width: 10
 //   subscription: {plan} │ 5h {5h} │ Week {week}
 //   api: {plan} │ {cost}
 //
 // Text is drawn as written; `│` is a separator; `{blocks}` are filled in from the status line JSON
-// and the plan (`{plan}`, `{5h}`, `{cost}`, …); `{name|colour}` and `{"text"|colour}` give a
-// colour. A part of the line (between separators) whose blocks all have no data is dropped with
-// one neighbouring separator. Mistakes become red items naming the problem; the rest is drawn.
+// (or the limits given) and the plan (`{plan}`, `{5h}`, `{cost}`, …); `{name|colour}` and
+// `{"text"|colour}` give a colour (a name or `#rgb` / `#rrggbb`). A part of the line (between
+// separators) whose blocks all have no data is dropped with one neighbouring separator. A limit
+// window with a reset time is drawn twice: as reported until the reset, estimated after it (the
+// window shows its items by their `from` / `until`). Mistakes become red items naming the
+// problem; the rest is drawn.
 // The template has no code: nothing in it can run.
 // No Node APIs: the renderer and the CLI may import this module.
-import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, clamp, isRecord } from './bar';
-import { BAR_COLORS, type BarColor, type BarItem } from './types';
+import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isRecord, weekdayClock } from './bar';
+import { BAR_COLORS, isBarColor, type BarColor, type BarItem, type BarTimeDay } from './types';
 
 /** The plan kinds a template line may be for. */
 export const BAR_TEMPLATE_KINDS = ['subscription', 'extra', 'api', 'cloud', 'free'] as const;
@@ -23,19 +28,37 @@ export const BAR_TEMPLATE_BLOCKS = [
   'plan',
   '5h',
   '5h.meter',
+  '5h.percent',
   '5h.left',
   '5h.used',
+  '5h.at',
   '5h.reset',
   'week',
   'week.meter',
+  'week.percent',
   'week.left',
   'week.used',
+  'week.at',
   'week.reset',
   'cost',
   'model',
   'context',
   'context.left',
 ] as const;
+
+/** What a meter and `{….percent}` show: the part used (grows) or the part left (shrinks). */
+const BAR_METER_MODES = ['used', 'left'] as const;
+type BarMeterMode = (typeof BAR_METER_MODES)[number];
+
+/** The template's settings: lines `meters: used | left` and `meter width: <1–20>`. */
+interface BarTemplateSettings {
+  meters: BarMeterMode;
+  meterWidth: number;
+}
+
+/** A template meter's width in cells unless `meter width` says otherwise. */
+export const DEFAULT_TEMPLATE_METER_WIDTH = 10;
+const DEFAULT_BAR_TEMPLATE_SETTINGS: BarTemplateSettings = { meters: 'used', meterWidth: DEFAULT_TEMPLATE_METER_WIDTH };
 
 /** The plan as the template needs it (`ClaudePlan` of `src/cli/claude-plan.ts` is one). */
 export interface BarTemplatePlan {
@@ -44,10 +67,24 @@ export interface BarTemplatePlan {
   extraUsage: boolean;
 }
 
+/** A limit window as reported: the percent used (0–100) and the reset time (Unix seconds). */
+export interface BarLimitWindow {
+  used?: number;
+  resetsAt?: number;
+}
+
+/** The limit windows the limit blocks draw (`rate_limits.five_hour` and `seven_day`). */
+export interface BarLimits {
+  fiveHour?: BarLimitWindow;
+  sevenDay?: BarLimitWindow;
+}
+
 export interface BarTemplateData {
   /** The status line JSON Claude Code sent. */
   statusLine: unknown;
   plan: BarTemplatePlan;
+  /** The limit windows to draw; when absent, those of the status line (`statusLineLimits`). */
+  limits?: BarLimits;
 }
 
 export interface BarTemplateOptions {
@@ -55,15 +92,18 @@ export interface BarTemplateOptions {
   name?: string;
 }
 
-/** A meter is red at this part left or less (in percent)… */
-export const CRITICAL_LEFT_PERCENT = 10;
-/** …and yellow at this part left or less. */
-export const LOW_LEFT_PERCENT = 25;
+/** A meter is red at this part used or more (in percent)… */
+export const CRITICAL_USED_PERCENT = 90;
+/** …and yellow at this part used or more. */
+export const LOW_USED_PERCENT = 75;
+
+/** The lengths of the limit windows in seconds: after a reset the next one is this far ahead. */
+export const FIVE_HOUR_SECONDS = 5 * 3600;
+export const WEEK_SECONDS = 7 * 86_400;
 
 export const COST_TITLE = 'Estimated cost of this Claude session at API prices; not your bill';
 
 const SEPARATOR = '│';
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** How much of a wrong name an error item quotes. */
 const QUOTE_LIMIT = 40;
 
@@ -81,15 +121,27 @@ function shorten(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
 }
 
+/** The times between which an item is shown (`BarItemStyle`'s `from` / `until`). */
+interface Shown {
+  from?: number;
+  until?: number;
+}
+
+/** `item` with the colour, tooltip and times that are set. */
+function styled<T extends BarItem & { type: 'text' | 'meter' | 'countdown' | 'time' }>(item: T, color?: BarColor, title?: string, shown: Shown = {}): T {
+  if (color !== undefined) item.color = color;
+  if (title !== undefined) item.title = shorten(title, MAX_BAR_TITLE);
+  if (shown.from !== undefined) item.from = shown.from;
+  if (shown.until !== undefined) item.until = shown.until;
+  return item;
+}
+
 /**
  * A text item with only the fields that are set, text and tooltip shortened to the Model's limits
  * (block data such as the model or plan name comes from outside and has no limit of its own).
  */
-function textItem(text: string, color?: BarColor, title?: string): BarItem {
-  const item: BarItem & { type: 'text' } = { type: 'text', text: shorten(text, MAX_BAR_TEXT) };
-  if (color !== undefined) item.color = color;
-  if (title !== undefined) item.title = shorten(title, MAX_BAR_TITLE);
-  return item;
+function textItem(text: string, color?: BarColor, title?: string, shown?: Shown): BarItem {
+  return styled({ type: 'text', text: shorten(text, MAX_BAR_TEXT) }, color, title, shown);
 }
 
 /** A red item for a mistake (in the template or its file), the explanation in its tooltip when given. */
@@ -97,86 +149,176 @@ export function barErrorItem(text: string, title?: string): BarItem {
   return textItem(text, 'red', title);
 }
 
-/** `HH:MM` on a weekday, in local time: `Tue 18:40`. */
-function localResetTime(unixSeconds: number): string {
-  const date = new Date(unixSeconds * 1000);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${WEEKDAYS[date.getDay()] ?? ''} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/** The level colour of a meter: red at 10 % left or less, yellow at 25 % or less, else none. */
-export function levelColor(leftPercent: number): BarColor | undefined {
-  if (leftPercent <= CRITICAL_LEFT_PERCENT) return 'red';
-  if (leftPercent <= LOW_LEFT_PERCENT) return 'yellow';
+/** The level colour of a meter by the rounded percent used: red at 90 % or more, yellow at 75 % or more, else none. */
+export function levelColor(usedPercent: number): BarColor | undefined {
+  if (usedPercent >= CRITICAL_USED_PERCENT) return 'red';
+  if (usedPercent >= LOW_USED_PERCENT) return 'yellow';
   return undefined;
 }
 
 // ---- Data from the status line ----
 
-interface LimitWindow {
-  label: string;
-  /** Percent used, 0–100; undefined when not reported. */
-  used?: number;
-  /** Unix seconds; undefined when not reported. */
-  resetsAt?: number;
-}
-
-/** A `rate_limits` window (`five_hour` / `seven_day`), or undefined without one. */
-function limitWindow(statusLine: unknown, key: string, label: string, now: number): LimitWindow | undefined {
-  if (!isRecord(statusLine) || !isRecord(statusLine.rate_limits)) return undefined;
-  const value = statusLine.rate_limits[key];
-  if (!isRecord(value)) return undefined;
-  const window: LimitWindow = { label };
-  const used = finite(value.used_percentage);
-  const resetsAt = finite(value.resets_at);
-  if (resetsAt !== undefined && resetsAt > 0) window.resetsAt = resetsAt;
-  // A window whose reset time has passed starts again: nothing of it is used.
-  if (used !== undefined) window.used = window.resetsAt !== undefined && window.resetsAt <= now ? 0 : clamp(used, 0, 100);
+/**
+ * A limit window from outside data, checked: the percent used clamped to 0–100, a reset time
+ * kept only when it is a positive number far enough inside a `Date` for the next resets too;
+ * undefined when neither is left.
+ */
+function checkedWindow(usedValue: unknown, resetsAtValue: unknown): BarLimitWindow | undefined {
+  const window: BarLimitWindow = {};
+  const used = finite(usedValue);
+  const resetsAt = finite(resetsAtValue);
+  if (used !== undefined) window.used = clamp(used, 0, 100);
+  if (resetsAt !== undefined && resetsAt > 0 && resetsAt <= MAX_BAR_TIME / 2) window.resetsAt = resetsAt;
   return window.used === undefined && window.resetsAt === undefined ? undefined : window;
 }
 
-function windowTitle(window: LimitWindow, now: number): string {
-  const parts: string[] = [];
-  if (window.used !== undefined) parts.push(`${100 - Math.round(window.used)}% left`);
-  if (window.resetsAt !== undefined && window.resetsAt > now) parts.push(`resets ${localResetTime(window.resetsAt)}`);
-  return parts.length > 0 ? `${window.label}: ${parts.join(', ')}` : window.label;
+/** `fiveHour` and `sevenDay` as `BarLimits`, those that are set. */
+function limitsOf(fiveHour: BarLimitWindow | undefined, sevenDay: BarLimitWindow | undefined): BarLimits {
+  const limits: BarLimits = {};
+  if (fiveHour !== undefined) limits.fiveHour = fiveHour;
+  if (sevenDay !== undefined) limits.sevenDay = sevenDay;
+  return limits;
 }
 
-/** A meter of `leftPercent`; its level colour follows `shownLeft`, the rounded percent the text shows. */
-function meterItem(leftPercent: number, shownLeft: number, color: BarColor | undefined, title: string): BarItem {
-  const item: BarItem & { type: 'meter' } = { type: 'meter', value: clamp(leftPercent, 0, 100) / 100 };
-  const shown = color ?? levelColor(shownLeft);
-  if (shown !== undefined) item.color = shown;
-  item.title = title;
-  return item;
+/** A `rate_limits` window (`five_hour` / `seven_day`), or undefined without one. */
+function statusLineWindow(rateLimits: Record<string, unknown>, key: string): BarLimitWindow | undefined {
+  const value = rateLimits[key];
+  return isRecord(value) ? checkedWindow(value.used_percentage, value.resets_at) : undefined;
 }
 
-function windowBlock(part: string, window: LimitWindow | undefined, color: BarColor | undefined, now: number): BarItem[] {
-  if (window === undefined) return [];
-  const title = windowTitle(window, now);
-  const shownLeft = window.used === undefined ? undefined : 100 - Math.round(window.used);
-  const meter = window.used === undefined ? undefined : meterItem(100 - window.used, 100 - Math.round(window.used), color, title);
-  const left = shownLeft === undefined ? undefined : textItem(`${shownLeft}%`, color, title);
-  const used = window.used === undefined ? undefined : textItem(`${Math.round(window.used)}%`, color, title);
-  let reset: BarItem | undefined;
-  if (window.resetsAt !== undefined) {
-    const countdown: BarItem & { type: 'countdown' } = { type: 'countdown', to: window.resetsAt };
-    if (color !== undefined) countdown.color = color;
-    countdown.title = title;
-    reset = countdown;
+/** The limit windows of a status line JSON (`rate_limits.five_hour`, `seven_day`): those with a number. */
+export function statusLineLimits(statusLine: unknown): BarLimits {
+  if (!isRecord(statusLine) || !isRecord(statusLine.rate_limits)) return {};
+  return limitsOf(statusLineWindow(statusLine.rate_limits, 'five_hour'), statusLineWindow(statusLine.rate_limits, 'seven_day'));
+}
+
+/**
+ * Limit windows given from outside (`BarTemplateData.limits`, a report's memo) through the status
+ * line's checks; anything that is not a `BarLimits` shape is left out.
+ */
+export function checkedLimits(limits: unknown): BarLimits {
+  if (!isRecord(limits)) return {};
+  const window = (value: unknown): BarLimitWindow | undefined => (isRecord(value) ? checkedWindow(value.used, value.resetsAt) : undefined);
+  return limitsOf(window(limits.fiveHour), window(limits.sevenDay));
+}
+
+/** How a limit block draws its window. */
+interface LimitKind {
+  label: string;
+  /** The window's length in seconds. */
+  length: number;
+  /** Whether the reset's clock time shows the weekday when it is not today. */
+  day: BarTimeDay;
+}
+
+const FIVE_HOUR: LimitKind = { label: '5-hour limit', length: FIVE_HOUR_SECONDS, day: 'never' };
+const WEEK: LimitKind = { label: 'Weekly limit', length: WEEK_SECONDS, day: 'auto' };
+
+/** The percent text of a meter: the rounded part used or what is left of it, by `meters`. */
+function percentShown(usedPercent: number, meters: BarMeterMode): number {
+  const used = Math.round(clamp(usedPercent, 0, 100));
+  return meters === 'used' ? used : 100 - used;
+}
+
+/** A meter of `usedPercent` drawn by the settings; with `level`, coloured by the rounded part used (unless `color` is given). */
+function meterItem(usedPercent: number, settings: BarTemplateSettings, level: boolean, color: BarColor | undefined, title: string, shown?: Shown): BarItem {
+  const used = clamp(usedPercent, 0, 100);
+  const part = settings.meters === 'used' ? used : 100 - used;
+  const meter: BarItem & { type: 'meter' } = { type: 'meter', value: part / 100, width: settings.meterWidth };
+  return styled(meter, color ?? (level ? levelColor(Math.round(used)) : undefined), title, shown);
+}
+
+/** The items of one state of a limit window: the real one, or the estimate after its reset. */
+interface WindowParts {
+  meter?: BarItem;
+  percent?: BarItem;
+  used?: BarItem;
+  left?: BarItem;
+  at?: BarItem;
+  reset?: BarItem;
+}
+
+interface WindowState {
+  /** Percent used; undefined when not reported. */
+  used?: number;
+  /** The reset the countdown and the clock time show. */
+  target?: number;
+  /** The countdown's and the clock time's repeat (the estimate). */
+  repeat?: number;
+  /** Whether the meter takes a level colour (not the estimate). */
+  level: boolean;
+  title: string;
+  shown: Shown;
+}
+
+function windowParts(kind: LimitKind, state: WindowState, color: BarColor | undefined, settings: BarTemplateSettings): WindowParts {
+  const parts: WindowParts = {};
+  const { title, shown } = state;
+  if (state.used !== undefined) {
+    parts.meter = meterItem(state.used, settings, state.level, color, title, shown);
+    parts.percent = textItem(`${percentShown(state.used, settings.meters)}%`, color, title, shown);
+    parts.used = textItem(`${percentShown(state.used, 'used')}%`, color, title, shown);
+    parts.left = textItem(`${percentShown(state.used, 'left')}%`, color, title, shown);
   }
-  const pick = (item: BarItem | undefined): BarItem[] => (item === undefined ? [] : [item]);
+  if (state.target !== undefined) {
+    const at: BarItem & { type: 'time' } = { type: 'time', at: state.target, day: kind.day };
+    const reset: BarItem & { type: 'countdown' } = { type: 'countdown', to: state.target };
+    if (state.repeat !== undefined) at.repeat = reset.repeat = state.repeat;
+    parts.at = styled(at, color, title, shown);
+    parts.reset = styled(reset, color, title, shown);
+  }
+  return parts;
+}
+
+/**
+ * A limit window's states: the reported one (until its reset), and with a reset time the
+ * estimate from then on (nothing used, the next reset a window's length later, repeating, until
+ * Claude's next answer). A reset already passed leaves only the estimate, anchored at it.
+ */
+function windowStates(kind: LimitKind, window: BarLimitWindow, settings: BarTemplateSettings, now: number): WindowState[] {
+  const states: WindowState[] = [];
+  const { used, resetsAt } = window;
+  if (resetsAt === undefined || resetsAt > now) {
+    const parts: string[] = [];
+    if (used !== undefined) parts.push(`${percentShown(used, settings.meters)}% ${settings.meters}`);
+    if (resetsAt !== undefined) parts.push(`resets ${weekdayClock(resetsAt)}`);
+    const title = parts.length > 0 ? `${kind.label}: ${parts.join(', ')}` : kind.label;
+    states.push({ used, target: resetsAt, level: true, title, shown: resetsAt === undefined ? {} : { until: resetsAt } });
+  }
+  if (resetsAt !== undefined) {
+    const ahead = resetsAt > now;
+    const next = ahead ? resetsAt + kind.length : resetsAt + (Math.floor((now - resetsAt) / kind.length) + 1) * kind.length;
+    // The reset the estimate starts from: the reported one, or the latest passed one in the chain.
+    const latest = next - kind.length;
+    states.push({
+      used: used === undefined ? undefined : 0,
+      target: next,
+      repeat: kind.length,
+      level: false,
+      title: `${kind.label}: reset at ${weekdayClock(latest)}; next reset estimated at ${weekdayClock(next)} until Claude's next answer`,
+      shown: ahead ? { from: resetsAt } : {},
+    });
+  }
+  return states;
+}
+
+function windowBlock(kind: LimitKind, part: string, window: BarLimitWindow | undefined, color: BarColor | undefined, ctx: LineContext): BarItem[] {
+  if (window === undefined) return [];
+  const states = windowStates(kind, window, ctx.settings, ctx.now).map((state) => windowParts(kind, state, color, ctx.settings));
+  // Each part a pair: the real item until the reset, the estimate from it.
+  const pick = (key: keyof WindowParts): BarItem[] => states.flatMap((parts) => (parts[key] === undefined ? [] : [parts[key]]));
   switch (part) {
     case 'meter':
-      return pick(meter);
-    case 'left':
-      return pick(left);
+    case 'percent':
     case 'used':
-      return pick(used);
+    case 'left':
+    case 'at':
     case 'reset':
-      return pick(reset);
-    default:
-      return meter && reset ? [meter, textItem(' '), reset] : pick(meter ?? reset);
+      return pick(part);
+    default: {
+      const groups = [pick('meter'), pick('percent'), pick('at')].filter((group) => group.length > 0);
+      return groups.flatMap((group, index) => (index === 0 ? group : [textItem(' '), ...group]));
+    }
   }
 }
 
@@ -202,31 +344,35 @@ function contextLeft(statusLine: unknown): number | undefined {
   return used === undefined ? undefined : 100 - clamp(used, 0, 100);
 }
 
-function contextBlock(part: string | undefined, statusLine: unknown, color: BarColor | undefined): BarItem[] {
-  const left = contextLeft(statusLine);
+function contextBlock(part: string | undefined, color: BarColor | undefined, ctx: LineContext): BarItem[] {
+  const left = contextLeft(ctx.data.statusLine);
   if (left === undefined) return [];
   const shownLeft = Math.round(left);
-  const title = `Context: ${shownLeft}% left`;
-  return part === 'left' ? [textItem(`${shownLeft}%`, color, title)] : [meterItem(left, shownLeft, color, title)];
+  if (part === 'left') return [textItem(`${shownLeft}%`, color, `Context: ${shownLeft}% left`)];
+  const used = ctx.settings.meters === 'used';
+  const title = `Context: ${used ? 100 - shownLeft : shownLeft}% ${ctx.settings.meters}`;
+  // The level colour follows the percent the tooltip shows: 100 − the rounded part left.
+  const meter: BarItem & { type: 'meter' } = { type: 'meter', value: (used ? 100 - left : left) / 100, width: ctx.settings.meterWidth };
+  return [styled(meter, color ?? levelColor(100 - shownLeft), title)];
 }
 
 /** A block's items (empty: no data), or undefined for an unknown block. */
-function blockItems(name: string, color: BarColor | undefined, data: BarTemplateData, now: number): BarItem[] | undefined {
+function blockItems(name: string, color: BarColor | undefined, ctx: LineContext): BarItem[] | undefined {
   if (!(BAR_TEMPLATE_BLOCKS as readonly string[]).includes(name)) return undefined;
   const [base, part] = name.split('.') as [string, string | undefined];
   switch (base) {
     case 'plan':
-      return data.plan.name.trim() === '' ? [] : [textItem(data.plan.name, color)];
+      return ctx.data.plan.name.trim() === '' ? [] : [textItem(ctx.data.plan.name, color)];
     case '5h':
-      return windowBlock(part ?? '', limitWindow(data.statusLine, 'five_hour', '5-hour limit', now), color, now);
+      return windowBlock(FIVE_HOUR, part ?? '', ctx.limits.fiveHour, color, ctx);
     case 'week':
-      return windowBlock(part ?? '', limitWindow(data.statusLine, 'seven_day', 'Weekly limit', now), color, now);
+      return windowBlock(WEEK, part ?? '', ctx.limits.sevenDay, color, ctx);
     case 'cost':
-      return costBlock(data.statusLine, color);
+      return costBlock(ctx.data.statusLine, color);
     case 'model':
-      return modelBlock(data.statusLine, color);
+      return modelBlock(ctx.data.statusLine, color);
     default:
-      return contextBlock(part, data.statusLine, color);
+      return contextBlock(part, color, ctx);
   }
 }
 
@@ -245,16 +391,19 @@ type Token =
 interface LineContext {
   where: string;
   data: BarTemplateData;
+  limits: BarLimits;
+  settings: BarTemplateSettings;
   now: number;
 }
 
+/** A `|colour`: a name or a hex colour (lower-cased); undefined without one, null when wrong. */
 function parseColor(raw: string | undefined): BarColor | undefined | null {
   if (raw === undefined) return undefined;
   const color = raw.trim();
-  return (BAR_COLORS as readonly string[]).includes(color) ? (color as BarColor) : null;
+  return isBarColor(color) ? (color.toLowerCase() as BarColor) : null;
 }
 
-const COLORS_HINT = `colours: ${BAR_COLORS.join(', ')}`;
+const COLORS_HINT = `colours: ${BAR_COLORS.join(', ')}, or a hex colour #rgb or #rrggbb`;
 
 /** The index of the first `}`, `{` or `│` from `start`, or the line's length. */
 function blockEnd(line: string, start: number): number {
@@ -330,7 +479,7 @@ function readBlock(line: string, start: number, ctx: LineContext): { token: Toke
     const raw = inner.slice(bar + 1).trim();
     return { token: { type: 'error', item: barErrorItem(shown, `${ctx.where}: unknown colour "${shorten(raw, QUOTE_LIMIT)}"; ${COLORS_HINT}`) }, end: end + 1 };
   }
-  const items = blockItems(name, color, ctx.data, ctx.now);
+  const items = blockItems(name, color, ctx);
   if (items === undefined) {
     return {
       token: { type: 'error', item: barErrorItem(shown, `${ctx.where}: unknown block "${shorten(name, QUOTE_LIMIT)}"; blocks: ${BAR_TEMPLATE_BLOCKS.join(', ')}`) },
@@ -392,8 +541,8 @@ function textItems(text: string): BarItem[] {
   return items;
 }
 
-/** Neighbouring text items of the same colour and tooltip merged, within the length limit. */
-function mergeText(items: BarItem[]): BarItem[] {
+/** Neighbouring text items of the same colour, tooltip and times shown merged, within the length limit. */
+export function mergeText(items: readonly BarItem[]): BarItem[] {
   const merged: BarItem[] = [];
   for (const item of items) {
     const last = merged[merged.length - 1];
@@ -402,6 +551,8 @@ function mergeText(items: BarItem[]): BarItem[] {
       last?.type === 'text' &&
       last.color === item.color &&
       last.title === item.title &&
+      last.from === item.from &&
+      last.until === item.until &&
       codePoints(last.text).length + codePoints(item.text).length <= MAX_BAR_TEXT
     ) {
       merged[merged.length - 1] = { ...last, text: last.text + item.text };
@@ -466,14 +617,41 @@ interface TemplateLine {
 
 interface ParsedTemplate {
   lines: Map<BarTemplateKind, TemplateLine>;
-  /** Mistakes shown whatever the plan: unknown kinds, lines without `kind:`. */
+  settings: BarTemplateSettings;
+  /** Mistakes shown whatever the plan: unknown kinds, lines without `kind:`, wrong settings. */
   errors: BarItem[];
   /** Second lines of a kind, shown when that kind's line is used. */
   duplicates: Map<BarTemplateKind, BarItem[]>;
 }
 
+/** Setting keys, recognized on any line before the plan-kind check. */
+const SETTING_KEYS = ['meters', 'meter width'] as const;
+type SettingKey = (typeof SETTING_KEYS)[number];
+
+/** Reads a setting's value into `settings`; a mistake's red item when the value is wrong. */
+function readSetting(key: SettingKey, value: string, where: string, settings: BarTemplateSettings): BarItem | undefined {
+  const quoted = `"${shorten(value, QUOTE_LIMIT)}"`;
+  if (key === 'meters') {
+    if ((BAR_METER_MODES as readonly string[]).includes(value)) {
+      settings.meters = value as BarMeterMode;
+      return undefined;
+    }
+    return barErrorItem(`${where}: meters ${quoted}?`, `meters must be ${BAR_METER_MODES.map((mode) => `"${mode}"`).join(' or ')}; the default "${DEFAULT_BAR_TEMPLATE_SETTINGS.meters}" is used`);
+  }
+  const width = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (width >= MIN_METER_WIDTH && width <= MAX_METER_WIDTH) {
+    settings.meterWidth = width;
+    return undefined;
+  }
+  return barErrorItem(
+    `${where}: meter width ${quoted}?`,
+    `meter width must be a whole number from ${MIN_METER_WIDTH} to ${MAX_METER_WIDTH}; the default ${DEFAULT_BAR_TEMPLATE_SETTINGS.meterWidth} is used`,
+  );
+}
+
 function parseTemplate(text: string, name: string): ParsedTemplate {
-  const parsed: ParsedTemplate = { lines: new Map(), errors: [], duplicates: new Map() };
+  const parsed: ParsedTemplate = { lines: new Map(), settings: { ...DEFAULT_BAR_TEMPLATE_SETTINGS }, errors: [], duplicates: new Map() };
+  const settingLines = new Map<SettingKey, number>();
   const rows = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
   rows.forEach((row, index) => {
     const number = index + 1;
@@ -485,6 +663,18 @@ function parseTemplate(text: string, name: string): ParsedTemplate {
       return;
     }
     const kind = row.slice(0, colon).trim();
+    if ((SETTING_KEYS as readonly string[]).includes(kind)) {
+      const key = kind as SettingKey;
+      const first = settingLines.get(key);
+      if (first !== undefined) {
+        parsed.errors.push(barErrorItem(`${name}:${number}: second "${key}" line`, `Only the first "${key}" line (line ${first}) is used`));
+        return;
+      }
+      settingLines.set(key, number);
+      const error = readSetting(key, row.slice(colon + 1).trim(), `${name}:${number}`, parsed.settings);
+      if (error !== undefined) parsed.errors.push(error);
+      return;
+    }
     if (!(BAR_TEMPLATE_KINDS as readonly string[]).includes(kind)) {
       parsed.errors.push(barErrorItem(`${name}:${number}: unknown plan kind "${shorten(kind, QUOTE_LIMIT)}"`, `Plan kinds: ${BAR_TEMPLATE_KINDS.join(', ')}`));
       return;
@@ -524,7 +714,8 @@ function spacedSeparator(): BarItem[] {
 /**
  * `errors` in front of `items`, each followed by a separator with a space on each side; at most
  * `MAX_BAR_ITEMS` items in all (the Model takes no more): past that the rest is cut and a red `…`
- * item says so.
+ * item says so. An item shown until a reset whose estimate (shown from it) was cut goes too, so
+ * the line never loses a part at the reset.
  */
 export function withBarErrors(errors: readonly BarItem[], items: readonly BarItem[]): BarItem[] {
   const result: BarItem[] = [];
@@ -538,7 +729,12 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
   const ending = [...spacedSeparator(), barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`)];
   const shown = result.slice(0, MAX_BAR_ITEMS - ending.length);
   const isGap = (item: BarItem | undefined): boolean => item?.type === 'separator' || (item?.type === 'text' && item.text.trim() === '');
-  while (isGap(shown[shown.length - 1])) shown.pop();
+  // A limit part is a pair: the real item `until` the reset, the estimate `from` it.
+  const partnerCut = (item: BarItem | undefined): boolean => {
+    if (item === undefined || item.type === 'separator' || item.until === undefined) return false;
+    return result.slice(shown.length).some((cut) => cut.type !== 'separator' && cut.from === item.until);
+  };
+  while (isGap(shown[shown.length - 1]) || partnerCut(shown[shown.length - 1])) shown.pop();
   shown.push(...ending);
   return shown;
 }
@@ -546,7 +742,8 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
 /**
  * The bar items for `data` from a template's `text` at `now` (Unix seconds). The plan's line is
  * `extra` (with extra usage on) or `subscription`, `free` or else `subscription`, `cloud` or else
- * `api`, `api`; without one, `{plan}`. An empty line means no bar for that plan. Mistakes in the
+ * `api`, `api`; without one, `{plan}`. An empty line means no bar for that plan. The settings
+ * (`meters`, `meter width`) apply to the template's meters and percentages. Mistakes in the
  * template become red items in front of the line; the bar has at most `MAX_BAR_ITEMS` items.
  */
 export function renderBarTemplate(text: string, data: BarTemplateData, now: number, options: BarTemplateOptions = {}): BarItem[] {
@@ -554,7 +751,13 @@ export function renderBarTemplate(text: string, data: BarTemplateData, now: numb
   const parsed = parseTemplate(text, name);
   const kind = kindsFor(data.plan).find((candidate) => parsed.lines.has(candidate));
   const line = kind === undefined ? undefined : parsed.lines.get(kind);
-  const ctx: LineContext = { where: `${name}:${line?.number ?? 0}`, data, now };
+  const ctx: LineContext = {
+    where: `${name}:${line?.number ?? 0}`,
+    data,
+    limits: data.limits === undefined ? statusLineLimits(data.statusLine) : checkedLimits(data.limits),
+    settings: parsed.settings,
+    now,
+  };
   const items = renderLine(line?.text ?? '{plan}', ctx);
   const errors = [...parsed.errors, ...(kind === undefined ? [] : (parsed.duplicates.get(kind) ?? []))];
   return withBarErrors(errors, items);

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { barText } from '../../src/core/bar';
-import { renderBarTemplate, withBarErrors } from '../../src/core/bar-template';
+import { BAR_TEMPLATE_BLOCKS, renderBarTemplate, withBarErrors } from '../../src/core/bar-template';
 import { customizeBar, DEFAULT_BAR_TEMPLATE, MAX_BAR_TEMPLATE_BYTES, readBarTemplate } from '../../src/cli/bar-template-file';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-bartpl-'));
@@ -27,12 +27,13 @@ describe('readBarTemplate', () => {
     expect(readBarTemplate(join(root, 'missing-folder'))).toEqual({ text: DEFAULT_BAR_TEMPLATE, path: null, errors: [] });
   });
 
-  it('the default has a line for every plan kind and documents every block and colour', () => {
+  it('the default has a line for every plan kind and the settings, and documents every block and colour', () => {
     for (const kind of ['subscription', 'extra', 'api', 'cloud', 'free']) expect(DEFAULT_BAR_TEMPLATE).toMatch(new RegExp(`^${kind}: `, 'm'));
-    for (const block of ['{plan}', '{5h}', '{5h.meter}', '{5h.left}', '{5h.used}', '{5h.reset}', '{week.reset}', '{cost}', '{model}', '{context}', '{context.left}']) {
-      expect(DEFAULT_BAR_TEMPLATE).toContain(block);
-    }
+    for (const block of BAR_TEMPLATE_BLOCKS) expect(DEFAULT_BAR_TEMPLATE).toContain(`{${block}}`);
     expect(DEFAULT_BAR_TEMPLATE).toContain('default, dim, green, yellow, red, blue');
+    expect(DEFAULT_BAR_TEMPLATE).toContain('#rgb or #rrggbb');
+    // The settings with their defaults, before the plan lines.
+    expect(DEFAULT_BAR_TEMPLATE).toMatch(/^meters: used\nmeter width: 10\n\nsubscription: /m);
   });
 
   it("uses the user's file", () => {

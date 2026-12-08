@@ -17,6 +17,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Shift+Enter (ESC CR for a new line in Claude Code) plan and decisions: [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md)
 - Close confirmation and sidebar context menu plan and decisions: [`docs/plans/2026-12-08-close-confirm.md`](docs/plans/2026-12-08-close-confirm.md)
 - Session bar (per-session Claude plan, limits and cost under the terminal) plan and decisions: [`docs/plans/2026-12-08-session-bar.md`](docs/plans/2026-12-08-session-bar.md)
+- Session bar polish (clock times, minutes, reset estimates, meter settings) and app settings (`settings.yaml`) plan and decisions: [`docs/plans/2026-12-09-session-bar-polish.md`](docs/plans/2026-12-09-session-bar-polish.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -39,7 +40,8 @@ read them and wait for their statuses, which the sidebar shows.
 Tests must never touch the real user setup:
 
 - Never the real `~/.claude`: set `CLAUDE_CONFIG_DIR` to a temp folder.
-- Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder.
+- Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
+  writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
 - Never the real home folder or the user's shell startup files: anything that starts Mindal
   (run-core, the app in E2E and perf) gets a temp `HOME`, `SHELL=/bin/bash` and no
   `ZDOTDIR`/`BASH_ENV`/`ENV` (`startRunCore()`, `isolatedEnv()`).
@@ -107,6 +109,10 @@ src/
     atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
                         folder fsync (state, shims, setup claude; history snapshots async)
     local-time.ts       local date/time parts for the restart separator and file names
+    settings-table.ts   the SETTINGS table (key, default, check, comment) and
+                        defaultSettings() (no Node APIs, no YAML: the Model imports it)
+    settings.ts         app settings in `<dataDir>/settings.yaml` (the `yaml` package):
+                        parseSettings, the default file, setSettingInText
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
@@ -130,6 +136,7 @@ src/
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
+                        app-settings.ts (the app settings' CSS variables and message, no DOM),
                         context-menu.ts (the sidebar's context menu items and the popup's
                         state, no DOM), popup-menu.ts (the page-drawn context menu's DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
@@ -212,7 +219,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
-  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`); the menu
+  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`); the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
