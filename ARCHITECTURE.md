@@ -66,7 +66,7 @@ window draws under the selected session's terminal; plan in
 | --- | --- | --- | --- |
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules, session bars | **implemented** (state only; processes follow its events) |
-| Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown and the line (`meterText`, `formatRemaining`, `barItemText`, `barText`); no Node APIs: the renderer and the CLI import it | **implemented** |
+| Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown, a time and the line (`meterText`, `formatRemaining`, `timeText`, `barItemText`, `barText`), which items are shown when (`itemVisible`, `countdownTarget`, `timeTarget`) and the line's next change (`nextBarChange`); no Node APIs: the renderer and the CLI import it | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
@@ -124,16 +124,26 @@ window draws under the selected session's terminal; plan in
   session to a name taken in its workspace is rejected. A blank name counts as not given (a
   workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
 - Bar: the items of the line the window draws under the selected session's terminal, `[]` when
-  it has none. `BarItem` (`src/core/types.ts`) is `{type: 'text', text, color?, title?}`,
-  `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */, color?, title?}`,
-  `{type: 'countdown', to /* Unix seconds */, done? /* default '—' */, color?, title?}` or
-  `{type: 'separator'}`; colours `default|dim|green|yellow|red|blue`, `title` the tooltip. Items
-  are drawn back to back: text with its spaces, a meter as `▰▱`, a countdown as the time left
-  (`formatRemaining`: `1d 4h`, `2h 15m`, `15m 30s`, `45s`), a separator as `│`.
+  it has none. `BarItem` (`src/core/types.ts`) is `{type: 'text', text}`,
+  `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */}`,
+  `{type: 'countdown', to /* Unix seconds */, done? /* default '—' */, repeat? /* seconds */}`,
+  `{type: 'time', at /* Unix seconds */, day? /* 'auto' (default) | 'never' */, repeat?}` or
+  `{type: 'separator'}`; every item but a separator may have `color?` (`default|dim|green|yellow|red|blue`
+  or a hex colour `#rgb`/`#rrggbb`, stored lower-case), `title?` (the tooltip) and `from?`/`until?`
+  (Unix seconds: shown while `from ≤ now < until`). Items are drawn back to back: text with its
+  spaces, a meter as `▰▱`, a countdown as the time left in whole minutes (`formatRemaining`:
+  `1d 4h`, `2h 15m`, `15m`, `0m` under a minute), a time as `HH:MM` in local time, 24-hour, with
+  the weekday (`Fri 18:40`) when `day` is `auto` and it is not today (`timeText`), a separator as
+  `│`. With `repeat` a countdown or time rolls on past its time to the next `to + k·repeat`
+  (`countdownTarget`, `timeTarget`): a countdown then starts again from `repeat` and never shows
+  `done`. `barText` gives only the items shown at the time (`itemVisible`); `nextBarChange` the
+  next time the line's text changes without new items (a countdown's minute or target, a
+  repeating time's target, the next local midnight under an `auto` time, a `from`/`until`).
   `session.setBar {session, workspace?, items}` checks and normalizes the items
-  (`parseBarItems` in `src/core/bar.ts`: at most 32; C0/C1 control characters removed from
+  (`parseBarItems` in `src/core/bar.ts`: at most 64; C0/C1 control characters removed from
   strings; text and `done` at most 200 characters, `title` 500; `value` clamped to 0–1, `width`
-  rounded and clamped to 1–20; unknown keys dropped; anything else `invalid_params` naming the
+  rounded and clamped to 1–20; `repeat` rounded and clamped to 60–31 536 000; `day` one of the
+  two names; unknown keys dropped; anything else `invalid_params` naming the
   item, `items[2]: …`), stores them and emits `session.bar` only when they changed (Claude Code
   reports after every message, mostly the same line); `items: []` clears. The session exiting
   (`setExited`) clears a non-empty bar, `session.bar` going out before `session.exited`. Bars
@@ -609,8 +619,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is shown, so a new view fits to the height the line leaves it) in one left-aligned line: a
   `span` per item, back to back (`data-color`, the tooltip as `title`; text keeps its spaces, a
   separator is a dim `│`, a meter `▰▱` in the terminal's font, a countdown `formatRemaining`'s
-  text). It is rebuilt only when the items change; while a countdown has time left a timer just
-  after each whole second rewrites the countdowns' text. An empty bar hides the line (no height);
+  text, a time `timeText`'s; a hex colour is the span's `style.color`). It is rebuilt only when
+  the items change; spans outside their `from`/`until` are `hidden`, and one timer, armed for
+  `nextBarChange` (+10 ms, at most an hour ahead), rewrites the countdowns' and times' text and
+  the spans' visibility, then arms the next. An empty bar hides the line (no height);
   the terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it
   is shown `body.has-session-bar` lifts the error message above it (by `--session-bar-height`). A
   click on the line does not take the keyboard focus.
@@ -748,7 +760,7 @@ Mindal is not running.
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
-| `bar show <s>` | `session.get` | `barText(items, now)`, or `(empty)` |
+| `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; or `(empty)`; `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
 | `bar report` | — without `MINDAL_SESSION_ID` or for a nested `claude`; else `session.setBar` for `$MINDAL_SESSION_ID` with the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |

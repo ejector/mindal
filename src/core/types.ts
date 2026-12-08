@@ -48,21 +48,53 @@ export interface Session {
 
 /** The colours a bar item may name; the window maps them to its palette. */
 export const BAR_COLORS = ['default', 'dim', 'green', 'yellow', 'red', 'blue'] as const;
-export type BarColor = (typeof BAR_COLORS)[number];
+export type BarColorName = (typeof BAR_COLORS)[number];
+/** A bar item's colour: one of the names, or a hex colour `#rgb` / `#rrggbb` (stored lower-case). */
+export type BarColor = BarColorName | `#${string}`;
+
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** Whether `value` is a colour a bar item may have: a name, or `#rgb` / `#rrggbb` in any case. */
+export function isBarColor(value: unknown): value is BarColor {
+  return typeof value === 'string' && ((BAR_COLORS as readonly string[]).includes(value) || HEX_COLOR.test(value));
+}
+
+/** What a time item shows besides `HH:MM`: the weekday when the time is not today, or never. */
+export const BAR_TIME_DAYS = ['auto', 'never'] as const;
+export type BarTimeDay = (typeof BAR_TIME_DAYS)[number];
+
+/**
+ * The fields every drawn item may carry: `color`, `title` (the tooltip), and the times (Unix
+ * seconds) between which it is shown: from `from` (missing: always before) until just before
+ * `until` (missing: for ever), so the window can switch the line at a given time without a new
+ * report.
+ */
+export interface BarItemStyle {
+  color?: BarColor;
+  title?: string;
+  from?: number;
+  until?: number;
+}
 
 /**
  * One item of a session's bar, the line the window draws under the selected session's terminal.
- * Items are drawn back to back on one line; `title` is the item's tooltip.
+ * Items are drawn back to back on one line; only those shown at the time (`from ≤ now < until`).
  * - `text`: the text as it is, spaces kept.
  * - `meter`: a part 0–1 drawn with `▰▱` in `width` cells (1–20, default 6).
- * - `countdown`: the time left to `to` (Unix seconds), counted down every second; `done`
- *   (default `—`) once it is reached.
+ * - `countdown`: the time left to `to` (Unix seconds) in whole minutes (`2h 15m`, `0m` under a
+ *   minute), redrawn when the shown minute changes; `done` (default `—`) once it is reached. With
+ *   `repeat` (seconds, 60 – one year) it never is: past `to` it counts to the next
+ *   `to + k·repeat`.
+ * - `time`: `at` (Unix seconds) as `HH:MM` in the window's local time, 24-hour, prefixed with the
+ *   weekday (`Fri 18:40`) when `day` is `auto` (the default) and `at` is not today; `repeat` as
+ *   for a countdown (past `at`, the next `at + k·repeat`).
  * - `separator`: `│` (dim).
  */
 export type BarItem =
-  | { type: 'text'; text: string; color?: BarColor; title?: string }
-  | { type: 'meter'; value: number; width?: number; color?: BarColor; title?: string }
-  | { type: 'countdown'; to: number; done?: string; color?: BarColor; title?: string }
+  | ({ type: 'text'; text: string } & BarItemStyle)
+  | ({ type: 'meter'; value: number; width?: number } & BarItemStyle)
+  | ({ type: 'countdown'; to: number; done?: string; repeat?: number } & BarItemStyle)
+  | ({ type: 'time'; at: number; day?: BarTimeDay; repeat?: number } & BarItemStyle)
   | { type: 'separator' };
 
 // ---------------------------------------------------------------------------------------------

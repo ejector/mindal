@@ -1,7 +1,7 @@
 // The bar template: the default lines per plan, every block, colours, dropped parts, escapes and
 // the red items for mistakes. Pure: no files.
 import { describe, expect, it } from 'vitest';
-import { barText, parseBarItems } from '../../src/core/bar';
+import { barText, MAX_BAR_ITEMS, parseBarItems } from '../../src/core/bar';
 import { BAR_TEMPLATE_BLOCKS, COST_TITLE, renderBarTemplate, withBarErrors, type BarTemplatePlan } from '../../src/core/bar-template';
 import type { BarItem } from '../../src/core/types';
 import { DEFAULT_BAR_TEMPLATE } from '../../src/cli/bar-template-file';
@@ -326,17 +326,17 @@ describe('mistakes', () => {
   });
 
   it('cuts a bar of too many items, the mistakes first and a red "…" last', () => {
-    const template = `${'bogus: x\n'.repeat(20)}subscription: {plan}`;
+    const template = `${'bogus: x\n'.repeat(40)}subscription: {plan}`;
     const items = render(template, {});
-    // 20 mistakes and the plan with their spaced separators make 81 items: 7 mistakes are kept.
+    // 40 mistakes and the plan with their spaced separators make 161 items: 15 mistakes are kept.
     const gap = [{ type: 'text', text: ' ' }, { type: 'separator' }, { type: 'text', text: ' ' }];
-    expect(items).toHaveLength(29);
+    expect(items).toHaveLength(61);
     expect(items[0]).toMatchObject({ type: 'text', text: 'bar.txt:1: unknown plan kind "bogus"', color: 'red' });
     expect(items.slice(1, 4)).toEqual(gap);
-    expect(items[24]).toMatchObject({ type: 'text', text: 'bar.txt:7: unknown plan kind "bogus"', color: 'red' });
-    expect(items.slice(-4)).toEqual([...gap, { type: 'text', text: '…', color: 'red', title: 'Too many items: 81; the bar shows at most 32' }]);
-    const blocks = render(sub('{5h} │ '.repeat(20)), FULL);
-    expect(blocks.length).toBeLessThanOrEqual(32);
+    expect(items[56]).toMatchObject({ type: 'text', text: 'bar.txt:15: unknown plan kind "bogus"', color: 'red' });
+    expect(items.slice(-4)).toEqual([...gap, { type: 'text', text: '…', color: 'red', title: 'Too many items: 161; the bar shows at most 64' }]);
+    const blocks = render(sub('{5h} │ '.repeat(40)), FULL);
+    expect(blocks.length).toBeLessThanOrEqual(MAX_BAR_ITEMS);
     expect(blocks[blocks.length - 1]).toMatchObject({ text: '…', color: 'red' });
     expect(blocks.slice(-4, -1)).toEqual(gap);
     const last = blocks[blocks.length - 5];
@@ -366,12 +366,12 @@ describe('withBarErrors', () => {
     expect(barText(withBarErrors([error, error], [item]), 0)).toBe('E │ E │ I');
   });
 
-  it('keeps at most 32 items', () => {
-    const items = withBarErrors([error], Array.from({ length: 40 }, () => item));
-    expect(items).toHaveLength(32);
+  it('keeps at most 64 items', () => {
+    const items = withBarErrors([error], Array.from({ length: 80 }, () => item));
+    expect(items).toHaveLength(64);
     expect(items.slice(0, 5)).toEqual([error, ...gap, item]);
     expect(items.slice(-4)).toEqual([...gap, expect.objectContaining({ text: '…', color: 'red' })]);
-    expect(barText(withBarErrors(Array.from({ length: 20 }, () => error), [item]), 0)).toMatch(/^E( │ E)+ │ …$/);
-    expect(withBarErrors([], Array.from({ length: 32 }, () => item))).toHaveLength(32);
+    expect(barText(withBarErrors(Array.from({ length: 40 }, () => error), [item]), 0)).toMatch(/^E( │ E)+ │ …$/);
+    expect(withBarErrors([], Array.from({ length: 64 }, () => item))).toHaveLength(64);
   });
 });

@@ -1,7 +1,8 @@
 // The session bar: Claude Code's status line (`mindal bar report`) draws a line under the
 // selected session's terminal: a Max subscription's limits in one session, an API key's cost in
 // another. Switching sessions switches the line; a session without a bar has none and its
-// terminal takes the height; the countdown ticks; meters are coloured by the part left; the
+// terminal takes the height; the countdown changes by the minute; meters are coloured by the part
+// left; items drawn with `bar set` switch at their from/until and take hex colours; the
 // SessionEnd hook (`status set idle --hook`) takes the line away. Every `bar report` and hook
 // run gets `claudeEnv()`: a temp Claude config and home, no API key unless the test sets one.
 import { join } from 'node:path';
@@ -35,13 +36,14 @@ test('each session shows its own Claude plan line; switching sessions switches i
 
   const max = await newSession(dataDir, 'max');
   const api = await newSession(dataDir, 'api');
-  // Max 5x: 80 % of the 5-hour limit used (yellow), resetting in 10 minutes; 95 % of the week (red).
+  // Max 5x: 80 % of the 5-hour limit used (yellow), resetting in 10 minutes and a few seconds; 95 %
+  // of the week (red).
   const now = Math.floor(Date.now() / 1000);
   const maxLine = {
     model: { display_name: 'Opus' },
     cost: { total_cost_usd: 4.2 },
     rate_limits: {
-      five_hour: { used_percentage: 80, resets_at: now + 10 * 60 + 30 },
+      five_hour: { used_percentage: 80, resets_at: now + 10 * 60 + 8 },
       seven_day: { used_percentage: 95, resets_at: now + 3 * 86400 + 4 * 3600 + 30 * 60 },
     },
   };
@@ -55,7 +57,7 @@ test('each session shows its own Claude plan line; switching sessions switches i
 
   await sessionRow(window, 'max').click();
   await expect(bar).toBeVisible();
-  await expect.poll(() => barText(window)).toMatch(/^Max 5x │ 5h ▰▱▱▱▱▱ \d+m \d+s │ Week ▰▱▱▱▱▱ 3d 4h$/);
+  await expect.poll(() => barText(window)).toMatch(/^Max 5x │ 5h ▰▱▱▱▱▱ (10|9)m │ Week ▰▱▱▱▱▱ 3d 4h$/);
   // Meters by the part left: 20 % of the 5-hour limit is yellow, 5 % of the week red.
   const meters = bar.locator('.bar-meter');
   await expect(meters).toHaveCount(2);
@@ -75,11 +77,10 @@ test('each session shows its own Claude plan line; switching sessions switches i
   await expect.poll(() => terminalRows(window, max.id)).toBeLessThan(shellRows);
   await screenshot(window, 'session-bar-max');
 
-  // The countdown ticks every second.
+  // The countdown shows whole minutes and changes when the minute does, without a new report.
   const countdown = bar.locator('.bar-countdown').first();
-  const before = await countdown.textContent();
-  expect(before).toMatch(/^\d+m \d+s$/);
-  await expect.poll(() => countdown.textContent(), { timeout: 3000 }).not.toBe(before);
+  expect(await countdown.textContent()).toMatch(/^(10|9)m$/);
+  await expect(countdown).toHaveText('9m', { timeout: 15_000 });
 
   await sessionRow(window, 'api').click();
   await expect.poll(() => barText(window)).toBe('API │ $1.84');
@@ -102,4 +103,40 @@ test('each session shows its own Claude plan line; switching sessions switches i
   expect(withBar).toBeLessThan(shellRows);
   await expect.poll(() => terminalRows(window, max.id)).toBe(shellRows);
   await expect(window.locator('body')).not.toHaveClass(/has-session-bar/);
+});
+
+test('items drawn with bar set switch at their from/until, count in minutes and take hex colours', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('#session-bar');
+  const now = Math.floor(Date.now() / 1000);
+  const switchAt = now + 5;
+  const at = now + 2 * 3600;
+  const date = new Date(at * 1000);
+  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const items = [
+    { type: 'text', text: 'A ', color: '#FF8800' },
+    { type: 'text', text: 'now', until: switchAt },
+    { type: 'text', text: 'later', from: switchAt },
+    { type: 'separator' },
+    { type: 'countdown', to: switchAt, repeat: 3600, color: 'dim' },
+    { type: 'separator' },
+    { type: 'time', at, day: 'never' },
+  ];
+  expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(items)])).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toBe(`A now│0m│${clock}`);
+  // The hex colour is the span's own; a named one stays data-color.
+  const first = bar.locator('span').first();
+  await expect(first).toHaveCSS('color', 'rgb(255, 136, 0)');
+  await expect(first).not.toHaveAttribute('data-color');
+  await expect(bar.locator('.bar-countdown')).toHaveAttribute('data-color', 'dim');
+  await expect(bar.locator('.bar-time')).toHaveText(clock);
+  await expect(bar.locator('span', { hasText: 'later' })).toBeHidden();
+  await screenshot(window, 'session-bar-set-before');
+  // At switchAt the line switches on its own: the other text, the countdown from its full repeat.
+  await expect.poll(() => barText(window), { timeout: 15_000 }).toMatch(new RegExp(`^A later│(1h 0m|59m)│${clock}$`));
+  await expect(bar.locator('span', { hasText: 'now' })).toBeHidden();
+  await expect(bar.locator('span', { hasText: 'later' })).toBeVisible();
+  await screenshot(window, 'session-bar-set-after');
 });

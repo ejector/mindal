@@ -117,7 +117,7 @@ when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the sessi
 exits; bars are not kept across a restart of Mindal.
 
 ```sh
-mindal bar show <s>                 # the bar as text, or (empty); --json: the items
+mindal bar show <s>                 # the bar as text, or (empty); --json: all the items
 mindal bar set <s> --items '[{"type": "text", "text": "build "}, {"type": "meter", "value": 0.4}]'
 mindal bar clear <s>                # empty bar: the line goes
 mindal bar customize                # copies the default template to bar.txt, prints its path
@@ -134,14 +134,26 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
 - `{"type": "meter", "value": 0.4, "width": 6}`: `value` 0–1 (clamped) as `▰▰▱▱▱▱`; `width` in
   cells, 1–20, default 6;
 - `{"type": "countdown", "to": 1798761600, "done": "—"}`: the time left until `to` (Unix
-  seconds) as `1d 4h`, `2h 15m`, `15m 30s` or `45s`, counted down every second; `done` (default
-  `—`) once the time is reached;
+  seconds) in whole minutes as `1d 4h`, `2h 15m` or `15m` (`0m` under a minute), redrawn when the
+  shown minute changes; `done` (default `—`) once the time is reached;
+- `{"type": "time", "at": 1798761600, "day": "auto"}`: `at` (Unix seconds) as the window's local
+  time, 24-hour: `18:40` when it is today, `Fri 18:40` on another day; `"day": "never"` always
+  shows `18:40` alone;
 - `{"type": "separator"}`: `│`, dim.
 
+A countdown or a time may have `"repeat"` (seconds, 60 to one year): once its time is reached it
+moves on to the next `to + k·repeat` (`at + k·repeat`), so a countdown starts again from the full
+`repeat` and never shows `done`.
+
 Every item but a separator may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
-`blue`) and `"title"` (a tooltip). At most 32 items; a text or `done` at most 200 characters, a
+`blue`, or a hex colour `#rgb` / `#rrggbb` such as `"#ff8800"`), `"title"` (a tooltip) and
+`"from"` / `"until"` (Unix seconds): the item is shown while `from ≤ now < until` (either may be
+left out), so a line can switch at a given time without a new `bar set`, e.g. a meter `"until":
+T` followed by another `"from": T`. At most 64 items; a text or `done` at most 200 characters, a
 title at most 500; control characters are removed and unknown keys dropped. `bar set` with a bad
-item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar.
+item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar. `bar show`
+prints the line as the window shows it at that moment (in this computer's local time); `bar show
+--json` prints all the items, those outside their `from`/`until` too.
 
 ### The bar template
 

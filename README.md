@@ -141,7 +141,7 @@ Claude Code: `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`; `ANTHROPIC_API_KEY`
 (`primaryApiKey` in `.claude.json`), unless Claude Code reports subscription limits; or the
 account in `.claude.json` of its `CLAUDE_CONFIG_DIR` (or `~/.claude.json`), so sessions with different accounts show different lines (`mindal skill show`
 has the exact rules). A meter turns yellow at 25 % left and red at 10 %; the
-countdowns tick every second. A session without Claude Code has no line; the line goes when
+countdowns show whole minutes. A session without Claude Code has no line; the line goes when
 Claude Code ends.
 
 The line comes from a template. `mindal bar customize` copies the default to `bar.txt` in the

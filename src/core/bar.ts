@@ -3,10 +3,10 @@
 // program (the Model calls it); the text helpers give the line as plain text (`mindal bar show`)
 // and the pieces the window draws.
 // No Node APIs: the renderer and the CLI import this module.
-import { BAR_COLORS, MindalError, type BarColor, type BarItem } from './types';
+import { BAR_COLORS, BAR_TIME_DAYS, isBarColor, MindalError, type BarColor, type BarItem, type BarItemStyle, type BarTimeDay } from './types';
 
 /** Most items in a bar. */
-export const MAX_BAR_ITEMS = 32;
+export const MAX_BAR_ITEMS = 64;
 /** Most characters of a `text` item (and of a countdown's `done`). */
 export const MAX_BAR_TEXT = 200;
 /** Most characters of a tooltip. */
@@ -17,8 +17,12 @@ export const MIN_METER_WIDTH = 1;
 export const MAX_METER_WIDTH = 20;
 /** What a countdown shows once its time is reached, unless it says otherwise. */
 export const DEFAULT_COUNTDOWN_DONE = '—';
+/** A countdown's or a time's `repeat` in seconds: the range (a minute to a year). */
+export const MIN_BAR_REPEAT = 60;
+export const MAX_BAR_REPEAT = 31_536_000;
 
-const BAR_ITEM_TYPES = ['text', 'meter', 'countdown', 'separator'] as const;
+const BAR_ITEM_TYPES = ['text', 'meter', 'countdown', 'time', 'separator'] as const;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 // C0 and C1 control characters: `mindal bar show` prints the text raw (the rule names follow).
 const CONTROL_CHARACTERS = /[\x00-\x1f\x7f-\x9f]/g;
@@ -54,21 +58,33 @@ function requiredNumber(item: Record<string, unknown>, key: string, what: string
   return value;
 }
 
+function optionalNumber(item: Record<string, unknown>, key: string, what: string): number | undefined {
+  const value = item[key];
+  if (value === undefined || value === null) return undefined;
+  return requiredNumber(item, key, what);
+}
+
 function optionalColor(item: Record<string, unknown>, what: string): BarColor | undefined {
   const value = item.color;
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string' || !(BAR_COLORS as readonly string[]).includes(value)) {
-    fail(what, `color must be one of: ${BAR_COLORS.join(', ')}`);
-  }
-  return value as BarColor;
+  if (!isBarColor(value)) fail(what, `color must be one of: ${BAR_COLORS.join(', ')}, or a hex colour #rgb or #rrggbb`);
+  return value.toLowerCase() as BarColor;
 }
 
 /** The optional fields every drawn item may carry, set only when given. */
-function withStyle<T extends object>(item: T, color: BarColor | undefined, title: string | undefined): T & { color?: BarColor; title?: string } {
-  const styled: T & { color?: BarColor; title?: string } = item;
-  if (color !== undefined) styled.color = color;
-  if (title !== undefined) styled.title = title;
+function withStyle<T extends object>(item: T, style: BarItemStyle): T & BarItemStyle {
+  const styled: T & BarItemStyle = item;
+  if (style.color !== undefined) styled.color = style.color;
+  if (style.title !== undefined) styled.title = style.title;
+  if (style.from !== undefined) styled.from = style.from;
+  if (style.until !== undefined) styled.until = style.until;
   return styled;
+}
+
+/** A countdown's or a time's `repeat`: rounded and clamped to a minute – a year; undefined when absent. */
+function optionalRepeat(item: Record<string, unknown>, what: string): number | undefined {
+  const repeat = optionalNumber(item, 'repeat', what);
+  return repeat === undefined ? undefined : clamp(Math.round(repeat), MIN_BAR_REPEAT, MAX_BAR_REPEAT);
 }
 
 function parseItem(value: unknown, index: number): BarItem {
@@ -79,13 +95,17 @@ function parseItem(value: unknown, index: number): BarItem {
     fail(what, `type must be one of: ${BAR_ITEM_TYPES.join(', ')}`);
   }
   if (type === 'separator') return { type: 'separator' };
-  const color = optionalColor(value, what);
-  const title = optionalText(value, 'title', MAX_BAR_TITLE, what);
+  const style: BarItemStyle = {
+    color: optionalColor(value, what),
+    title: optionalText(value, 'title', MAX_BAR_TITLE, what),
+    from: optionalNumber(value, 'from', what),
+    until: optionalNumber(value, 'until', what),
+  };
   switch (type) {
     case 'text': {
       const text = optionalText(value, 'text', MAX_BAR_TEXT, what);
       if (text === undefined) fail(what, 'text is required');
-      return withStyle({ type: 'text' as const, text }, color, title);
+      return withStyle({ type: 'text' as const, text }, style);
     }
     case 'meter': {
       const meter: BarItem & { type: 'meter' } = { type: 'meter', value: clamp(requiredNumber(value, 'value', what), 0, 1) };
@@ -93,22 +113,38 @@ function parseItem(value: unknown, index: number): BarItem {
         const width = Math.round(requiredNumber(value, 'width', what));
         meter.width = clamp(width, MIN_METER_WIDTH, MAX_METER_WIDTH);
       }
-      return withStyle(meter, color, title);
+      return withStyle(meter, style);
+    }
+    case 'time': {
+      const time: BarItem & { type: 'time' } = { type: 'time', at: requiredNumber(value, 'at', what) };
+      if (value.day !== undefined && value.day !== null) {
+        if (typeof value.day !== 'string' || !(BAR_TIME_DAYS as readonly string[]).includes(value.day)) {
+          fail(what, `day must be one of: ${BAR_TIME_DAYS.join(', ')}`);
+        }
+        time.day = value.day as BarTimeDay;
+      }
+      const repeat = optionalRepeat(value, what);
+      if (repeat !== undefined) time.repeat = repeat;
+      return withStyle(time, style);
     }
     default: {
       const countdown: BarItem & { type: 'countdown' } = { type: 'countdown', to: requiredNumber(value, 'to', what) };
       const done = optionalText(value, 'done', MAX_BAR_TEXT, what);
       if (done !== undefined) countdown.done = done;
-      return withStyle(countdown, color, title);
+      const repeat = optionalRepeat(value, what);
+      if (repeat !== undefined) countdown.repeat = repeat;
+      return withStyle(countdown, style);
     }
   }
 }
 
 /**
- * Checks and normalizes bar items from any program: an array of at most 32 items, each of a known
+ * Checks and normalizes bar items from any program: an array of at most 64 items, each of a known
  * `type`; strings lose their C0/C1 control characters (text and `done` at most 200 characters,
- * `title` 500); a meter's `value` is clamped to 0–1 and its `width` rounded and clamped to 1–20;
- * unknown keys are dropped (a newer program still draws on an older Mindal). Anything else throws
+ * `title` 500); a colour is a name or a hex colour (stored lower-case); `from`, `until`, `to` and
+ * `at` are numbers (`from ≥ until` is accepted: the item never shows); a meter's `value` is
+ * clamped to 0–1 and its `width` rounded and clamped to 1–20; a `repeat` is rounded and clamped to
+ * 60 – 31 536 000 seconds; a time's `day` is `auto` or `never`; unknown keys are dropped (a newer program still draws on an older Mindal). Anything else throws
  * `invalid_params` naming the item (`items[2]: …`).
  */
 export function parseBarItems(value: unknown): BarItem[] {
@@ -126,36 +162,113 @@ export function meterText(value: number, width: number = DEFAULT_METER_WIDTH): s
 }
 
 /**
- * Time left as its two largest units, counting from the largest that is not zero: `1d 4h`,
- * `2h 15m`, `15m 30s`, `45s`. Seconds are floored; nothing left is `0s`.
+ * Time left in whole minutes, as its two largest units counting from the largest that is not
+ * zero: `1d 4h`, `2h 15m`, `15m`; under a minute (or nothing left) `0m`. Minutes are floored.
  */
 export function formatRemaining(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  const days = Math.floor(total / 86_400);
-  const hours = Math.floor((total % 86_400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
   if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${secs}s`;
-  return `${secs}s`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  return `${minutes % 60}m`;
 }
 
-/** The text an item shows at `now` (Unix seconds); a separator is `│`. */
+/** Whether an item is shown at `now` (Unix seconds): `from ≤ now < until`; a separator always is. */
+export function itemVisible(item: BarItem, now: number): boolean {
+  if (item.type === 'separator') return true;
+  return (item.from === undefined || item.from <= now) && (item.until === undefined || now < item.until);
+}
+
+/** `at`, or with `repeat` once `at` is reached, the first `at + k·repeat` after `now`. */
+function repeated(at: number, repeat: number | undefined, now: number): number {
+  if (repeat === undefined || repeat <= 0 || at > now) return at;
+  return at + (Math.floor((now - at) / repeat) + 1) * repeat;
+}
+
+/** The time a countdown counts to at `now`: its `to`, or with `repeat` the next `to + k·repeat` once `to` is reached. */
+export function countdownTarget(item: BarItem & { type: 'countdown' }, now: number): number {
+  return repeated(item.to, item.repeat, now);
+}
+
+/** The time a time item shows at `now`: its `at`, or with `repeat` the next `at + k·repeat` once `at` is reached. */
+export function timeTarget(item: BarItem & { type: 'time' }, now: number): number {
+  return repeated(item.at, item.repeat, now);
+}
+
+function startOfLocalDay(unixSeconds: number): number {
+  const date = new Date(unixSeconds * 1000);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() / 1000;
+}
+
+/** The first local midnight after `now` (Unix seconds). */
+function nextLocalMidnight(now: number): number {
+  const date = new Date(now * 1000);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() / 1000;
+}
+
+/**
+ * `at` (Unix seconds) in local time, 24-hour: `HH:MM`, or `Ddd HH:MM` (`Fri 18:40`) when `day` is
+ * `auto` and `at` is not on the same local day as `now`. Day names are English.
+ */
+export function timeText(at: number, day: BarTimeDay, now: number): string {
+  const date = new Date(at * 1000);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (day === 'never' || startOfLocalDay(at) === startOfLocalDay(now)) return clock;
+  return `${WEEKDAYS[date.getDay()] ?? ''} ${clock}`;
+}
+
+/** The text an item shows at `now` (Unix seconds), whether it is shown or not; a separator is `│`. */
 export function barItemText(item: BarItem, now: number): string {
   switch (item.type) {
     case 'text':
       return item.text;
     case 'meter':
       return meterText(item.value, item.width ?? DEFAULT_METER_WIDTH);
-    case 'countdown':
-      return item.to > now ? formatRemaining(item.to - now) : (item.done ?? DEFAULT_COUNTDOWN_DONE);
+    case 'countdown': {
+      const to = countdownTarget(item, now);
+      return to > now ? formatRemaining(to - now) : (item.done ?? DEFAULT_COUNTDOWN_DONE);
+    }
+    case 'time':
+      return timeText(timeTarget(item, now), item.day ?? 'auto', now);
     case 'separator':
       return '│';
   }
 }
 
-/** The bar as plain text at `now` (Unix seconds): the items' texts back to back. */
+/** The bar as plain text at `now` (Unix seconds): the texts of the items shown then, back to back. */
 export function barText(items: readonly BarItem[], now: number): string {
-  return items.map((item) => barItemText(item, now)).join('');
+  return items
+    .filter((item) => itemVisible(item, now))
+    .map((item) => barItemText(item, now))
+    .join('');
+}
+
+/**
+ * The next time (Unix seconds, at or after `now`) past which the line's text changes without new
+ * items: a shown countdown's next whole minute left (or its target), a shown time item's target
+ * passing when it repeats, the next local midnight while a time item with `day: 'auto'` is shown,
+ * an item's `from` or `until` still ahead. Undefined when nothing will change.
+ */
+export function nextBarChange(items: readonly BarItem[], now: number): number | undefined {
+  let next: number | undefined;
+  const consider = (time: number): void => {
+    if (time >= now && (next === undefined || time < next)) next = time;
+  };
+  for (const item of items) {
+    if (item.type === 'separator') continue;
+    if (item.from !== undefined && item.from > now) consider(item.from);
+    if (item.until !== undefined && item.until > now) consider(item.until);
+    if (!itemVisible(item, now)) continue;
+    if (item.type === 'countdown') {
+      const to = countdownTarget(item, now);
+      // The shown minutes stay while at least that many whole minutes are left.
+      if (to > now) consider(to - Math.floor((to - now) / 60) * 60);
+    } else if (item.type === 'time') {
+      if (item.repeat !== undefined) consider(timeTarget(item, now));
+      if ((item.day ?? 'auto') === 'auto') consider(nextLocalMidnight(now));
+    }
+  }
+  return next;
 }

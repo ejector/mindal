@@ -598,6 +598,11 @@ body.sidebar-resizing * {
   white-space: pre;
 }
 
+/* Items outside their from/until. */
+#session-bar span[hidden] {
+  display: none;
+}
+
 /* The meters' ▰▱ are flat glyphs: drawn a little larger, raised to the text's middle, without
    making the line taller. */
 #session-bar .bar-meter {
@@ -607,7 +612,8 @@ body.sidebar-resizing * {
   vertical-align: 1px;
 }
 
-#session-bar .bar-countdown {
+#session-bar .bar-countdown,
+#session-bar .bar-time {
   font-variant-numeric: tabular-nums;
 }
 
