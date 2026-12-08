@@ -5,7 +5,7 @@
 // package loads: the app creates `settings.yaml` and `mindal settings` reads it.
 // `MINDAL_PACKAGED_APP` names the executable; the default is the unpacked build in `release/`.
 import { execFile } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { sanitizedEnv } from '../test-env';
@@ -59,7 +59,9 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
     expect(list.code, list.stderr).toBe(0);
     expect(list.stdout).toContain(session!);
 
-    // `yaml` is a runtime dependency of main and the CLI: the app wrote the default settings file.
+    // `yaml` is a runtime dependency of main and the CLI: the app wrote the default settings file,
+    // and the CLI reads it.
+    expect(readFileSync(join(dataDir, 'settings.yaml'), 'utf8')).toContain('# Mindal settings.');
     const settings = await mindal(dataDir, ['settings', '--json']);
     expect(settings.code, settings.stderr).toBe(0);
     expect(JSON.parse(settings.stdout)).toEqual({

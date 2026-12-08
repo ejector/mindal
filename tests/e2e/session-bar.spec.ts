@@ -164,7 +164,7 @@ function notToday(unixSeconds: number): boolean {
 }
 
 test('a bar.txt line: a hex-coloured plan, countdowns in minutes, the estimate once a reset passes while shown', async () => {
-  // The 5-hour reset is 15 s ahead, and the poll after it may wait 40 s more.
+  // The 5-hour reset is 20 s ahead, and the poll after it may wait 40 s more.
   test.setTimeout(120_000);
   launched = await launchApp();
   const { window, dataDir } = launched;
@@ -176,7 +176,7 @@ test('a bar.txt line: a hex-coloured plan, countdowns in minutes, the estimate o
   );
   const now = Math.floor(Date.now() / 1000);
   // Far enough ahead for the report, the checks and the screenshot before the reset on a slow runner.
-  const fiveHourReset = now + 15;
+  const fiveHourReset = now + 20;
   const weekReset = now + 2 * 3600 + 15 * 60 + 30;
   const statusLine = {
     rate_limits: {
@@ -275,8 +275,14 @@ test("settings.yaml changes the open window's bar; a wrong value shows a message
   const box = await message.boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
   await screenshot(window, 'session-bar-settings-error');
-  // Fixing the file hides the message at once (before its 5 s).
+  // Fixing the file hides the message at once, not its own 5 s timer: another wrong value shows a
+  // new message (its timer starts after the write), the file is fixed at once, and the message goes
+  // in less than 5 s from that write.
+  const wrongAt = Date.now();
+  writeFileSync(settingsFile, text.replace(/font-size: 16/, 'font-size: 99'));
+  await expect(message).toHaveText('settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used');
   writeFileSync(settingsFile, text);
   await expect(message).toBeHidden({ timeout: 3_000 });
+  expect(Date.now() - wrongAt, 'the message went with its timer, not with the fix').toBeLessThan(5000);
   await expect.poll(async () => (await bar.boundingBox())?.height).toBe(40);
 });
