@@ -324,6 +324,7 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
     'workspace.rename': (p) => model.renameWorkspace(p),
     'workspace.close': (p) => model.closeWorkspace(p),
     'session.list': (p) => model.listSessions(p),
+    'session.get': (p) => model.resolveSession(p),
     'session.create': (p) => model.createSession(p),
     'session.rename': (p) => model.renameSession(p),
     'session.close': (p) => model.closeSession(p),

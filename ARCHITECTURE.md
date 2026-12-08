@@ -91,7 +91,7 @@ the line the window will draw under the terminal, plan in `docs/plans/2026-12-08
   server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
   backs `session wait --status`.
 - Operations: `workspace.list|create|rename|close`,
-  `session.list|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|wait`,
+  `session.list|get|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|wait`,
   `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
   `session.status`, `session.bar`; each carries the full object after the change (`*.closed`: the object as it
@@ -266,7 +266,7 @@ end starts serving the API (`core.api`):
   restored without a process keeps its saved snapshot as it is.
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
   `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar` → the Model (results are
-  the objects); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
+  the objects); `session.get {session, workspace?}` → the session (`resolveSession`); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
   `\n`); `session.write {session, workspace?, text, timeoutMs?}` (`timeoutMs` at most
   2147483647) and `session.press {session,
   workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
@@ -592,7 +592,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection. A result of
   `undefined` is sent as `null`.
-- CLI: `mindal workspace …`, `session …`, `status set`, `events`, `skill show`, `setup claude`;
+- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear`, `events`, `skill show`, `setup claude`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
 
@@ -620,6 +620,9 @@ Mindal is not running.
 | `session wait <s> (--status a,b \| --exit) [--timeout sec]` | `session.wait` | the status reached, or the exit code (`unknown` when there is none) |
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`) | nothing |
+| `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
+| `bar show <s>` | `session.get` | `barText(items, now)`, or `(empty)` |
+| `bar clear <s>` | `session.setBar` with `items: []` | nothing |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
 | `skill show` | — | `src/cli/skill.md` |
 | `setup claude` | — | what was installed |
@@ -670,7 +673,7 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   runtime). An unreadable chain reports; Windows always reports (unverified).
 
 Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
-result object (`{text}` for `read` and `skill show`, `{ok: true}` for `write`/`press`, `{status}`
+result object (the items for `bar show`, `{text}` for `read` and `skill show`, `{ok: true}` for `write`/`press`, `{status}`
 or `{exitCode}` for `wait`, `{skipped: true}` for a `status set --hook` the nested-claude guard skipped), an error prints `{"error": {"code", "message"}}` on stdout; without
 it errors go to stderr as `mindal: <message>` (usage errors add a pointer to `--help`). Error
 codes are the protocol's plus `not_running`; exit codes: `invalid_params` 2, `not_found` and

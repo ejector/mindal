@@ -377,6 +377,8 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     const marker = '{"marker": true}\n';
     writeFileSync(join(dataDir, 'state.json'), marker);
     await call(core, 'session.setBar', { session: session!.id, items: [{ type: 'text', text: 'Max 5x' }] });
+    // `session.get` answers with the session (`mindal bar show` reads the bar through it).
+    expect(await call<Session>(core, 'session.get', { session: session!.id })).toMatchObject({ id: session!.id, bar: [{ type: 'text', text: 'Max 5x' }] });
     await call(core, 'session.setBar', { session: session!.id, items: [] });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(readFileSync(join(dataDir, 'state.json'), 'utf8')).toBe(marker);

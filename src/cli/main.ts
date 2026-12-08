@@ -8,8 +8,9 @@
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
+import { barText, MAX_BAR_ITEMS } from '../core/bar';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { BAR_COLORS, MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
 import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
 import { hookShouldReport } from './hook-guard';
 import type { EnvVars } from '../core/shell-env';
@@ -184,6 +185,21 @@ export function parseStatusList(value: string, help = 'mindal session wait'): st
   if (list.length === 0) throw new UsageError('--status needs at least one status', help);
   for (const status of list) checkStatus(status, help);
   return list;
+}
+
+/**
+ * `bar set --items <json>`: the JSON value, checked to be an array before connecting (Mindal
+ * checks the items themselves and names a bad one).
+ */
+export function parseItemsOption(value: string, help = 'mindal bar set'): unknown[] {
+  let items: unknown;
+  try {
+    items = JSON.parse(value);
+  } catch (error) {
+    throw new UsageError(`--items is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, help);
+  }
+  if (!Array.isArray(items)) throw new UsageError('--items must be a JSON array of items, e.g. \'[{"type": "text", "text": "hi"}]\'', help);
+  return items;
 }
 
 export const COMMANDS: Command[] = [
@@ -399,6 +415,50 @@ export const COMMANDS: Command[] = [
       if (ctx.options.hook === true && !hookShouldReport({ env: ctx.env })) return { json: { skipped: true }, text: null };
       return silent(await ctx.call('session.setStatus', params));
     },
+  },
+  {
+    noun: 'bar',
+    verb: 'set',
+    summary: "Set a session's bar (the line under its terminal in the window)",
+    details: [
+      '--items is a JSON array of items, drawn back to back on one line:',
+      '  {"type": "text", "text": "Max 5x "}                  the text, spaces kept',
+      '  {"type": "meter", "value": 0.4, "width": 6}          ▰▰▱▱▱▱ (value 0–1, width 1–20)',
+      '  {"type": "countdown", "to": <Unix seconds>, "done": "—"}  the time left, e.g. 2h 15m',
+      '  {"type": "separator"}                                │',
+      'Every item but a separator may have "color" and "title" (a tooltip); colors:',
+      `${BAR_COLORS.join(', ')}. At most ${MAX_BAR_ITEMS} items; unknown keys are dropped.`,
+      '[] clears the bar, as `mindal bar clear` does.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE, { name: 'items', value: 'json', help: 'the items, a JSON array', required: true }],
+    run: async (ctx) => {
+      const items = parseItemsOption(stringOption(ctx, 'items')!);
+      return silent(await ctx.call('session.setBar', { ...sessionRef(ctx), items }));
+    },
+  },
+  {
+    noun: 'bar',
+    verb: 'show',
+    summary: "Print a session's bar as text",
+    details: ['Prints (empty) when the session has no bar; --json prints the items.', ...SESSION_REF_DETAILS],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => {
+      const session = (await ctx.call('session.get', sessionRef(ctx))) as Session;
+      const text = barText(session.bar, Date.now() / 1000);
+      return { json: session.bar, text: session.bar.length === 0 ? '(empty)' : text };
+    },
+  },
+  {
+    noun: 'bar',
+    verb: 'clear',
+    summary: "Clear a session's bar (the window hides the line)",
+    details: SESSION_REF_DETAILS,
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.setBar', { ...sessionRef(ctx), items: [] })),
   },
   {
     noun: 'events',

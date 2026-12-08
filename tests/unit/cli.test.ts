@@ -13,6 +13,7 @@ import {
   formatTable,
   formatWorkspaces,
   parseArgs,
+  parseItemsOption,
   parseStatusList,
   runCli,
   UsageError,
@@ -76,6 +77,22 @@ describe('parseArgs', () => {
     expect(usage(['status', 'set', 's_ab12', 'done', '--hook=1']).message).toBe('--hook takes no value');
   });
 
+  it('parses the bar commands', () => {
+    const set = command(['bar', 'set', 'agent', '--workspace', 'demo', '--items', '[]']);
+    expect(set.args).toEqual({ s: 'agent' });
+    expect(set.options).toEqual({ workspace: 'demo', items: '[]' });
+    expect(command(['bar', 'set', 's_ab12', '--items=[{"type":"separator"}]']).options.items).toBe('[{"type":"separator"}]');
+    expect(command(['bar', 'show', 's_ab12', '--json'])).toMatchObject({ args: { s: 's_ab12' }, json: true });
+    expect(command(['bar', 'clear', 'agent', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
+    expect(usage(['bar', 'set', 's_ab12']).message).toBe('Missing option --items <json>');
+    expect(usage(['bar', 'set', '--items', '[]']).message).toBe('Missing argument <s>');
+    expect(usage(['bar', 'show']).help).toBe('mindal bar show');
+    expect(usage(['bar', 'clear', 's_ab12', '--items', '[]']).message).toBe('Unknown option: --items');
+    expect(usage(['bar']).message).toBe('Missing command: mindal bar <command>');
+    const help = parseArgs(['bar', 'set', '--help']);
+    expect(help.kind === 'help' && help.text).toMatch(/"type": "meter".*\n.*"type": "countdown"/s);
+  });
+
   it('knows the commands without a verb', () => {
     expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
   });
@@ -95,6 +112,9 @@ describe('parseArgs', () => {
       'session rename',
       'session close',
       'status set',
+      'bar set',
+      'bar show',
+      'bar clear',
       'events',
       'skill show',
       'setup claude',
@@ -149,6 +169,35 @@ describe('parseStatusList', () => {
     expect(parseStatusList('done, blocked,')).toEqual(['done', 'blocked']);
     expect(() => parseStatusList(',')).toThrow(UsageError);
     expect(() => parseStatusList('done,finished')).toThrow(/Unknown status: finished/);
+  });
+});
+
+describe('parseItemsOption', () => {
+  it('takes a JSON array as it is: Mindal checks the items', () => {
+    expect(parseItemsOption('[]')).toEqual([]);
+    expect(parseItemsOption(' [{"type": "text", "text": "hi", "color": "red"}, {"type": "bogus"}] ')).toEqual([
+      { type: 'text', text: 'hi', color: 'red' },
+      { type: 'bogus' },
+    ]);
+  });
+
+  it('rejects text that is not JSON, or JSON that is not an array', () => {
+    for (const bad of ['', '[', "[{'type': 'text'}]", 'items']) {
+      const error = (() => {
+        try {
+          parseItemsOption(bad);
+        } catch (e) {
+          return e;
+        }
+        return null;
+      })();
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as UsageError).message).toMatch(/^--items is not valid JSON: /);
+      expect((error as UsageError).help).toBe('mindal bar set');
+    }
+    for (const notArray of ['{"type": "text", "text": "hi"}', '"hi"', '42', 'null']) {
+      expect(() => parseItemsOption(notArray)).toThrow(/^--items must be a JSON array of items/);
+    }
   });
 });
 
@@ -247,6 +296,13 @@ describe('runCli without a server', () => {
     expect(badKey.code).toBe(2);
     expect(badKey.stderr).toMatch(/^mindal: Unknown key: hyperspace\./);
     expect((await run(['status', 'set', 's_ab12', 'finished'])).code).toBe(2);
+    const badItems = await run(['bar', 'set', 's_ab12', '--items', '{"type": "text"}']);
+    expect(badItems).toMatchObject({ code: 2, stdout: '' });
+    expect(badItems.stderr).toMatch(/^mindal: --items must be a JSON array of items/);
+    const badJson = await run(['bar', 'set', 's_ab12', '--items', '[', '--json']);
+    expect(badJson.code).toBe(2);
+    expect(JSON.parse(badJson.stdout).error).toMatchObject({ code: 'invalid_params', message: expect.stringMatching(/^--items is not valid JSON/) });
+    expect((await run(['bar', 'set', 's_ab12', '--items', '[]'])).code).toBe(4);
     // Valid values get as far as looking for Mindal.
     expect((await run(['session', 'press', 's_ab12', 'Ctrl+C'])).code).toBe(4);
     expect((await run(['session', 'wait', 's_ab12', '--exit', '--timeout', '2147483'])).code).toBe(4);

@@ -156,11 +156,11 @@ SessionEnd hook (`status set idle --hook`) ──▶ also session.setBar [] ; se
 - [x] `npm run typecheck`, `npm test` and `npm run test:e2e` pass
 
 ### Task 2: `mindal bar set`, `show` and `clear` (user-facing)
-- [ ] `src/cli/main.ts`: noun `bar`: `bar set <session> --items <json>` (JSON parsed before connecting, usage error otherwise; prints nothing, `--json` the session), `bar show <session>` (text `barText(items, now)` or `(empty)`; `--json` the items), `bar clear <session>` (`session.setBar []`)
-- [ ] Unit tests (`tests/unit/cli.test.ts`): argument parsing and the `--items` errors
-- [ ] Integration tests (`tests/integration/cli.test.ts`): set / show / clear against run-core, with and without `--json`; invalid items → exit 2 with the item named
-- [ ] `ARCHITECTURE.md` CLI table and `README.md` CLI table: the three commands
-- [ ] `npm run typecheck` and `npm test` pass
+- [x] `src/cli/main.ts`: noun `bar`: `bar set <session> --items <json>` (JSON parsed before connecting, usage error otherwise; prints nothing, `--json` the session), `bar show <session>` (text `barText(items, now)` or `(empty)`; `--json` the items), `bar clear <session>` (`session.setBar []`)
+- [x] Unit tests (`tests/unit/cli.test.ts`): argument parsing and the `--items` errors
+- [x] Integration tests (`tests/integration/cli.test.ts`): set / show / clear against run-core, with and without `--json`; invalid items → exit 2 with the item named
+- [x] `ARCHITECTURE.md` CLI table and `README.md` CLI table: the three commands
+- [x] `npm run typecheck` and `npm test` pass
 
 ### Task 3: Plan detection
 - [ ] `src/cli/claude-plan.ts`: `ClaudePlan {kind: subscription|free|api|cloud, name, extraUsage, source: config|env|guess}`; `planFrom({env, claudeJson, settings, statusLine})` (pure: cloud providers; API key or `apiKeyHelper` unless `rate_limits` is present; `oauthAccount.organizationType` → Pro / Max / Team / Enterprise / Free / `Xyz`, `(\d+)x` from `organizationRateLimitTier`/`userRateLimitTier`, `hasExtraUsageEnabled`; the `rate_limits` guess)
@@ -217,4 +217,6 @@ SessionEnd hook (`status set idle --hook`) ──▶ also session.setBar [] ; se
 - Tests of `bar report` and `status set --hook` run with a temp `CLAUDE_CONFIG_DIR`, temp `HOME`/`USERPROFILE`, `ANTHROPIC_API_KEY: ''` and `MINDAL_APP_PID` = the test's PID (`claudeEnv()` in `tests/test-env.ts`). Proposed by: architect. Why: `sanitizedEnv()` keeps the real `HOME` and `ANTHROPIC_API_KEY`, so the plan would come from the developer's real Claude setup (AGENTS.md's isolation rules).
 - Template line rules: spaces after `kind:` are trimmed; an empty kind line hides the bar for that plan; a second line for a kind is a red item and the first is used; `{{`/`}}` are literal braces in text and `\"`/`\\` escape inside `{"text"|color}`. Proposed by: user agent. Why: an edit that appends a second line must not fail silently, and the syntax needs a way to write its own special characters.
 - Task 1 is marked user-facing and runs E2E; the plan is committed as `docs/plans/2026-12-08-session-bar.md`, linked from AGENTS.md, and the v1 plan points to it. Proposed by: architect. Why: Task 1 removes the usage panel and adds `bar` to session JSON; the decisions must live in the repository.
+- `mindal bar show` reads the session through a new protocol method `session.get {session, workspace?}` → the session (the Model's `resolveSession`), not through `session.list`. Proposed by: implementer. Why: the CLI then finds a session by ID or by name with `--workspace` with the same rules and errors (`not_found`, `ambiguous`) as every other session command, instead of repeating them over a list.
+- `bar set --items` is only checked to be a JSON array before connecting; the items themselves are checked by Mindal (`parseBarItems`), whose `invalid_params` names the item and exits 2. Proposed by: implementer. Why: one place decides what an item may be, and a CLI from a newer Mindal is not stricter than the Mindal it talks to.
 - Not done: control characters in bar text are removed, not replaced by a space (`"b\nc"` becomes `"bc"`). Proposed by: user agent. Why: beyond the task.
