@@ -467,6 +467,43 @@ describe('WindowBridge', () => {
       expect(core.model.getWorkspace(ws.id)).toBeUndefined();
     });
 
+    it('asks again when a program the question did not name runs once Close is confirmed', async () => {
+      const answers: Array<() => Promise<boolean>> = [];
+      const asked: CloseQuestion[] = [];
+      const confirmClose = vi.fn((question: CloseQuestion) => {
+        asked.push(question);
+        return answers.shift()!();
+      });
+      const { core, backend, bridge } = await setup({ confirmClose });
+      const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
+      await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
+      backend.spawned.at(-1)!.foregroundName = 'claude';
+
+      // While the question is open, an agent adds a session that runs a build: asked again with
+      // both; Cancel keeps the workspace.
+      answers.push(async () => {
+        await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
+        backend.spawned.at(-1)!.foregroundName = 'npm';
+        return true;
+      });
+      answers.push(async () => false);
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
+      expect(asked).toEqual([
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
+        { message: 'Close workspace "main"?', detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).' },
+      ]);
+      expect(core.model.getWorkspace(ws.id)).toBeDefined();
+
+      // A named program that ended meanwhile, or the same programs again, ask no more: closed.
+      answers.push(async () => {
+        backend.spawned.at(-1)!.foregroundName = null;
+        return true;
+      });
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
+      expect(asked).toHaveLength(3);
+      expect(core.model.getWorkspace(ws.id)).toBeUndefined();
+    });
+
     it('takes the question away when an agent closes the target, and counts that as closed', async () => {
       const { asked, confirmClose } = asker('pending');
       const { core, backend, bridge, session, pty } = await setup({ confirmClose });

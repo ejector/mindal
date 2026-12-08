@@ -117,8 +117,9 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
 
 /**
  * Asks before closing a session or workspace a program runs in: Close (the default, as VS Code's
- * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS. `signal` takes
- * the question away (an agent closed the target). `MINDAL_TEST_AUTO_CONFIRM=1` answers Close (tests).
+ * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS, on the window
+ * shown first when it is hidden or minimized. `signal` takes the question away (an agent closed
+ * the target). `MINDAL_TEST_AUTO_CONFIRM=1` answers Close (tests).
  */
 async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<boolean> {
   if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return true;
@@ -132,6 +133,13 @@ async function confirmClose(question: CloseQuestion, signal: AbortSignal, window
     signal,
   };
   const parent = window && !window.isDestroyed() ? window : null;
+  // Hidden (macOS: ⌘W reaches the app menu with the window closed to the tray) or minimized: show
+  // the window first, or a sheet on it would hang unseen.
+  if (parent && (!parent.isVisible() || parent.isMinimized())) {
+    if (parent.isMinimized()) parent.restore();
+    parent.show();
+    parent.focus();
+  }
   const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
   return response === 0;
 }

@@ -8,7 +8,8 @@ export interface MindalApi {
   /**
    * Runs a method in main: the core's methods (as the agent API) and the window's own
    * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
-   * `app.windowState`, `session.snapshot`, `session.resize`, `session.input`, `workspace.new`).
+   * `app.windowState`, `app.closeSession`, `app.closeWorkspace`, `session.snapshot`,
+   * `session.resize`, `session.input`, `workspace.new`).
    * Rejects with an `Error` whose `code` is the protocol error code.
    */
   invoke<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;

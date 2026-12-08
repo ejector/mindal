@@ -430,12 +430,15 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     (idle shells, exited sessions) it closes at once. Otherwise it asks `confirmClose` (like the
     quit question: `index.ts` shows a message box with Close / Cancel, Close the default as in
     VS Code's question before killing a terminal's process, Esc cancels; a sheet on the window
-    on macOS) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
+    on macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
+    window is closed to the tray) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
     running.` (`A program is still running.` when the name is unknown), or `Close workspace
     "main"?` / `"claude" is still running in session "agent".` (several: `Programs are still
     running in 2 sessions: "agent" (claude), "build" (npm).`). Cancel → `{closed: false}`, and
     the renderer gives the focus back to the element that had it (the terminal after the
-    shortcut). Close → the core's `session.close` / `workspace.close`; a `not_found` from it
+    shortcut). For a workspace, a confirmed Close checks its programs again: a program the
+    question did not name (a session added or a program started meanwhile) asks again with the
+    new list. Close → the core's `session.close` / `workspace.close`; a `not_found` from it
     (closed meanwhile) counts as closed. One question at a time per window: another
     `app.close*` that would ask while one is open returns `{closed: false}` at once (an idle
     session still closes). The model's `session.closed` / `workspace.closed` for the question's

@@ -388,24 +388,36 @@ export class WindowBridge {
     return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
   }
 
-  /** A workspace closed from the window: asks first when a program runs in one of its sessions. */
+  /**
+   * A workspace closed from the window: asks first when a program runs in one of its sessions.
+   * After Close is confirmed its programs are checked again: one the question did not name (an
+   * agent added a session or started a program meanwhile) asks again with the new list.
+   */
   private async closeWorkspace(params: Params): Promise<CloseResult> {
     const workspace = this.core.model.resolveWorkspace(params?.workspace);
-    const sessions = this.core.model.listSessions({ workspace: workspace.id });
-    const running = await this.core.runningPrograms(sessions.map((s) => s.id));
-    const programs = sessions.flatMap((s) => {
-      const program = running.get(s.id);
-      return program === undefined ? [] : [{ session: s.name, program }];
-    });
-    const question = programs.length === 0 ? null : closeWorkspaceQuestion(workspace.name, programs);
-    return this.closeAfter(workspace.id, question, () => this.core.dispatch('workspace.close', { workspace: workspace.id }));
+    const close = (): Promise<CloseResult> => this.close(() => this.core.dispatch('workspace.close', { workspace: workspace.id }));
+    let named = new Set<string>();
+    for (;;) {
+      const sessions = this.core.model.listSessions({ workspace: workspace.id });
+      const running = await this.core.runningPrograms(sessions.map((s) => s.id));
+      const programs = sessions.flatMap((s) => {
+        const program = running.get(s.id);
+        return program === undefined ? [] : [{ id: s.id, session: s.name, program }];
+      });
+      const keys = programs.map((p) => `${p.id}\0${p.program}`);
+      // Nothing runs, or only what the user already confirmed (closed meanwhile: `close` finds nothing).
+      if (keys.every((key) => named.has(key))) return close();
+      const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
+      const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs));
+      if (answer !== 'close') return { closed: answer === 'gone' };
+      if (!this.options.confirmClose) return close();
+      named = new Set(keys);
+    }
   }
 
   /**
-   * Closes `target` with `close`, after the user confirmed `question` (none: at once). While a
-   * question is open, another close from this window is refused (no stacked dialogs). The target
-   * closed meanwhile (by an agent) takes the question away and counts as closed, as does a
-   * `not_found` from `close`.
+   * Closes `target` with `close`, after the user confirmed `question` (none: at once). The target
+   * closed meanwhile (by an agent) counts as closed.
    */
   private async closeAfter(
     target: SessionId | WorkspaceId,
@@ -413,22 +425,44 @@ export class WindowBridge {
     close: () => Promise<unknown>,
   ): Promise<CloseResult> {
     // Closed while its programs were being checked: nothing to ask about.
-    const exists = this.core.model.getSession(target) !== undefined || this.core.model.getWorkspace(target) !== undefined;
-    if (!exists) return { closed: true };
-    if (question && this.options.confirmClose) {
-      if (this.question) return { closed: false };
-      const open: OpenQuestion = { target, abort: new AbortController() };
-      this.question = open;
-      let confirmed: boolean;
-      try {
-        confirmed = await this.options.confirmClose(question, open.abort.signal);
-      } finally {
-        this.question = null;
-      }
-      if (this.disposed) return { closed: false };
-      if (open.abort.signal.aborted) return { closed: true };
-      if (!confirmed) return { closed: false };
+    if (!this.exists(target)) return { closed: true };
+    if (question) {
+      const answer = await this.ask(target, question);
+      if (answer !== 'close') return { closed: answer === 'gone' };
     }
+    return this.close(close);
+  }
+
+  /** Whether `target` (a session or a workspace) still exists. */
+  private exists(target: SessionId | WorkspaceId): boolean {
+    return this.core.model.getSession(target) !== undefined || this.core.model.getWorkspace(target) !== undefined;
+  }
+
+  /**
+   * Asks the user `question` about closing `target`: `close` when confirmed (or there is no
+   * `confirmClose`), `keep` when cancelled, when another question from this window is open (no
+   * stacked dialogs) or when the window went away, `gone` when the target no longer exists or
+   * closed meanwhile (an agent closed it: the question is taken away).
+   */
+  private async ask(target: SessionId | WorkspaceId, question: CloseQuestion): Promise<'close' | 'keep' | 'gone'> {
+    if (!this.exists(target)) return 'gone';
+    if (!this.options.confirmClose) return 'close';
+    if (this.question) return 'keep';
+    const open: OpenQuestion = { target, abort: new AbortController() };
+    this.question = open;
+    let confirmed: boolean;
+    try {
+      confirmed = await this.options.confirmClose(question, open.abort.signal);
+    } finally {
+      this.question = null;
+    }
+    if (this.disposed) return 'keep';
+    if (open.abort.signal.aborted) return 'gone';
+    return confirmed ? 'close' : 'keep';
+  }
+
+  /** Runs `close`; a `not_found` (closed meanwhile) counts as closed. */
+  private async close(close: () => Promise<unknown>): Promise<CloseResult> {
     try {
       await close();
     } catch (error) {

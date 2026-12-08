@@ -4,6 +4,7 @@
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
+import { COMMAND_CHANNEL } from '../../src/preload/commands';
 import {
   expectTerminalText,
   launchApp,
@@ -50,30 +51,62 @@ interface Asked {
 /**
  * Replaces the native message box in main: it records each question and answers `response`
  * (0 Close, 1 Cancel), or leaves it open (`null`) until it is aborted, which answers Cancel, as
- * Electron's message box does.
+ * Electron's message box does. `blur` takes the focus from the page before answering, as a real
+ * question does. Each answer is counted (`answered()`), and whether the window was shown when asked
+ * (`shownWhenAsked()`).
  */
-function stubQuestion(app: ElectronApplication, response: number | null): Promise<void> {
-  return app.evaluate(({ dialog }, answer) => {
-    const g = globalThis as { asked?: Asked[] };
-    const asked = (g.asked ??= []);
-    dialog.showMessageBox = ((...args: unknown[]) => {
-      const options = args.at(-1) as Electron.MessageBoxOptions;
-      asked.push({
-        message: options.message,
-        detail: options.detail ?? '',
-        buttons: options.buttons?.join('/') ?? '',
-        sheet: args.length > 1,
-      });
-      if (answer !== null) return Promise.resolve({ response: answer, checkboxChecked: false });
-      return new Promise((resolve) => {
-        options.signal?.addEventListener('abort', () => resolve({ response: options.cancelId ?? 1, checkboxChecked: false }));
-      });
-    }) as typeof dialog.showMessageBox;
-  }, response);
+function stubQuestion(app: ElectronApplication, response: number | null, { blur = false } = {}): Promise<void> {
+  return app.evaluate(
+    ({ dialog, BrowserWindow }, { answer, blur }) => {
+      const g = globalThis as { asked?: Asked[]; answered?: number; shown?: boolean[] };
+      const asked = (g.asked ??= []);
+      const shown = (g.shown ??= []);
+      g.answered ??= 0;
+      const answered = (response: number): { response: number; checkboxChecked: boolean } => {
+        g.answered = (g.answered ?? 0) + 1;
+        return { response, checkboxChecked: false };
+      };
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        const options = args.at(-1) as Electron.MessageBoxOptions;
+        asked.push({
+          message: options.message,
+          detail: options.detail ?? '',
+          buttons: options.buttons?.join('/') ?? '',
+          sheet: args.length > 1,
+        });
+        const window = BrowserWindow.getAllWindows()[0];
+        shown.push(!!window && window.isVisible() && !window.isMinimized());
+        if (blur) await window?.webContents.executeJavaScript('document.activeElement?.blur()');
+        if (answer !== null) return answered(answer);
+        return new Promise((resolve) => {
+          options.signal?.addEventListener('abort', () => resolve(answered(options.cancelId ?? 1)));
+        });
+      }) as typeof dialog.showMessageBox;
+    },
+    { answer: response, blur },
+  );
 }
 
 function asked(app: ElectronApplication): Promise<Asked[]> {
   return app.evaluate(() => (globalThis as { asked?: Asked[] }).asked ?? []);
+}
+
+/** Per question the replaced message box was asked: whether the window was shown (visible, not minimized). */
+function shownWhenAsked(app: ElectronApplication): Promise<boolean[]> {
+  return app.evaluate(() => (globalThis as { shown?: boolean[] }).shown ?? []);
+}
+
+/** How many questions the replaced message box has answered. */
+function answered(app: ElectronApplication): Promise<number> {
+  return app.evaluate(() => (globalThis as { answered?: number }).answered ?? 0);
+}
+
+/**
+ * A request from the window to main and back. Main answers the window's requests over one ordered
+ * channel, so once this returns, a reply main sent before it has reached the window and been handled.
+ */
+async function windowRoundTrip(window: Page): Promise<void> {
+  await window.evaluate(() => (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.state'));
 }
 
 /** The question for closing session `name` while the test program runs in it. */
@@ -127,9 +160,11 @@ test('closing a session with a running program asks; Cancel keeps it, Close clos
   await expect(sessionRow(window, 'shell')).toBeVisible();
   expect(await sessionNames(dataDir)).toEqual(['shell', 'idle']);
 
-  // The shortcut from the terminal: asks (the program still runs); Cancel gives the focus back.
+  // The shortcut from the terminal: asks (the program still runs); the question takes the focus,
+  // and Cancel gives it back to the terminal.
   await sessionRow(window, 'shell').click();
   await expect(window.locator('.xterm-helper-textarea:focus')).toHaveCount(1);
+  await stubQuestion(app, 1, { blur: true });
   await pressCloseShortcut(window);
   await expect.poll(async () => (await asked(app)).length).toBe(2);
   expect((await asked(app))[1]).toEqual(sessionQuestion('shell'));
@@ -144,6 +179,23 @@ test('closing a session with a running program asks; Cancel keeps it, Close clos
   expect(await asked(app)).toHaveLength(3);
   expect(await sessionNames(dataDir)).toEqual(['idle']);
   await expect(window.locator('.error-bar')).toBeHidden();
+});
+
+test('a close question for a hidden window shows the window first', async () => {
+  const launch = await launchAsking();
+  const { app, window, dataDir } = launch;
+  const shell = await readySelectedSession(launch);
+  await runProgram(launch, shell);
+  await stubQuestion(app, 1);
+  // Close Session from the app menu while the window is hidden (macOS: ⌘W after closing the window).
+  await app.evaluate(({ BrowserWindow }, channel) => {
+    const main = BrowserWindow.getAllWindows()[0]!;
+    main.hide();
+    main.webContents.send(channel, { command: 'session.close' });
+  }, COMMAND_CHANNEL);
+  await expect.poll(() => asked(app)).toEqual([sessionQuestion('shell')]);
+  expect(await shownWhenAsked(app)).toEqual([true]);
+  expect(await sessionNames(dataDir)).toEqual(['shell']);
 });
 
 test('an idle shell closes by the × and by the shortcut without a question', async () => {
@@ -232,7 +284,8 @@ test("an agent's close while the question is open takes the question away", asyn
   expect((await mindal(dataDir, ['session', 'close', shell])).code).toBe(0);
   await expect(sessionRow(window, 'shell')).toHaveCount(0);
   // The question was answered as cancelled, and the window's close counts as done: no error.
-  await window.waitForTimeout(300);
+  await expect.poll(() => answered(app)).toBe(1);
+  await windowRoundTrip(window);
   await expect(window.locator('.error-bar')).toBeHidden();
   expect(await asked(app)).toHaveLength(1);
   // The window closes the next one as usual.
