@@ -194,6 +194,7 @@ describe('sessions', () => {
       exitCode: null,
       title: '',
       status: { state: 'idle', msg: null, at: 1000 },
+      bar: [],
     });
     expect(s.id).toMatch(/^s_/);
     expect(events).toEqual([
@@ -542,39 +543,66 @@ describe('Model state export and load', () => {
   });
 });
 
-describe('Claude usage', () => {
-  const window = (usedPercentage: number, resetsAt: number) => ({ usedPercentage, resetsAt });
+describe('bars', () => {
+  const items = [{ type: 'text', text: 'Max 5x' }, { type: 'separator' }, { type: 'meter', value: 0.4, color: 'yellow' }];
 
-  it('starts empty, takes reports, merges them and emits usage.updated', () => {
-    const { model, events, names, tick } = setup();
-    expect(model.getUsage()).toEqual({ fiveHour: null, sevenDay: null, at: null });
-    const usage = model.reportUsage({ fiveHour: window(20, 5000), sevenDay: window(40, 90_000) });
-    expect(usage).toEqual({ fiveHour: window(20, 5000), sevenDay: window(40, 90_000), at: 1000 });
-    expect(names()).toEqual(['usage.updated']);
-    expect(events[0]!.data).toEqual(usage);
-    tick();
-    // An idle session's older number does not take the usage back; a missing window stays.
-    expect(model.reportUsage({ fiveHour: window(10, 5000) })).toEqual({ fiveHour: window(20, 5000), sevenDay: window(40, 90_000), at: 1001 });
-    expect(model.reportUsage({ fiveHour: window(25, 5000) }).fiveHour).toEqual(window(25, 5000));
+  it('setBar stores the normalized items and emits session.bar only when they changed', () => {
+    const { model, events, names } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    events.length = 0;
+    const updated = model.setBar({ session: 'shell', workspace: 'w', items: [...items, { type: 'countdown', to: 5000, extra: 1 }] });
+    expect(updated.bar).toEqual([...items, { type: 'countdown', to: 5000 }]);
+    expect(events).toEqual([{ event: 'session.bar', data: updated }]);
+    // Claude reports after every message: the same items again send nothing.
+    model.setBar({ session: s.id, items: [...items, { type: 'countdown', to: 5000 }] });
+    expect(names()).toEqual(['session.bar']);
+    expect(model.setBar({ session: s.id, items: [] }).bar).toEqual([]);
+    model.setBar({ session: s.id, items: [] });
+    expect(names()).toEqual(['session.bar', 'session.bar']);
+    expect(model.getSession(s.id)!.bar).toEqual([]);
   });
 
-  it('rejects a report without windows or with a malformed one', () => {
+  it('setBar rejects invalid items without changing the bar', () => {
     const { model, events } = setup();
-    expectError(() => model.reportUsage({}), 'invalid_params');
-    expectError(() => model.reportUsage({ fiveHour: { usedPercentage: 'x', resetsAt: 5000 } }), 'invalid_params');
-    expectError(() => model.reportUsage({ fiveHour: window(1, 5000), sevenDay: 3 }), 'invalid_params');
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.setBar({ session: s.id, items });
+    events.length = 0;
+    expectError(() => model.setBar({ session: s.id }), 'invalid_params');
+    expectError(() => model.setBar({ session: s.id, items: [{ type: 'bogus' }] }), 'invalid_params');
+    expectError(() => model.setBar({ session: 's_none', items: [] }), 'not_found');
     expect(events).toEqual([]);
-    expect(model.getUsage().at).toBeNull();
+    expect(model.getSession(s.id)!.bar).toEqual(items);
   });
 
-  it('exports the usage once reported and loads it back', () => {
+  it('clears the bar when the session exits, before session.exited', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const a = model.createSession({ workspace: 'w' });
+    const b = model.createSession({ workspace: 'w' });
+    model.setBar({ session: a.id, items });
+    events.length = 0;
+    model.setExited(a.id, 0);
+    expect(events.map((e) => [e.event, e.data.id, (e.data as { bar: unknown[] }).bar])).toEqual([
+      ['session.bar', a.id, []],
+      ['session.exited', a.id, []],
+    ]);
+    events.length = 0;
+    // An empty bar sends no session.bar.
+    model.setExited(b.id, 0);
+    expect(events.map((e) => e.event)).toEqual(['session.exited']);
+  });
+
+  it('is not exported, and loaded sessions start without one', () => {
+    const { model: source } = setup();
+    source.createWorkspace({ name: 'w' });
+    const s = source.createSession({ workspace: 'w' });
+    source.setBar({ session: s.id, items });
+    const state = source.exportState();
+    expect(state.sessions[0]).not.toHaveProperty('bar');
     const { model } = setup();
-    expect(model.exportState()).not.toHaveProperty('usage');
-    model.reportUsage({ sevenDay: window(40, 90_000) });
-    const state = model.exportState();
-    expect(state.usage).toEqual({ fiveHour: null, sevenDay: window(40, 90_000), at: 1000 });
-    const restored = new Model({ defaultCwd: HOME });
-    restored.load(state);
-    expect(restored.getUsage()).toEqual(state.usage);
+    model.load(state);
+    expect(model.getSession(s.id)!.bar).toEqual([]);
   });
 });

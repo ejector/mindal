@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import { splitShellWords } from './shell';
-import { mergeWindow, NO_USAGE, toUsageWindow } from './usage';
+import { parseBarItems } from './bar';
 import {
   MindalError,
   STATUS_STATES,
@@ -16,8 +16,6 @@ import {
   type Session,
   type SessionId,
   type StatusState,
-  type Usage,
-  type UsageWindow,
   type UserInput,
   type Workspace,
   type WorkspaceId,
@@ -25,8 +23,8 @@ import {
 
 export type Params = Record<string, unknown> | undefined;
 
-/** A session as it is saved: everything but its status (statuses are not persisted). */
-export type SavedSession = Omit<Session, 'status'>;
+/** A session as it is saved: everything but its status and its bar (neither is persisted). */
+export type SavedSession = Omit<Session, 'status' | 'bar'>;
 
 /** The model's persistent state: what `state.json` holds. */
 export interface ModelState {
@@ -36,8 +34,6 @@ export interface ModelState {
   sessions: SavedSession[];
   /** IDs of closed workspaces and sessions, never handed out again. */
   retiredIds: string[];
-  /** The last Claude usage reported (absent until the first report). */
-  usage?: Usage;
 }
 
 export interface ModelOptions {
@@ -150,7 +146,6 @@ export class Model {
    * some 0.5 MB after 36,000 closes), which the debounced state save writes in full.
    */
   private readonly retired = new Set<string>();
-  private usage: Usage = clone(NO_USAGE);
   private readonly defaultCwd: string;
   private readonly now: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
@@ -185,64 +180,23 @@ export class Model {
 
   /**
    * Fills an empty model with a saved state (restore at startup), without events. Every session
-   * starts with the status `idle`. The state must be consistent (see `parseSavedState`).
+   * starts with the status `idle` and an empty bar. The state must be consistent (see `parseSavedState`).
    */
   load(state: ModelState): void {
     if (this.workspaces.size > 0 || this.sessions.size > 0) throw new Error('Model.load needs an empty model');
     for (const id of state.retiredIds) this.retired.add(id);
-    if (state.usage) this.usage = clone(state.usage);
     const at = this.now();
     for (const ws of state.workspaces) this.workspaces.set(ws.id, clone(ws));
     for (const saved of state.sessions) {
-      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at } });
+      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at }, bar: [] });
       this.reported.set(saved.id, null);
     }
   }
 
-  /**
-   * The persistent state: workspaces and sessions (without statuses) in order, the retired IDs,
-   * and the Claude usage once one was reported.
-   */
+  /** The persistent state: workspaces and sessions (without statuses and bars) in order, and the retired IDs. */
   exportState(): ModelState {
-    const sessions = this.listSessions().map(({ status: _status, ...saved }) => saved);
-    const state: ModelState = { workspaces: this.listWorkspaces(), sessions, retiredIds: this.retiredIds() };
-    if (this.usage.at !== null) state.usage = this.getUsage();
-    return state;
-  }
-
-  // -------------------------------------------------------------------------------------------
-  // Claude usage
-
-  /** The Claude subscription limits last reported (`usage.get`). */
-  getUsage(): Usage {
-    return clone(this.usage);
-  }
-
-  /**
-   * `usage.report {fiveHour?, sevenDay?}`: windows from a Claude Code status line, each
-   * `{usedPercentage, resetsAt}` (percent 0–100, Unix seconds). Each is merged into the kept one
-   * (`mergeWindow`: a stale report never takes the usage back); `at` becomes now. Emits
-   * `usage.updated` and returns the usage.
-   */
-  reportUsage(params: Params): Usage {
-    const window = (key: 'fiveHour' | 'sevenDay'): UsageWindow | undefined => {
-      const value = params?.[key];
-      if (value === undefined || value === null) return undefined;
-      const parsed = toUsageWindow(value);
-      if (!parsed) throw new MindalError('invalid_params', `${key} must be {usedPercentage, resetsAt} with numbers`);
-      return parsed;
-    };
-    const fiveHour = window('fiveHour');
-    const sevenDay = window('sevenDay');
-    if (!fiveHour && !sevenDay) throw new MindalError('invalid_params', 'fiveHour or sevenDay is required');
-    const now = this.now();
-    this.usage = {
-      fiveHour: fiveHour ? mergeWindow(this.usage.fiveHour, fiveHour, now) : this.usage.fiveHour,
-      sevenDay: sevenDay ? mergeWindow(this.usage.sevenDay, sevenDay, now) : this.usage.sevenDay,
-      at: now,
-    };
-    this.emitEvent('usage.updated', this.usage);
-    return this.getUsage();
+    const sessions = this.listSessions().map(({ status: _status, bar: _bar, ...saved }) => saved);
+    return { workspaces: this.listWorkspaces(), sessions, retiredIds: this.retiredIds() };
   }
 
   // -------------------------------------------------------------------------------------------
@@ -410,6 +364,7 @@ export class Model {
       exitCode: null,
       title: '',
       status: { state: 'idle', msg: null, at: this.now() },
+      bar: [],
     };
     this.sessions.set(id, session);
     this.reported.set(id, null);
@@ -519,6 +474,24 @@ export class Model {
   }
 
   // -------------------------------------------------------------------------------------------
+  // Bars
+
+  /**
+   * `{session, workspace?, items}`: the session's bar (`parseBarItems` checks and normalizes the
+   * items; `[]` clears it). Emits `session.bar` only when the items changed: Claude Code reports
+   * after every message, mostly the same line.
+   */
+  setBar(params: Params): Session {
+    const s = this.findSession(params);
+    const items = parseBarItems(params?.items);
+    if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
+      s.bar = items;
+      this.emitEvent('session.bar', s);
+    }
+    return clone(s);
+  }
+
+  // -------------------------------------------------------------------------------------------
   // State changes reported by the session host (unknown or closed sessions are ignored)
 
   setCwd(id: SessionId, cwd: string): void {
@@ -538,6 +511,11 @@ export class Model {
   setExited(id: SessionId, exitCode: number | null): void {
     const s = this.sessions.get(id);
     if (!s || s.state === 'exited') return;
+    // The program that drew the bar is gone with the process.
+    if (s.bar.length > 0) {
+      s.bar = [];
+      this.emitEvent('session.bar', s);
+    }
     s.state = 'exited';
     s.exitCode = exitCode;
     this.emitEvent('session.exited', s);

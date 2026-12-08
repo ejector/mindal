@@ -1,14 +1,13 @@
 // The Claude Code hook commands `mindal setup claude` installs, run as Claude Code runs them
 // (`sh -c <command>`): silent and exit 0 in every case, and a `claude` started by another
 // `claude` in the session (fake ones: bash under the name `claude`) leaves the status alone.
-// The status line command, fed Claude Code's status line JSON, reports the usage limits.
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { hookCommand, statusLineCommand, type HookState } from '../../src/cli/setup-claude';
+import { hookCommand, type HookState } from '../../src/cli/setup-claude';
 import { writeCliShim } from '../../src/core/cli-shim';
-import type { Session, Usage } from '../../src/core/protocol';
+import type { Session } from '../../src/core/protocol';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
 import { sanitizedEnv } from '../test-env';
 
@@ -112,38 +111,5 @@ describe.runIf(posix)('Claude Code hook commands', () => {
     expect(wait).toMatchObject({ code: 0, stdout: 'blocked\n' });
     await waitForRead(id, 'outer-finished');
     expect((await core.cli(['session', 'close', id])).code).toBe(0);
-  });
-});
-
-describe.runIf(posix)('the Claude Code status line command', () => {
-  const run = (shim: string, json: unknown) =>
-    runProcess('/bin/sh', ['-c', statusLineCommand(shim)], sanitizedEnv(), root, typeof json === 'string' ? json : JSON.stringify(json));
-  const usage = async (): Promise<Usage> => JSON.parse((await core.cli(['usage', 'show', '--json'])).stdout) as Usage;
-
-  it('reports rate_limits to Mindal, from any folder and outside a session, and prints nothing', async () => {
-    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
-    const input = {
-      session_id: 'abc',
-      model: { id: 'claude-opus-5-5', display_name: 'Opus' },
-      rate_limits: { five_hour: { used_percentage: 23.5, resets_at: resetsAt }, seven_day: { used_percentage: 41.2, resets_at: resetsAt + 86_400 } },
-    };
-    expect(await run(core.shim, input)).toEqual({ code: 0, stdout: '', stderr: '' });
-    expect(await usage()).toMatchObject({
-      fiveHour: { usedPercentage: 23.5, resetsAt },
-      sevenDay: { usedPercentage: 41.2, resetsAt: resetsAt + 86_400 },
-      at: expect.any(Number),
-    });
-    const plain = (await core.cli(['usage', 'show'])).stdout;
-    expect(plain).toMatch(/^5h    24% used  resets in (59m \d+s|1h 0m) /);
-    expect(plain).toMatch(/\nWeek  41% used  resets in 1d (0|1)h /);
-  });
-
-  it('is silent and exits 0 without rate_limits, with bad input and when Mindal is not running', async () => {
-    expect(await run(core.shim, { model: { id: 'x' } })).toEqual({ code: 0, stdout: '', stderr: '' });
-    expect(await run(core.shim, 'not json')).toEqual({ code: 0, stdout: '', stderr: '' });
-    const dataDir = join(root, 'usage-stopped');
-    mkdirSync(dataDir);
-    const shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
-    expect(await run(shim, { rate_limits: { five_hour: { used_percentage: 1, resets_at: 2_000_000_000 } } })).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 });

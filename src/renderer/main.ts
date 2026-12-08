@@ -18,7 +18,6 @@ import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
 import { AppState } from './state';
 import { TerminalArea } from './terminal-view';
-import { UsageBar } from './usage-bar';
 import { barTitle, windowTitle } from './title';
 import { TitleBar } from './title-bar';
 
@@ -35,7 +34,6 @@ const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform
 
 const state = new AppState();
 titleBar.setTitle(barTitle(state));
-const usageBar = new UsageBar(document.getElementById('usage-bar')!);
 const terminals = new TerminalArea(terminalElement, {
   isLocked: (session) => state.session(session)?.userInput === 'locked',
 });
@@ -213,7 +211,7 @@ function runCommand(command: AppCommand): void {
 }
 
 // Subscribe first: events that arrive before the state are applied on top of it.
-api.onEvent((message) => (message.event === 'usage.updated' ? usageBar.update(message.data) : state.apply(message)));
+api.onEvent((message) => state.apply(message));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
 // The window's full-screen state: a message that arrives before the first answer wins over it.
@@ -257,13 +255,11 @@ Object.defineProperty(window, 'mindalDebug', {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
     selected: (): SessionId | null => state.selected,
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
-    usage: () => usageBar.text(),
   },
 });
 
 void (async () => {
   const initial = await run<WindowState>('app.state');
   state.load(initial ?? { workspaces: [], sessions: [] });
-  if (initial) usageBar.update(initial.usage);
   if (initial?.notice) showNotice(initial.notice);
 })();

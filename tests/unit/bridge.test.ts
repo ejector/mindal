@@ -106,13 +106,15 @@ describe('WindowBridge', () => {
     expect(((await bridge.invoke('app.state', undefined)) as WindowState).notice).toBeNull();
   });
 
-  it('carries the Claude usage in the window state and forwards its updates', async () => {
-    const { bridge, events } = await setup();
-    expect(((await bridge.invoke('app.state', undefined)) as WindowState).usage).toEqual({ fiveHour: null, sevenDay: null, at: null });
-    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
-    await bridge.invoke('usage.report', { fiveHour: { usedPercentage: 30, resetsAt } });
-    expect(events).toEqual([{ event: 'usage.updated', data: { fiveHour: { usedPercentage: 30, resetsAt }, sevenDay: null, at: expect.any(Number) } }]);
-    expect(((await bridge.invoke('app.state', undefined)) as WindowState).usage.fiveHour).toEqual({ usedPercentage: 30, resetsAt });
+  it('carries each session\'s bar in the window state and forwards session.bar', async () => {
+    const { bridge, events, session } = await setup();
+    const state = (await bridge.invoke('app.state', undefined)) as WindowState;
+    expect(Object.keys(state).sort()).toEqual(['notice', 'sessions', 'workspaces']);
+    expect(state.sessions[0]!.bar).toEqual([]);
+    const items = [{ type: 'text', text: 'Max 5x', color: 'blue' }, { type: 'separator' }, { type: 'meter', value: 0.5 }];
+    await bridge.invoke('session.setBar', { session: session.id, items });
+    expect(events).toEqual([{ event: 'session.bar', data: expect.objectContaining({ id: session.id, bar: items }) }]);
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).sessions[0]!.bar).toEqual(items);
   });
 
   it('serves the core methods and the window state, and forwards Model events', async () => {

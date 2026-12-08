@@ -184,9 +184,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Statuses are not saved. A title change alone schedules no save either: programs animate
     // their titles (Claude Code several times a second), and the title is only restored for an
     // exited session, so it is written with the next other change, the exit or the shutdown.
-    // The Claude usage (reported after every answer of every Claude session) is written the same
-    // way: it is a cache the next report replaces.
-    if (message.event !== 'session.status' && message.event !== 'usage.updated' && !titleChange) persistence.scheduleSave();
+    // Bars are not saved either.
+    if (message.event !== 'session.status' && message.event !== 'session.bar' && !titleChange) persistence.scheduleSave();
   };
 
   // Startup: restore the saved state, or start like a first launch.
@@ -331,8 +330,7 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
     'session.setStatus': (p) => model.setStatus(p),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
-    'usage.get': () => model.getUsage(),
-    'usage.report': (p) => model.reportUsage(p),
+    'session.setBar': (p) => model.setBar(p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);
       const lines = optionalNumber(p, 'lines');

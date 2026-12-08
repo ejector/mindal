@@ -84,8 +84,9 @@ src/
                         index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
     keys.ts             key names → byte sequences
-    usage.ts            Claude usage limits: status line parsing, report merge, countdown
-                        format, the usage bar's view (no Node APIs: the renderer imports it)
+    bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
+                        of a meter, a countdown and the line (no Node APIs: the renderer
+                        and the CLI import it)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal; the window's xterm.js swallows them (no Node APIs: the
                         renderer imports it, and the theme colours from it)
@@ -119,8 +120,8 @@ src/
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
                         title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
-                        terminal-view.ts, lock-line.ts, usage-bar.ts (Claude limits under the
-                        terminal), styles.css (own tsconfig with DOM types)
+                        terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
+                        types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`)
@@ -197,8 +198,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
   prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, e.g. a status line
-  JSON for `usage report`), and `terminalText()` reads what a session's
+  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, e.g. Claude Code's
+  status line JSON), and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
   `attaches(session)` counts a view's snapshots).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell

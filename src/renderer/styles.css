@@ -443,7 +443,7 @@ body {
 
 /* Terminal area */
 
-/* The terminal area above the usage bar. */
+/* The terminal area and what goes under it. */
 #main-column {
   flex: 1;
   min-width: 0;
@@ -473,78 +473,6 @@ body {
 
 .terminal-view[hidden] {
   display: none;
-}
-
-/* Usage bar: the Claude limits, right-aligned under the terminal, a quarter of its width. */
-
-#usage-bar {
-  flex: none;
-  display: flex;
-  justify-content: flex-end;
-  padding: 4px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--terminal-bg);
-  font-size: 11px;
-  user-select: none;
-}
-
-.usage {
-  width: 25%;
-  min-width: 240px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.usage-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.usage-name {
-  flex: none;
-  width: 3em;
-  color: var(--text-dim);
-}
-
-.usage-meter {
-  flex: 1;
-  display: flex;
-  gap: 2px;
-  height: 9px;
-  padding: 2px;
-  border: 1px solid #555;
-  border-radius: 6px;
-}
-
-.usage-meter i {
-  flex: 1;
-  border-radius: 2px;
-  background: #333;
-}
-
-.usage-row[data-level='ok'] .usage-meter i.filled {
-  background: #d4d4d4;
-}
-
-.usage-row[data-level='low'] .usage-meter i.filled {
-  background: var(--blocked);
-}
-
-.usage-row[data-level='critical'] .usage-meter i.filled {
-  background: var(--error);
-}
-
-.usage-reset {
-  flex: none;
-  width: 4.5em;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-row[data-level='none'] .usage-reset {
-  color: var(--text-dim);
 }
 
 /* The line below the terminal of a session an agent has locked (the terminal gives up its height). */
@@ -592,7 +520,7 @@ body {
 .error-bar {
   position: fixed;
   left: 50%;
-  bottom: 56px; /* above the usage bar */
+  bottom: 16px;
   transform: translateX(-50%);
   max-width: 70%;
   padding: 6px 12px;

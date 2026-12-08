@@ -42,26 +42,28 @@ export interface Session {
   exitCode: number | null;
   title: string;
   status: SessionStatus;
+  /** The session's bar (`session.setBar`): empty when it has none. Never saved. */
+  bar: BarItem[];
 }
 
-/** One Claude subscription limit window: how much of it is used and when it resets. */
-export interface UsageWindow {
-  /** Percentage of the window's limit used, 0 to 100. */
-  usedPercentage: number;
-  /** Unix time in seconds when the window resets. */
-  resetsAt: number;
-}
+/** The colours a bar item may name; the window maps them to its palette. */
+export const BAR_COLORS = ['default', 'dim', 'green', 'yellow', 'red', 'blue'] as const;
+export type BarColor = (typeof BAR_COLORS)[number];
 
 /**
- * The Claude subscription limits last reported by Claude Code's status line (`usage.report`):
- * the 5-hour and the weekly window, each null until reported, and when the last report came
- * (Unix seconds, null before the first).
+ * One item of a session's bar, the line the window draws under the selected session's terminal.
+ * Items are drawn back to back on one line; `title` is the item's tooltip.
+ * - `text`: the text as it is, spaces kept.
+ * - `meter`: a part 0–1 drawn with `▰▱` in `width` cells (1–20, default 6).
+ * - `countdown`: the time left to `to` (Unix seconds), counted down every second; `done`
+ *   (default `—`) once it is reached.
+ * - `separator`: `│` (dim).
  */
-export interface Usage {
-  fiveHour: UsageWindow | null;
-  sevenDay: UsageWindow | null;
-  at: number | null;
-}
+export type BarItem =
+  | { type: 'text'; text: string; color?: BarColor; title?: string }
+  | { type: 'meter'; value: number; width?: number; color?: BarColor; title?: string }
+  | { type: 'countdown'; to: number; done?: string; color?: BarColor; title?: string }
+  | { type: 'separator' };
 
 // ---------------------------------------------------------------------------------------------
 // Events
@@ -75,15 +77,12 @@ export const EVENTS = [
   'session.exited',
   'session.closed',
   'session.status',
-  'usage.updated',
+  'session.bar',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
-/**
- * Events about a workspace carry the workspace, `usage.updated` the usage, all others the session
- * (full object after the change).
- */
-export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : E extends 'usage.updated' ? Usage : Session;
+/** Events about a workspace carry the workspace, all others the session (full object after the change). */
+export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : Session;
 
 /** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
