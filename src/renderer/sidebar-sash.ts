@@ -61,6 +61,12 @@ export class SidebarSash {
   private move(event: PointerEvent): void {
     const drag = this.drag;
     if (drag === null || event.pointerId !== drag.pointerId) return;
+    // The release can be missed (let go in another app, or while a dialog had the input): a move
+    // without the primary button ends the drag instead of resizing.
+    if ((event.buttons & 1) === 0) {
+      this.end(drag.pointerId);
+      return;
+    }
     this.preference = dragWidth(drag.startWidth, drag.startX, event.clientX, window.innerWidth);
     this.apply();
   }
