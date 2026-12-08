@@ -133,9 +133,11 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
   });
 
   it('gives sessions the Mindal variables and removes inherited Claude Code, Mindal and Electron ones', async () => {
-    const s = makeHost().start(exec('env'));
-    await s.whenExited();
-    await s.flush();
+    // The process stays alive after printing, and the test waits for the end marker, not the
+    // exit: on Linux the last output of a process that exits at once can be lost with the PTY's
+    // hangup (in CI the tail of `env`'s output once went missing).
+    const s = makeHost().start(exec('env; echo env-printed; sleep 5'));
+    await waitForLine(s, (line) => line === 'env-printed');
     const lines = s.readText();
     const env = Object.fromEntries(lines.filter((l) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
     expect(env).toMatchObject({

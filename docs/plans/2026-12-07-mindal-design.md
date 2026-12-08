@@ -54,7 +54,7 @@ Mindal is an open, cross-platform terminal (macOS, Linux, Windows) for working w
 ```
 
 - **The model is the single source of truth.** The window and agents are equal clients: the "new session" button and `mindal session new` call the same operation.
-- **The window is a thin client.** It stores nothing. After a crash or reload the window reconnects and receives the state and screen snapshots.
+- **The window is a thin client.** It stores nothing but UI preferences such as the sidebar's width (in `localStorage`). After a crash or reload the window reconnects and receives the state and screen snapshots.
 - **The PTY is hidden behind a `PtyBackend` interface** (`spawn`, `write`, `resize`, `onData`, `onExit`, `kill`). No other code calls node-pty directly. This allows moving SessionHost into a separate process (`utilityProcess`) if needed, like ptyHost in VS Code.
 
 ## Model

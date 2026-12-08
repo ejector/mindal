@@ -1,6 +1,6 @@
 // Renderer entry: the window's state (from `app.state` and Model events), the title bar, the
 // sidebar, the terminal area and the app menu's commands. Everything is asked of main; the window stores
-// nothing.
+// only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
@@ -18,6 +18,7 @@ import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
+import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
 import { TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
@@ -200,6 +201,11 @@ const sidebar = new Sidebar(
   },
   api.platform,
 );
+// The sidebar's right edge resizes it; the width is the one thing the window keeps itself. While
+// it is dragged, the shown terminal's column changes are paced.
+new SidebarSash(document.getElementById('sidebar-sash')!, sidebarElement, window.localStorage, (dragging) =>
+  terminals.setColumnPacing(dragging),
+);
 
 state.onChange(() => {
   sidebar.render();
@@ -291,6 +297,7 @@ Object.defineProperty(window, 'mindalDebug', {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
     selected: (): SessionId | null => state.selected,
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
+    cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
   },
 });
 
