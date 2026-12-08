@@ -52,11 +52,14 @@ export type BarColorName = (typeof BAR_COLORS)[number];
 /** A bar item's colour: one of the names, or a hex colour `#rgb` / `#rrggbb` (stored lower-case). */
 export type BarColor = BarColorName | `#${string}`;
 
-const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+/** Whether `value` is a hex colour `#rgb` / `#rrggbb`, in any case. */
+export function isHexColor(value: unknown): value is `#${string}` {
+  return typeof value === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value);
+}
 
 /** Whether `value` is a colour a bar item may have: a name, or `#rgb` / `#rrggbb` in any case. */
 export function isBarColor(value: unknown): value is BarColor {
-  return typeof value === 'string' && ((BAR_COLORS as readonly string[]).includes(value) || HEX_COLOR.test(value));
+  return typeof value === 'string' && ((BAR_COLORS as readonly string[]).includes(value) || isHexColor(value));
 }
 
 /** What a time item shows besides `HH:MM`: the weekday when the time is not today, or never. */

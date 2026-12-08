@@ -142,11 +142,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   } catch (error) {
     console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
   }
-  // Watched before the first read, so a change saved while the core starts reaches the Model (the
-  // callback runs on a timer, after the Model exists).
-  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
-
-  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000), settings: readSettings(dataDir) });
+  // The settings are read once the watcher runs (below): until then the Model holds the defaults.
+  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });
   const persistence = new Persistence({
     dataDir,
     getState: () => model.exportState(),
@@ -219,6 +216,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const history = loaded.historyCopy ? ` and its history at ${loaded.historyCopy}` : '';
     console.error(`Mindal: the saved state was corrupted (${loaded.reason}); a copy was kept at ${loaded.copy}${history}`);
   }
+  // Started after the steps above that may throw, and before the first read of the settings, so a
+  // change saved while the core starts still reaches the Model. Nobody listens yet: the read sends
+  // its settings.changed to no one.
+  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
+  model.setSettings(readSettings(dataDir));
   const unsubscribe = model.subscribe(onEvent);
   try {
     if (loaded.kind === 'loaded') {
@@ -345,48 +347,79 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
  * settled for `debounceMs`. The folder is watched, not the file: an editor's save and
  * `atomicWrite` replace the file by a rename, which ends a watch on the file itself. When
  * `settings.yaml` is a symbolic link (into a dotfiles repository), the linked file's folder is
- * watched too: `settings set` and an editor change the linked file there. A watch that fails (or
- * cannot start) is reported and the settings stay as they are.
+ * watched too: `settings set` and an editor change the linked file there. The link is followed
+ * again after each change, so a link made (or pointed elsewhere) while Mindal runs is watched from
+ * then on. A watch that fails (or cannot start) is reported and closed alone; the settings stay as
+ * they are.
  */
 function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void } {
   let timer: NodeJS.Timeout | undefined;
-  const watchers: FSWatcher[] = [];
-  const close = (): void => {
-    clearTimeout(timer);
-    for (const watcher of watchers.splice(0)) watcher.close();
+  let closed = false;
+  let dataWatcher: FSWatcher | null = null;
+  /** The linked file's folder, name and watcher (null when it failed) while `settings.yaml` links out of the data folder. */
+  let linked: { folder: string; name: string; watcher: FSWatcher | null } | null = null;
+
+  const settled = (): void => {
+    timer = undefined;
+    followLink();
+    try {
+      changed();
+    } catch (error) {
+      console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
+    }
   };
-  const watchFolder = (folder: string, name: string): void => {
+  const watchFolder = (folder: string, name: string): FSWatcher | null => {
     try {
       const watcher = watch(folder, { persistent: false }, (_event, filename) => {
         // Some platforms give no file name: any change may be the settings then.
         if (filename !== null && filename.toString() !== name) return;
         clearTimeout(timer);
-        timer = setTimeout(() => {
-          try {
-            changed();
-          } catch (error) {
-            console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
-          }
-        }, debounceMs);
+        timer = setTimeout(settled, debounceMs);
         timer.unref();
       });
-      watchers.push(watcher);
       watcher.on('error', (error) => {
-        console.error(`Mindal: watching ${SETTINGS_FILE} stopped:`, error);
-        close();
+        // Only this watch stops: the data folder's (or the linked folder's) goes on.
+        console.error(`Mindal: watching ${join(folder, name)} stopped:`, error);
+        watcher.close();
+        if (dataWatcher === watcher) dataWatcher = null;
+        if (linked?.watcher === watcher) linked.watcher = null;
       });
+      return watcher;
     } catch (error) {
-      console.error(`Mindal: watching ${SETTINGS_FILE} failed:`, error);
+      console.error(`Mindal: watching ${join(folder, name)} failed:`, error);
+      return null;
     }
   };
-  watchFolder(dataDir, SETTINGS_FILE);
-  try {
-    const target = linkTarget(settingsPath(dataDir));
-    if (target !== join(realpathSync(dataDir), SETTINGS_FILE)) watchFolder(dirname(target), basename(target));
-  } catch (error) {
-    console.error(`Mindal: following the ${SETTINGS_FILE} link failed:`, error);
-  }
-  return { close };
+  /** Watches the folder `settings.yaml` links to, when that changed since the last look. */
+  const followLink = (): void => {
+    if (closed) return;
+    let target: string | null;
+    try {
+      const resolved = linkTarget(settingsPath(dataDir));
+      target = resolved === join(realpathSync(dataDir), SETTINGS_FILE) ? null : resolved;
+    } catch (error) {
+      console.error(`Mindal: following the ${SETTINGS_FILE} link failed:`, error);
+      return;
+    }
+    const folder = target === null ? null : dirname(target);
+    const name = target === null ? null : basename(target);
+    if (folder === (linked?.folder ?? null) && name === (linked?.name ?? null)) return;
+    linked?.watcher?.close();
+    linked = folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, name) };
+  };
+
+  dataWatcher = watchFolder(dataDir, SETTINGS_FILE);
+  followLink();
+  return {
+    close: () => {
+      closed = true;
+      clearTimeout(timer);
+      dataWatcher?.close();
+      dataWatcher = null;
+      linked?.watcher?.close();
+      linked = null;
+    },
+  };
 }
 
 /**

@@ -1,5 +1,6 @@
-// App settings in `<data folder>/settings.yaml` (YAML). `SETTINGS` is the one table of settings:
-// the default file, the checks, `mindal settings` and the skill's table follow it. The core creates
+// App settings in `<data folder>/settings.yaml` (YAML). `SETTINGS` (in `settings-table.ts`) is the
+// one table of settings: the default file, the checks, `mindal settings` and the skill's table
+// follow it. The core creates
 // the file with the defaults and comments at its first start, re-reads it when it changes and sends
 // `settings.changed`; `mindal settings set` edits it in place, keeping its comments and unknown keys.
 // Host-free: plain Node and the `yaml` package.
@@ -7,97 +8,12 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, join, resolve } from 'node:path';
 import { isAlias, isMap, isScalar, parseDocument, type Document } from 'yaml';
 import { atomicWrite } from './atomic-write';
-import { MindalError, type AppSettings, type SettingsState } from './types';
+import { defaultSettings, SETTINGS, type SettingSpec, type SettingValue } from './settings-table';
+import { MindalError, type SettingsState } from './types';
+
+export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
 
 export const SETTINGS_FILE = 'settings.yaml';
-
-/** A setting's value as it is kept. */
-type SettingValue = number | string;
-
-export interface SettingSpec {
-  /** The key in the file and on the command line: `<section>.<name>`. */
-  key: string;
-  /** The key's path in the YAML document. */
-  path: [string, string];
-  default: SettingValue;
-  /** What the value may be, for messages: `a whole number from 20 to 48`. */
-  allowed: string;
-  /** The range in short, for `mindal settings`: `20–48 px`. */
-  range: string;
-  /** The comment after the key in the default file. */
-  comment: string;
-  /** The value from the file, checked (a hex colour lower-cased), or undefined when it is wrong. */
-  check(value: unknown): SettingValue | undefined;
-  /** The value given on the command line, checked, or undefined when it is wrong. */
-  fromText(text: string): SettingValue | undefined;
-  /** Puts a checked value into `values`. */
-  apply(values: AppSettings, value: SettingValue): void;
-  /** The value in use. */
-  get(values: AppSettings): SettingValue;
-}
-
-const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
-
-function integerSetting(
-  key: string,
-  min: number,
-  max: number,
-  defaultValue: number,
-  comment: string,
-  field: (values: AppSettings) => { get(): number; set(v: number): void },
-): SettingSpec {
-  const check = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
-  const [section, name] = key.split('.') as [string, string];
-  return {
-    key,
-    path: [section, name],
-    default: defaultValue,
-    allowed: `a whole number from ${min} to ${max}`,
-    range: `${min}–${max} px`,
-    comment,
-    check,
-    fromText: (text) => (/^[+-]?\d+$/.test(text.trim()) ? check(Number(text.trim())) : undefined),
-    apply: (values, value) => field(values).set(value as number),
-    get: (values) => field(values).get(),
-  };
-}
-
-function colorSetting(
-  key: string,
-  defaultValue: string,
-  comment: string,
-  field: (values: AppSettings) => { get(): string; set(v: string): void },
-): SettingSpec {
-  const check = (value: unknown): string | undefined => (typeof value === 'string' && HEX_COLOR.test(value) ? value.toLowerCase() : undefined);
-  const [section, name] = key.split('.') as [string, string];
-  return {
-    key,
-    path: [section, name],
-    default: defaultValue,
-    allowed: 'a hex colour #rgb or #rrggbb (in quotes in the file: "#d4d4d4")',
-    range: '#rgb or #rrggbb',
-    comment,
-    check,
-    fromText: (text) => check(text.trim()),
-    apply: (values, value) => field(values).set(value as string),
-    get: (values) => field(values).get(),
-  };
-}
-
-/** Every setting, in the order of the default file. */
-export const SETTINGS: readonly SettingSpec[] = [
-  integerSetting('bar.height', 20, 48, 28, 'session bar height, 20–48 px', (v) => ({ get: () => v.bar.height, set: (x) => (v.bar.height = x) })),
-  integerSetting('bar.font-size', 9, 20, 12, 'session bar text, 9–20 px', (v) => ({ get: () => v.bar['font-size'], set: (x) => (v.bar['font-size'] = x) })),
-  colorSetting('bar.color', '#d4d4d4', 'session bar text colour, #rgb or #rrggbb', (v) => ({ get: () => v.bar.color, set: (x) => (v.bar.color = x) })),
-];
-
-/** The defaults of every setting. */
-export function defaultSettings(): AppSettings {
-  const values: AppSettings = { bar: { height: 0, 'font-size': 0, color: '' } };
-  for (const spec of SETTINGS) spec.apply(values, spec.default);
-  return values;
-}
 
 /** A value as YAML source: a number as is, a string double-quoted (`#` would start a comment). */
 function yamlSource(value: SettingValue): string {

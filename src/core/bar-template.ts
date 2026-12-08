@@ -16,7 +16,7 @@
 // problem; the rest is drawn.
 // The template has no code: nothing in it can run.
 // No Node APIs: the renderer and the CLI may import this module.
-import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isRecord } from './bar';
+import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isRecord, weekdayClock } from './bar';
 import { BAR_COLORS, isBarColor, type BarColor, type BarItem, type BarTimeDay } from './types';
 
 /** The plan kinds a template line may be for. */
@@ -104,7 +104,6 @@ export const WEEK_SECONDS = 7 * 86_400;
 export const COST_TITLE = 'Estimated cost of this Claude session at API prices; not your bill';
 
 const SEPARATOR = '│';
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** How much of a wrong name an error item quotes. */
 const QUOTE_LIMIT = 40;
 
@@ -148,13 +147,6 @@ function textItem(text: string, color?: BarColor, title?: string, shown?: Shown)
 /** A red item for a mistake (in the template or its file), the explanation in its tooltip when given. */
 export function barErrorItem(text: string, title?: string): BarItem {
   return textItem(text, 'red', title);
-}
-
-/** `HH:MM` on a weekday, in local time: `Tue 18:40`. */
-function localResetTime(unixSeconds: number): string {
-  const date = new Date(unixSeconds * 1000);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${WEEKDAYS[date.getDay()] ?? ''} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** The level colour of a meter by the rounded percent used: red at 90 % or more, yellow at 75 % or more, else none. */
@@ -289,7 +281,7 @@ function windowStates(kind: LimitKind, window: BarLimitWindow, settings: BarTemp
   if (resetsAt === undefined || resetsAt > now) {
     const parts: string[] = [];
     if (used !== undefined) parts.push(`${percentShown(used, settings.meters)}% ${settings.meters}`);
-    if (resetsAt !== undefined) parts.push(`resets ${localResetTime(resetsAt)}`);
+    if (resetsAt !== undefined) parts.push(`resets ${weekdayClock(resetsAt)}`);
     const title = parts.length > 0 ? `${kind.label}: ${parts.join(', ')}` : kind.label;
     states.push({ used, target: resetsAt, level: true, title, shown: resetsAt === undefined ? {} : { until: resetsAt } });
   }
@@ -303,7 +295,7 @@ function windowStates(kind: LimitKind, window: BarLimitWindow, settings: BarTemp
       target: next,
       repeat: kind.length,
       level: false,
-      title: `${kind.label}: reset at ${localResetTime(latest)}; next reset estimated at ${localResetTime(next)} until Claude's next answer`,
+      title: `${kind.label}: reset at ${weekdayClock(latest)}; next reset estimated at ${weekdayClock(next)} until Claude's next answer`,
       shown: ahead ? { from: resetsAt } : {},
     });
   }

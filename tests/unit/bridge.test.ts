@@ -165,6 +165,36 @@ describe('WindowBridge', () => {
     await vi.waitFor(() => expect(core.settings().values.bar.height).toBe(40), { timeout: 5000 });
   });
 
+  it('follows a settings.yaml replaced by a symbolic link after the start: later changes to the linked file reach the Model', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mindal-bridge-'));
+    roots.push(root);
+    const dataDir = join(root, 'data');
+    const dotfiles = join(root, 'dotfiles');
+    mkdirSync(dataDir);
+    mkdirSync(dotfiles);
+    mkdirSync(join(root, 'home'));
+    const core = await startCore({
+      dataDir,
+      home: join(root, 'home'),
+      backend: new FakeBackend(),
+      shellOverride: '/bin/sh',
+      shellEnv: {},
+      loginEnv: {},
+      snapshotIntervalMs: 60_000,
+      host: { killGraceMs: 10 },
+    });
+    cores.push(core);
+    expect(core.settings().values.bar.height).toBe(28);
+    const target = join(dotfiles, 'mindal.yaml');
+    writeFileSync(target, 'bar:\n  height: 30\n');
+    rmSync(join(dataDir, 'settings.yaml'));
+    symlinkSync(target, join(dataDir, 'settings.yaml'));
+    await vi.waitFor(() => expect(core.settings().values.bar.height).toBe(30), { timeout: 5000 });
+    // Saved in the dotfiles folder only: no event in the data folder.
+    writeFileSync(target, 'bar:\n  height: 40\n');
+    await vi.waitFor(() => expect(core.settings().values.bar.height).toBe(40), { timeout: 5000 });
+  });
+
   it('serves the core methods and the window state, and forwards Model events', async () => {
     const { bridge, events, session } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;

@@ -109,8 +109,10 @@ src/
     atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
                         folder fsync (state, shims, setup claude; history snapshots async)
     local-time.ts       local date/time parts for the restart separator and file names
-    settings.ts         app settings in `<dataDir>/settings.yaml` (the `yaml` package): the
-                        SETTINGS table, parseSettings, the default file, setSettingInText
+    settings-table.ts   the SETTINGS table (key, default, check, comment) and
+                        defaultSettings() (no Node APIs, no YAML: the Model imports it)
+    settings.ts         app settings in `<dataDir>/settings.yaml` (the `yaml` package):
+                        parseSettings, the default file, setSettingInText
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),

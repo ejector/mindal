@@ -224,16 +224,25 @@ function nextLocalMidnight(now: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() / 1000;
 }
 
+/** `at` (Unix seconds) in local time, 24-hour: `HH:MM`. */
+function clockText(at: number): string {
+  const date = new Date(at * 1000);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** `at` (Unix seconds) in local time on its weekday, 24-hour: `Fri 18:40`. Day names are English. */
+export function weekdayClock(at: number): string {
+  return `${WEEKDAYS[new Date(at * 1000).getDay()] ?? ''} ${clockText(at)}`;
+}
+
 /**
  * `at` (Unix seconds) in local time, 24-hour: `HH:MM`, or `Ddd HH:MM` (`Fri 18:40`) when `day` is
  * `auto` and `at` is not on the same local day as `now`. Day names are English.
  */
 export function timeText(at: number, day: BarTimeDay, now: number): string {
-  const date = new Date(at * 1000);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  if (day === 'never' || startOfLocalDay(at) === startOfLocalDay(now)) return clock;
-  return `${WEEKDAYS[date.getDay()] ?? ''} ${clock}`;
+  if (day === 'never' || startOfLocalDay(at) === startOfLocalDay(now)) return clockText(at);
+  return weekdayClock(at);
 }
 
 /** The text an item shows at `now` (Unix seconds), whether it is shown or not; a separator is `│`. */
