@@ -114,13 +114,16 @@ function markShownSeen(opened: boolean): void {
 
 /**
  * A close from the window (`app.closeSession` / `app.closeWorkspace`). When the user keeps it at
- * the question, the focus goes back where it was (the terminal after the shortcut).
+ * the question, the focus goes back where it was (the terminal after the shortcut). A sidebar
+ * button (the × that started the close, focused by its click) does not count: the terminal gets
+ * the focus then.
  */
 async function closeAsking(method: string, params: Record<string, unknown>): Promise<void> {
   const before = document.activeElement;
   const result = await run<{ closed: boolean }>(method, params);
   if (result?.closed !== false) return;
-  if (before instanceof HTMLElement && before.isConnected && before !== document.body) before.focus();
+  const sidebarButton = before instanceof HTMLButtonElement && sidebarElement.contains(before);
+  if (before instanceof HTMLElement && before.isConnected && before !== document.body && !sidebarButton) before.focus();
   else terminals.focus();
 }
 

@@ -402,7 +402,8 @@ export class HostedSession {
     }
     if (this._state !== 'running' || this.pty !== pty) return null;
     if (name !== undefined) return name;
-    await this.flush(); // the marks of the output so far are parsed
+    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
+    await Promise.race([this.flush(), this.whenExited()]);
     return this._state === 'running' && this.commandRunning ? '' : null;
   }
 

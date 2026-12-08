@@ -160,10 +160,13 @@ test('closing a session with a running program asks; Cancel keeps it, Close clos
   await runProgram(launch, shell);
   await expectTerminalText(window, shell, /^started$/m);
 
-  // The ×: asks; Cancel keeps the session.
-  await stubQuestion(app, 1);
+  // The ×: asks; Cancel keeps the session and gives the focus to the terminal (not to the ×, which
+  // the click focused).
+  await expect(window.locator('.xterm-helper-textarea:focus')).toHaveCount(1);
+  await stubQuestion(app, 1, { blur: true });
   await clickSessionClose(window, 'shell');
   await expect.poll(() => asked(app)).toEqual([sessionQuestion('shell')]);
+  await expect(window.locator('.xterm-helper-textarea:focus')).toHaveCount(1);
   await expect(sessionRow(window, 'shell')).toBeVisible();
   expect(await sessionNames(dataDir)).toEqual(['shell', 'idle']);
 
@@ -381,8 +384,18 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     await expect(window.locator('.titlebar-dropdown')).toBeFocused();
     await rightClickSession(window, 'other');
     await expect(window.locator('.titlebar-dropdown')).toHaveCount(0);
-    // The bar's check after the press runs first (it finds the popup focused and does nothing).
-    await window.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    // The bar's check after the press (a timer the press queued) finds the popup focused and does
+    // nothing: the popup still has the focus after a timer queued behind it.
+    await expect
+      .poll(() =>
+        window.evaluate(
+          () =>
+            new Promise<boolean>((resolve) =>
+              setTimeout(() => resolve(document.activeElement?.classList.contains('context-menu') === true), 0),
+            ),
+        ),
+      )
+      .toBe(true);
     await expect(contextMenu(window)).toBeFocused();
     await window.keyboard.press('Escape');
     await expect(contextMenu(window)).toHaveCount(0);

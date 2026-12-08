@@ -65,9 +65,14 @@ function showWindow(): void {
     if (core) mainWindow = openWindow();
     return;
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  reveal(mainWindow);
+}
+
+/** Brings a window forward: restored if minimized, shown and focused. */
+function reveal(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 /** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
@@ -155,11 +160,7 @@ async function confirmClose(question: CloseQuestion, signal: AbortSignal, window
   const parent = window && !window.isDestroyed() ? window : null;
   // Hidden (macOS: ⌘W reaches the app menu with the window closed to the tray) or minimized: show
   // the window first, or a sheet on it would hang unseen.
-  if (parent && (!parent.isVisible() || parent.isMinimized())) {
-    if (parent.isMinimized()) parent.restore();
-    parent.show();
-    parent.focus();
-  }
+  if (parent && (!parent.isVisible() || parent.isMinimized())) reveal(parent);
   const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
   return response === 0;
 }
