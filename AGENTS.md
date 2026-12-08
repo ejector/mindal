@@ -16,6 +16,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Release builds (packaging, release workflow) plan and decisions: [`docs/plans/2026-12-08-release-builds.md`](docs/plans/2026-12-08-release-builds.md)
 - Shift+Enter (ESC CR for a new line in Claude Code) plan and decisions: [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md)
 - Close confirmation and sidebar context menu plan and decisions: [`docs/plans/2026-12-08-close-confirm.md`](docs/plans/2026-12-08-close-confirm.md)
+- Session bar (per-session Claude plan, limits and cost under the terminal) plan and decisions: [`docs/plans/2026-12-08-session-bar.md`](docs/plans/2026-12-08-session-bar.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -47,6 +48,12 @@ Tests must never touch the real user setup:
 - Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE` and `CLAUDE_CODE_*` from
   the environment of launched apps and child processes: use `sanitizedEnv()` from
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
+- Never the real Claude setup in what a Claude Code hook or status line runs (`mindal bar report`,
+  `status set --hook`): run them with `claudeEnv(tempRoot, extra, claudeJson?)` from
+  `tests/test-env.ts` (a temp `CLAUDE_CONFIG_DIR` holding the test's `.claude.json`, temp
+  `HOME`/`USERPROFILE`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` empty, no
+  `CLAUDE_CODE_USE_*`, `MINDAL_APP_PID` = the test's PID); a test about the API key sets it in
+  `extra`.
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
 - E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and writes
@@ -85,6 +92,12 @@ src/
                         index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
     keys.ts             key names → byte sequences
+    bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
+                        of a meter, a countdown and the line (no Node APIs: the renderer
+                        and the CLI import it)
+    bar-template.ts     renderBarTemplate(): bar items from a template's line for the plan
+                        (`{blocks}` from the status line JSON, `|colour`, empty parts
+                        dropped, mistakes as red items; no Node APIs)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal; the window's xterm.js swallows them (no Node APIs: the
                         renderer imports it, and the theme colours from it)
@@ -126,10 +139,15 @@ src/
                         kept in localStorage), column-pacer.ts (the terminal's column
                         changes paced during a sidebar drag, no DOM), title-bar.ts (the
                         title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, styles.css (own tsconfig with DOM types)
+                        lock-line.ts, session-bar.ts (the selected session's bar under the
+                        terminal), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
-                        setup-claude.ts (`mindal setup claude`: skill + hooks), hook-guard.ts
-                        (`status set --hook`: the nested-claude check over `ps`)
+                        setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
+                        (`status set --hook`: the nested-claude check over `ps`), claude-plan.ts
+                        (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
+                        and the status line JSON), bar-default.txt (the built-in bar template,
+                        bundled with `?raw`), bar-template-file.ts (`<dataDir>/bar.txt` or the
+                        default; `bar customize` copies the default there)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 .github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
@@ -148,7 +166,9 @@ tests/
                         and table, unit-tested)
   packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
                         its own playwright.config.ts
-  test-env.ts           `sanitizedEnv()`: the environment for anything a test starts
+  test-env.ts           `sanitizedEnv()`: the environment for anything a test starts;
+                        `claudeEnv()`: the same for Claude Code's hook and status line commands
+                        (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
 ```
@@ -180,9 +200,10 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   with `sanitizedEnv()` plus `MINDAL_DATA_DIR` of a temp folder served by the bundled run-core
   (`tests/integration/cli.test.ts`).
 - `setup claude` tests always set `CLAUDE_CONFIG_DIR` to a temp folder (`runCli` and
-  `setupClaude` read it from the env they are given). Hook commands are tested as Claude Code
-  runs them (`sh -c <command>`), with `MINDAL_APP_PID` set to the test's PID so the nested-claude
-  walk stops there. A fake `claude` is a symlink to `/bin/bash` named `claude` (`ps` shows that
+  `setupClaude` read it from the env they are given). Hook and status line commands are tested
+  as Claude Code runs them (`sh -c <command>`, JSON on stdin) with `claudeEnv()`, whose
+  `MINDAL_APP_PID` is the test's PID so the nested-claude walk stops there
+  (`tests/integration/claude-hooks.test.ts`, `tests/integration/bar-report.test.ts`). A fake `claude` is a symlink to `/bin/bash` named `claude` (`ps` shows that
   name); keep a shell between two fake `claude` processes, or they count as one.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
@@ -204,9 +225,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
   prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal`, and `terminalText()` reads what a session's
-  xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
-  `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count).
+  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given,
+  e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
+  what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
+  text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
+  `terminalSize(session)` its cols and rows, `bar()` the session bar's text).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the

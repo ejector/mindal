@@ -18,6 +18,7 @@ const session = (id: string, workspace: string, name: string): Session => ({
   exitCode: null,
   title: 'vim notes.txt',
   status: { state: 'idle', msg: null, at: 0 },
+  bar: [],
 });
 
 function loaded(): AppState {

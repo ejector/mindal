@@ -9,7 +9,7 @@ import { hookCommand, type HookState } from '../../src/cli/setup-claude';
 import { writeCliShim } from '../../src/core/cli-shim';
 import type { Session } from '../../src/core/protocol';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
-import { sanitizedEnv } from '../test-env';
+import { claudeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-hk-')));
@@ -24,9 +24,12 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** Runs a hook command like Claude Code does; `MINDAL_APP_PID` stops the parent walk at this test. */
+/**
+ * Runs a hook command like Claude Code does, with `claudeEnv()` (a temp Claude config and home;
+ * `MINDAL_APP_PID` stops the parent walk at this test).
+ */
 function runHook(shim: string, state: HookState, env: Record<string, string>) {
-  return runProcess('/bin/sh', ['-c', hookCommand(shim, state)], { ...sanitizedEnv(), MINDAL_APP_PID: String(process.pid), ...env });
+  return runProcess('/bin/sh', ['-c', hookCommand(shim, state)], claudeEnv(join(root, 'claude-env'), env));
 }
 
 async function sessionStatus(id: string): Promise<string> {
@@ -62,7 +65,7 @@ describe.runIf(posix)('Claude Code hook commands', () => {
     const result = await runHook(shim, 'done', { MINDAL_SESSION_ID: 's_abcd' });
     expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
     // The same CLI call without the hook's wrapping fails with 4: the wrapping is what hides it.
-    const bare = await runProcess(shim, ['status', 'set', 's_abcd', 'done', '--hook'], { ...sanitizedEnv(), MINDAL_APP_PID: String(process.pid) });
+    const bare = await runProcess(shim, ['status', 'set', 's_abcd', 'done', '--hook'], claudeEnv(join(root, 'claude-env')));
     expect(bare.code).toBe(4);
   });
 

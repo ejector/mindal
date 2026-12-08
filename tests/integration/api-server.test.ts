@@ -185,6 +185,22 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(await client.call('app.ping')).toEqual({ pong: true });
   });
 
+  it('answers session.get with the session, by ID or by name with its workspace', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const ws = await client.call<Workspace>('workspace.create', { name: 'getter', cwd: home });
+    const session = await client.call<Session>('session.create', { workspace: ws.id, name: 'worker' });
+    await client.call('session.setBar', { session: session.id, items: [{ type: 'text', text: 'Max 5x' }] });
+    expect(await client.call('session.get', { session: session.id })).toMatchObject({ id: session.id, bar: [{ type: 'text', text: 'Max 5x' }] });
+    expect(await client.call('session.get', { session: 'worker', workspace: 'getter' })).toMatchObject({ id: session.id, workspace: ws.id });
+    expect(await client.request('session.get', {})).toMatchObject({ error: { code: 'invalid_params' } });
+    expect(await client.request('session.get', { session: 's_zzzz' })).toMatchObject({ error: { code: 'not_found' } });
+    expect(await client.request('session.get', { session: 'nobody', workspace: 'getter' })).toMatchObject({ error: { code: 'not_found' } });
+    // Session names are unique in a workspace; a workspace name need not be.
+    await client.call('workspace.create', { name: 'getter', cwd: home });
+    expect(await client.request('session.get', { session: 'worker', workspace: 'getter' })).toMatchObject({ error: { code: 'ambiguous' } });
+  });
+
   it('answers a client that half-closes after its request', async () => {
     const core = await start();
     const text = await new Promise<string>((resolve, reject) => {
@@ -216,10 +232,32 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('session.status'));
     expect(one.events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated', 'session.status']);
     expect(one.events[2]).toMatchObject({ event: 'session.status', data: { id: s.id, status: { state: 'working', msg: 'busy' } } });
-    expect(one.events.every((e) => (e.event.startsWith('workspace.') ? e.data.id : (e.data as Session).workspace) === demo.id)).toBe(true);
+    expect(one.events.every((e) => (e.event.startsWith('workspace.') ? (e.data as { id: string }).id : (e.data as Session).workspace) === demo.id)).toBe(true);
 
     await vi.waitFor(() => expect(all.events.filter((e) => e.event === 'session.created')).toHaveLength(2));
     expect(all.events[0]).toMatchObject({ event: 'workspace.created', data: { name: 'demo' } });
+  });
+
+  it('passes session.bar to a workspace subscription only for its own workspace, and never wakes a wait', async () => {
+    const core = await start();
+    const one = await Client.connect(core.socketPath);
+    const agent = await Client.connect(core.socketPath);
+    const demo = await agent.call<Workspace>('workspace.create', { name: 'demo', cwd: home });
+    const other = await agent.call<Workspace>('workspace.create', { name: 'other', cwd: home });
+    const s = await agent.call<Session>('session.create', { workspace: demo.id, name: 'worker' });
+    const elsewhere = await agent.call<Session>('session.create', { workspace: other.id, name: 'elsewhere' });
+    expect(await one.call('events.subscribe', { workspace: 'demo' })).toEqual({ subscribed: true });
+
+    const wait = agent.request('session.wait', { session: s.id, statuses: ['done'] });
+    const items = [{ type: 'text', text: 'Max 5x' }];
+    await agent.call('session.setBar', { session: elsewhere.id, items });
+    await agent.call('session.setBar', { session: s.id, items });
+    await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('session.bar'));
+    // The shells may still announce their titles: only the bar events matter here.
+    expect(one.events.filter((e) => e.event === 'session.bar')).toEqual([{ event: 'session.bar', data: expect.objectContaining({ id: s.id, bar: items }) }]);
+    expect(await pendingAfter(wait, 200)).toBe(true);
+    await agent.call('session.setStatus', { session: s.id, state: 'done' });
+    expect(await wait).toMatchObject({ result: { status: 'done' } });
   });
 
   it('waits for a status: already reported, still reported after markSeen, cleared by write', async () => {
