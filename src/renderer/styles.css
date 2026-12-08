@@ -19,6 +19,8 @@
   --blocked: #e9a23b;
   --done: #3fb950;
   --working: #3794ff;
+  /* The session bar's height (border included): the error message keeps above it. */
+  --session-bar-height: 22px;
 }
 
 html,
@@ -508,6 +510,8 @@ body {
    and drawn back to back; no height when the session has none. */
 #session-bar {
   flex: none;
+  box-sizing: border-box;
+  height: var(--session-bar-height);
   padding: 3px 12px;
   border-top: 1px solid var(--border);
   background: var(--terminal-bg);
@@ -595,7 +599,7 @@ body {
 
 /* Above the session bar while it is shown. */
 body.has-session-bar .error-bar {
-  bottom: 40px;
+  bottom: calc(16px + var(--session-bar-height));
 }
 
 .error-bar[hidden] {

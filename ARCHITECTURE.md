@@ -334,8 +334,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   mistakes as red items, each followed by ` │ `), checks the result with `parseBarItems` (a
   failure becomes one red item) and sends
   `session.setBar {session: $MINDAL_SESSION_ID, items}` → Model → `session.bar` event → the
-  window (`AppState` stores the session, `SessionBar` draws the selected one's items). Claude's SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []`
-  unless the hook's JSON says `reason: "clear"`; the session's exit clears the bar in the Model.
+  window (`AppState` stores the session, `SessionBar` draws the selected one's items). Claude's
+  SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []` unless the hook's
+  JSON says `reason: "clear"`; the session's exit clears the bar in the Model.
   Both commands do nothing for a `claude` started by another `claude` in the session (the
   nested-claude guard). `bar.txt` is read from the data folder of the shim in `settings.json`,
   i.e. of the Mindal that ran `setup claude` last (the shim sets `MINDAL_DATA_DIR` to its own
@@ -541,11 +542,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is shown, so a new view fits to the height the line leaves it) in one left-aligned line: a
   `span` per item, back to back (`data-color`, the tooltip as `title`; text keeps its spaces, a
   separator is a dim `│`, a meter `▰▱` in the terminal's font, a countdown `formatRemaining`'s
-  text). It is rebuilt only when the items change; while a countdown is shown a timer just after
-  each whole second rewrites the countdowns' text. An empty bar hides the line (no height); the
-  terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it is
-  shown `body.has-session-bar` lifts the error message above it. A click on the line keeps the
-  keyboard in the terminal.
+  text). It is rebuilt only when the items change; while a countdown has time left a timer just
+  after each whole second rewrites the countdowns' text. An empty bar hides the line (no height);
+  the terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it
+  is shown `body.has-session-bar` lifts the error message above it (by `--session-bar-height`). A
+  click on the line does not take the keyboard focus.
 - **Statuses:** each session row has a status element (`data-state`): `working` a spinner,
   `blocked` a filled amber badge (and an amber row edge), `done` an outlined green badge,
   `error` a red badge, `idle` nothing; the status message is its tooltip. The window calls
