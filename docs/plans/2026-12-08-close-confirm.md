@@ -250,8 +250,8 @@ question: when closing asks, and the right-click menu), the plan's `## Decisions
 - [x] `ARCHITECTURE.md` (context menu), `AGENTS.md` (new modules in the source layout, the plan link in the plan list), `README.md` (the right-click menu)
 
 ### Task 4: Verify everything
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots in `test-results/screenshots/` (context menus, the sidebar unchanged otherwise)
-- [ ] `bash -n` on the bash script unchanged; the pwsh script parses (`pwsh -NoProfile -Command` parse check if `pwsh` is installed, else record that it is checked by the Windows CI job)
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots in `test-results/screenshots/` (context menus, the sidebar unchanged otherwise)
+- [x] `bash -n` on the bash script unchanged; the pwsh script parses (`pwsh -NoProfile -Command` parse check if `pwsh` is installed, else record that it is checked by the Windows CI job)
 
 ## Decisions
 
@@ -271,3 +271,4 @@ question: when closing asks, and the right-click menu), the plan's `## Decisions
 - A right-click on a sidebar row does not move the keyboard focus (the right button's `mousedown` is cancelled): the terminal keeps it while the menu is open and gets it back when the menu closes. The page popup and the title bar's list share their look through common classes (`.menu-list`, `.menu-entry`, `.menu-label`, `.menu-separator`). Proposed by: implementer. Why: a Cancel or an Escape must leave the user typing where they were, as after the Close Session shortcut.
 - Not done: a keyboard way to open the sidebar context menu (Shift+F10 / the Menu key). Proposed by: user agent. Why: beyond the task.
 - Not done: a shell replaced by `exec claude` / `exec ssh host` is the foreground group leader itself, so it looks idle and closes without asking. Proposed by: user agent, architect. Why: beyond the task.
+- Not done: the PowerShell script change was not parsed locally (no pwsh on the dev Mac); the Windows CI job runs it. Proposed by: coder. Why: no pwsh here.
