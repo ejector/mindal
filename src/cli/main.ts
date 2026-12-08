@@ -7,11 +7,14 @@
 // `{"error": {"code", "message"}}` to stdout with `--json`.
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
+import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { atomicWrite } from '../core/atomic-write';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { DEFAULT_SETTINGS_TEXT, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { ConnectionLostError, dataDirFrom, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
@@ -594,7 +597,10 @@ export const COMMANDS: Command[] = [
     noun: 'events',
     verb: '',
     summary: 'Print events as JSON lines until interrupted',
-    details: ['Each line is {"event": "<name>", "data": <the workspace or session after the change>}.'],
+    details: [
+      'Each line is {"event": "<name>", "data": <the workspace or session after the change>};',
+      'settings.changed (without --workspace) carries {"values", "errors"} of settings.yaml.',
+    ],
     args: [],
     options: [{ name: 'workspace', value: 'W', help: 'only the events of this workspace (ID or name)' }],
     run: async (ctx) => {
@@ -603,6 +609,66 @@ export const COMMANDS: Command[] = [
       await client.subscribe(workspace === undefined ? {} : { workspace }, (message: EventMessage) => ctx.print(JSON.stringify(message)));
       await client.closed;
       throw new ConnectionLostError();
+    },
+  },
+  {
+    noun: 'settings',
+    verb: '',
+    summary: 'Print the app settings (settings.yaml) and their values',
+    details: [
+      `Prints the path of <data folder>/${SETTINGS_FILE}, each setting's value with its default and`,
+      'range, and the problems of the file (a wrong value gives the default). Mindal creates the',
+      'file with the defaults and comments at its first start and applies saved changes at once.',
+      "Change one with 'mindal settings set <key> <value>'. Works without a running Mindal.",
+      '',
+      'Settings:',
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.comment} (default ${String(spec.default)})`),
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const dataDir = dataDirFrom(ctx.env, ctx.cwd);
+      const path = settingsPath(dataDir);
+      const { text, state } = readSettingsFile(dataDir);
+      return { json: { path, values: state.values, errors: state.errors }, text: settingsReport(path, text === null, state) };
+    },
+  },
+  {
+    noun: 'settings',
+    verb: 'set',
+    summary: 'Change one app setting in settings.yaml',
+    details: [
+      `Writes <value> for <key> into <data folder>/${SETTINGS_FILE} (created from the default when`,
+      "missing), keeping the file's comments and other keys; a running Mindal applies it at once.",
+      'An unknown key or a wrong value is refused, and so is a file whose YAML does not parse: it',
+      'is left as it is. Works without a running Mindal.',
+      '',
+      'Settings:',
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.range} (default ${String(spec.default)})`),
+      '',
+      "Example: mindal settings set bar.height 30; mindal settings set bar.color '#ffffff'",
+    ],
+    args: [
+      { name: 'key', help: `the setting: ${SETTINGS.map((spec) => spec.key).join(', ')}` },
+      { name: 'value', help: 'its new value' },
+    ],
+    options: [],
+    run: async (ctx) => {
+      const dataDir = dataDirFrom(ctx.env, ctx.cwd);
+      const path = settingsPath(dataDir);
+      const { text } = readSettingsFile(dataDir);
+      let edited: string;
+      try {
+        edited = setSettingInText(text ?? DEFAULT_SETTINGS_TEXT, ctx.args.key!, ctx.args.value!);
+      } catch (error) {
+        if (error instanceof MindalError && error.code === 'invalid_params') throw new UsageError(error.message, 'mindal settings set');
+        throw error;
+      }
+      mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      atomicWrite(path, edited, fileMode(path) ?? 0o644);
+      const state = parseSettings(edited);
+      const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
+      return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };
     },
   },
   {
@@ -635,6 +701,37 @@ export const COMMANDS: Command[] = [
 ];
 
 const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
+
+/** The settings file's text (null when there is none) and the settings it gives; a file that cannot be read is an error. */
+function readSettingsFile(dataDir: string): { text: string | null; state: SettingsState } {
+  let text: string | null;
+  try {
+    text = readSettingsText(dataDir);
+  } catch (error) {
+    throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
+  }
+  return { text, state: parseSettings(text ?? '') };
+}
+
+/** A file's permission bits, or undefined when it does not exist. */
+function fileMode(path: string): number | undefined {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `mindal settings`' text: the path, each setting's value, default and range, the problems. */
+function settingsReport(path: string, missing: boolean, state: SettingsState): string {
+  const lines = [`Settings: ${path}${missing ? ' (not there yet: the defaults)' : ''}`];
+  const width = Math.max(...SETTINGS.map((spec) => spec.key.length));
+  for (const spec of SETTINGS) {
+    lines.push(`  ${`${spec.key}:`.padEnd(width + 1)} ${String(spec.get(state.values))}  (default ${String(spec.default)}, ${spec.range})`);
+  }
+  if (state.errors.length > 0) lines.push('Problems:', ...state.errors.map((e) => `  ${e}`));
+  return lines.join('\n');
+}
 
 function commandName(command: Command): string {
   return command.verb ? `mindal ${command.noun} ${command.verb}` : `mindal ${command.noun}`;
@@ -757,7 +854,8 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
       if (!NOUNS.includes(arg)) throw new UsageError(`Unknown command: ${arg}`);
       noun = arg;
       command = COMMANDS.find((c) => c.noun === noun && c.verb === '');
-    } else if (command === undefined) {
+    } else if (command === undefined || (command.verb === '' && words.length === 0 && COMMANDS.some((c) => c.noun === noun && c.verb === arg))) {
+      // A noun that is a command itself (`settings`) may still take a verb (`settings set`).
       command = COMMANDS.find((c) => c.noun === noun && c.verb === arg);
       if (!command) throw new UsageError(`Unknown command: ${noun} ${arg}`, `mindal ${noun}`);
     } else {

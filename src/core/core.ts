@@ -3,12 +3,13 @@
 // API, and `shutdown()`.
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
+import { watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
-import { MindalError, type EventMessage, type Session, type SessionId } from './protocol';
+import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, type HostedSession, type SessionHostOptions } from './session-host';
 import { resolveShell, type ShellSpec } from './shell';
@@ -16,11 +17,14 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
+import { ensureSettingsFile, readSettings, SETTINGS_FILE } from './settings';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
 /** Line written into a restored session that gets no process. */
 export const RESTARTED_EXITED_LINE = 'Session exited: the app was restarted';
+/** Changes to `settings.yaml` are read this long after the last one (an editor's save is several events). */
+export const SETTINGS_DEBOUNCE_MS = 100;
 /** Snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
 const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
 
@@ -54,6 +58,8 @@ export interface CoreOptions {
   saveDebounceMs?: number;
   /** Current time (the restart separator, the corrupt copy's name); overridable for tests. */
   now?: () => Date;
+  /** Delay of re-reading `settings.yaml` after it changed; default 100 ms. */
+  settingsDebounceMs?: number;
   /** Further SessionHost settings (readiness and kill timings in tests). */
   host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs'>>;
 }
@@ -72,6 +78,8 @@ export interface Core {
   readonly api: ApiServer | null;
   /** The kept copy of a corrupted `state.json` (the app says so in the window), else null. */
   readonly corruptStateCopy: string | null;
+  /** The app settings in use (`<dataDir>/settings.yaml`) and the file's problems. */
+  settings(): SettingsState;
   /** Runs a protocol method; rejects with a `MindalError` (`invalid_params` for an unknown method). */
   dispatch: Dispatch;
   /**
@@ -129,8 +137,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const shellIntegrationDir = join(dataDir, 'shell-integration');
   options.beforeStart?.();
   installShellIntegration(shellIntegrationDir);
+  try {
+    ensureSettingsFile(dataDir);
+  } catch (error) {
+    console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
+  }
 
-  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });
+  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000), settings: readSettings(dataDir) });
   const persistence = new Persistence({
     dataDir,
     getState: () => model.exportState(),
@@ -191,8 +204,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Statuses are not saved. A title change alone schedules no save either: programs animate
     // their titles (Claude Code several times a second), and the title is only restored for an
     // exited session, so it is written with the next other change, the exit or the shutdown.
-    // Bars are not saved either.
-    if (message.event !== 'session.status' && message.event !== 'session.bar' && !titleChange) persistence.scheduleSave();
+    // Bars and settings are not saved either.
+    if (message.event === 'session.status' || message.event === 'session.bar' || message.event === 'settings.changed' || titleChange) return;
+    persistence.scheduleSave();
   };
 
   // Startup: restore the saved state, or start like a first launch.
@@ -282,10 +296,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   api?.serve({ model, dispatch });
 
+  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
+
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (): Promise<void> => {
     shutdownPromise ??= (async () => {
       clearInterval(snapshotTimer);
+      settingsWatcher.close();
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
       try {
@@ -304,7 +321,59 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return shutdownPromise;
   };
 
-  return { model, host, persistence, dataDir, binDir, socketPath, api, corruptStateCopy, dispatch, runningPrograms, saveSnapshots: () => runRound(), shutdown };
+  return {
+    model,
+    host,
+    persistence,
+    dataDir,
+    binDir,
+    socketPath,
+    api,
+    corruptStateCopy,
+    settings: () => model.getSettings(),
+    dispatch,
+    runningPrograms,
+    saveSnapshots: () => runRound(),
+    shutdown,
+  };
+}
+
+/**
+ * Watches the data folder for changes to `settings.yaml` and calls `changed` once they have
+ * settled for `debounceMs`. The folder is watched, not the file: an editor's save and
+ * `atomicWrite` replace the file by a rename, which ends a watch on the file itself. A watch that
+ * fails (or cannot start) is reported and the settings stay as they are.
+ */
+function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void } {
+  let timer: NodeJS.Timeout | undefined;
+  let watcher: FSWatcher | null = null;
+  const close = (): void => {
+    clearTimeout(timer);
+    watcher?.close();
+    watcher = null;
+  };
+  try {
+    watcher = watch(dataDir, { persistent: false }, (_event, filename) => {
+      // Some platforms give no file name: any change may be the settings then.
+      if (filename !== null && filename.toString() !== SETTINGS_FILE) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        try {
+          changed();
+        } catch (error) {
+          console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
+        }
+      }, debounceMs);
+      timer.unref();
+    });
+    watcher.on('error', (error) => {
+      console.error(`Mindal: watching ${SETTINGS_FILE} stopped:`, error);
+      close();
+    });
+  } catch (error) {
+    console.error(`Mindal: watching ${SETTINGS_FILE} failed:`, error);
+  }
+  return { close };
 }
 
 /**

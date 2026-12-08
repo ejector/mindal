@@ -98,6 +98,27 @@ export type BarItem =
   | { type: 'separator' };
 
 // ---------------------------------------------------------------------------------------------
+// App settings (`<data folder>/settings.yaml`, see `src/core/settings.ts`)
+
+/** The settings in use: the file's values, a setting's default where the file has none or a wrong one. */
+export interface AppSettings {
+  bar: {
+    /** The session bar's height in CSS pixels (20–48). */
+    height: number;
+    /** The session bar's text size in CSS pixels (9–20). */
+    fontSize: number;
+    /** The colour of the session bar's text without a colour of its own: `#rgb` / `#rrggbb`, lower-case. */
+    color: string;
+  };
+}
+
+/** The settings in use and the file's problems (each naming the file, the key and the value used). */
+export interface SettingsState {
+  values: AppSettings;
+  errors: string[];
+}
+
+// ---------------------------------------------------------------------------------------------
 // Events
 
 export const EVENTS = [
@@ -110,11 +131,15 @@ export const EVENTS = [
   'session.closed',
   'session.status',
   'session.bar',
+  'settings.changed',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
-/** Events about a workspace carry the workspace, all others the session (full object after the change). */
-export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : Session;
+/**
+ * Events about a workspace carry the workspace, `settings.changed` the settings in use, all others
+ * the session (full object after the change).
+ */
+export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : E extends 'settings.changed' ? SettingsState : Session;
 
 /** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;

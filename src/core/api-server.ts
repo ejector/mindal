@@ -217,7 +217,7 @@ export function waitForSession(model: Model, params: Params, signal?: AbortSigna
       reject(signal?.reason instanceof Error ? signal.reason : new MindalError('internal', 'The wait was cancelled'));
     };
     const unsubscribe = model.subscribe((message) => {
-      if (message.event.startsWith('workspace.') || message.data.id !== id) return;
+      if (message.event === 'settings.changed' || message.event.startsWith('workspace.') || message.data.id !== id) return;
       if (message.event === 'session.closed') {
         finish();
         reject(new MindalError('not_found', `Session ${id} was closed`));
@@ -263,6 +263,8 @@ function formatSeconds(ms: number): string {
 /** Whether an event passes a subscription's workspace filter. */
 function inWorkspace(message: EventMessage, workspace: WorkspaceId | null): boolean {
   if (workspace === null) return true;
+  // The settings belong to no workspace: only a subscriber to every event gets them.
+  if (message.event === 'settings.changed') return false;
   return message.event.startsWith('workspace.') ? message.data.id === workspace : (message.data as { workspace: string }).workspace === workspace;
 }
 

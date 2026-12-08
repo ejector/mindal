@@ -666,6 +666,8 @@ body.sidebar-resizing * {
   background: #5a1d1d;
   border: 1px solid var(--error);
   color: #fff;
+  /* Several problems (of the settings file) on lines of their own. */
+  white-space: pre-line;
   /* Above the sidebar's sash, which it may cross in a narrow window. */
   z-index: 10;
 }

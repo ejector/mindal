@@ -1,12 +1,14 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import { MindalClient } from '../../src/cli/client';
+import type { EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
+import { DEFAULT_SETTINGS_TEXT } from '../../src/core/settings';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { sanitizedEnv } from '../test-env';
 
@@ -241,6 +243,29 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     }
   });
 
+  it('creates settings.yaml at the start and sends settings.changed when it changes', async () => {
+    const path = join(dataDir, 'settings.yaml');
+    expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
+    const client = await MindalClient.connect(core!.socket);
+    try {
+      const changes: SettingsState[] = [];
+      await client.subscribe({}, (message) => {
+        if (message.event === 'settings.changed') changes.push(message.data);
+      });
+      // Through the CLI, which edits the file without asking the app.
+      expect(await ok(['settings', 'set', 'bar.height', '40'])).toBe(`bar.height set in ${path}`);
+      await vi.waitFor(() => expect(changes.at(-1)?.values.bar.height).toBe(40), { timeout: 5000 });
+      expect(changes.at(-1)?.errors).toEqual([]);
+      // A hand edit with a wrong value: its default, and the problem.
+      writeFileSync(path, 'bar:\n  height: 40\n  font-size: 99\n');
+      await vi.waitFor(() => expect(changes.at(-1)?.errors).toEqual(['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used']), { timeout: 5000 });
+      expect(changes.at(-1)?.values.bar).toEqual({ height: 40, fontSize: 12, color: '#d4d4d4' });
+    } finally {
+      client.close();
+      writeFileSync(path, DEFAULT_SETTINGS_TEXT);
+    }
+  });
+
   it('finds the socket through MINDAL_SOCKET', async () => {
     const listed = await json<Workspace[]>(['workspace', 'list'], { env: { MINDAL_DATA_DIR: emptyDataDir, MINDAL_SOCKET: core!.socket } });
     expect(listed.length).toBeGreaterThan(0);
@@ -339,6 +364,51 @@ describe('mindal CLI without a running Mindal', () => {
     const again = await cli(['setup', 'claude'], { env: { ...env, CLAUDE_CONFIG_DIR: config } });
     expect(again).toMatchObject({ code: 0, stderr: '' });
     expect(again.stdout).toContain('nothing was changed');
+  });
+
+  it('prints and changes the settings without Mindal, keeping comments and refusing bad input', async () => {
+    const settingsDir = join(root, 'settings-only');
+    const path = join(settingsDir, 'settings.yaml');
+    const senv = { MINDAL_DATA_DIR: settingsDir };
+    // No file yet: the defaults.
+    expect(await ok(['settings'], { env: senv })).toBe(
+      [
+        `Settings: ${path} (not there yet: the defaults)`,
+        '  bar.height:    28  (default 28, 20–48 px)',
+        '  bar.font-size: 12  (default 12, 9–20 px)',
+        '  bar.color:     #d4d4d4  (default #d4d4d4, #rgb or #rrggbb)',
+      ].join('\n'),
+    );
+    // `set` writes the default file with the one change.
+    expect(await json(['settings', 'set', 'bar.font-size', '16'], { env: senv })).toEqual({
+      path,
+      values: { bar: { height: 28, fontSize: 16, color: '#d4d4d4' } },
+      errors: [],
+    });
+    expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT.replace('font-size: 12', 'font-size: 16'));
+    expect(await ok(['settings', 'set', 'bar.color', '#FFFFFF'], { env: senv })).toBe(`bar.color set in ${path}`);
+    expect(await json(['settings'], { env: senv })).toEqual({ path, values: { bar: { height: 28, fontSize: 16, color: '#ffffff' } }, errors: [] });
+    expect(readFileSync(path, 'utf8')).toContain('# session bar text colour');
+
+    // Refusals are usage errors and write nothing.
+    const before = readFileSync(path, 'utf8');
+    const tall = await cli(['settings', 'set', 'bar.height', '100'], { env: senv });
+    expect(tall).toMatchObject({ code: 2, stdout: '', stderr: "mindal: bar.height must be a whole number from 20 to 48: 100\nRun 'mindal settings set --help' for usage.\n" });
+    const unknown = await cli(['settings', 'set', 'bar.width', '3', '--json'], { env: senv });
+    expect(unknown.code).toBe(2);
+    expect(JSON.parse(unknown.stdout)).toEqual({ error: { code: 'invalid_params', message: 'Unknown setting: bar.width (the settings are bar.height, bar.font-size, bar.color)' } });
+    expect(readFileSync(path, 'utf8')).toBe(before);
+
+    // A file that does not parse is left as it is.
+    const broken = 'bar:\n  height: 30\n height: 3\n';
+    writeFileSync(path, broken);
+    const refused = await cli(['settings', 'set', 'bar.height', '30'], { env: senv });
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain('settings.yaml does not parse: All mapping items must start at the same column at line 3, column 1; settings.yaml was not changed');
+    expect(readFileSync(path, 'utf8')).toBe(broken);
+    const shown = await cli(['settings'], { env: senv });
+    expect(shown.code).toBe(0);
+    expect(shown.stdout).toContain('Problems:\n  settings.yaml: All mapping items must start at the same column at line 3, column 1; the defaults are used');
   });
 
   it('exits 2 for bad arguments before looking for Mindal', async () => {

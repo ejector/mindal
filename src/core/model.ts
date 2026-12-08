@@ -7,6 +7,7 @@ import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import { splitShellWords } from './shell';
 import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
+import { defaultSettings } from './settings';
 import {
   MindalError,
   STATUS_STATES,
@@ -16,6 +17,7 @@ import {
   type EventName,
   type Session,
   type SessionId,
+  type SettingsState,
   type StatusState,
   type UserInput,
   type Workspace,
@@ -49,6 +51,8 @@ export interface ModelOptions {
    * stops the other listeners; defaults to `console.error`.
    */
   onListenerError?: (error: unknown, message: EventMessage) => void;
+  /** The app settings in use at the start; default: every setting's default, no errors. */
+  settings?: SettingsState;
 }
 
 /**
@@ -178,8 +182,11 @@ export class Model {
   /** Events raised while an event is being sent: they go out after it (see `emitEvent`). */
   private readonly pending: EventMessage[] = [];
   private sending = false;
+  /** The app settings in use (`settings.yaml`); never saved in `state.json`. */
+  private settings: SettingsState;
 
   constructor(options: ModelOptions = {}) {
+    this.settings = clone(options.settings ?? { values: defaultSettings(), errors: [] });
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
@@ -533,6 +540,20 @@ export class Model {
   getBar(params: Params): { items: BarItem[]; memo: unknown } {
     const s = this.findSession(params);
     return { items: clone(s.bar), memo: this.barMemos.has(s.id) ? clone(this.barMemos.get(s.id)) : null };
+  }
+
+  /** The app settings in use and the problems of their file. */
+  getSettings(): SettingsState {
+    return clone(this.settings);
+  }
+
+  /**
+   * The app settings were read again (the core watches `settings.yaml`): kept and sent as
+   * `settings.changed`, also when nothing changed, so every save of a file with errors shows them.
+   */
+  setSettings(state: SettingsState): void {
+    this.settings = clone(state);
+    this.emitEvent('settings.changed', this.settings);
   }
 
   // -------------------------------------------------------------------------------------------

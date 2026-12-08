@@ -219,7 +219,8 @@ with the default settings:
   `meter width: <1–20>` gives the cells per meter. Without a line: `used` and 10. A wrong value or
   a second line of a setting shows as a red item and the default is used. They apply to the
   template only: meters drawn with `bar set` keep their own `width` (default 6) and `value`.
-  Meters and blocks live in the template; nothing in it changes the bar's height or text size.
+  Meters and blocks live in the template; nothing in it changes the bar's height, text size or
+  text colour: those are app settings (see Settings).
 - Meters have level colours, the same in both modes: with `meters: used`, yellow at 75% used or
   more and red at 90% or more; with `meters: left`, yellow at 25% left or less and red at 10% or
   less. The limit blocks have a tooltip with what the meter shows and the local reset time
@@ -298,6 +299,33 @@ It goes into `statusLine.command` of `settings.json` in `$CLAUDE_CONFIG_DIR` or 
 (`setup claude` prints it JSON-encoded, ready to paste there). `MINDAL_SESSION_ID` is inherited:
 there is nothing to pass. Outside Mindal it runs only the user's command.
 
+## Settings
+
+Mindal's app settings are in `settings.yaml` in its data folder (Mindal creates it with the
+defaults and comments at its first start). Where each bar setting lives: the bar's height, text
+size and text colour are here (`mindal settings`); its meters and blocks are in the bar template
+(`bar.txt`, see above).
+
+```sh
+mindal settings                         # the file's path, each value with its default and range, problems
+mindal settings set bar.height 30       # changes one value, keeping the file's comments
+mindal settings set bar.color '#ffffff'
+```
+
+| Key | Default | Value |
+| --- | --- | --- |
+| `bar.height` | 28 | the session bar's height, a whole number of px from 20 to 48 |
+| `bar.font-size` | 12 | the session bar's text size, a whole number of px from 9 to 20 |
+| `bar.color` | `#d4d4d4` | the colour of the bar's text without a colour of its own, `#rgb` or `#rrggbb`; dim text, separators and the level colours keep theirs |
+
+The open window applies a saved change at once; both commands work without a running Mindal.
+`settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
+refuses a `settings.yaml` that does not parse (a half-done hand edit): it names the YAML problem
+and its line and leaves the file as it is; show that error to the person rather than rewriting
+the file. A hand edit with a wrong value, an unknown key or broken YAML shows a message at the
+bottom of the window and that setting's default is used; `mindal settings` lists the problems.
+In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment.
+
 ## Output and exit codes
 
 Every command takes `--json` (the result as JSON; errors as `{"error": {"code", "message"}}`)
@@ -311,5 +339,6 @@ and `--help`.
 | 3 | the workspace or session was not found, or the name is ambiguous |
 | 4 | Mindal is not running |
 
-Other commands: `mindal events` prints events as JSON lines until interrupted;
+Other commands: `mindal events` prints events as JSON lines until interrupted
+(`settings.changed` carries the settings in use and the file's problems);
 `mindal <command> --help` describes each command.

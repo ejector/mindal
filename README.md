@@ -99,6 +99,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |
 | `mindal bar customize` | copy the default bar template to the data folder (`bar.txt`) for editing, and print its path |
 | `mindal events [--workspace W]` | print one JSON line per change until interrupted |
+| `mindal settings` | print the app settings (`settings.yaml`): its path, each value with its default and range, and the file's problems |
+| `mindal settings set <key> <value>` | change one setting in `settings.yaml`, keeping its comments (e.g. `bar.height 30`); refuses an unknown key, a wrong value or a file that does not parse |
 | `mindal skill show` | print the instructions for agents |
 | `mindal setup claude` | install the Claude Code skill, status hooks and the status line (session bar) |
 
@@ -154,6 +156,29 @@ the part left (shrinking, with the same colours: yellow at 25 % left, red at 10 
 Deleting `bar.txt` brings back the default. `mindal skill show` describes the format, and
 Claude Code in a Mindal session can change the line when you ask it to.
 
+Where each bar setting lives: the bar's height, text size and text colour are app settings in
+`settings.yaml` (`mindal settings`); its meters and blocks are in the bar template (`bar.txt`).
+
+## Settings
+
+Mindal creates `settings.yaml` in the data folder at its first start, with the defaults and
+comments:
+
+```yaml
+# Mindal settings. Saved changes apply at once.
+bar:
+  height: 28      # session bar height, 20–48 px
+  font-size: 12   # session bar text, 9–20 px
+  color: "#d4d4d4"  # session bar text colour, #rgb or #rrggbb
+```
+
+`bar.color` colours the bar's text that has no colour of its own; the dim text, the separators
+and the warning colours keep theirs. A saved change applies at once in the open window. A wrong
+value, an unknown key or broken YAML shows a message at the bottom of the window; a wrong value
+gives that setting's default. `mindal settings` prints the values in use and the file's
+problems; `mindal settings set bar.height 30` (or `bar.color '#ffffff'`) changes one value and
+keeps the file's comments; both work without a running Mindal.
+
 ## Keyboard shortcuts
 
 | Action | macOS | Windows and Linux |
@@ -186,7 +211,8 @@ The data folder is `MINDAL_DATA_DIR` if set, otherwise:
 
 It holds `state.json` (workspaces and sessions), `history/` (each session's saved output),
 `bin/` (the `mindal` shims), `shell-integration/`, the socket `mindal.sock` and `socket-path`,
-and `bar.txt` (the session bar's template) after `mindal bar customize`.
+`settings.yaml` (the app settings), and `bar.txt` (the session bar's template) after
+`mindal bar customize`.
 Only one Mindal runs per data folder. A corrupted `state.json` is kept as
 `state.json.corrupt-<timestamp>` and Mindal starts fresh.
 

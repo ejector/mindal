@@ -111,6 +111,16 @@ describe('parseArgs', () => {
     expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
   });
 
+  it('parses settings and settings set (a noun that is a command and takes a verb)', () => {
+    expect(command(['settings', '--json'])).toMatchObject({ command: { noun: 'settings', verb: '' }, args: {}, json: true });
+    expect(command(['settings', 'set', 'bar.height', '30'])).toMatchObject({ command: { verb: 'set' }, args: { key: 'bar.height', value: '30' } });
+    expect(command(['settings', 'set', '--', 'bar.color', '#fff'])).toMatchObject({ args: { key: 'bar.color', value: '#fff' } });
+    expect(usage(['settings', 'set', 'bar.height']).message).toBe('Missing argument <value>');
+    expect(usage(['settings', 'other']).message).toBe('Unexpected argument: other');
+    const help = parseArgs(['settings', '--help']);
+    expect(help.kind === 'help' && help.text).toContain('bar.font-size');
+  });
+
   it('has exactly the commands of the design', () => {
     expect(COMMANDS.map((c) => `${c.noun} ${c.verb}`.trim())).toEqual([
       'workspace list',
@@ -132,6 +142,8 @@ describe('parseArgs', () => {
       'bar report',
       'bar customize',
       'events',
+      'settings',
+      'settings set',
       'skill show',
       'setup claude',
     ]);

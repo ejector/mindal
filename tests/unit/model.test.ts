@@ -584,7 +584,7 @@ describe('bars', () => {
     model.setBar({ session: a.id, items });
     events.length = 0;
     model.setExited(a.id, 0);
-    expect(events.map((e) => [e.event, e.data.id, (e.data as { bar: unknown[] }).bar])).toEqual([
+    expect(events.map((e) => [e.event, (e.data as { id: string }).id, (e.data as { bar: unknown[] }).bar])).toEqual([
       ['session.bar', a.id, []],
       ['session.exited', a.id, []],
     ]);

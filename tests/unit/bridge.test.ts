@@ -1,7 +1,7 @@
 // The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
 // new workspaces from the folder picker, the page menu, the window state and the close confirmation.
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -115,12 +115,27 @@ describe('WindowBridge', () => {
   it('carries each session\'s bar in the window state and forwards session.bar', async () => {
     const { bridge, events, session } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
-    expect(Object.keys(state).sort()).toEqual(['notice', 'sessions', 'workspaces']);
+    expect(Object.keys(state).sort()).toEqual(['notice', 'sessions', 'settings', 'workspaces']);
     expect(state.sessions[0]!.bar).toEqual([]);
     const items = [{ type: 'text', text: 'Max 5x', color: 'blue' }, { type: 'separator' }, { type: 'meter', value: 0.5 }];
     await bridge.invoke('session.setBar', { session: session.id, items });
     expect(events).toEqual([{ event: 'session.bar', data: expect.objectContaining({ id: session.id, bar: items }) }]);
     expect(((await bridge.invoke('app.state', undefined)) as WindowState).sessions[0]!.bar).toEqual(items);
+  });
+
+  it('carries the app settings in the window state and forwards settings.changed when settings.yaml changes', async () => {
+    const { bridge, events, core } = await setup();
+    const state = (await bridge.invoke('app.state', undefined)) as WindowState;
+    expect(state.settings).toEqual({ values: { bar: { height: 28, fontSize: 12, color: '#d4d4d4' } }, errors: [] });
+    writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n  font-size: 99\n');
+    await vi.waitFor(() => expect(events.some((e) => e.event === 'settings.changed')).toBe(true), { timeout: 5000 });
+    const changed = events.find((e) => e.event === 'settings.changed')!;
+    expect(changed.data).toEqual({
+      values: { bar: { height: 40, fontSize: 12, color: '#d4d4d4' } },
+      errors: ['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used'],
+    });
+    expect(((await bridge.invoke('app.state', undefined)) as WindowState).settings).toEqual(changed.data);
+    expect(core.settings()).toEqual(changed.data);
   });
 
   it('serves the core methods and the window state, and forwards Model events', async () => {

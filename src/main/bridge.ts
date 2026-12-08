@@ -6,8 +6,8 @@
 //   `session.resize`, `session.input` and `workspace.new` (folder picker). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
-//   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
-//   hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
+//   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
+//   http(s) or mailto link (a terminal hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
 //   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
 //   as the native menu does) and `app.windowState` (full screen or not). Where the page draws no
 //   menu (macOS), `app.contextMenu` pops up a sidebar row's context menu as a native menu and
@@ -15,7 +15,7 @@
 //   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user
 //   first (`confirmClose`) when a program runs in a session that would close; the agent API's
 //   `session.close` / `workspace.close` never ask.
-// - Events: every Model event is forwarded as it happens.
+// - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
 //   renderer drops what the snapshot already shows and never misses a chunk after it. Output is
@@ -306,6 +306,7 @@ export class WindowBridge {
       workspaces: this.core.model.listWorkspaces(),
       sessions: this.core.model.listSessions(),
       notice: this.options.notice?.text() ?? null,
+      settings: this.core.model.getSettings(),
     };
   }
 
