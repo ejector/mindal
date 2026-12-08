@@ -484,8 +484,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `sidebar-sash.ts`, like VS Code's sash): a zero-width flex item between `#sidebar` and
   `#terminal-area` whose `::before` is the hit area, the sidebar's 1 px border plus 3 px of the
   terminal area's empty inset (never the list's scrollbar or xterm.js; no `-webkit-app-region`;
-  its z-index 5 stays below the page menu's lists and the error bar). It shows `ew-resize`, an
-  accent line after a 300 ms hover or while dragging. A primary-button press captures the
+  its z-index 5 stays below the page menu's lists and the error bar). It shows `ew-resize`, a
+  light grey line (`--sash-hover`, `#9d9d9d`) after a 300 ms hover or while dragging. A primary-button press captures the
   pointer (so no mouse event reaches the terminal) and sets `#sidebar`'s inline `width` live;
   `mousedown` is always prevented, so the keyboard focus stays in the terminal; a move without
   the primary button held ends a drag whose release was missed. A double-click resets it to

@@ -15,6 +15,8 @@
   --selected: #37373d;
   --selected-focus: #04395e;
   --accent: #3794ff;
+  /* The sash's line: a light grey, quieter than --accent in a terminal app. */
+  --sash-hover: #9d9d9d;
   --error: #f14c4c;
   --blocked: #e9a23b;
   --done: #3fb950;
@@ -468,14 +470,14 @@ body {
   transition: background-color 0.1s ease-out;
 }
 
-/* The accent line: after a short hover (as VS Code's sash), at once while dragging. */
+/* The line: after a short hover (as VS Code's sash), at once while dragging. */
 #sidebar-sash:hover::before {
-  background: var(--accent);
+  background: var(--sash-hover);
   transition-delay: 300ms;
 }
 
 #sidebar-sash.dragging::before {
-  background: var(--accent);
+  background: var(--sash-hover);
   transition: none;
 }
 
