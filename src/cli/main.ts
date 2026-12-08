@@ -8,9 +8,13 @@
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
+import { barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
+import { barErrorItem, renderBarTemplate, withBarErrors } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
-import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
+import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
+import { customizeBar, readBarTemplate } from './bar-template-file';
+import { readClaudePlan } from './claude-plan';
+import { ConnectionLostError, dataDirFrom, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
 import { hookShouldReport } from './hook-guard';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
@@ -80,6 +84,12 @@ interface Context {
   cwd: string;
   /** Prints one line to stdout (for streaming commands). */
   print: (line: string) => void;
+  /**
+   * All of stdin as text: empty for a terminal; with `timeoutMs`, what came in by then when stdin
+   * has not ended (`bar report` reads the status line JSON, the SessionEnd hook's `status set idle --hook`
+   * the hook's JSON).
+   */
+  readStdin: (timeoutMs?: number) => Promise<string>;
   /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   /** The connection (made now if not yet), for streaming commands. */
@@ -179,6 +189,54 @@ export function parseStatusList(value: string, help = 'mindal session wait'): st
   if (list.length === 0) throw new UsageError('--status needs at least one status', help);
   for (const status of list) checkStatus(status, help);
   return list;
+}
+
+/**
+ * `bar set --items <json>`: the JSON value, checked to be an array before connecting (Mindal
+ * checks the items themselves and names a bad one).
+ */
+export function parseItemsOption(value: string, help = 'mindal bar set'): unknown[] {
+  let items: unknown;
+  try {
+    items = JSON.parse(value);
+  } catch (error) {
+    throw new UsageError(`--items is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, help);
+  }
+  if (!Array.isArray(items)) throw new UsageError('--items must be a JSON array of items, e.g. \'[{"type": "text", "text": "hi"}]\'', help);
+  return items;
+}
+
+/** How long the SessionEnd hook's `status set idle --hook` waits for the hook's JSON on stdin. */
+export const HOOK_INPUT_TIMEOUT_MS = 500;
+
+/**
+ * Whether the SessionEnd hook's JSON says `/clear` ended the Claude session (`reason: "clear"`):
+ * the same Claude goes on, so its bar stays. Empty or invalid input does not.
+ */
+export function sessionEndKeepsBar(input: string): boolean {
+  try {
+    const value: unknown = JSON.parse(input);
+    return isObject(value) && value.reason === 'clear';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `bar report`'s items for a status line JSON: the plan of the Claude Code whose environment is
+ * `env`, the bar template of the data folder (`<dataDir>/bar.txt`, else the default) filled in at
+ * `now` (Unix seconds), checked as the Model checks them. A result the Model would refuse becomes
+ * one red item, so the bar shows the mistake instead of keeping stale items.
+ */
+export function reportedBarItems(env: EnvVars, cwd: string, statusLine: unknown, now: number): BarItem[] {
+  const plan = readClaudePlan(env, statusLine, cwd);
+  const template = readBarTemplate(dataDirFrom(env, cwd));
+  const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine, plan }, now));
+  try {
+    return parseBarItems(items);
+  } catch (error) {
+    return [barErrorItem('bar: invalid items', error instanceof Error ? error.message : String(error))];
+  }
 }
 
 export const COMMANDS: Command[] = [
@@ -378,6 +436,9 @@ export const COMMANDS: Command[] = [
       `States: ${STATUS_STATES.join(', ')}.`,
       '--hook is for Claude Code hooks (`mindal setup claude` installs them): the status is left',
       'alone when the hook belongs to a claude started by another claude in the session.',
+      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON on',
+      'stdin says `"reason": "clear"` (/clear); stdin is read only when it is not a terminal,',
+      `for at most ${HOOK_INPUT_TIMEOUT_MS} ms.`,
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
@@ -391,8 +452,102 @@ export const COMMANDS: Command[] = [
       const params: Record<string, unknown> = { ...sessionRef(ctx), state: ctx.args.state };
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
-      if (ctx.options.hook === true && !hookShouldReport({ env: ctx.env })) return { json: { skipped: true }, text: null };
-      return silent(await ctx.call('session.setStatus', params));
+      const hook = ctx.options.hook === true;
+      if (hook && !hookShouldReport({ env: ctx.env })) return { json: { skipped: true }, text: null };
+      // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
+      const clearBar = hook && ctx.args.state === 'idle' && !sessionEndKeepsBar(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS));
+      const session = await ctx.call('session.setStatus', params);
+      return silent(clearBar ? await ctx.call('session.setBar', { ...sessionRef(ctx), items: [] }) : session);
+    },
+  },
+  {
+    noun: 'bar',
+    verb: 'set',
+    summary: "Set a session's bar (the line under its terminal in the window)",
+    details: [
+      '--items is a JSON array of items, drawn back to back on one line:',
+      '  {"type": "text", "text": "Max 5x "}                       the text, spaces kept',
+      '  {"type": "meter", "value": 0.4, "width": 6}               ▰▰▱▱▱▱ (value 0–1, width 1–20)',
+      '  {"type": "countdown", "to": <Unix seconds>, "done": "—"}  the time left, e.g. 2h 15m',
+      '  {"type": "separator"}                                     │',
+      'Every item but a separator may have "color" and "title" (a tooltip); colors:',
+      `${BAR_COLORS.join(', ')}. At most ${MAX_BAR_ITEMS} items; a text or "done" at most ${MAX_BAR_TEXT}`,
+      `characters, a title at most ${MAX_BAR_TITLE}; unknown keys are dropped.`,
+      '[] clears the bar, as `mindal bar clear` does.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE, { name: 'items', value: 'json', help: 'the items, a JSON array', required: true }],
+    run: async (ctx) => {
+      const items = parseItemsOption(stringOption(ctx, 'items')!);
+      return silent(await ctx.call('session.setBar', { ...sessionRef(ctx), items }));
+    },
+  },
+  {
+    noun: 'bar',
+    verb: 'show',
+    summary: "Print a session's bar as text",
+    details: ['Prints (empty) when the session has no bar; --json prints the items.', ...SESSION_REF_DETAILS],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => {
+      const session = (await ctx.call('session.get', sessionRef(ctx))) as Session;
+      const text = barText(session.bar, Date.now() / 1000);
+      return { json: session.bar, text: session.bar.length === 0 ? '(empty)' : text };
+    },
+  },
+  {
+    noun: 'bar',
+    verb: 'clear',
+    summary: "Clear a session's bar (the window hides the line)",
+    details: SESSION_REF_DETAILS,
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.setBar', { ...sessionRef(ctx), items: [] })),
+  },
+  {
+    noun: 'bar',
+    verb: 'report',
+    summary: "Draw Claude Code's plan, limits or cost in the session's bar (the status line command)",
+    details: [
+      'Claude Code runs it as its status line (`mindal setup claude` installs it) with the status',
+      'line JSON on stdin. It works out the plan (subscription, API key, cloud provider), fills in',
+      'the bar template (<data folder>/bar.txt, else the built-in default; see `mindal bar',
+      'customize`) and sets the bar of $MINDAL_SESSION_ID. Prints nothing; does nothing outside a',
+      'Mindal session or for a claude started by another claude in the session.',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const session = ctx.env.MINDAL_SESSION_ID;
+      if (!session) return silent({ reported: false });
+      const input = await ctx.readStdin();
+      let statusLine: unknown;
+      try {
+        statusLine = JSON.parse(input);
+      } catch {
+        throw new UsageError("stdin is not JSON: bar report reads Claude Code's status line JSON", 'mindal bar report');
+      }
+      if (!hookShouldReport({ env: ctx.env })) return silent({ reported: false });
+      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000);
+      await ctx.call('session.setBar', { session, items });
+      return silent({ reported: true });
+    },
+  },
+  {
+    noun: 'bar',
+    verb: 'customize',
+    summary: 'Copy the default bar template to the data folder for editing',
+    details: [
+      'Writes the built-in template to <data folder>/bar.txt unless that file is there already',
+      '(an edited one is kept), and prints its path. `mindal bar report` uses that file from then',
+      'on; deleting it brings back the default. Works without a running Mindal.',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const result = customizeBar(dataDirFrom(ctx.env, ctx.cwd));
+      return { json: result, text: `Bar template: ${result.path} ${result.created ? '(created from the default)' : '(already there, unchanged)'}` };
     },
   },
   {
@@ -421,11 +576,13 @@ export const COMMANDS: Command[] = [
   {
     noun: 'setup',
     verb: 'claude',
-    summary: 'Install the Mindal skill and status hooks into Claude Code',
+    summary: 'Install the Mindal skill, status hooks and status line into Claude Code',
     details: [
-      'Writes the skill to <config>/skills/mindal/SKILL.md and adds status hooks to',
-      '<config>/settings.json, keeping the other settings (the original is copied once to',
-      'settings.json.mindal-backup). <config> is $CLAUDE_CONFIG_DIR or ~/.claude.',
+      'Writes the skill to <config>/skills/mindal/SKILL.md and adds status hooks and a status line',
+      '(`mindal bar report`, which feeds the session bar) to <config>/settings.json, keeping the',
+      'other settings (the original is copied once to settings.json.mindal-backup). A status line',
+      'of your own is kept, and the output says how to make it feed the session bar too.',
+      '<config> is $CLAUDE_CONFIG_DIR or ~/.claude.',
       'Running it again changes nothing. Works without a running Mindal.',
     ],
     args: [],
@@ -622,6 +779,8 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** All of stdin as text; empty when not given (with `timeoutMs`, what came in by then when stdin has not ended). */
+  stdin?: (timeoutMs?: number) => Promise<string>;
   env: EnvVars;
   cwd: string;
 }
@@ -659,6 +818,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       env: io.env,
       cwd: io.cwd,
       print: (line) => io.stdout(`${line}\n`),
+      readStdin: io.stdin ?? (async () => ''),
       call: async (method, params) => (await connection()).call(method, params),
       connection,
     });
@@ -679,6 +839,34 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/**
+ * All of the process's stdin; empty for a terminal (nothing is piped in). With `timeoutMs`, what
+ * came in by then when stdin has not ended (stdin is then let go, so the CLI can exit).
+ */
+function readStdin(timeoutMs?: number): Promise<string> {
+  const stdin = process.stdin;
+  if (stdin.isTTY) return Promise.resolve('');
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let timer: NodeJS.Timeout | undefined;
+    const onData = (chunk: Buffer): void => void chunks.push(chunk);
+    const onEnd = (): void => finish(Buffer.concat(chunks).toString('utf8'));
+    const onError = (): void => finish('');
+    const finish = (text: string): void => {
+      clearTimeout(timer);
+      stdin.off('data', onData).off('end', onEnd).off('error', onError);
+      resolve(text);
+    };
+    stdin.on('data', onData).on('end', onEnd).on('error', onError);
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        finish(Buffer.concat(chunks).toString('utf8'));
+        stdin.destroy();
+      }, timeoutMs);
+    }
+  });
+}
+
 async function main(): Promise<void> {
   // `mindal events | head -1`: a closed pipe ends the CLI quietly.
   process.stdout.on('error', (error: NodeJS.ErrnoException) => {
@@ -688,6 +876,7 @@ async function main(): Promise<void> {
   const code = await runCli(process.argv.slice(2), {
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(text),
+    stdin: readStdin,
     env: process.env,
     cwd: process.cwd(),
   });

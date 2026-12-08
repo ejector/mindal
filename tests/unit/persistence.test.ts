@@ -168,6 +168,16 @@ describe('Persistence state', () => {
     }
   });
 
+  it('loads a state.json written with the old Claude usage key, which it no longer keeps', () => {
+    const state = sampleState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const saved = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    const usage = { fiveHour: { usedPercentage: 12, resetsAt: 5000 }, sevenDay: null, at: 1000 };
+    writeFileSync(persistence.statePath, JSON.stringify({ ...saved, usage }));
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+  });
+
   it('orders sessions by their workspaces and accepts a file without retiredIds', () => {
     const state = sampleState();
     const raw = { version: 1, workspaces: state.workspaces, sessions: [...state.sessions].reverse() };

@@ -20,6 +20,7 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   exitCode: null,
   title: '',
   status: { state: 'idle', msg: null, at: 0 },
+  bar: [],
   ...extra,
 });
 

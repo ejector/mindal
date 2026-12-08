@@ -68,7 +68,7 @@ describe('workspaces', () => {
     events.length = 0;
     const closed = model.closeWorkspace({ workspace: 'w' });
     expect(closed.id).toBe(ws.id);
-    expect(events.map((e) => [e.event, e.data.id])).toEqual([
+    expect(events.map((e) => [e.event, (e.data as { id: string }).id])).toEqual([
       ['session.closed', s1.id],
       ['session.closed', s2.id],
       ['workspace.closed', ws.id],
@@ -194,6 +194,7 @@ describe('sessions', () => {
       exitCode: null,
       title: '',
       status: { state: 'idle', msg: null, at: 1000 },
+      bar: [],
     });
     expect(s.id).toMatch(/^s_/);
     expect(events).toEqual([
@@ -539,5 +540,83 @@ describe('Model state export and load', () => {
     const { model } = setup();
     model.createWorkspace({ name: 'w' });
     expect(() => model.load({ workspaces: [], sessions: [], retiredIds: [] })).toThrow(/empty model/);
+  });
+});
+
+describe('bars', () => {
+  const items = [{ type: 'text', text: 'Max 5x' }, { type: 'separator' }, { type: 'meter', value: 0.4, color: 'yellow' }];
+
+  it('setBar stores the normalized items and emits session.bar only when they changed', () => {
+    const { model, events, names } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    events.length = 0;
+    const updated = model.setBar({ session: 'shell', workspace: 'w', items: [...items, { type: 'countdown', to: 5000, extra: 1 }] });
+    expect(updated.bar).toEqual([...items, { type: 'countdown', to: 5000 }]);
+    expect(events).toEqual([{ event: 'session.bar', data: updated }]);
+    // Claude reports after every message: the same items again send nothing.
+    model.setBar({ session: s.id, items: [...items, { type: 'countdown', to: 5000 }] });
+    expect(names()).toEqual(['session.bar']);
+    expect(model.setBar({ session: s.id, items: [] }).bar).toEqual([]);
+    model.setBar({ session: s.id, items: [] });
+    expect(names()).toEqual(['session.bar', 'session.bar']);
+    expect(model.getSession(s.id)!.bar).toEqual([]);
+  });
+
+  it('setBar rejects invalid items without changing the bar', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.setBar({ session: s.id, items });
+    events.length = 0;
+    expectError(() => model.setBar({ session: s.id }), 'invalid_params');
+    expectError(() => model.setBar({ session: s.id, items: [{ type: 'bogus' }] }), 'invalid_params');
+    expectError(() => model.setBar({ session: 's_none', items: [] }), 'not_found');
+    expect(events).toEqual([]);
+    expect(model.getSession(s.id)!.bar).toEqual(items);
+  });
+
+  it('clears the bar when the session exits, before session.exited', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const a = model.createSession({ workspace: 'w' });
+    const b = model.createSession({ workspace: 'w' });
+    model.setBar({ session: a.id, items });
+    events.length = 0;
+    model.setExited(a.id, 0);
+    expect(events.map((e) => [e.event, e.data.id, (e.data as { bar: unknown[] }).bar])).toEqual([
+      ['session.bar', a.id, []],
+      ['session.exited', a.id, []],
+    ]);
+    events.length = 0;
+    // An empty bar sends no session.bar.
+    model.setExited(b.id, 0);
+    expect(events.map((e) => e.event)).toEqual(['session.exited']);
+  });
+
+  it('refuses items for an exited session, so its bar stays empty', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.setExited(s.id, 0);
+    events.length = 0;
+    // A status line run still in flight when the process exited arrives too late.
+    expectError(() => model.setBar({ session: s.id, items }), 'exited');
+    expectError(() => model.setBar({ session: s.id, items: [{ type: 'bogus' }] }), 'invalid_params');
+    expect(model.setBar({ session: s.id, items: [] }).bar).toEqual([]);
+    expect(events).toEqual([]);
+    expect(model.getSession(s.id)!.bar).toEqual([]);
+  });
+
+  it('is not exported, and loaded sessions start without one', () => {
+    const { model: source } = setup();
+    source.createWorkspace({ name: 'w' });
+    const s = source.createSession({ workspace: 'w' });
+    source.setBar({ session: s.id, items });
+    const state = source.exportState();
+    expect(state.sessions[0]).not.toHaveProperty('bar');
+    const { model } = setup();
+    model.load(state);
+    expect(model.getSession(s.id)!.bar).toEqual([]);
   });
 });

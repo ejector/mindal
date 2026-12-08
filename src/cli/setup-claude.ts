@@ -12,6 +12,12 @@
 // (https://code.claude.com/docs/en/hooks):
 //   UserPromptSubmit, PostToolUse → working; Notification (matcher permission_prompt) and
 //   PermissionRequest → blocked; Stop → done; SessionEnd → idle.
+// - `settings.json` also gets a `statusLine` (`mindal bar report` when `MINDAL_SESSION_ID` is set,
+//   prints nothing): Claude Code runs it after each answer with the status line JSON, and it draws
+//   the plan, limits or cost in the session bar. A status line of the user's own is kept (Claude
+//   Code has one status line command), and the message gives a command that runs both; Mindal's
+//   is recognized by its command (also the older ones without the guard and PR #1's
+//   `usage report`) and rewritten for another shim path.
 // `idle_prompt` notifications are left out: they fire ~60 s after Stop and would turn every
 // `done` into `blocked`. The hooks are synchronous (an async hook could deliver `working` after
 // `done`), and each is silent and always exits 0: a UserPromptSubmit hook's stdout is added to
@@ -54,6 +60,73 @@ export const HOOK_TIMEOUT_SECONDS = 10;
  */
 const MINDAL_HOOK = /\/mindal' status set "\$MINDAL_SESSION_ID" [a-z]+ --hook; \} >\/dev\/null 2>&1; exit 0$/;
 
+/** A shim path as `shQuote` quotes it, for any path ending in `/mindal`. */
+const QUOTED_SHIM = String.raw`'(?:[^']|'\\'')*\/mindal'`;
+
+/**
+ * How Mindal recognizes its own status line command: the whole command, as `statusLineCommand`
+ * writes it, for any shim path; also the older whole commands without the `MINDAL_SESSION_ID`
+ * guard (`bar report`, and PR #1's `usage report`), which are rewritten to the current command. A
+ * command of the user's own that only ends like Mindal's does not match.
+ */
+const MINDAL_STATUS_LINE = new RegExp(
+  String.raw`^(?:\{ \[ -z "\$MINDAL_SESSION_ID" \] \|\| ${QUOTED_SHIM} bar report; \}|${QUOTED_SHIM} (?:bar|usage) report) >\/dev\/null 2>&1; exit 0$`,
+);
+
+/**
+ * The recipe `feedingStatusLineCommand` gives, for any shim path: the user's own command is group 1.
+ */
+const FEEDING_RECIPE = new RegExp(
+  String.raw`^input=\$\(cat\); \{ \[ -z "\$MINDAL_SESSION_ID" \] \|\| printf '%s' "\$input" \| ${QUOTED_SHIM} bar report; \} >\/dev\/null 2>&1; printf '%s' "\$input" \| \{ ([\s\S]*)\n\}$`,
+);
+
+/**
+ * The status line command: feeds the session bar, prints nothing (the status line stays empty),
+ * always exits 0. Outside a Mindal session it starts nothing, like `hookCommand`: Claude Code runs
+ * the status line after every message, in every session on the machine.
+ */
+export function statusLineCommand(shim: string): string {
+  return `{ [ -z "$MINDAL_SESSION_ID" ] || ${shQuote(shim)} bar report; } >/dev/null 2>&1; exit 0`;
+}
+
+/**
+ * A status line command that feeds the session bar and keeps the output of the user's own
+ * `command`: both get the status line JSON (read once), `bar report` only inside a Mindal session,
+ * so the user's line does not wait for the CLI elsewhere; the braces give a command with `;` or
+ * `&&` the JSON whole. The command ends with a newline before `}`, so one ending in a `#` comment,
+ * `&` or `;` still parses; its trailing spaces are dropped.
+ */
+export function feedingStatusLineCommand(shim: string, command: string): string {
+  const own = command.replace(/\s+$/, '');
+  return `input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | ${shQuote(shim)} bar report; } >/dev/null 2>&1; printf '%s' "$input" | { ${own}\n}`;
+}
+
+/** Whether a status line command of the user's own already feeds the session bar of this shim. */
+function feedsBar(command: string, shim: string): boolean {
+  return command.includes(`${shQuote(shim)} bar report`);
+}
+
+/** Whether a `statusLine` setting is Mindal's. */
+export function isMindalStatusLine(value: unknown): boolean {
+  return isObject(value) && typeof value.command === 'string' && MINDAL_STATUS_LINE.test(value.command);
+}
+
+/** What `setup claude` did with the status line: installed (or already there), or kept the user's own. */
+export type StatusLineOutcome = 'installed' | 'kept';
+
+/**
+ * `settings` with Mindal's status line: added when there is none, rewritten when Mindal's names
+ * another shim, left alone when it is the user's own. Returns a new object.
+ */
+export function mergeStatusLine(settings: Record<string, unknown>, shim: string): { settings: Record<string, unknown>; outcome: StatusLineOutcome } {
+  const current = settings.statusLine;
+  if (current !== undefined && current !== null && !isMindalStatusLine(current)) return { settings, outcome: 'kept' };
+  const command = statusLineCommand(shim);
+  if (isObject(current) && current.command === command) return { settings, outcome: 'installed' };
+  const base = isObject(current) ? current : {};
+  return { settings: { ...settings, statusLine: { ...base, type: 'command', command } }, outcome: 'installed' };
+}
+
 const SKILL_NAME = 'mindal';
 const BACKUP_SUFFIX = '.mindal-backup';
 
@@ -81,7 +154,7 @@ export function skillFile(shim: string): string {
   return [
     '---',
     `name: ${SKILL_NAME}`,
-    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user mentions Mindal or mindal.',
+    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done), and change the session bar (the line under the terminal with the Claude plan, limits or cost). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user asks to change the session bar or mentions Mindal or mindal.',
     'allowed-tools:',
     '  - Bash(mindal skill show)',
     `  - ${JSON.stringify(`Bash(${showOutside})`)}`,
@@ -112,13 +185,26 @@ export interface SetupClaudeResult {
   shim: string;
   skill: { path: string; changed: boolean };
   settings: { path: string; changed: boolean; backup: string | null };
+  /** `kept`: the user's own status line stays. */
+  statusLine: StatusLineOutcome;
   message: string;
 }
 
-/** The Claude Code config folder: `CLAUDE_CONFIG_DIR` (resolved against `cwd`) or `~/.claude`. */
-export function claudeConfigDir(env: EnvVars = process.env, cwd = process.cwd()): string {
-  if (env.CLAUDE_CONFIG_DIR) return resolve(cwd, env.CLAUDE_CONFIG_DIR);
-  return join(env.HOME || homedir(), '.claude');
+/**
+ * The home folder Claude Code uses, by `os.homedir()`'s rule: `USERPROFILE` on Windows, `HOME`
+ * elsewhere, else this process's home.
+ */
+export function claudeHome(env: EnvVars = process.env, platform: NodeJS.Platform = process.platform): string {
+  return (platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir();
+}
+
+/**
+ * The Claude Code config folder: `CLAUDE_CONFIG_DIR` (resolved against `cwd`, default the
+ * process's folder, read only then) or `<home>/.claude`.
+ */
+export function claudeConfigDir(env: EnvVars = process.env, cwd?: string, platform: NodeJS.Platform = process.platform): string {
+  if (env.CLAUDE_CONFIG_DIR) return resolve(cwd ?? process.cwd(), env.CLAUDE_CONFIG_DIR);
+  return join(claudeHome(env, platform), '.claude');
 }
 
 /** The shim the hooks call: `$MINDAL_BIN/mindal` in a session, else `<dataDir>/bin/mindal`. */
@@ -210,11 +296,28 @@ function readIfExists(path: string): string | null {
   }
 }
 
+/**
+ * The note about a status line of the user's own: it was kept; unless it already runs this shim's
+ * `bar report`, the command to paste as its `command` so that it feeds the session bar too. A
+ * recipe pasted for another shim (a moved data folder) is given again with this shim around the
+ * same own command.
+ */
+function keptStatusLineNote(statusLine: unknown, shim: string): string[] {
+  const command = isObject(statusLine) && typeof statusLine.command === 'string' && statusLine.command.trim() !== '' ? statusLine.command : null;
+  if (command !== null && feedsBar(command, shim)) return ['Note: settings.json has a status line of its own, which was kept; it feeds the session bar.'];
+  const own = command === null ? '<your status line command>' : (FEEDING_RECIPE.exec(command)?.[1] ?? command);
+  return [
+    'Note: settings.json has a status line of its own, which was kept, so the session bar stays empty.',
+    'To keep its output and feed the session bar too, make this its "command" (JSON-encoded, as settings.json holds it):',
+    `  "command": ${JSON.stringify(feedingStatusLineCommand(shim, own))}`,
+  ];
+}
+
 /** Installs the skill and the hooks; idempotent. Throws `SettingsError` for an unreadable settings file. */
 export async function setupClaude(options: SetupClaudeOptions = {}): Promise<SetupClaudeResult> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const configDir = claudeConfigDir(env, cwd);
+  const configDir = claudeConfigDir(env, cwd, options.platform);
   const shim = shimPath(env, cwd, options.platform);
 
   // Settings first: a file that cannot be merged must stop the setup before anything is written.
@@ -230,8 +333,9 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
   }
   if (!isObject(settings)) throw new SettingsError(`${settingsPath} does not hold a JSON object; nothing was changed`);
   let merged: Record<string, unknown>;
+  let statusLine: StatusLineOutcome;
   try {
-    merged = mergeHooks(settings, shim);
+    ({ settings: merged, outcome: statusLine } = mergeStatusLine(mergeHooks(settings, shim), shim));
   } catch (error) {
     if (error instanceof SettingsError) throw new SettingsError(`${error.message} (${settingsPath}); nothing was changed`);
     throw error;
@@ -267,15 +371,20 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
   }
 
   const changed = skillChanged || settingsChanged;
+  const keptCommand = isObject(merged.statusLine) && typeof merged.statusLine.command === 'string' ? merged.statusLine.command : '';
+  const reportsBar = statusLine !== 'kept' || feedsBar(keptCommand, shim);
   const lines = changed
     ? [
         `Installed Mindal into Claude Code (${configDir}):`,
         `  skill: ${skillPath}${skillChanged ? '' : ' (unchanged)'}`,
-        `  hooks: ${settingsPath}${settingsChanged ? '' : ' (unchanged)'}`,
+        `  hooks and status line: ${settingsPath}${settingsChanged ? '' : ' (unchanged)'}`,
         ...(backup ? [`  the previous settings were copied to ${backup}`] : []),
-        'Claude Code sessions started from now on report their status to Mindal.',
+        reportsBar
+          ? 'Claude Code sessions started from now on report their status and their session bar to Mindal.'
+          : 'Claude Code sessions started from now on report their status to Mindal.',
       ]
     : [`Mindal is already set up in Claude Code (${configDir}); nothing was changed.`];
+  if (statusLine === 'kept') lines.push(...keptStatusLineNote(merged.statusLine, shim));
   if (!existsSync(shim)) lines.push(`Note: ${shim} does not exist yet; Mindal writes it when it starts.`);
   return {
     installed: true,
@@ -284,6 +393,7 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
     shim,
     skill: { path: skillPath, changed: skillChanged },
     settings: { path: settingsPath, changed: settingsChanged, backup },
+    statusLine,
     message: lines.join('\n'),
   };
 }

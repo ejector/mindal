@@ -22,6 +22,9 @@ import { OutputGate, type OutputBatch } from './output-gate';
 import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
 
+/** The terminal's font (the session bar draws its meters in it too, through `--terminal-font`). */
+export const TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
+
 export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
   isLocked(session: SessionId): boolean;
@@ -103,7 +106,7 @@ export class TerminalView {
     this.element.appendChild(host);
 
     this.terminal = new Terminal({
-      fontFamily: 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+      fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: 13,
       scrollback: 10_000,
       allowProposedApi: true,
@@ -300,6 +303,11 @@ export class TerminalView {
     if (cols !== this.terminal.cols || rows !== this.terminal.rows) this.terminal.resize(cols, rows);
   }
 
+  /** The terminal's size in cells (diagnostics and E2E tests). */
+  get size(): { cols: number; rows: number } {
+    return { cols: this.terminal.cols, rows: this.terminal.rows };
+  }
+
   /** The terminal's text, one string per buffer line (diagnostics and E2E tests). */
   text(): string[] {
     const buffer = this.terminal.buffer.active;
@@ -340,6 +348,8 @@ export class TerminalArea {
     this.empty.className = 'terminal-empty';
     this.empty.textContent = 'No session. Create one with + in the sidebar.';
     container.appendChild(this.empty);
+    // The window, the sidebar's width and the session bar under the area (shown or hidden) change
+    // its size: the shown terminal refits.
     let frame = 0;
     new ResizeObserver(() => {
       cancelAnimationFrame(frame);

@@ -42,7 +42,28 @@ export interface Session {
   exitCode: number | null;
   title: string;
   status: SessionStatus;
+  /** The session's bar (`session.setBar`): empty when it has none. Never saved. */
+  bar: BarItem[];
 }
+
+/** The colours a bar item may name; the window maps them to its palette. */
+export const BAR_COLORS = ['default', 'dim', 'green', 'yellow', 'red', 'blue'] as const;
+export type BarColor = (typeof BAR_COLORS)[number];
+
+/**
+ * One item of a session's bar, the line the window draws under the selected session's terminal.
+ * Items are drawn back to back on one line; `title` is the item's tooltip.
+ * - `text`: the text as it is, spaces kept.
+ * - `meter`: a part 0–1 drawn with `▰▱` in `width` cells (1–20, default 6).
+ * - `countdown`: the time left to `to` (Unix seconds), counted down every second; `done`
+ *   (default `—`) once it is reached.
+ * - `separator`: `│` (dim).
+ */
+export type BarItem =
+  | { type: 'text'; text: string; color?: BarColor; title?: string }
+  | { type: 'meter'; value: number; width?: number; color?: BarColor; title?: string }
+  | { type: 'countdown'; to: number; done?: string; color?: BarColor; title?: string }
+  | { type: 'separator' };
 
 // ---------------------------------------------------------------------------------------------
 // Events
@@ -56,6 +77,7 @@ export const EVENTS = [
   'session.exited',
   'session.closed',
   'session.status',
+  'session.bar',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 

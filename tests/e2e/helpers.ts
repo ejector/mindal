@@ -135,17 +135,19 @@ export interface CliResult {
  * `env` adds variables (e.g. `MINDAL_SESSION_ID`, to act as an agent in that session). On Windows
  * it runs what `mindal.cmd` runs (Electron as Node with the bundled CLI and the data folder):
  * Node starts a `.cmd` only through cmd.exe, whose quoting would change the arguments. Sessions
- * there run `mindal.cmd` itself.
+ * there run `mindal.cmd` itself. `input` is its stdin (empty when not given), e.g. the status line
+ * JSON for `bar report`.
  */
-export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}): Promise<CliResult> {
+export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
   const [file, fileArgs, shimEnv]: [string, string[], Record<string, string>] = windows
     ? [require('electron') as unknown as string, [join(repoRoot, 'out', 'cli', 'mindal.js'), ...args], { ELECTRON_RUN_AS_NODE: '1', MINDAL_DATA_DIR: dataDir }]
     : [join(dataDir, 'bin', 'mindal'), args, {}];
   return new Promise((resolve) => {
-    execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...shimEnv, ...env } }, (error, stdout, stderr) => {
+    const child = execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...shimEnv, ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
+    child.stdin?.end(input ?? '');
   });
 }
 
@@ -156,9 +158,15 @@ export async function mindalJson<T>(dataDir: string, args: string[], env: Record
   return JSON.parse(result.stdout) as T;
 }
 
+/** `window.mindalDebug` (src/renderer/main.ts). */
 interface MindalDebug {
   terminalText(session: string): string[] | null;
   selected(): string | null;
+  /** How many snapshots the session's view has taken (null when the window has not opened it). */
+  attaches(session: string): number | null;
+  terminalSize(session: string): { cols: number; rows: number } | null;
+  /** The session bar's text ('' when hidden). */
+  bar(): string;
 }
 
 /** The ID of the session selected in the window. */
@@ -173,6 +181,20 @@ export async function terminalText(window: Page, session: string): Promise<strin
     session,
   );
   return lines === null ? '' : lines.join('\n');
+}
+
+/** The rows of the session's terminal in the window (0 when the window has not opened it). */
+export async function terminalRows(window: Page, session: string): Promise<number> {
+  const size = await window.evaluate(
+    (id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.terminalSize(id),
+    session,
+  );
+  return size?.rows ?? 0;
+}
+
+/** The session bar's text as the window shows it ('' when hidden). */
+export function barText(window: Page): Promise<string> {
+  return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.bar());
 }
 
 /** Waits until the session's terminal in the window matches. */
