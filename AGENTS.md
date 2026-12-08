@@ -12,6 +12,9 @@ read them and wait for their statuses, which the sidebar shows.
 
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
+- Title bar (page-drawn bar and menu) plan and decisions: [`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md)
+- Release builds (packaging, release workflow) plan and decisions: [`docs/plans/2026-12-08-release-builds.md`](docs/plans/2026-12-08-release-builds.md)
+- Shift+Enter (ESC CR for a new line in Claude Code) plan and decisions: [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -60,6 +63,8 @@ Tests must never touch the real user setup:
 | `npm test` | vitest: unit + integration projects |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
+| `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
+| `npm run test:packaged` | Playwright smoke test of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable) |
 | `npm run perf` | build, then the performance check (`tests/perf/perf.spec.ts`): 20 sessions, 10 printing, one shown; prints main's event-loop delay, memory and CPU, writes `test-results/perf/report.{txt,json}` (`MINDAL_PERF_SECONDS`, `MINDAL_PERF_IDLE_SECONDS`, `MINDAL_PERF_COMMAND` change the run) |
 
 ## Source layout
@@ -96,26 +101,36 @@ src/
                         app-page.ts (the window's only page, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
-                        values), menu.ts (app menu template, no Electron values),
-                        cli-shim.ts (the app's shim: Electron as Node),
+                        values), menu.ts (app menu template, the page menu's description,
+                        item lookup and role actions, no Electron values), title-bar.ts
+                        (window frame per OS, whether the page draws the menu, no Electron
+                        values), cli-shim.ts (the app's shim: Electron as Node),
                         resources.ts (paths of the icons in `resources/`)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
-                        messages.ts the IPC channels and payloads, commands.ts the menu
-                        commands and the per-OS shortcut table (shared with main and renderer)
+                        messages.ts the IPC channels and payloads, the title bar's constants
+                        and the `PageMenu` types, commands.ts the menu commands and the
+                        per-OS shortcut table (shared with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
-                        shortcuts.ts (key matching, no DOM), drop.ts (dropped files' paths
-                        quoted for the shell, no DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, usage-bar.ts (Claude limits under the terminal),
-                        styles.css (own tsconfig with DOM types)
+                        shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
+                        drop.ts (dropped files' paths quoted for the shell, no DOM),
+                        wheel.ts (wheel movement into rows for programs that track the
+                        mouse, no DOM), title.ts (bar and OS window titles, no DOM),
+                        menu-model.ts (the page menu's state, no DOM),
+                        title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
+                        terminal-view.ts, lock-line.ts, usage-bar.ts (Claude limits under the
+                        terminal), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
-.github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu (xvfb-run),
-                        Windows (only macOS verified)
+.github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
+                        (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
+                        verified by hand); release.yml: installers per OS, packaged smoke
+                        test, draft GitHub Release on a tag
+electron-builder.yml    packaging: targets per OS, node-pty unpacked from app.asar, no publishing
 tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
@@ -125,6 +140,8 @@ tests/
   perf/                 performance check: perf.spec.ts (Playwright `_electron`, reuses
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
+  packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
+                        its own playwright.config.ts
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
@@ -167,25 +184,83 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
-  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`); the menu template (`src/main/menu.ts`)
-  without Electron, and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
+  `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`, `wheel.ts`); the menu
+  template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
+  `MenuLike` data with Electron's role labels filled in) without Electron, the window options
+  per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
 - E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `HOME` =
   `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
   capture and the default workspace never use the user's home or startup files,
-  `MINDAL_TEST_SHELL='/bin/bash --noprofile --norc'`, `PS1='$ '`, extra env such as
-  `MINDAL_TEST_PICK_FOLDER`, or `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS`
-  to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
+  `MINDAL_TEST_SHELL='/bin/bash --noprofile'` with `PS1='$ '` set in the temp home's `.bashrc`
+  (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
+  prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
+  `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
   the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, e.g. a status line
   JSON for `usage report`), and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
   `attaches(session)` counts a view's snapshots).
+- E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
+  Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
+  `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the
+  prompt with `PROMPT` / `PROMPT_AT_END` / `PROMPT_READ` (`$ ` or `PS <folder>> `), never a
+  literal `$ `; write a command per shell where bash's differs (`windows ? … : …`; exec sessions
+  run in cmd.exe there); escape paths with `literal()`; allow ConPTY's wrapped rows and trailing
+  spaces. Tests that need POSIX tools or signals are skipped on Windows (`test.skip(windows, …)`).
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): native dialogs are replaced in main through
   `app.evaluate` (e.g. `dialog.showMessageBox`) to test the quit question without
   `MINDAL_TEST_AUTO_CONFIRM`; after `forcefullyCrashRenderer()` Playwright's page stays
   "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
   `sendInputEvent`, `capturePage`).
+- Title bar E2E (`tests/e2e/title-bar.spec.ts`): `MINDAL_TEST_PAGE_MENU=1` makes the page draw
+  the app menu on macOS too (off macOS it changes nothing), so the page menu's tests and
+  screenshots run on every OS. Window options have no getters: check them through what they
+  produce (`navigator.windowControlsOverlay`, `getWindowButtonPosition()`). Copy/paste tests
+  save the clipboard's text in main and restore it. The native menu's accelerators are checked
+  off macOS only, with keys sent from main by `webContents.sendInputEvent` (Playwright's CDP
+  keys never reach accelerators; on macOS synthesized keys do not reach the app menu's key
+  equivalents either); those tests and the window-buttons checks run only in CI.
+
+- Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
+  rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
+  `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must
+  stay enabled. Do not add a top-level `productName` to `package.json`: the app name `mindal`
+  keys the data folder, which the CLI computes too (`productName` lives in
+  `electron-builder.yml`; the smoke test checks `app.getName()`).
+- A change to the packaging is checked by the Release workflow on its pull request: it builds
+  and smoke-tests on every OS without publishing (see `## Releasing`).
+
+## Releasing
+
+Versions follow SemVer. Until 1.0.0: a new feature or a breaking change of the public API (the
+`mindal` commands, their options and `--json` output, the hooks `setup claude` writes) raises the
+minor version (0.1.0 → 0.2.0), a fix alone raises the patch (0.1.0 → 0.1.1). 1.0.0 comes when
+the owner decides the CLI is stable.
+
+Pushing a tag and publishing a release are the owner's decisions: an agent does them only when
+the owner asks for that release.
+
+1. Everything for the release is merged into the branch pull requests go to (now `mindal-v1`),
+   and its CI is green.
+2. Set the version on that branch: `npm version <x.y.z> --no-git-tag-version`, commit
+   `Release v<x.y.z>` and push.
+3. Tag that commit and push the tag: `git tag v<x.y.z> && git push origin v<x.y.z>`.
+4. The `Release` workflow (`.github/workflows/release.yml`) checks that the tag equals
+   `v` + the `package.json` version, packages the app on macOS, Windows and Ubuntu, runs
+   `npm run test:packaged` on each and creates a draft release `v<x.y.z>` with
+   `Mindal-<x.y.z>-arm64.dmg`, `Mindal-Setup-<x.y.z>.exe`, `Mindal-<x.y.z>.AppImage` and
+   `mindal_<x.y.z>_amd64.deb`. If it fails, fix on the branch, delete the tag
+   (`git push origin :refs/tags/v<x.y.z>`, `git tag -d v<x.y.z>`) and tag the fixed commit.
+5. Check the installers by hand: the smoke test runs the unpacked builds, not the installers.
+   At least download the `.dmg`, install it and open it the way the README says (the build is
+   unsigned); the `.exe`, `.deb` and AppImage where a machine is at hand.
+6. Edit the draft's notes (generated from the merged pull requests) and publish it.
+
+First release: `package.json` already says `0.1.0`, so step 2 is skipped and the tag is
+`v0.1.0`. The repository's default branch is `main`, which still holds only the first commit:
+visitors see its README, without the download section, until `mindal-v1` is merged into `main`
+or made the default branch.
 
 ## How to verify a change
 
@@ -193,4 +268,6 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 2. `npm test`
 3. For anything the window shows or main does: `npm run test:e2e`, and look at the screenshots
    in `test-results/screenshots/`.
-4. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.
+4. For a change to the packaging or to what a packaged app does differently (`app.isPackaged`,
+   paths from `app.getAppPath()`): `npm run dist && npm run test:packaged`.
+5. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.

@@ -5,15 +5,37 @@ sessions; the terminal of the selected session is on the right. Agents running i
 (primarily Claude Code) use the `mindal` CLI to create sessions, drive them and wait for their
 statuses, which the sidebar shows.
 
-Status: first version, run from source. See [the design](docs/plans/2026-12-07-mindal-design.md),
+Status: first version. Installers are on the
+[Releases](https://github.com/ejector/mindal/releases) page; it also runs from source. See [the design](docs/plans/2026-12-07-mindal-design.md),
 [`ARCHITECTURE.md`](ARCHITECTURE.md) and, for contributors and agents, [`AGENTS.md`](AGENTS.md).
 
-## Requirements
+## Download
+
+Get the file for your system from the latest release on the
+[Releases](https://github.com/ejector/mindal/releases) page. The builds are not signed, so each
+system warns on the first start:
+
+- **macOS** (Apple Silicon only): `Mindal-<version>-arm64.dmg`. Open it and drag Mindal to
+  Applications. macOS refuses to open an app from an unknown developer (or says it is damaged):
+  right-click Mindal in Applications → Open → Open, or run
+  `xattr -cr /Applications/Mindal.app` once.
+- **Windows** (x64): `Mindal-Setup-<version>.exe`. SmartScreen says "Windows protected your PC":
+  click More info → Run anyway.
+- **Ubuntu / Debian** (x64): `mindal_<version>_amd64.deb`, installed with
+  `sudo apt install ./mindal_<version>_amd64.deb`; Mindal appears in the applications menu.
+- **Other Linux** (x64): `Mindal-<version>.AppImage`: `chmod +x Mindal-<version>.AppImage`, then
+  run it.
+
+There is no automatic update: to update, download the new version and install it over the old
+one. Data (workspaces, sessions, history) stays in the data folder (see below).
+
+## Run from source
+
+Requirements:
 
 - Node.js 20.19 or newer
 - macOS (Linux and Windows are supported by the code but not yet verified, see below)
 
-## Install and start
 
 ```sh
 npm install
@@ -102,6 +124,11 @@ right shim. Then `claude` in any Mindal session shows its status in the sidebar.
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Quit | ⌘Q | Ctrl+Shift+Q |
 
+Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
+Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a
+shell it is not Enter, whatever the shell (zsh inserts a line break, bash beeps or switches to vi
+editing mode, PowerShell reads it as Alt+Enter); press Enter to run the command.
+
 A session an agent created is locked: your keys are not sent until you press Enter on the line
 `Session locked by an agent. Press Enter to unlock`.
 
@@ -125,19 +152,22 @@ npm run typecheck   # TypeScript
 npm test            # unit + integration tests (vitest)
 npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright)
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
+npm run dist        # builds, then packages the installer for this OS into release/
+npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)
 ```
 
 Tests use temporary data and config folders and never touch a running Mindal or your
 `~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
-Ubuntu (E2E under `xvfb-run`) and Windows. The Windows job is informational: many tests use `/bin/bash`, so
-it is expected to fail, and it does not turn the workflow red (`continue-on-error`).
+Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). On Windows the E2E shells write the
+typed commands to PowerShell's history (PSReadLine) of the user running the tests: it cannot be moved
+without a profile.
 
 ## Not verified yet
 
 Developed and tested on macOS with zsh and bash. The code also handles the following, but they
 have not been run:
 
-- Linux and Windows (the CI workflow has not run yet: the repository has no remote);
-- fish and PowerShell shell integration;
+- Linux and Windows by hand (CI runs the tests there; Windows Server 2025 with PowerShell 7);
+- fish shell integration, and PowerShell's outside CI's Windows E2E;
 - the Windows named pipe's access rules.

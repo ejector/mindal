@@ -7,13 +7,17 @@
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
-//   hyperlink) with the system's handler.
+//   hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
+//   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
+//   as the native menu does) and `app.windowState` (full screen or not).
 // - Events: every Model event is forwarded as it happens.
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
 //   renderer drops what the snapshot already shows and never misses a chunk after it. Output is
-//   collected per session and flushed every ~16 ms while the window has acknowledged enough of
-//   what it was sent; output the window cannot keep up with piles up, and past 4 MiB it is
+//   collected per session and flushed at most every ~16 ms while the window has acknowledged
+//   enough of what it was sent; output after a quiet period goes out after ~2 ms instead, so an
+//   echo or a program's redraw (a TUI scrolled with the wheel) reaches the window at once and not
+//   a random part of a frame later. Output the window cannot keep up with piles up, and past 4 MiB it is
 //   dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
@@ -21,10 +25,23 @@ import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
-import { FOCUS_REPORTS, UNLOCK_KEY, type OutputMessage, type SnapshotResult, type WindowState } from '../preload/messages';
+import {
+  FOCUS_REPORTS,
+  UNLOCK_KEY,
+  type OutputMessage,
+  type PageMenu,
+  type SnapshotResult,
+  type WindowState,
+  type WindowStateMessage,
+} from '../preload/messages';
 
-/** Output is flushed to the window this often. */
+/** Output is flushed to the window at most this often. */
 export const OUTPUT_FLUSH_MS = 16;
+/**
+ * Output after a quiet period (no flush for `OUTPUT_FLUSH_MS`) is flushed this soon: long enough
+ * for the PTY reads of one program write to go out together, short enough not to delay a frame.
+ */
+export const OUTPUT_QUIET_FLUSH_MS = 2;
 /** A session's pending output above this many characters is dropped and the window resyncs. */
 export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 /** Output sent but not yet acknowledged (parsed by the window's terminal) above which sending pauses. */
@@ -42,7 +59,14 @@ export interface BridgeOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
   notice?: AppNotice;
+  /** The app menu as the page draws it, or null when the page draws no menu (macOS). */
+  appMenu?: () => PageMenu | null;
+  /** Runs the app menu item with a page id; false when there is no such item. */
+  runMenuItem?: (id: string) => boolean;
+  /** The window's state for the title bar. */
+  windowState?: () => WindowStateMessage;
   flushMs?: number;
+  quietFlushMs?: number;
   maxPendingChars?: number;
   maxUnackedChars?: number;
 }
@@ -119,8 +143,11 @@ export class WindowBridge {
   private readonly attached = new Map<SessionId, Attachment>();
   private readonly unsubscribeModel: () => void;
   private flushTimer: NodeJS.Timeout | null = null;
+  /** When output was last sent (`performance.now()`). */
+  private lastFlushAt = -Infinity;
   private disposed = false;
   private readonly flushMs: number;
+  private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
   private readonly maxUnackedChars: number;
 
@@ -128,6 +155,7 @@ export class WindowBridge {
     this.options = options;
     this.core = options.core;
     this.flushMs = options.flushMs ?? OUTPUT_FLUSH_MS;
+    this.quietFlushMs = options.quietFlushMs ?? OUTPUT_QUIET_FLUSH_MS;
     this.maxPendingChars = options.maxPendingChars ?? MAX_PENDING_CHARS;
     this.maxUnackedChars = options.maxUnackedChars ?? MAX_UNACKED_CHARS;
     this.unsubscribeModel = this.core.model.subscribe((message) => this.onModelEvent(message));
@@ -144,6 +172,12 @@ export class WindowBridge {
         return { ok: true };
       case 'app.openLink':
         return this.openLink(params);
+      case 'app.menu':
+        return this.options.appMenu?.() ?? null;
+      case 'app.runMenuItem':
+        return this.runMenuItem(params);
+      case 'app.windowState':
+        return this.options.windowState?.() ?? { fullScreen: false };
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -294,6 +328,14 @@ export class WindowBridge {
     return { ok: true };
   }
 
+  /** An item of the page menu: run as the native menu runs it. */
+  private runMenuItem(params: Params): { ok: true } {
+    const id = params?.id;
+    if (typeof id !== 'string' || id === '') throw new MindalError('invalid_params', 'id must be a non-empty string');
+    if (!this.options.runMenuItem?.(id)) throw new MindalError('not_found', `No menu item ${id}`);
+    return { ok: true };
+  }
+
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
   private async newWorkspace(): Promise<{ workspace: Workspace; session: Session } | null> {
     const folder = await this.options.pickFolder();
@@ -332,10 +374,12 @@ export class WindowBridge {
 
   private scheduleFlush(): void {
     if (this.flushTimer || this.disposed) return;
+    // Busy: the rest of the flush period. Quiet: almost at once (see `OUTPUT_QUIET_FLUSH_MS`).
+    const delay = Math.max(this.quietFlushMs, this.flushMs - (performance.now() - this.lastFlushAt));
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       this.flush();
-    }, this.flushMs);
+    }, delay);
   }
 
   private clearFlushTimer(): void {
@@ -353,6 +397,7 @@ export class WindowBridge {
       a.pending = [];
       a.pendingChars = 0;
       a.unacked += data.length;
+      this.lastFlushAt = performance.now();
       this.options.sendOutput({ kind: 'data', session: id, data, firstSeq: first, lastSeq: last });
     }
   }

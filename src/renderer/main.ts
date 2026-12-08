@@ -1,24 +1,40 @@
-// Renderer entry: the window's state (from `app.state` and Model events), the sidebar, the
-// terminal area and the app menu's commands. Everything is asked of main; the window stores
+// Renderer entry: the window's state (from `app.state` and Model events), the title bar, the
+// sidebar, the terminal area and the app menu's commands. Everything is asked of main; the window stores
 // nothing.
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
-import type { WindowState } from '../preload/messages';
+import {
+  TITLE_BAR_COLOR,
+  TITLE_BAR_HEIGHT,
+  TRAFFIC_LIGHT_GAP,
+  type PageMenu,
+  type WindowState,
+  type WindowStateMessage,
+} from '../preload/messages';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
 import { AppState } from './state';
 import { TerminalArea } from './terminal-view';
 import { UsageBar } from './usage-bar';
+import { barTitle, windowTitle } from './title';
+import { TitleBar } from './title-bar';
 
 const api = window.mindal;
 const sidebarElement = document.getElementById('sidebar')!;
 const terminalElement = document.getElementById('terminal-area')!;
 sidebarElement.dataset.platform = api.platform;
+// The bar's height, colour and traffic-light gap come from main's constants, which the window
+// frame uses too.
+document.documentElement.style.setProperty('--titlebar-height', `${TITLE_BAR_HEIGHT}px`);
+document.documentElement.style.setProperty('--sidebar-bg', TITLE_BAR_COLOR);
+document.documentElement.style.setProperty('--traffic-light-gap', `${TRAFFIC_LIGHT_GAP}px`);
+const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
+titleBar.setTitle(barTitle(state));
 const usageBar = new UsageBar(document.getElementById('usage-bar')!);
 const terminals = new TerminalArea(terminalElement, {
   isLocked: (session) => state.session(session)?.userInput === 'locked',
@@ -152,6 +168,11 @@ const sidebar = new Sidebar(
 
 state.onChange(() => {
   sidebar.render();
+  titleBar.setTitle(barTitle(state));
+  // Electron copies the page's title to the OS window title. Written only when it changes:
+  // terminal titles (a spinner) change many times a second.
+  const title = windowTitle(state);
+  if (document.title !== title) document.title = title;
   terminals.retain(state.sessionIds());
   // A newly shown session takes the keyboard, unless the user is working in the sidebar.
   if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();
@@ -195,6 +216,27 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'usage.updated' ? usageBar.update(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
+// The window's full-screen state: a message that arrives before the first answer wins over it.
+let windowStateKnown = false;
+api.onWindowState((message) => {
+  windowStateKnown = true;
+  titleBar.setFullScreen(message.fullScreen);
+});
+void run<WindowStateMessage>('app.windowState').then((message) => {
+  if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
+});
+// The page menu (Windows and Linux): main describes the installed app menu, or null on macOS.
+// An item runs with the terminal focused, so Copy and Paste act on it.
+void run<PageMenu | null>('app.menu').then((menu) => {
+  if (!menu) return;
+  titleBar.setMenu(menu, {
+    run: (id) => {
+      terminals.focus();
+      void run('app.runMenuItem', { id });
+    },
+    closed: () => terminals.focus(),
+  });
+});
 // The shortcuts are handled here, before the terminal or a text field sees them; cancelling the
 // key keeps the menu's accelerator from running the command a second time.
 window.addEventListener(

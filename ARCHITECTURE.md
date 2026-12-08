@@ -3,7 +3,10 @@
 How Mindal is built. The product design and its reasoning are in
 [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md); the
 implementation plan, task status and decisions are in
-[`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md).
+[`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md); those of the title
+bar the page draws in
+[`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md); those of
+Shift+Enter in [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md).
 
 This document describes the target architecture of the first version and marks what is
 implemented. **Status:** Tasks 1–12 (all of the first version) — the build, the test setup, a node-pty smoke test, the
@@ -15,13 +18,16 @@ skill and status hooks, nested-agent guard), and the Electron app: main runs the
 bridge, and the window with its sidebar and one xterm.js per opened session, the input lock and
 its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts, and the
 lifecycle: the tray, closing the window without quitting, the quit confirmation, crash reload
-and the corrupted-state message; the performance check and the CI workflow. Added since: the usage
-bar (the Claude 5-hour and weekly limits, reported by Claude Code's status line).
+and the corrupted-state message; the performance check and the CI workflow. After the first
+version: the title bar the page draws (the selected session's title on every OS, the page menu
+on Windows and Linux); the usage bar (the Claude 5-hour and weekly limits, reported by Claude
+Code's status line).
 
 ## Processes
 
 ```text
 ┌──────────────── renderer (window) ──────────────┐
+│  TitleBar       title, page menu (Win/Linux)    │
 │  Sidebar        workspaces, sessions, statuses  │
 │  TerminalView   one xterm.js per session,       │
 │                 created when first opened       │
@@ -68,9 +74,10 @@ bar (the Claude 5-hour and weekly limits, reported by Claude Code's status line)
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods, Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
-| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators; the shortcut table shared by main and the window | **implemented** |
+| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
+| Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
-| Renderer | `src/renderer/*` | sidebar, terminal views, lock line, shortcuts | **implemented**: state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching (`shortcuts.ts`), usage bar (`usage-bar.ts`) |
+| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`), usage bar (`usage-bar.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`) |
 
 ## Model
@@ -277,12 +284,22 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 ## Data flow
 
 - **Output:** PTY → SessionHost (always drained) → headless terminal (feeds `read`, snapshots,
-  OSC 0/2/7/133) and output listeners → IPC bridge batches per attached session every ~16 ms →
+  OSC 0/2/7/133) and output listeners → IPC bridge batches per attached session (at most every
+  ~16 ms; after a quiet period within ~2 ms) →
   the session's xterm.js.
 - **User input:** xterm.js → IPC `session.input` → PTY. Main checks the lock: input to a locked
   session is dropped, except focus reports (`ESC[I`, `ESC[O`), and Enter (`\r`) unlocks it
   (`setUserInput unlocked`) and is not sent. xterm.js's `onBinary` (X10 mouse reports) goes with
   `binary: true` and is written as bytes (`Buffer.from(data, 'latin1')`, as VS Code does).
+- **Wheel over a program that tracks the mouse** (a TUI such as Claude Code's fullscreen mode):
+  the view sends one wheel report per two rows the movement adds up to (`wheel.ts`,
+  `WHEEL_SCALE`; one per row ran ahead of the finger in Claude Code; the rest carried to the next
+  event, dropped when the direction turns), through xterm.js's
+  own report encoder (`coreMouseService.triggerMouseEvent`, an internal of the pinned xterm.js;
+  without it the wheel stays xterm.js's). xterm.js alone sends at most one report per wheel event
+  and scales a trackpad's movement to 30%, so such a program scrolled slowly. Without mouse
+  tracking, and in X10 mode, xterm.js handles the wheel (scrollback, or arrow keys in the
+  alternate screen).
 - **Query replies:** headless terminal → PTY, in main, never through the window or the lock.
 - **Agent input:** `mindal session write|press` → socket → the same Model/SessionHost
   operations. `write` waits for the shell's first prompt, never presses Enter, and uses
@@ -291,10 +308,19 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   into a fresh xterm.js, then applies live chunks by sequence number.
 - **Flow control:** a session's pending output over 4 MiB is dropped and the renderer gets
   `resync` and fetches a new snapshot. The PTY is never throttled.
+- **Page menu (Windows, Linux):** the installed app menu (`Menu.getApplicationMenu()`) →
+  `pageMenu()` in main → `app.menu` → the renderer's `MenuModel` → the bar's DOM. A picked item →
+  the terminal focused → `app.runMenuItem {id}` → `findMenuItem()` in main → a role item through
+  `roleAction()`/`applyRoleAction()` on the window's contents, window or `app`; any other item
+  through `MenuItem.click()`, whose command goes back to the window on `mindal:command` as the
+  native menu's does.
+- **Title:** Model events → `AppState` → `barTitle()` / `windowTitle()` → the bar's text and
+  `document.title` (Electron makes it the OS window title).
 
 ## Window and IPC
 
-- **Main** (`src/main/index.ts`): applies `MINDAL_DATA_DIR` to `userData` before `ready` (the
+- **Main** (`src/main/index.ts`): on Linux adds the Chromium switch
+  `disable-accelerated-video-decode` (no VA-API probe at startup), applies `MINDAL_DATA_DIR` to `userData` before `ready` (the
   data folder is `userData`; the app keeps the name `mindal` without a `productName`, so the
   default matches the CLI's), takes Electron's single-instance lock (keyed on `userData`; a
   second launch focuses the first window and exits 0), creates the data folder (`0700`), starts
@@ -303,7 +329,68 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   failed start (any of these steps) shows an error box, stops what already started and exits 1.
   `MINDAL_TEST_MAX_PENDING_CHARS` and `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output
   flow-control limits (E2E tests force a resync with them). It installs the app menu
-  (`menu.ts`) whose items send `mindal:command` to the focused window, and the tray icon.
+  (`menu.ts`) whose items send `mindal:command` to the focused window, and the tray icon. The
+  app menu is installed on every OS, so its accelerators (copy/paste, reload, developer tools,
+  full screen, quit, the window commands) keep working; on Windows and Linux its menu bar is
+  hidden and the page draws the same menu in its title bar.
+- **Window frame and title bar** (`src/main/title-bar.ts`, `window.ts`,
+  `src/renderer/title-bar.ts`, like VS Code's custom title bar): the system title bar is hidden
+  on every OS (`titleBarStyle: 'hidden'`) and the page draws one dark bar,
+  `TITLE_BAR_HEIGHT` (35 px) high with a 1 px line below it, in the sidebar's colour
+  (`TITLE_BAR_COLOR`), above the sidebar and the terminal (`<header id="titlebar">` before
+  `#app`; the notice bar sits below it). `titleBarOptions(platform)` gives the window options:
+  on Windows and Linux `titleBarOverlay` (the bar's colour, a light symbol colour, the bar's
+  height), so Electron draws minimize / maximize / close over the bar's right end; on macOS the
+  traffic lights at `trafficLightPosition` (`TRAFFIC_LIGHT_X`, centred in the bar). Off macOS
+  `window.ts` hides the native menu bar with `setMenuBarVisibility(false)` (never
+  `autoHideMenuBar`, which a lone Alt would bring back). Left to right the bar holds the app
+  icon and the page menu (Windows, Linux) or the traffic lights' gap (macOS,
+  `TRAFFIC_LIGHT_GAP`; dropped in full screen, where macOS hides the lights), the title in the
+  middle, and on the right the space of the window buttons: the bar's content keeps to
+  `env(titlebar-area-x/width)`. A three-column grid keeps the title centred while it fits and
+  cuts it with an ellipsis after the left part and before the window buttons. The bar, its
+  empty parts and the title drag the window (`-webkit-app-region: drag`; a double-click
+  maximizes it as the OS does); the icon, the menu and the open list do not, and while a list is
+  open the whole bar does not (`menu-open`), so a press on it reaches the page and closes the
+  list. `main.ts` sets the CSS variables `--titlebar-height`, `--sidebar-bg` and
+  `--traffic-light-gap` from the constants in `src/preload/messages.ts`, which the window
+  options use too, so the page and the frame cannot drift. Full screen comes from
+  `app.windowState` at start and `mindal:window-state` after (`enter-full-screen` /
+  `leave-full-screen`); a message that arrives first wins.
+- **Title** (`src/renderer/title.ts`): the middle of the bar shows `<session> — <workspace>`
+  for the selected session (the sidebar's names, not the program's terminal title), or `Mindal`
+  with none selected; the OS window title (taskbar, Alt+Tab, Mission Control) is the same text
+  followed by ` — Mindal`, or `Mindal`. Both are set on every state change (selection, renames
+  from the window or the CLI, closes); `document.title` is written only when it changes
+  (programs animate their terminal titles).
+- **Page menu** (Windows and Linux; on macOS only with `MINDAL_TEST_PAGE_MENU=1`, for tests;
+  `pageDrawsMenu()`): exactly the installed app menu's top-level menus, items, separators,
+  labels, accelerators (in Electron's text, right-aligned) and enabled state, in order, from
+  `app.menu`; there is no second list of items. `pageMenu()` drops the macOS `appMenu` menu and
+  invisible items and gives each item its own `id` (every template item has one, role items
+  too: `edit.copy`, `view.reload`, `file.quit`…) or a path id `"<top>/<index>"` (Electron
+  generates the macOS `windowMenu` items without ids). Toggle Full Screen carries an explicit
+  `F11` off macOS (the role's default, which `MenuItem.accelerator` would not show), so the page
+  menu shows it. `app.runMenuItem` runs only an enabled item `pageMenu()` describes
+  (`findMenuItem()`): a role in the `roleAction()` table (copy, paste, cut, undo, redo,
+  selectAll, reload, toggleDevTools on the contents; togglefullscreen, minimize, zoom on its
+  window; quit through `app.quit()` and its confirmation, front through `app.focus`), because on
+  macOS `MenuItem.click()` does not run most roles; any other item through
+  `MenuItem.click(undefined, window, contents)`. `MenuModel` (no DOM) holds which list is open
+  and which item is active: a click on a top-level item opens its list and a second click closes
+  it; while a list is open, hovering another top-level item (a mouse only) opens that one; in a
+  list Up/Down move over the items that can run (skipping separators and disabled items,
+  wrapping; the first Down picks the first), Left/Right switch menus (wrapping), Enter runs the
+  active item, Esc closes. The top-level items never take the focus (their `mousedown` is
+  cancelled, so the terminal keeps its focus and selection); an open list (`role="menu"`, a dark
+  dropdown below its item, kept inside the window) takes the focus and the keys. A press outside
+  the list and the top-level items, the window losing the focus or a resize closes it; closed
+  without running an item, the focus goes back to the terminal unless the press put it elsewhere
+  (a sidebar row); a shortcut that moves the focus while a list is open closes it and leaves the
+  focus there. A picked item closes the list, focuses the terminal (so Copy and Paste act on it)
+  and runs; an error goes to the error bar. A disabled item is greyed out and does not run. No
+  key opens the menu: a lone Alt, Alt+letter and F10 reach the program in the terminal, as
+  before.
 - **Lifecycle** (`src/main/index.ts`, `window.ts`, `tray.ts`, rules in `lifecycle.ts`):
   - Closing the window never quits: macOS and Windows hide it, Linux minimizes it (a tray icon
     is not available on every Linux desktop); a full-screen window on macOS leaves full screen
@@ -313,7 +400,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     a click on it shows the window on Windows and Linux (on macOS it opens the menu). Where no
     tray can be created the error is logged and the app goes on. The dock icon (`activate`) and
     a second launch (`second-instance`) show the window too. The window icon always comes from
-    `resources/icon.png`; the dock icon is set from it only in the unpackaged app. A tray icon
+    `resources/icon.png`; the dock icon is set from `resources/icon-mac.png` (Apple's icon grid:
+    an 824 px rounded square on a 1024 px canvas, with a shadow) only in the unpackaged app. A tray icon
     file that gives an empty image is logged and no tray is created. `resources.ts`
     (`resourcePath(name)`) gives the paths of these files.
   - Quitting (tray, app menu, dock, `app.quit()`) goes through `before-quit`: it waits for the
@@ -344,7 +432,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (main → window: one Model event); `mindal:output` (main → window: `{kind: 'data', session,
   data, firstSeq, lastSeq}` or `{kind: 'resync', session}`); `mindal:ack` (window → main:
   `(session, chars)` parsed); `mindal:command` (main → window: an `AppCommand` from the menu,
-  `src/preload/commands.ts`). One `WindowBridge` per window contents; a reload (a main-frame
+  `src/preload/commands.ts`); `mindal:window-state` (`WINDOW_STATE_CHANNEL`, main → window:
+  `{fullScreen}` when the window enters or leaves full screen; the preload's `onWindowState`).
+  One `WindowBridge` per window contents; a reload (a main-frame
   `did-start-navigation` to the app's page) or a crashed renderer resets it, its destruction
   disposes it. Only the app's page is answered: `mindal:invoke` and `mindal:ack` from a frame
   whose URL is not the app's page (`app-page.ts`: the built `index.html`, or the dev server's
@@ -357,7 +447,12 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   affected.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
   (`{workspaces, sessions, usage, notice}`), `app.dismissNotice` → `{ok}`, `app.openLink {url}` → `{ok}`
-  (http, https and mailto only, through Electron's `shell.openExternal`), `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
+  (http, https and mailto only, through Electron's `shell.openExternal`), `app.menu` → the
+  page menu's description (`PageMenu`) or null when the page draws none (macOS),
+  `app.runMenuItem {id}` → `{ok}` (a missing or empty id → `invalid_params`, an id no enabled
+  item has → `not_found`), `app.windowState` → `{fullScreen}` (the request's window; `ipc.ts`
+  binds `runMenuItem` and `windowState` to the request's contents and its window through
+  `windowOf`), `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
   `session.resize {session, workspace?, cols, rows}` → `{ok}` (`cols`/`rows` at least 1), `session.input {session, data, binary?}` → `{ok}` (a
   locked session drops the input, focus reports aside; Enter unlocks it, unsent; `binary` input is written byte for byte), `workspace.new`
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the
@@ -375,8 +470,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (in an empty write's callback, so batches of an earlier attach still queued are parsed first),
   and fits the window's size once the snapshot is parsed. A snapshot still being taken when its
   session closes or the window reloads fails with `not_found`.
-- **Batching and flow control:** chunks are collected per attached session and flushed every
-  16 ms as one batch, but only while the window's unacknowledged output is under 1 MiB; the
+- **Batching and flow control:** chunks are collected per attached session and flushed at most
+  every 16 ms as one batch; output that comes after a quiet period (no flush for 16 ms) is
+  flushed after 2 ms, so an echo or a TUI's redraw (Claude Code's fullscreen mode scrolled with
+  the wheel) is not held back by a random part of the period. Sending goes on only while the window's unacknowledged output is under 1 MiB; the
   renderer acknowledges each batch once xterm.js has parsed it, but not a batch written before
   its latest snapshot request (a snapshot restarts main's count at 0, and IPC delivers an ack
   sent before the request ahead of it). Output the window cannot keep
@@ -436,7 +533,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   previous session ⌘⇧] ⌘⇧[ / Ctrl+Tab Ctrl+Shift+Tab (wrapping), session N of the selected
   workspace ⌘1…9 / Alt+1…9, next `blocked`/`done` session after the selected one ⌘J /
   Ctrl+Shift+J, copy/paste ⌘C ⌘V / Ctrl+Shift+C Ctrl+Shift+V (menu roles on xterm.js's
-  selection and paste handling), reload and developer tools ⌘R ⌥⌘I / Ctrl+Shift+R
+  selection and paste handling; off macOS they carry `registerAccelerator: true`, which Electron
+  leaves off for these roles), reload and developer tools ⌘R ⌥⌘I / Ctrl+Shift+R
   Ctrl+Shift+I, quit ⌘Q / Ctrl+Shift+Q. The window's capture-phase `keydown` listener runs a command key itself and
   cancels it (Electron gives menu accelerators only the keys a page leaves unhandled, so the
   command runs once); the menu items carry the same accelerators and send the command when
@@ -444,7 +542,13 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   instead of sending them to the program. A letter key matches by the character the keyboard
   layout gives (`KeyboardEvent.key`: AZERTY's ⌘Z is not ⌘W), by the physical key (`code`) only
   when the layout gives a letter of another script (Cyrillic); digits, brackets and Tab match
-  the physical key.
+  the physical key. Shift+Enter (Shift alone, on every OS) sends `ESC CR` (`\x1b\r`, `keyInput()`
+  in `shortcuts.ts`) instead of `\r`: Claude Code reads it as a new line in its prompt (the bytes
+  its `/terminal-setup` makes VS Code send; xterm.js 6 has no kitty keyboard protocol). The same
+  custom key handler sends it on keydown through `terminal.input(data, true)` (typed input: it
+  scrolls to the bottom, a locked session drops it and flashes the lock line, it does not
+  unlock) and cancels the keydown and keypress, so xterm.js sends no `\r`; while an IME composes
+  the key is left to xterm.js. In a shell Shift+Enter no longer runs the command.
 - **Sidebar keyboard:** clicking a workspace row or the list's empty space focuses the sidebar
   list; Up/Down move a cursor over workspaces and sessions (a session is selected as the cursor
   reaches it, the terminal keeps its place), Enter on macOS / F2 on Windows and Linux renames
@@ -629,7 +733,11 @@ its own files there too.
   when it closes while its snapshot is being written).
 - Restore per session: a new headless terminal gets the snapshot, `ESC[0m`, then
   `\r\n── restarted · <YYYY-MM-DD HH:mm> ──\r\n` (local time). Shell sessions that were running
-  get a new shell in their last cwd (home fallback), title cleared. Exec sessions that were
+  get a new shell in their last cwd (home fallback), title cleared. On Windows a process started
+  after text was written to its terminal (this prelude, the missing-folder notice) gets ConPTY's
+  `PSEUDOCONSOLE_INHERIT_CURSOR` (node-pty `conptyInheritCursor`, as VS Code does for initial
+  text): ConPTY would clear the screen; it asks for the cursor position, which the headless
+  terminal answers. Exec sessions that were
   running and sessions that had exited get no process: `state: exited` (a running exec session's
   `exitCode` is null; an exited one keeps its code) and the line
   `Session exited: the app was restarted`. Owner and `userInput` are kept; statuses start `idle`.
@@ -648,16 +756,36 @@ its own files there too.
   vitest, through a small plugin in `build-cli.mjs`.
 - `scripts/postinstall.mjs` makes node-pty's `spawn-helper` executable on macOS/Linux.
 
+### Packaging and releases
+
+- electron-builder (`electron-builder.yml`, `npm run dist`) packs `out/`, `resources/` and the
+  production `node_modules` into `app.asar`; output in `release/`. Targets: macOS arm64 `.dmg`
+  (ad-hoc signature, no notarization), Windows x64 NSIS `.exe` (unsigned), Linux x64 `.AppImage`
+  and `.deb`. `productName` `Mindal` names the bundle and files; the app name stays `mindal`
+  (`package.json` has no `productName`), so the data folder is the same as from source.
+- node-pty is unpacked to `app.asar.unpacked` (its `.node` files, `spawn-helper`, conpty) and
+  not rebuilt (N-API). Everything else is read from `app.asar`: the page (`out/renderer`), the
+  icons (`resourcePath()`, `app.getAppPath()` is the asar) and the CLI: the shim runs
+  `<app.asar>/out/cli/mindal.js` with the app's executable and `ELECTRON_RUN_AS_NODE=1`, whose
+  Node reads asar. Electron fuses keep their defaults (RunAsNode on).
+- No auto-update and no publishing from electron-builder. `.github/workflows/release.yml`
+  builds on macOS, Windows and Ubuntu, runs the packaged smoke test (`tests/packaged/`) on each
+  and, for a tag `v<version>` that matches `package.json`, uploads the files to a draft GitHub
+  Release with `gh release`.
+
 ## Testing layers
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included), the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app), path quoting for dropped files (`drop.ts`), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, `setup claude` (merge, idempotence, backup, errors) and the nested-claude guard over process tables, SessionHost with a fake PTY (incl. readiness, write, press), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, none from a terminal with `swallowQueries`) |
+| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key, Shift+Enter's bytes from `keyInput`), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included; an id on every item, F11 off macOS only), the page menu's description of the installed menu for `win32` and `linux` (`pageMenu`: menus, items, separators, labels, accelerators and enabled state in order, `appMenu` dropped, path ids), `findMenuItem` and the `roleAction` table, the window frame per OS and `pageDrawsMenu` (`src/main/title-bar.ts`), the page menu's state (`menu-model.ts`: clicks, hover, keys, disabled items), the bar's and the OS window's title (`title.ts`), the bridge's `app.menu`, `app.runMenuItem` and `app.windowState`, the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app), path quoting for dropped files (`drop.ts`), wheel movement into rows (`wheel.ts`), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, `setup claude` (merge, idempotence, backup, errors) and the nested-claude guard over process tables, SessionHost with a fake PTY (incl. readiness, write, press), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, none from a terminal with `swallowQueries`) |
 | Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries |
-| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not |
+| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash; on Windows `USERPROFILE` = the temp home too and `pwsh -NoLogo -NoProfile`, prompts matched per shell) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; Shift+Enter delivers `ESC CR` and Enter `CR` to a raw-mode `cat -v`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; the wheel over a program that tracks the mouse sends one SGR wheel report per two rows scrolled (a large event several, small steps added up, up and down); a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; Shift+Enter in a locked session flashes the lock line, keeps it locked and reaches no program; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not; the title bar (`title-bar.spec.ts`): the window frame (off macOS `navigator.windowControlsOverlay` with the bar's height and no native menu bar after launch, a lone Alt and F10; on macOS the centred traffic lights), the title and the window title following the selection, a CLI rename and closing every session, drag and no-drag regions, the title centred and, at 600 px, cut with an ellipsis between the left part and the window buttons, full screen dropping the traffic lights' gap (macOS), the notice bar below the bar; the page menu (with `MINDAL_TEST_PAGE_MENU=1` on every OS) equal to `pageMenu()` of the installed menu, File → New Session, Go → Next Session, Edit → Copy / Paste on the terminal (the clipboard saved and restored), hover switching, keys, Esc and presses outside closing it with the focus back in the terminal, no key opening it (Alt, F10 and Alt+F reach `cat -v`); off macOS only (CI, not run locally), the native menu's accelerators with its bar hidden through `webContents.sendInputEvent` (Ctrl+Shift+Q, F11 from a sidebar row, Ctrl+Shift+C/V) |
+| Packaged | Playwright `_electron` with the packaged executable (`npm run test:packaged`, after `npm run dist`; the release workflow on every OS) | `tests/packaged/` | the packaged app's name is `mindal` and `isPackaged`; its window shows the default session; the `mindal` shim (`mindal.cmd` on Windows) lists it, types `echo mindal-smoke` and presses Enter; `session read` and the window show the output line |
 | Perf | Playwright `_electron` (`npm run perf`, `tests/perf/playwright.config.ts`) | `tests/perf/` | the app with 20 sessions (the default shell plus 19 created through the CLI), 10 printing heavy output and one of them shown in the window: main's event-loop delay (`monitorEventLoopDelay`, minus its 1 ms interval), RSS, CPU and the app's total memory, idle and under load, printed as a table and written to `test-results/perf/`; the table's formatting is unit-tested (`report.ts`) |
 
 E2E screenshots go to `test-results/screenshots/`. CI (`.github/workflows/ci.yml`) runs
-typecheck, unit, integration and E2E on macOS, Ubuntu (E2E under `xvfb-run`, with zsh and Xvfb
-installed and AppArmor's user-namespace restriction lifted for Electron's sandbox) and Windows;
-only macOS is verified.
+typecheck, unit, integration and E2E on macOS, Ubuntu (E2E under `xvfb-run` with openbox, which
+closing the window needs to minimize it; zsh, Xvfb and openbox installed and AppArmor's
+user-namespace restriction lifted for Electron's sandbox) and Windows (E2E sessions in PowerShell 7;
+the `stty`/`cat -v` checks, POSIX signals and macOS-only tests skipped there); only macOS is
+verified by hand.

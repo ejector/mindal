@@ -1,17 +1,51 @@
 // Shared E2E helpers: launch the built app in an isolated temp data folder, run its `mindal`
 // shim, read what a session's terminal shows.
 import { execFile } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
 export const repoRoot = join(__dirname, '..', '..');
 export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
-/** The sessions' shell in E2E: no user startup files. */
-export const TEST_SHELL = '/bin/bash --noprofile --norc';
+export const windows = process.platform === 'win32';
+
+/** PowerShell 7's `pwsh.exe` on PATH (Windows). */
+function findPwsh(): string {
+  for (const dir of (process.env.PATH ?? process.env.Path ?? '').split(delimiter)) {
+    const file = join(dir, 'pwsh.exe');
+    if (dir && existsSync(file)) return file;
+  }
+  throw new Error('pwsh.exe (PowerShell 7) is not on PATH: Windows E2E runs its sessions in it');
+}
+
+/**
+ * The sessions' shell in E2E. macOS/Linux: bash without login files; its rc file is the temp
+ * home's `.bashrc`, which sets the prompt `$ `. Not `--norc`: Mindal replaces it with `--rcfile`,
+ * and Debian/Ubuntu's bash then still reads /etc/bash.bashrc, which sets its own prompt;
+ * `~/.bashrc` runs after it. Windows: PowerShell 7, the shell Mindal picks there, without
+ * profiles; its prompt is the default `PS <folder>> `.
+ */
+export function testShell(): string {
+  return windows ? `"${findPwsh()}" -NoLogo -NoProfile` : '/bin/bash --noprofile';
+}
+
+/**
+ * The test shell's prompt, as a RegExp source: `$ `, or pwsh's `PS <folder>> ` (Windows; ConPTY
+ * may leave out the trailing space).
+ */
+export const PROMPT = windows ? 'PS [^\\n]*> ?' : '\\$ ';
+/** The prompt as `mindal session read` gives it (trailing spaces trimmed), as a RegExp source. */
+export const PROMPT_READ = windows ? 'PS [^\\n]*>' : '\\$';
+/** A terminal text that ends with the prompt. */
+export const PROMPT_AT_END = new RegExp(`${PROMPT}$`);
+
+/** `text` as a RegExp source that matches it literally. */
+export function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export interface LaunchedApp {
   app: ElectronApplication;
@@ -30,22 +64,27 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   const env = sanitizedEnv();
   const home = join(dataDir, 'home');
   mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, '.bashrc'), "PS1='$ '\n");
   env.HOME = home;
+  // Windows: `os.homedir()` (the default workspace's folder) reads USERPROFILE.
+  if (windows) env.USERPROFILE = home;
   env.SHELL = '/bin/bash';
   delete env.ZDOTDIR;
   delete env.BASH_ENV;
   delete env.ENV;
   env.MINDAL_DATA_DIR = dataDir;
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
-  env.MINDAL_TEST_SHELL = TEST_SHELL;
-  env.PS1 = '$ ';
+  env.MINDAL_TEST_SHELL = testShell();
   env.BASH_SILENCE_DEPRECATION_WARNING = '1'; // macOS's bash 3.2 notice
   return { ...env, ...extra };
 }
 
-/** A new temp folder (realpath: macOS reports /private/var/… for the temp folder). */
+/**
+ * A new temp folder, by its real path: macOS reports /private/var/… for the temp folder, and
+ * Windows' temp folder may have a short 8.3 name (`RUNNER~1`) that shells show in full.
+ */
 export function tempDir(prefix: string): string {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 export async function launchApp(options: { dataDir?: string; env?: Record<string, string> } = {}): Promise<LaunchedApp> {
@@ -93,11 +132,17 @@ export interface CliResult {
 
 /**
  * Runs the app's `mindal` shim (`<dataDir>/bin/mindal`) from outside the app, as a user would;
- * `env` adds variables (e.g. `MINDAL_SESSION_ID`, to act as an agent in that session).
+ * `env` adds variables (e.g. `MINDAL_SESSION_ID`, to act as an agent in that session). On Windows
+ * it runs what `mindal.cmd` runs (Electron as Node with the bundled CLI and the data folder):
+ * Node starts a `.cmd` only through cmd.exe, whose quoting would change the arguments. Sessions
+ * there run `mindal.cmd` itself.
  */
 export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
+  const [file, fileArgs, shimEnv]: [string, string[], Record<string, string>] = windows
+    ? [require('electron') as unknown as string, [join(repoRoot, 'out', 'cli', 'mindal.js'), ...args], { ELECTRON_RUN_AS_NODE: '1', MINDAL_DATA_DIR: dataDir }]
+    : [join(dataDir, 'bin', 'mindal'), args, {}];
   return new Promise((resolve) => {
-    const child = execFile(join(dataDir, 'bin', 'mindal'), args, { env: { ...sanitizedEnv(), ...env } }, (error, stdout, stderr) => {
+    const child = execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...shimEnv, ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -157,6 +202,6 @@ export async function readySelectedSession(launch: LaunchedApp): Promise<string>
   await expect(launch.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
   const id = await selectedSession(launch.window);
   expect(id).toMatch(/^s_/);
-  await expectTerminalText(launch.window, id!, /\$ $/);
+  await expectTerminalText(launch.window, id!, PROMPT_AT_END, windows ? 20_000 : 10_000);
   return id!;
 }

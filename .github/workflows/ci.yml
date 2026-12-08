@@ -1,7 +1,6 @@
 # Typecheck, unit, integration and E2E tests on macOS, Linux and Windows.
-# Only macOS has been verified locally; the Linux and Windows jobs are unverified (see README).
-# The Windows job is informational: many tests use /bin/bash, so it is expected to fail, and
-# continue-on-error keeps it from turning the workflow red.
+# Only macOS has been verified locally; Linux and Windows are checked by CI only (see README).
+# Windows runs the E2E sessions in PowerShell 7 (tests/e2e/helpers.ts).
 name: CI
 
 on:
@@ -16,7 +15,6 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,11 +27,11 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Linux packages (zsh for the shell-integration tests, Xvfb for Electron)
+      - name: Linux packages (zsh for the shell-integration tests, Xvfb and a window manager for Electron)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y zsh xvfb
+          sudo apt-get install -y zsh xvfb openbox
           # Ubuntu 24.04 restricts unprivileged user namespaces, which Electron's sandbox needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -45,9 +43,11 @@ jobs:
 
       - run: npm run test:integration
 
-      - name: E2E (Linux, under Xvfb)
+      # Closing the window minimizes it on Linux, and only a window manager can minimize a window:
+      # openbox runs under Xvfb next to the tests.
+      - name: E2E (Linux, under Xvfb with openbox)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum -- npm run test:e2e
+        run: xvfb-run --auto-servernum -- sh -c 'openbox & sleep 1; npm run test:e2e'
 
       - name: E2E
         if: runner.os != 'Linux'

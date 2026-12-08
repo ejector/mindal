@@ -19,7 +19,7 @@ describe('isAppPage', () => {
     expect(isAppPage(page, 'file:///app/out/renderer/index.html', 'darwin')).toBe(true);
     expect(isAppPage(page, 'file:///app/out/renderer/index.html#x?y', 'darwin')).toBe(true);
     const odd = { kind: 'file', path: '/a b/ü/index.html' } as const;
-    expect(isAppPage(odd, pathToFileURL(odd.path).href, 'darwin')).toBe(true);
+    expect(isAppPage(odd, pathToFileURL(odd.path, { windows: false }).href, 'darwin')).toBe(true);
   });
 
   it('refuses other files, other schemes and garbage', () => {

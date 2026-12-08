@@ -2,7 +2,7 @@
 // backup and the errors. Never the real ~/.claude.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   claudeConfigDir,
@@ -41,6 +41,8 @@ function readSettings(dir: string): Settings {
 }
 
 const SHIM = '/data/bin/mindal';
+/** A shim path as `shimPath` gives it on this machine: forward slashes on Windows. */
+const hostShim = (path: string): string => (process.platform === 'win32' ? path.replace(/\\/g, '/') : path);
 
 describe('hookCommand', () => {
   it('guards on MINDAL_SESSION_ID, passes --hook, is silent and always exits 0', () => {
@@ -58,13 +60,14 @@ describe('hookCommand', () => {
 
 describe('claudeConfigDir and shimPath', () => {
   it('uses CLAUDE_CONFIG_DIR (resolved against cwd) or ~/.claude', () => {
-    expect(claudeConfigDir({ CLAUDE_CONFIG_DIR: 'conf' }, '/work')).toBe(join('/work', 'conf'));
+    expect(claudeConfigDir({ CLAUDE_CONFIG_DIR: 'conf' }, '/work')).toBe(resolve('/work', 'conf'));
     expect(claudeConfigDir({ HOME: '/home/u' }, '/work')).toBe(join('/home/u', '.claude'));
   });
 
   it('uses MINDAL_BIN inside a session, else the data folder', () => {
     expect(shimPath({ MINDAL_BIN: '/d/bin', MINDAL_DATA_DIR: '/other' }, '/', 'darwin')).toBe('/d/bin/mindal');
-    expect(shimPath({ MINDAL_DATA_DIR: '/data' }, '/', 'linux')).toBe('/data/bin/mindal');
+    // The data folder is resolved on this machine; on Windows the shim path has forward slashes.
+    expect(shimPath({ MINDAL_DATA_DIR: '/data' }, '/')).toBe(hostShim(join(resolve('/', '/data'), 'bin', 'mindal')));
   });
 });
 
@@ -112,7 +115,7 @@ describe('setupClaude', () => {
   it('writes the skill and the hooks, and a second run changes nothing', async () => {
     const { dir, env } = fresh();
     const first = await setupClaude({ env, cwd: root });
-    expect(first).toMatchObject({ installed: true, changed: true, configDir: dir, shim: join(root, 'data', 'bin', 'mindal') });
+    expect(first).toMatchObject({ installed: true, changed: true, configDir: dir, shim: hostShim(join(root, 'data', 'bin', 'mindal')) });
     expect(first.settings.backup).toBeNull();
     const skill = readFileSync(join(dir, 'skills', 'mindal', 'SKILL.md'), 'utf8');
     expect(skill).toBe(skillFile(first.shim));

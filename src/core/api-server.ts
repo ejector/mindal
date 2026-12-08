@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import type { Dispatch } from './core';
 import type { Model, Params } from './model';
 import { writeFileAtomic } from './persistence';
@@ -63,7 +63,7 @@ const ERROR_LOG_INTERVAL_MS = 10_000;
  */
 export function socketPathFor(dataDir: string, platform: NodeJS.Platform = process.platform): string {
   if (platform === 'win32') return `\\\\.\\pipe\\mindal-${randomBytes(8).toString('hex')}`;
-  const inDataDir = join(dataDir, 'mindal.sock');
+  const inDataDir = posix.join(dataDir, 'mindal.sock');
   if (Buffer.byteLength(inDataDir) <= MAX_SOCKET_PATH_BYTES) return inDataDir;
   const hash = createHash('sha256').update(dataDir).digest('hex').slice(0, 12);
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
