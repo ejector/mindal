@@ -133,21 +133,24 @@ right shim. Then `claude` in any Mindal session shows its status in the sidebar.
 ### The session bar
 
 Under the terminal of the selected session, Mindal draws one line with what that session's
-Claude Code costs: the plan and the subscription limits left with the time to their reset
-(`Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h`), or the session's estimated cost at API
-prices for an API key or a cloud provider (`API │ $1.84`). The plan comes from the session's
+Claude Code costs: the plan and the subscription limits used with the time of their reset
+(`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40`), or the session's
+estimated cost at API prices for an API key or a cloud provider (`API │ $1.84`). The plan comes from the session's
 Claude Code: `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`; `ANTHROPIC_API_KEY`,
 `ANTHROPIC_AUTH_TOKEN`, an `apiKeyHelper` in its settings or an Anthropic Console login
 (`primaryApiKey` in `.claude.json`), unless Claude Code reports subscription limits; or the
 account in `.claude.json` of its `CLAUDE_CONFIG_DIR` (or `~/.claude.json`), so sessions with different accounts show different lines (`mindal skill show`
-has the exact rules). A meter turns yellow at 25 % left and red at 10 %; the
-countdowns show whole minutes. A session without Claude Code has no line; the line goes when
-Claude Code ends.
+has the exact rules). A meter turns yellow at 75 % used and red at 90 %. When a limit's reset
+time passes, the line shows it reset (`0%` and the next reset time) until Claude's next answer
+brings the real numbers. A session without Claude Code has no line; the line goes when Claude
+Code ends.
 
 The line comes from a template. `mindal bar customize` copies the default to `bar.txt` in the
 data folder and prints its path; edit it to move, remove or add blocks (`{model}`,
-`{context}`, `{cost}`, …), your own text and colours, and Claude Code shows the edit after its
-next message. Deleting `bar.txt` brings back the default. `mindal skill show` describes the
+`{context}`, `{cost}`, the countdown to a reset `{5h.reset}`, …), your own text and colours
+(`{plan|#ff8800}`), or its settings: `meters: left` for meters of the part left (shrinking, with
+the same colours: yellow at 25 % left, red at 10 %) and `meter width: 6` for shorter meters.
+Claude Code shows the edit after its next message. Deleting `bar.txt` brings back the default. `mindal skill show` describes the
 format, and Claude Code in a Mindal session can change the line when you ask it to.
 
 ## Keyboard shortcuts

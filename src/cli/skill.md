@@ -110,7 +110,8 @@ mindal status set <s> error --msg "build failed"
 
 Under the terminal of the selected session the window draws one line, the session bar: for a
 Claude Code session, its plan and either the subscription limits or the money spent, e.g.
-`Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h` or `API │ $1.84`. A session with an empty bar
+`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter, percentage used and
+reset time of each limit) or `API │ $1.84`. A session with an empty bar
 has no line. Claude Code fills it in through its status line command `mindal bar report`
 (`mindal setup claude` installs it), which runs after every Claude message. The bar is cleared
 when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's program
@@ -165,10 +166,12 @@ its next message, when it runs the status line again. Deleting `bar.txt` brings 
 default. The template holds no code: only text and the blocks below, so a block that needs a new
 kind of data needs a Mindal update.
 
-One line per plan kind, `kind: line`; lines starting with `#` and blank lines are ignored. The
-default:
+One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
+starting with `#` and blank lines are ignored. The default:
 
 ```text
+meters: used
+meter width: 10
 subscription: {plan} │ 5h {5h} │ Week {week}
 extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
 api: {plan} │ {cost}
@@ -190,42 +193,60 @@ The spaces right after `kind:` are not part of the line.
 
 In a line, text is shown as written (spaces kept), `│` (U+2502, not `|`) is a separator, and
 `{blocks}` are filled in from Claude Code's status line. With 42% of the 5-hour limit used and
-2h 15m to its reset, 75% of the weekly limit used and 3d 4h to its reset, a cost of $1.84, the
-model Opus and 63% of the context left:
+its reset at 18:40 (in 2h 15m), 75% of the weekly limit used and its reset on Friday at 18:40
+(in 3d 2h), a cost of $1.84, the model Opus and 63% of the context left, on a Tuesday at 16:25,
+with the default settings:
 
 | Block | Shows | Example |
 | --- | --- | --- |
 | `{plan}` | the plan's name | `Max 5x` |
-| `{5h}` | `{5h.meter}`, a space and `{5h.reset}` | `▰▰▰▱▱▱ 2h 15m` |
-| `{5h.meter}` | the part of the 5-hour limit left, 6 cells | `▰▰▰▱▱▱` |
+| `{5h}` | `{5h.meter}`, `{5h.percent}` and `{5h.at}`, a space between | `▰▰▰▰▱▱▱▱▱▱ 42% 18:40` |
+| `{5h.meter}` | the part of the 5-hour limit used (left with `meters: left`), `meter width` cells | `▰▰▰▰▱▱▱▱▱▱` |
+| `{5h.percent}` | the percentage the meter shows | `42%` |
 | `{5h.left}` | the part of the 5-hour limit left | `58%` |
 | `{5h.used}` | the part of the 5-hour limit used | `42%` |
-| `{5h.reset}` | the time to the 5-hour limit's reset, counted down | `2h 15m` |
-| `{week}` | the same for the weekly limit; also `{week.meter}`, `{week.left}`, `{week.used}`, `{week.reset}` | `▰▰▱▱▱▱ 3d 4h` |
+| `{5h.at}` | the 5-hour limit's reset time in local time, 24-hour, never with a day | `18:40` |
+| `{5h.reset}` | the time to the 5-hour limit's reset, counted down in minutes | `2h 15m` |
+| `{week}` | the same for the weekly limit, whose reset time has the weekday when it is not today; also `{week.meter}`, `{week.percent}`, `{week.left}`, `{week.used}`, `{week.at}`, `{week.reset}` | `▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40` |
 | `{cost}` | this Claude session's estimated cost at API prices (not the bill) | `$1.84` |
 | `{model}` | the model's name | `Opus` |
-| `{context}` | the part of the context window left, 6 cells | `▰▰▰▰▱▱` |
+| `{context}` | the part of the context window used (left with `meters: left`), `meter width` cells | `▰▰▰▰▱▱▱▱▱▱` |
 | `{context.left}` | the part of the context window left | `63%` |
 
-- Meters (`{5h}`, `{5h.meter}`, `{week}`, `{week.meter}`, `{context}`) are yellow at 25% left
-  or less and red at 10% or less; the limit blocks have a tooltip with the part left and the
-  local reset time, `{cost}` one saying it is an estimate.
+- Settings, one line each anywhere in the file: `meters: used` or `meters: left` says what the
+  meters (also `{context}`) and `{5h.percent}` / `{week.percent}` show: the part used, growing,
+  or the part left, shrinking (`{5h.used}`, `{5h.left}` and `{context.left}` stay as they are);
+  `meter width: <1–20>` gives the cells per meter. Without a line: `used` and 10. A wrong value or
+  a second line of a setting shows as a red item and the default is used. They apply to the
+  template only: meters drawn with `bar set` keep their own `width` (default 6) and `value`.
+  Meters and blocks live in the template; nothing in it changes the bar's height or text size.
+- Meters have level colours, the same in both modes: with `meters: used`, yellow at 75% used or
+  more and red at 90% or more; with `meters: left`, yellow at 25% left or less and red at 10% or
+  less. The limit blocks have a tooltip with what the meter shows and the local reset time
+  (`5-hour limit: 42% used, resets Tue 18:40`), `{cost}` one saying it is an estimate.
+- When a limit's reset time passes, the line switches on its own to an estimate until Claude's
+  next answer brings the real numbers: nothing used (`0%` and an empty meter; `100%` and a full
+  meter with `meters: left`, `{….left}` `100%`), no level colour, the next reset 5 hours (7 days)
+  after the old one by the clock and in `{….reset}` (`5h 0m` at the reset moment), rolling over
+  again; its tooltip says it is an estimate. Each limit item is drawn twice for this: the
+  reported one `until` the reset and the estimate `from` it (`bar show --json` lists both).
 - Colours: `{model|blue}` colours a block (and replaces a meter's level colour);
-  `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`.
+  `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`;
+  or a hex colour `#rgb` / `#rrggbb`: `{plan|#ff8800}`, `{"extra"|#888}`.
 - Escapes: in text, `{{` and `}}` are a literal `{` and `}`; inside `{"…"}`, `\"` is `"` and `\\` is `\`.
 - Empty blocks vanish: the line is split at `│` into parts, and a part whose blocks all have no
   data goes with its text and one separator (`│ 5h {5h}` goes when Claude reports no 5-hour
   limit; the free plan without limits shows `Free`). A part without blocks always stays.
-- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a `{` without
-  its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
+- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a wrong
+  setting, a `{` without its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
   --json` prints it as `title`); the rest of the line is still drawn. A `bar.txt` that cannot be
   read, is over 64 KB or is not a regular file gives the default with a red item.
 
 To check an edit without waiting for your next message, feed `bar report` a status line JSON of
 your own and read the bar in the same Bash call: Claude Code runs the status line again after a
 tool result, and the real one then replaces yours. This JSON has limits that reset in 2h 15m and
-3d 4h (without `resets_at`, the `.reset` blocks and the countdowns of `{5h}` and `{week}` show
-nothing):
+3d 4h (without `resets_at`, the `.at` and `.reset` blocks and the reset times of `{5h}` and
+`{week}` show nothing; a `resets_at` in the past shows the estimate after a reset):
 
 ```sh
 printf '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
@@ -244,13 +265,18 @@ Examples of edits to `bar.txt` (change the line of each kind the user wants, usu
 `subscription`, and `extra` too, which a subscription with extra usage uses instead):
 
 - Add the model's name: `subscription: {plan} │ {model|blue} │ 5h {5h} │ Week {week}` →
-  `Max 5x │ Opus │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h`.
-- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context} {context.left}`
-  → `Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h │ Context ▰▰▰▰▱▱ 63%`.
+  `Max 5x │ Opus │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40`.
+- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context.left}`
+  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ Context 63%`.
+- Show the time to each reset instead of its clock time:
+  `subscription: {plan} │ 5h {5h.meter} {5h.percent} {5h.reset} │ Week {week.meter} {week.percent} {week.reset}`
+  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 2h 15m │ Week ▰▰▰▰▰▰▰▰▱▱ 75% 3d 2h`.
 - Always show the cost (the `extra`, `api` and `cloud` lines already do):
   `subscription: {plan} │ 5h {5h} │ Week {week} │ {cost}` and
   `free: {plan} │ 5h {5h} │ Week {week} │ {cost}` →
-  `Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h │ $1.84`.
+  `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
+- Meters of the part left, 6 cells: change the setting lines to `meters: left` and
+  `meter width: 6` → `Max 5x │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
 
 ### A status line of the user's own
 

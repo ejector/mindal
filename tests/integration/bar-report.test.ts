@@ -31,7 +31,7 @@ afterAll(async () => {
 const MAX_5X = { oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x', hasExtraUsageEnabled: false } };
 
 /** A status line JSON with limits: 30 % of the 5-hour limit used, 10 % of the week. */
-function withLimits(now = Math.floor(Date.now() / 1000)): Record<string, unknown> {
+function withLimits(now = Math.floor(Date.now() / 1000)) {
   return {
     model: { display_name: 'Opus' },
     cost: { total_cost_usd: 4.2 },
@@ -64,8 +64,9 @@ async function newSession(name: string): Promise<string> {
   return result.stdout.trim();
 }
 
+/** `bar show` in UTC, so its clock times are those of `utcClock`. */
 async function barShow(id: string): Promise<string> {
-  const result = await core.cli(['bar', 'show', id]);
+  const result = await core.cli(['bar', 'show', id], { TZ: 'UTC' });
   expect(result, result.stderr).toMatchObject({ code: 0 });
   return result.stdout.replace(/\n$/, '');
 }
@@ -81,16 +82,67 @@ async function sessionStatus(id: string): Promise<string> {
 
 const SILENT = { code: 0, stdout: '', stderr: '' };
 
+/** A Unix time as `bar show` prints it in UTC: `HH:MM`, with the weekday (`Fri 18:40`) when `day`. */
+function utcClock(unixSeconds: number, day: boolean): string {
+  const date = new Date(unixSeconds * 1000);
+  const clock = `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`;
+  return day ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getUTCDay()]} ${clock}` : clock;
+}
+
+/** A template line written to the data folder's `bar.txt` while `body` runs. */
+async function withBarTxt(text: string, body: () => Promise<void>): Promise<void> {
+  const path = join(core.dataDir, 'bar.txt');
+  writeFileSync(path, text);
+  try {
+    await body();
+  } finally {
+    rmSync(path, { force: true });
+  }
+}
+
 describe.runIf(posix)('the status line command (bar report)', () => {
   it("draws a Max subscription's limits from .claude.json and the status line JSON", async () => {
     const id = await newSession('max');
-    expect(await statusLine(env(id, MAX_5X), withLimits())).toEqual(SILENT);
-    expect(await barShow(id)).toMatch(/^Max 5x │ 5h ▰▰▰▰▱▱ 2h 1[45]m │ Week ▰▰▰▰▰▱ 3d 4h$/);
+    const now = Math.floor(Date.now() / 1000);
+    const json = withLimits(now);
+    const { five_hour: fiveHour, seven_day: sevenDay } = json.rate_limits;
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), json)).toEqual(SILENT);
+    // The default line: meters of the part used, 10 cells, the percentage and the reset time.
+    expect(await barShow(id)).toBe(`Max 5x │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% ${utcClock(fiveHour.resets_at, false)} │ Week ▰▱▱▱▱▱▱▱▱▱ 10% ${utcClock(sevenDay.resets_at, true)}`);
+    // Each meter twice: as reported until the reset, the estimate from it.
     const meters = (await barItems(id)).filter((item) => item.type === 'meter');
     expect(meters).toEqual([
-      expect.objectContaining({ value: 0.7, title: expect.stringMatching(/^5-hour limit: 70% left, resets /) }),
-      expect.objectContaining({ value: 0.9, title: expect.stringMatching(/^Weekly limit: 90% left, resets /) }),
+      expect.objectContaining({ value: 0.3, width: 10, until: fiveHour.resets_at, title: `5-hour limit: 30% used, resets ${utcClock(fiveHour.resets_at, true)}` }),
+      expect.objectContaining({ value: 0, width: 10, from: fiveHour.resets_at, title: expect.stringMatching(/estimated until Claude's next answer$/) }),
+      expect.objectContaining({ value: 0.1, width: 10, until: sevenDay.resets_at, title: `Weekly limit: 10% used, resets ${utcClock(sevenDay.resets_at, true)}` }),
+      expect.objectContaining({ value: 0, width: 10, from: sevenDay.resets_at }),
     ]);
+  });
+
+  it('shows a window whose reset has passed as reset: nothing used, the next reset 5 hours after the old one', async () => {
+    const id = await newSession('passed');
+    const now = Math.floor(Date.now() / 1000);
+    const oldReset = now - 600;
+    const json = { rate_limits: { five_hour: { used_percentage: 97, resets_at: oldReset }, seven_day: { used_percentage: 10, resets_at: now + 86_400 * 3 } } };
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), json)).toEqual(SILENT);
+    expect(await barShow(id)).toMatch(new RegExp(`^Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% ${utcClock(oldReset + 18_000, false)} │ Week `));
+    await withBarTxt('subscription: {5h.reset}\n', async () => {
+      expect(await statusLine(env(id, MAX_5X), json)).toEqual(SILENT);
+      expect(await barShow(id)).toMatch(/^4h (49|50)m$/);
+    });
+  });
+
+  it('draws meters of the part left and of another width with the settings in bar.txt, a wrong setting as a red item', async () => {
+    const id = await newSession('settings');
+    await withBarTxt('meters: left\nmeter width: 6\nsubscription: {plan} │ 5h {5h.meter} {5h.percent} │ {week.meter}\n', async () => {
+      await statusLine(env(id, MAX_5X), withLimits());
+      expect(await barShow(id)).toBe('Max 5x │ 5h ▰▰▰▰▱▱ 70% │ ▰▰▰▰▰▱');
+    });
+    await withBarTxt('meter width: 30\nsubscription: {plan} │ {5h.meter}\n', async () => {
+      await statusLine(env(id, MAX_5X), withLimits());
+      expect(await barShow(id)).toBe('bar.txt:1: meter width "30"? │ Max 5x │ ▰▰▰▱▱▱▱▱▱▱');
+      expect(await barItems(id)).toContainEqual(expect.objectContaining({ type: 'text', text: 'bar.txt:1: meter width "30"?', color: 'red' }));
+    });
   });
 
   it('draws API and the cost with ANTHROPIC_API_KEY', async () => {

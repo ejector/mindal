@@ -1,8 +1,8 @@
 // The session bar: Claude Code's status line (`mindal bar report`) draws a line under the
 // selected session's terminal: a Max subscription's limits in one session, an API key's cost in
 // another. Switching sessions switches the line; a session without a bar has none and its
-// terminal takes the height; the countdown changes by the minute; meters are coloured by the part
-// left; items drawn with `bar set` switch at their from/until and take hex colours; the
+// terminal takes the height; the reset times show by the clock; meters are coloured by the part
+// used; items drawn with `bar set` switch at their from/until and take hex colours; the
 // SessionEnd hook (`status set idle --hook`) takes the line away. Every `bar report` and hook
 // run gets `claudeEnv()`: a temp Claude config and home, no API key unless the test sets one.
 import { join } from 'node:path';
@@ -19,6 +19,13 @@ test.afterEach(async () => {
 });
 
 const MAX_5X = { oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x', hasExtraUsageEnabled: false } };
+
+/** A Unix time as the window shows it in local time: `HH:MM`, with the weekday when `day`. */
+function localClock(unixSeconds: number, day: boolean): string {
+  const date = new Date(unixSeconds * 1000);
+  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  return day ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()]} ${clock}` : clock;
+}
 
 async function newSession(dataDir: string, name: string): Promise<Session> {
   return mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', name]);
@@ -57,15 +64,21 @@ test('each session shows its own Claude plan line; switching sessions switches i
 
   await sessionRow(window, 'max').click();
   await expect(bar).toBeVisible();
-  await expect.poll(() => barText(window)).toMatch(/^Max 5x │ 5h ▰▱▱▱▱▱ (10|9)m │ Week ▰▱▱▱▱▱ 3d 4h$/);
-  // Meters by the part left: 20 % of the 5-hour limit is yellow, 5 % of the week red.
-  const meters = bar.locator('.bar-meter');
+  const fiveHourAt = localClock(maxLine.rate_limits.five_hour.resets_at, false);
+  const weekAt = localClock(maxLine.rate_limits.seven_day.resets_at, true);
+  await expect.poll(() => barText(window)).toBe(`Max 5x │ 5h ▰▰▰▰▰▰▰▰▱▱ 80% ${fiveHourAt} │ Week ▰▰▰▰▰▰▰▰▰▰ 95% ${weekAt}`);
+  // Meters by the part used: 80 % of the 5-hour limit is yellow, 95 % of the week red. Each limit
+  // has a second meter, hidden: the estimate after its reset.
+  await expect(bar.locator('.bar-meter')).toHaveCount(4);
+  const meters = bar.locator('.bar-meter:not([hidden])');
   await expect(meters).toHaveCount(2);
   await expect(meters.nth(0)).toHaveAttribute('data-color', 'yellow');
   await expect(meters.nth(0)).toHaveCSS('color', 'rgb(233, 162, 59)');
-  await expect(meters.nth(0)).toHaveAttribute('title', /^5-hour limit: 20% left, resets /);
+  await expect(meters.nth(0)).toHaveAttribute('title', /^5-hour limit: 80% used, resets /);
   await expect(meters.nth(1)).toHaveAttribute('data-color', 'red');
   await expect(meters.nth(1)).toHaveCSS('color', 'rgb(241, 76, 76)');
+  await expect(meters.nth(1)).toHaveAttribute('title', /^Weekly limit: 95% used, resets /);
+  await expect(bar.locator('.bar-time:not([hidden])')).toHaveText([fiveHourAt, weekAt]);
   // One line, left-aligned, under the terminal; the terminal gives up the height.
   const area = await window.locator('#terminal-area').boundingBox();
   const line = await bar.boundingBox();
@@ -76,11 +89,6 @@ test('each session shows its own Claude plan line; switching sessions switches i
   expect(first!.x - line!.x).toBeLessThan(20);
   await expect.poll(() => terminalRows(window, max.id)).toBeLessThan(shellRows);
   await screenshot(window, 'session-bar-max');
-
-  // The countdown shows whole minutes and changes when the minute does, without a new report.
-  const countdown = bar.locator('.bar-countdown').first();
-  expect(await countdown.textContent()).toMatch(/^(10|9)m$/);
-  await expect(countdown).toHaveText('9m', { timeout: 15_000 });
 
   await sessionRow(window, 'api').click();
   await expect.poll(() => barText(window)).toBe('API │ $1.84');
