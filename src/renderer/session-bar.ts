@@ -1,24 +1,31 @@
 // The session bar: one line under the terminal that draws the selected session's bar items
 // (`Session.bar`, set by `session.setBar`; Claude Code fills it through `mindal bar report`). Each
 // item is a `span` drawn back to back: text as written (its spaces kept), `│` for a separator,
-// `▰▱` for a meter, the time left for a countdown (counted down every second while one has time
-// left).
-// The line has no height when the session has no items. See `src/core/bar.ts`.
-import { barItemText } from '../core/bar';
+// `▰▱` for a meter, the time left for a countdown (in whole minutes), a clock time for a time
+// item. Items outside their `from`/`until` are hidden; one timer redraws the line at its next
+// change (a countdown's minute, a time item's rollover or midnight, an item's `from`/`until`).
+// The line has no height when the session has no items, or none but separators shown now. See
+// `src/core/bar.ts`.
+import { barItemText, barShown, itemVisible, nextBarChange } from '../core/bar';
 import type { BarItem } from '../core/types';
 
-/** Unix seconds now. */
+/** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
+const MAX_TIMER_MS = 3_600_000;
+/** How long after a change the timer fires, so the change has surely happened. */
+const TIMER_MARGIN_MS = 10;
+
+/** Unix seconds now, with the milliseconds: a timer fired just past a boundary sees it passed. */
 function nowSeconds(): number {
-  return Math.floor(Date.now() / 1000);
+  return Date.now() / 1000;
 }
 
 export class SessionBar {
   private items: readonly BarItem[] = [];
   /** The drawn items as JSON: a report that changes nothing rebuilds nothing. */
   private drawn = '';
-  /** The countdowns' spans with their items, for the ticks. */
-  private countdowns: { span: HTMLSpanElement; item: BarItem & { type: 'countdown' } }[] = [];
-  private tick = 0;
+  /** Each item's span, for the redraws. */
+  private spans: { span: HTMLSpanElement; item: BarItem }[] = [];
+  private timer = 0;
 
   constructor(private readonly element: HTMLElement) {
     element.hidden = true;
@@ -35,25 +42,27 @@ export class SessionBar {
       this.drawn = json;
       this.build();
     }
-    const now = nowSeconds();
-    this.updateCountdowns(now);
-    this.schedule(now);
+    this.refresh();
   }
 
-  /** The line's text as shown ('' when hidden): E2E tests and diagnostics (`mindalDebug.bar()`). */
+  /** The line's text as drawn: the shown spans' text ('' when hidden). E2E tests and diagnostics (`mindalDebug.bar()`). */
   text(): string {
-    return this.element.hidden ? '' : (this.element.textContent ?? '');
+    if (this.element.hidden) return '';
+    return this.spans
+      .filter(({ span }) => !span.hidden)
+      .map(({ span }) => span.textContent ?? '')
+      .join('');
   }
 
   private build(): void {
-    const now = nowSeconds();
-    this.countdowns = [];
-    const spans = this.items.map((item) => {
+    this.spans = this.items.map((item) => {
       const span = document.createElement('span');
       span.className = `bar-${item.type}`;
-      span.textContent = barItemText(item, now);
-      if (item.type === 'separator') return span;
-      if (item.color !== undefined) span.dataset.color = item.color;
+      if (item.type === 'separator') return { span, item };
+      if (item.color !== undefined) {
+        if (item.color.startsWith('#')) span.style.color = item.color;
+        else span.dataset.color = item.color;
+      }
       if (item.title !== undefined) span.title = item.title;
       if (item.type === 'meter') {
         span.setAttribute('role', 'meter');
@@ -62,45 +71,33 @@ export class SessionBar {
         span.setAttribute('aria-valuenow', String(Math.round(item.value * 100)));
         if (item.title !== undefined) span.setAttribute('aria-label', item.title);
       }
-      if (item.type === 'countdown') this.countdowns.push({ span, item });
-      return span;
+      return { span, item };
     });
-    this.element.replaceChildren(...spans);
-    const shown = this.items.length > 0;
-    this.element.hidden = !shown;
-    // The error message keeps clear of the line only while it is shown.
-    document.body.classList.toggle('has-session-bar', shown);
+    this.element.replaceChildren(...this.spans.map(({ span }) => span));
   }
 
-  /** Writes the countdowns' texts that changed, as of `now`. */
-  private updateCountdowns(now: number): void {
-    for (const { span, item } of this.countdowns) {
+  /** Writes the texts and visibility that changed as of now, and arms the timer for the next change. */
+  private refresh(): void {
+    const now = nowSeconds();
+    for (const { span, item } of this.spans) {
+      const visible = itemVisible(item, now);
+      if (span.hidden === visible) span.hidden = !visible;
       const text = barItemText(item, now);
       if (span.textContent !== text) span.textContent = text;
     }
-  }
-
-  /**
-   * Ticks just after each whole second while a shown countdown has time left (a tick a little
-   * late never skips a second); none otherwise: a passed countdown shows its fixed `done` text,
-   * and a later `show()` with new items arms the tick again. `now` is the time the texts were
-   * written for, so a countdown never stops one second short.
-   */
-  private schedule(now: number): void {
-    if (!this.countdowns.some(({ item }) => item.to > now)) {
-      clearTimeout(this.tick);
-      this.tick = 0;
-      return;
-    }
-    if (this.tick !== 0) return;
-    this.tick = window.setTimeout(
-      () => {
-        this.tick = 0;
-        const now = nowSeconds();
-        this.updateCountdowns(now);
-        this.schedule(now);
-      },
-      1000 - (Date.now() % 1000) + 10,
-    );
+    // The line goes while no item but separators is shown, as for an empty bar.
+    const shown = barShown(this.items, now);
+    if (this.element.hidden === shown) this.element.hidden = !shown;
+    // The error message keeps clear of the line only while it is shown.
+    document.body.classList.toggle('has-session-bar', shown);
+    clearTimeout(this.timer);
+    this.timer = 0;
+    const next = nextBarChange(this.items, now);
+    if (next === undefined) return;
+    const delay = Math.min(Math.max(0, (next - now) * 1000) + TIMER_MARGIN_MS, MAX_TIMER_MS);
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      this.refresh();
+    }, delay);
   }
 }

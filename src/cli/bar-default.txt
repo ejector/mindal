@@ -2,6 +2,11 @@
 # `mindal bar report` (Claude Code's status line) fills it in after every Claude answer.
 # Edit this file to change the line; delete it to get the default back.
 #
+# Settings:
+#   meters: used | left   what meters and {5h.percent} show: the part used (grows) or the
+#                         part left (shrinks); also the {context} meter
+#   meter width: 1-20     cells per meter
+#
 # One line per plan kind, `kind: line`:
 #   subscription  Pro, Max, Team, Enterprise, ...
 #   extra         a subscription with extra usage on (else the subscription line)
@@ -12,20 +17,31 @@
 #
 # In a line, text is shown as written, `│` is a separator, and blocks are filled in:
 #   {plan}          the plan: Max 5x, Pro, API, Bedrock, ...
-#   {5h}            the 5-hour limit left as a meter and the time to its reset: ▰▰▰▰▱▱ 2h 15m
-#   {5h.meter}      the meter alone: ▰▰▰▰▱▱ (yellow at 25 % left or less, red at 10 % or less)
+#   {5h}            the 5-hour limit as a meter, the percentage and the reset time:
+#                   ▰▰▰▰▱▱▱▱▱▱ 42% 18:40
+#   {5h.meter}      the meter alone: ▰▰▰▰▱▱▱▱▱▱ (yellow at 75 % used or more, red at 90 % or more)
+#   {5h.percent}    the percentage the meter shows: 42% (used) or 58% (left)
 #   {5h.left}       the part left: 58%
 #   {5h.used}       the part used: 42%
+#   {5h.at}         the reset time by the clock: 18:40
 #   {5h.reset}      the time to the reset: 2h 15m
-#   {week} {week.meter} {week.left} {week.used} {week.reset}   the same for the weekly limit
+#   {week} {week.meter} {week.percent} {week.left} {week.used} {week.at} {week.reset}
+#                   the same for the weekly limit; its reset time has the weekday when it is not
+#                   today: Fri 18:40
 #   {cost}          this Claude session's estimated cost at API prices: $1.84
 #   {model}         the model: Opus
-#   {context}       the context window left as a meter
+#   {context}       the context window as a meter
 #   {context.left}  the context window left: 63%
 # A part of the line (up to the next │) whose blocks all have no data is left out.
+# When a limit's reset time passes, the line shows an estimate until Claude's next answer:
+# nothing used and the next reset (5 hours or 7 days later).
 #
-# Colours: {model|blue}, {"any text"|red}. Names: default, dim, green, yellow, red, blue.
+# Colours: {model|blue}, {"any text"|red}, {plan|#ff8800}.
+# Names: default, dim, green, yellow, red, blue; or a hex colour #rgb or #rrggbb.
 # {{ and }} are a literal { and }; in "quoted text", \" is " and \\ is \.
+
+meters: used
+meter width: 10
 
 subscription: {plan} │ 5h {5h} │ Week {week}
 extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}

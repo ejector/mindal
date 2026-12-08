@@ -3,7 +3,7 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dataDirFrom, defaultDataDir, discoverSocket, NotRunningError } from '../../src/cli/client';
 import {
   COMMANDS,
@@ -16,6 +16,7 @@ import {
   parseItemsOption,
   parseStatusList,
   reportedBarItems,
+  reportedLimits,
   runCli,
   sessionEndKeepsBar,
   UsageError,
@@ -110,6 +111,16 @@ describe('parseArgs', () => {
     expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
   });
 
+  it('parses settings and settings set (a noun that is a command and takes a verb)', () => {
+    expect(command(['settings', '--json'])).toMatchObject({ command: { noun: 'settings', verb: '' }, args: {}, json: true });
+    expect(command(['settings', 'set', 'bar.height', '30'])).toMatchObject({ command: { verb: 'set' }, args: { key: 'bar.height', value: '30' } });
+    expect(command(['settings', 'set', '--', 'bar.color', '#fff'])).toMatchObject({ args: { key: 'bar.color', value: '#fff' } });
+    expect(usage(['settings', 'set', 'bar.height']).message).toBe('Missing argument <value>');
+    expect(usage(['settings', 'other']).message).toBe('Unexpected argument: other');
+    const help = parseArgs(['settings', '--help']);
+    expect(help.kind === 'help' && help.text).toContain('bar.font-size');
+  });
+
   it('has exactly the commands of the design', () => {
     expect(COMMANDS.map((c) => `${c.noun} ${c.verb}`.trim())).toEqual([
       'workspace list',
@@ -131,6 +142,8 @@ describe('parseArgs', () => {
       'bar report',
       'bar customize',
       'events',
+      'settings',
+      'settings set',
       'skill show',
       'setup claude',
     ]);
@@ -419,14 +432,59 @@ describe('reportedBarItems', () => {
   const dataDir = join(root, 'report-data');
   const claudeJson = { oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x' } };
   const env = claudeEnv(join(root, 'report'), { MINDAL_DATA_DIR: dataDir }, claudeJson);
+  /** Friday 15 January 2027, 08:00 UTC. */
   const now = 1_800_000_000;
+  // Clock times in UTC.
+  let savedTz: string | undefined;
+  beforeAll(() => {
+    savedTz = process.env.TZ;
+    process.env.TZ = 'UTC';
+  });
+  afterAll(() => {
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
+  });
 
   it('fills the default template with the plan from the config', () => {
     const statusLine = { rate_limits: { five_hour: { used_percentage: 50, resets_at: now + 3600 }, seven_day: { used_percentage: 80, resets_at: now + 86400 } } };
     const items = reportedBarItems(env, root, statusLine, now);
-    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 1h 0m │ Week ▰▱▱▱▱▱ 1d 0h');
+    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% 09:00 │ Week ▰▰▰▰▰▰▰▰▱▱ 80% Sat 08:00');
     expect(items.some((item) => item.type === 'meter' && item.color === 'yellow')).toBe(true);
     expect(barText(reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, { cost: { total_cost_usd: 1.5 } }, now), now)).toBe('API │ $1.50');
+  });
+
+  it("keeps a window the report lacks from the previous report's: as it was until its reset, estimated after", () => {
+    const previous = { fiveHour: { used: 42, resetsAt: now + 3600 }, sevenDay: { used: 10, resetsAt: now + 86400 } };
+    const statusLine = { rate_limits: { seven_day: { used_percentage: 67, resets_at: now + 2 * 86400 } } };
+    // The report's own window wins; the missing 5h one comes from the previous report.
+    expect(reportedLimits(statusLine, previous)).toEqual({ fiveHour: previous.fiveHour, sevenDay: { used: 67, resetsAt: now + 2 * 86400 } });
+    const items = reportedBarItems(env, root, statusLine, now, reportedLimits(statusLine, previous));
+    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 09:00 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Sun 08:00');
+    // The window switches to the estimate at the old reset, without a new report…
+    expect(barText(items, now + 3600)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 14:00 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Sun 08:00');
+    // …and a report after it draws the estimate, anchored at the old reset.
+    const later = now + 3600 + 600;
+    expect(barText(reportedBarItems(env, root, statusLine, later, reportedLimits(statusLine, previous)), later)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 14:00 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Sun 08:00');
+  });
+
+  it('picks the plan from the report alone: an API-key report shows no kept limits', () => {
+    const previous = { fiveHour: { used: 42, resetsAt: now + 3600 } };
+    const statusLine = { cost: { total_cost_usd: 1.5 } };
+    const items = reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, statusLine, now, reportedLimits(statusLine, previous));
+    expect(barText(items, now)).toBe('API │ $1.50');
+  });
+
+  it("ignores a malformed previous report's windows", () => {
+    const statusLine = { rate_limits: { seven_day: { used_percentage: 67, resets_at: now + 2 * 86400 } } };
+    const expected = barText(reportedBarItems(env, root, statusLine, now), now);
+    for (const previous of ['junk', null, [1], { fiveHour: 'x' }, { fiveHour: { used: 'a', resetsAt: -5 } }, { five_hour: { used: 42 } }]) {
+      expect(reportedLimits(statusLine, previous)).toEqual({ sevenDay: { used: 67, resetsAt: now + 2 * 86400 } });
+      expect(barText(reportedBarItems(env, root, statusLine, now, reportedLimits(statusLine, previous)), now)).toBe(expected);
+    }
+    // Checked as the status line's windows: the percent clamped, a reset time outside a Date dropped.
+    expect(reportedLimits({}, { fiveHour: { used: 140, resetsAt: now + 3600 }, extra: 1 })).toEqual({ fiveHour: { used: 100, resetsAt: now + 3600 } });
+    // A window without a reset time is not kept: no estimate could ever replace it.
+    expect(reportedLimits({}, { fiveHour: { used: 140, resetsAt: 1e300 }, sevenDay: { used: 30 } })).toEqual({});
   });
 
   it("uses the data folder's bar.txt, its mistakes as red items", () => {

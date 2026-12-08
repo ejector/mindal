@@ -4,7 +4,7 @@
 // skill and the default template.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_BAR_TEMPLATE } from '../../src/cli/bar-template-file';
 import { planFrom } from '../../src/cli/claude-plan';
 import { feedingStatusLineCommand } from '../../src/cli/setup-claude';
@@ -16,14 +16,25 @@ const skill = readFileSync(join(import.meta.dirname, '../../src/cli/skill.md'), 
 const start = skill.indexOf('## Session bar');
 const section = skill.slice(start, skill.indexOf('\n## ', start + 1));
 
-const NOW = 1_800_000_000;
+// The skill's clock times are in UTC: Tuesday 12 January 2027, 16:25.
+let savedTz: string | undefined;
+beforeAll(() => {
+  savedTz = process.env.TZ;
+  process.env.TZ = 'UTC';
+});
+afterAll(() => {
+  if (savedTz === undefined) delete process.env.TZ;
+  else process.env.TZ = savedTz;
+});
+
+const NOW = Date.UTC(2027, 0, 12, 16, 25) / 1000;
 const MAX: BarTemplatePlan = { kind: 'subscription', name: 'Max 5x', extraUsage: false };
 const FREE: BarTemplatePlan = { kind: 'free', name: 'Free', extraUsage: false };
 /** The data the skill's block table describes. */
 const STATUS_LINE = {
   rate_limits: {
     five_hour: { used_percentage: 42, resets_at: NOW + 2 * 3600 + 15 * 60 },
-    seven_day: { used_percentage: 75, resets_at: NOW + 3 * 86_400 + 4 * 3600 },
+    seven_day: { used_percentage: 75, resets_at: NOW + 3 * 86_400 + 2 * 3600 + 15 * 60 },
   },
   cost: { total_cost_usd: 1.84 },
   model: { id: 'claude-opus', display_name: 'Opus' },
@@ -78,7 +89,7 @@ describe("the skill's session bar section", () => {
 
   it("shows each block's example for the data it describes", () => {
     const rows = [...section.matchAll(/^\| `\{([^}]+)\}` \|.*\| `([^`]+)` \|$/gm)];
-    expect(rows.map((row) => row[1])).toEqual(['plan', '5h', '5h.meter', '5h.left', '5h.used', '5h.reset', 'week', 'cost', 'model', 'context', 'context.left']);
+    expect(rows.map((row) => row[1])).toEqual(['plan', '5h', '5h.meter', '5h.percent', '5h.left', '5h.used', '5h.at', '5h.reset', 'week', 'cost', 'model', 'context', 'context.left']);
     for (const [, block, example] of rows) {
       const items = render(`subscription: {${block}}`);
       expect(reds(items)).toEqual([]);
@@ -87,8 +98,12 @@ describe("the skill's session bar section", () => {
   });
 
   it('describes the level colours of the meters it shows', () => {
-    // 25% of the weekly limit left: yellow; 58% of the 5-hour limit: no level colour.
-    expect(render('subscription: {week.meter}')).toEqual([expect.objectContaining({ type: 'meter', color: 'yellow' })]);
+    // 75% of the weekly limit used: yellow; 42% of the 5-hour limit: no level colour.
+    // The first meter is the reported one; the second, the estimate after the reset, has none.
+    expect(render('subscription: {week.meter}')).toEqual([
+      expect.objectContaining({ type: 'meter', color: 'yellow' }),
+      expect.not.objectContaining({ color: expect.anything() }),
+    ]);
     expect(render('subscription: {5h.meter}')[0]).not.toHaveProperty('color');
   });
 
@@ -108,15 +123,21 @@ describe("the skill's session bar section", () => {
 
   it("gives its examples' results", () => {
     const examples = [...section.matchAll(/`((?:subscription|free): [^`]+)`(?: and\s+`[^`]+`)?\s+→\s+`([^`]+)`/g)];
-    expect(examples).toHaveLength(3);
+    expect(examples).toHaveLength(4);
     for (const [, line, result] of examples) expect(barText(render(line ?? ''), NOW)).toBe(result);
+    const settings = /`(meters: \w+)` and\s+`(meter width: \d+)` → `([^`]+)`/.exec(section);
+    expect(settings).not.toBeNull();
+    const edited = DEFAULT_BAR_TEMPLATE.replace(/^meters: used$/m, settings?.[1] ?? '').replace(/^meter width: 10$/m, settings?.[2] ?? '');
+    expect(edited).not.toBe(DEFAULT_BAR_TEMPLATE);
+    expect(barText(render(edited), NOW)).toBe(settings?.[3]);
+    expect(reds(render(edited))).toEqual([]);
   });
 
   it('shows the free plan alone without limits and the subscription line without its 5-hour limit', () => {
     expect(barText(render(DEFAULT_BAR_TEMPLATE, {}, FREE), NOW)).toBe('Free');
     expect(section).toContain('the free plan without limits shows `Free`');
     const noFiveHour = { ...STATUS_LINE, rate_limits: { seven_day: STATUS_LINE.rate_limits.seven_day } };
-    expect(barText(render(DEFAULT_BAR_TEMPLATE, noFiveHour), NOW)).toBe('Max 5x │ Week ▰▰▱▱▱▱ 3d 4h');
+    expect(barText(render(DEFAULT_BAR_TEMPLATE, noFiveHour), NOW)).toBe('Max 5x │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40');
   });
 
   it('gives a mistake example that the template really draws', () => {
@@ -134,7 +155,7 @@ describe("the skill's session bar section", () => {
     expect(section).toContain('`items[1]: value must be a number`');
   });
 
-  it('feeds `bar report` a JSON with limits that draws the subscription line with its countdowns', () => {
+  it('feeds `bar report` a JSON with limits that draws the subscription line with its reset times', () => {
     const match =
       /printf '(\{[^']+\})' \$\(\( \$\(date \+%s\) \+ (\d+) \)\) \$\(\( \$\(date \+%s\) \+ (\d+) \)\) \| mindal bar report && mindal bar show "\$MINDAL_SESSION_ID"/.exec(
         section,
@@ -144,7 +165,7 @@ describe("the skill's session bar section", () => {
     const statusLine: unknown = JSON.parse(json);
     const items = render(DEFAULT_BAR_TEMPLATE, statusLine);
     expect(reds(items)).toEqual([]);
-    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h');
+    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 20:25');
     // Limits reported: an API key does not make it the api line.
     expect(planFrom({ env: { ANTHROPIC_API_KEY: 'x' }, statusLine }).kind).toBe('subscription');
   });

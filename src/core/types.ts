@@ -48,22 +48,78 @@ export interface Session {
 
 /** The colours a bar item may name; the window maps them to its palette. */
 export const BAR_COLORS = ['default', 'dim', 'green', 'yellow', 'red', 'blue'] as const;
-export type BarColor = (typeof BAR_COLORS)[number];
+export type BarColorName = (typeof BAR_COLORS)[number];
+/** A bar item's colour: one of the names, or a hex colour `#rgb` / `#rrggbb` (stored lower-case). */
+export type BarColor = BarColorName | `#${string}`;
+
+/** Whether `value` is a hex colour `#rgb` / `#rrggbb`, in any case. */
+export function isHexColor(value: unknown): value is `#${string}` {
+  return typeof value === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value);
+}
+
+/** Whether `value` is a colour a bar item may have: a name, or `#rgb` / `#rrggbb` in any case. */
+export function isBarColor(value: unknown): value is BarColor {
+  return typeof value === 'string' && ((BAR_COLORS as readonly string[]).includes(value) || isHexColor(value));
+}
+
+/** What a time item shows besides `HH:MM`: the weekday when the time is not today, or never. */
+export const BAR_TIME_DAYS = ['auto', 'never'] as const;
+export type BarTimeDay = (typeof BAR_TIME_DAYS)[number];
+
+/**
+ * The fields every drawn item may carry: `color`, `title` (the tooltip), and the times (Unix
+ * seconds) between which it is shown: from `from` (missing: always before) until just before
+ * `until` (missing: for ever), so the window can switch the line at a given time without a new
+ * report.
+ */
+export interface BarItemStyle {
+  color?: BarColor;
+  title?: string;
+  from?: number;
+  until?: number;
+}
 
 /**
  * One item of a session's bar, the line the window draws under the selected session's terminal.
- * Items are drawn back to back on one line; `title` is the item's tooltip.
+ * Items are drawn back to back on one line; only those shown at the time (`from ≤ now < until`).
  * - `text`: the text as it is, spaces kept.
  * - `meter`: a part 0–1 drawn with `▰▱` in `width` cells (1–20, default 6).
- * - `countdown`: the time left to `to` (Unix seconds), counted down every second; `done`
- *   (default `—`) once it is reached.
+ * - `countdown`: the time left to `to` (Unix seconds) in whole minutes (`2h 15m`, `0m` under a
+ *   minute), redrawn when the shown minute changes; `done` (default `—`) once it is reached. With
+ *   `repeat` (seconds, 60 – one year) it never is: past `to` it counts to the next
+ *   `to + k·repeat`.
+ * - `time`: `at` (Unix seconds) as `HH:MM` in the window's local time, 24-hour, prefixed with the
+ *   weekday (`Fri 18:40`) when `day` is `auto` (the default) and `at` is not today; `repeat` as
+ *   for a countdown (past `at`, the next `at + k·repeat`).
  * - `separator`: `│` (dim).
  */
 export type BarItem =
-  | { type: 'text'; text: string; color?: BarColor; title?: string }
-  | { type: 'meter'; value: number; width?: number; color?: BarColor; title?: string }
-  | { type: 'countdown'; to: number; done?: string; color?: BarColor; title?: string }
+  | ({ type: 'text'; text: string } & BarItemStyle)
+  | ({ type: 'meter'; value: number; width?: number } & BarItemStyle)
+  | ({ type: 'countdown'; to: number; done?: string; repeat?: number } & BarItemStyle)
+  | ({ type: 'time'; at: number; day?: BarTimeDay; repeat?: number } & BarItemStyle)
   | { type: 'separator' };
+
+// ---------------------------------------------------------------------------------------------
+// App settings (`<data folder>/settings.yaml`, see `src/core/settings.ts`)
+
+/** The settings in use: the file's values, a setting's default where the file has none or a wrong one. */
+export interface AppSettings {
+  bar: {
+    /** The session bar's height in CSS pixels (20–48). */
+    height: number;
+    /** The session bar's text size in CSS pixels (9–20). */
+    'font-size': number;
+    /** The colour of the session bar's text without a colour of its own: `#rgb` / `#rrggbb`, lower-case. */
+    color: string;
+  };
+}
+
+/** The settings in use and the file's problems (each naming the file, the key and the value used). */
+export interface SettingsState {
+  values: AppSettings;
+  errors: string[];
+}
 
 // ---------------------------------------------------------------------------------------------
 // Events
@@ -78,11 +134,15 @@ export const EVENTS = [
   'session.closed',
   'session.status',
   'session.bar',
+  'settings.changed',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
-/** Events about a workspace carry the workspace, all others the session (full object after the change). */
-export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : Session;
+/**
+ * Events about a workspace carry the workspace, `settings.changed` the settings in use, all others
+ * the session (full object after the change).
+ */
+export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : E extends 'settings.changed' ? SettingsState : Session;
 
 /** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;

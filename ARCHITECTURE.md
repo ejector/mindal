@@ -7,7 +7,9 @@ implementation plan, task status and decisions are in
 bar the page draws in
 [`docs/plans/2026-12-07-custom-title-bar.md`](docs/plans/2026-12-07-custom-title-bar.md); those of
 Shift+Enter in [`docs/plans/2026-12-08-shift-enter.md`](docs/plans/2026-12-08-shift-enter.md); those
-of the session bar in [`docs/plans/2026-12-08-session-bar.md`](docs/plans/2026-12-08-session-bar.md).
+of the session bar in [`docs/plans/2026-12-08-session-bar.md`](docs/plans/2026-12-08-session-bar.md); those
+of its polish and the app settings in
+[`docs/plans/2026-12-09-session-bar-polish.md`](docs/plans/2026-12-09-session-bar-polish.md).
 
 This document describes the target architecture of the first version and marks what is
 implemented. **Status:** Tasks 1–12 (all of the first version) — the build, the test setup, a node-pty smoke test, the
@@ -21,9 +23,10 @@ its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts,
 lifecycle: the tray, closing the window without quitting, the quit confirmation, crash reload
 and the corrupted-state message; the performance check and the CI workflow. After the first
 version: the title bar the page draws (the selected session's title on every OS, the page menu
-on Windows and Linux); session bars (`session.setBar`, the `session.bar` event, the line the
+on Windows and Linux); session bars (`session.setBar`, `session.getBar`, the `session.bar` event, the line the
 window draws under the selected session's terminal; plan in
-`docs/plans/2026-12-08-session-bar.md`).
+`docs/plans/2026-12-08-session-bar.md`); app settings in `<dataDir>/settings.yaml` (the
+`settings.changed` event, `mindal settings`; plan in `docs/plans/2026-12-09-session-bar-polish.md`).
 
 ## Processes
 
@@ -66,7 +69,8 @@ window draws under the selected session's terminal; plan in
 | --- | --- | --- | --- |
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules, session bars | **implemented** (state only; processes follow its events) |
-| Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown and the line (`meterText`, `formatRemaining`, `barItemText`, `barText`); no Node APIs: the renderer and the CLI import it | **implemented** |
+| Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown, a time and the line (`meterText`, `formatRemaining`, `timeText`, `barItemText`, `barText`), which items are shown when (`itemVisible`, `countdownTarget`, `timeTarget`) and the line's next change (`nextBarChange`); no Node APIs: the renderer and the CLI import it | **implemented** |
+| Settings | `src/core/settings-table.ts`, `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment) and their defaults (`defaultSettings`) in `settings-table.ts` (no Node APIs, no YAML: the Model's defaults come from there), parsing with errors (`parseSettings`), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettings`, `ensureSettingsFile`), the file a write goes to through a symbolic link (`linkTarget`) and editing one value in place (`setSettingInText`); the window's CSS variables and message from them (`app-settings.ts`, no DOM) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
@@ -94,12 +98,16 @@ window draws under the selected session's terminal; plan in
   server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
   backs `session wait --status`.
 - Operations: `workspace.list|create|rename|close`,
-  `session.list|get|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|wait`,
+  `session.list|get|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
   `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
   `session.status`, `session.bar`; each carries the full object after the change (`*.closed`: the object as it
-  was). Creating or closing a session also emits `workspace.updated` (its `sessions` list
+  was). `settings.changed` carries the app settings (`SettingsState`: `{values, errors}`). Creating or closing a session also emits `workspace.updated` (its `sessions` list
   changed); closing a workspace emits `session.closed` for each of its sessions first.
+- App settings: `getSettings()` gives the settings in use (`ModelOptions.settings` at the
+  start, default every setting's default); `setSettings(state)` keeps a new reading of
+  `settings.yaml` and emits `settings.changed`, also when nothing changed (every save of a file
+  with errors shows them again). Not saved in `state.json`.
 - Events go out synchronously, after the change is made. A listener must not throw to fail an
   operation: a thrown error is reported (`onListenerError`, default `console.error`) and
   skipped, so the operation's caller and the other listeners are not affected. A failure in a
@@ -124,20 +132,35 @@ window draws under the selected session's terminal; plan in
   session to a name taken in its workspace is rejected. A blank name counts as not given (a
   workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
 - Bar: the items of the line the window draws under the selected session's terminal, `[]` when
-  it has none. `BarItem` (`src/core/types.ts`) is `{type: 'text', text, color?, title?}`,
-  `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */, color?, title?}`,
-  `{type: 'countdown', to /* Unix seconds */, done? /* default '—' */, color?, title?}` or
-  `{type: 'separator'}`; colours `default|dim|green|yellow|red|blue`, `title` the tooltip. Items
-  are drawn back to back: text with its spaces, a meter as `▰▱`, a countdown as the time left
-  (`formatRemaining`: `1d 4h`, `2h 15m`, `15m 30s`, `45s`), a separator as `│`.
-  `session.setBar {session, workspace?, items}` checks and normalizes the items
-  (`parseBarItems` in `src/core/bar.ts`: at most 32; C0/C1 control characters removed from
+  it has none. `BarItem` (`src/core/types.ts`) is `{type: 'text', text}`,
+  `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */}`,
+  `{type: 'countdown', to /* Unix seconds */, done? /* default '—' */, repeat? /* seconds */}`,
+  `{type: 'time', at /* Unix seconds */, day? /* 'auto' (default) | 'never' */, repeat?}` or
+  `{type: 'separator'}`; every item but a separator may have `color?` (`default|dim|green|yellow|red|blue`
+  or a hex colour `#rgb`/`#rrggbb`, stored lower-case), `title?` (the tooltip) and `from?`/`until?`
+  (Unix seconds: shown while `from ≤ now < until`). Items are drawn back to back: text with its
+  spaces, a meter as `▰▱`, a countdown as the time left in whole minutes (`formatRemaining`:
+  `1d 4h`, `2h 15m`, `15m`, `0m` under a minute), a time as `HH:MM` in local time, 24-hour, with
+  the weekday (`Fri 18:40`) when `day` is `auto` and it is not today (`timeText`), a separator as
+  `│`. With `repeat` a countdown or time rolls on past its time to the next `to + k·repeat`
+  (`countdownTarget`, `timeTarget`): a countdown then starts again from `repeat` and never shows
+  `done`. `barText` gives only the items shown at the time (`itemVisible`); `nextBarChange` the
+  next time the line's text changes without new items (a countdown's minute or target, a
+  repeating time's target, the next local midnight under an `auto` time, a `from`/`until`).
+  `session.setBar {session, workspace?, items, memo?}` checks and normalizes the items
+  (`parseBarItems` in `src/core/bar.ts`: at most 64; C0/C1 control characters removed from
   strings; text and `done` at most 200 characters, `title` 500; `value` clamped to 0–1, `width`
-  rounded and clamped to 1–20; unknown keys dropped; anything else `invalid_params` naming the
+  rounded and clamped to 1–20; `repeat` rounded and clamped to 60–31 536 000; `day` one of the
+  two names; unknown keys dropped; anything else `invalid_params` naming the
   item, `items[2]: …`), stores them and emits `session.bar` only when they changed (Claude Code
   reports after every message, mostly the same line); `items: []` clears. The session exiting
   (`setExited`) clears a non-empty bar, `session.bar` going out before `session.exited`. Bars
   are not saved: a restored session starts with `[]`. `session.wait` ignores `session.bar`.
+  `setBar`'s optional `memo` (any JSON value of at most 4 KB serialized, `MAX_BAR_MEMO_BYTES`,
+  else `invalid_params`) is what the bar's drawer keeps between its runs: the Model holds it
+  beside the session, never in the `Session` wire shape, events or `state.json`; every `setBar`
+  replaces it (or removes it when absent or null), and it goes with the bar (`items: []`, exit).
+  `session.getBar {session, workspace?}` → `{items, memo}` (`memo` null when none).
 - Name resolution: a session is its ID, or a name plus a workspace (ID or name); a name without
   a workspace is `invalid_params`, nothing found is `not_found`, several matches `ambiguous`; an
   ID given with a workspace it is not in is `not_found` (the workspace may be given by ID or by
@@ -259,18 +282,30 @@ window draws under the selected session's terminal; plan in
 (`src/core/core.ts`) first takes the API socket when `api` is set (so a second core on the same
 data folder fails before it reads or writes the state), runs `beforeStart` (run-core writes its
 shim there), installs the shell-integration scripts
-into `<dataDir>/shell-integration`, creates the Model, the Persistence and the SessionHost
+into `<dataDir>/shell-integration`, writes `<dataDir>/settings.yaml` with the defaults and comments
+when there is none (`ensureSettingsFile`; a failure is logged), creates the Model (default
+settings), the Persistence and the SessionHost
 (shell = the override or the default shell; exec sessions use the login environment captured
-once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), wires them, and at the
-end starts serving the API (`core.api`):
+once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), loads the saved state,
+then starts watching `settings.yaml` (below; after the steps that may throw, before the first
+read, so a change saved during the start is not missed) and gives the Model the settings read
+from it (`readSettings`), wires them, and at the end starts serving the API (`core.api`):
 
 - Model events drive the SessionHost: `session.created` → `host.start`, `session.closed` →
-  `host.close` + the snapshot file deleted. Every event except `session.status`, `session.bar` and a
+  `host.close` + the snapshot file deleted. Every event except `session.status`, `session.bar`, `settings.changed` and a
   `session.updated` that only changes the title (programs animate their titles) schedules a
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown.
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`.
+- Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
+  and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
+  file's folder when `settings.yaml` is a symbolic link; 100 ms after the last
+  one (`settingsDebounceMs`) the link is followed again (a link made or moved while Mindal runs
+  gets its folder watched, the old one's watch closes), the file is read again and
+  `model.setSettings` sends `settings.changed`. `core.settings()` gives the settings in use. A
+  watch that fails is logged and closed alone (the other goes on) and the settings stay; the
+  watchers close at shutdown or when the start fails.
 - Startup: restore the saved state (below), or on a missing or corrupted `state.json` create
   workspace `default` in the home folder with one shell session; the state is saved at once.
   `core.corruptStateCopy` is the kept copy of a corrupted file (else null). Snapshot files of
@@ -282,7 +317,7 @@ end starts serving the API (`core.api`):
   without a list (on demand, shutdown) save only the sessions started in this run: a session
   restored without a process keeps its saved snapshot as it is.
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
-  `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar` → the Model
+  `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar|getBar` → the Model
   (results are the objects); `session.get {session, workspace?}` → the session
   (`resolveSession`); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
   `\n`); `session.write {session, workspace?, text, timeoutMs?}` (`timeoutMs` at most
@@ -350,9 +385,24 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   process works out the plan (`readClaudePlan`: the env, `$CLAUDE_CONFIG_DIR/.claude.json` or
   `~/.claude.json`, `settings.json`, the JSON's `rate_limits`), fills in the template
   (`readBarTemplate`: `<dataDir>/bar.txt` or the built-in default; `renderBarTemplate`, template
-  mistakes as red items, each followed by ` │ `), checks the result with `parseBarItems` (a
+  mistakes as red items, each followed by ` │ `; the template's settings `meters: used | left`
+  and `meter width: <1–20>` (defaults `used`, 10) shape its meters and `{….percent}` blocks, a
+  meter's level colour follows the rounded part used, yellow at 75 %, red at 90 %; the limit
+  windows come from `statusLineLimits(statusLine)` unless `BarTemplateData.limits` gives them
+  (`bar report` gives them: `reportedLimits`, the status line's windows and, for a window it
+  lacks, the session's previous report's, read back with `session.getBar` from `memo.limits` and
+  through the same checks, `checkedLimits`, kept only with a reset time; the same value is drawn
+  and stored as the new memo; the plan, and so the template line, comes from this report alone);
+  a window with a reset time is drawn as pairs of items, the reported one `until` the reset and
+  an estimate `from` it (nothing used, the clock time and the countdown at the reset plus the
+  window's length, 5 h or 7 d, with `repeat` of that length, no level colour), only the estimate,
+  anchored at the old reset, once it has passed, so the window switches the line at the reset
+  without a new report; `{5h.at}` / `{week.at}` are `time` items, `day: 'never'` / `'auto'`;
+  neighbouring text items merge only with the same colour, tooltip, `from` and `until`), checks
+  the result with `parseBarItems` (a
   failure becomes one red item) and sends
-  `session.setBar {session: $MINDAL_SESSION_ID, items}` → Model → `session.bar` event → the
+  `session.setBar {session: $MINDAL_SESSION_ID, items, memo: {limits}}` → Model (the memo kept
+  for the next report) → `session.bar` event → the
   window (`AppState` stores the session, `SessionBar` draws the selected one's items). Claude's
   SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []` unless the hook's
   JSON says `reason: "clear"`; the session's exit clears the bar in the Model.
@@ -530,7 +580,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   close confirmation, under Lifecycle), `app.contextMenu {items, x, y}` → the picked item's id or
   null (a native context menu, under Sidebar context menu; `invalid_params` where the page draws
   its menus or for bad items or coordinates), and passes everything else to the core's dispatch (the agent API's methods; `session.wait` and
-  `events.subscribe` stay API-only). Every Model event is forwarded.
+  `events.subscribe` stay API-only). Every Model event is forwarded, `settings.changed` too.
+  `app.state` carries the app settings in use (`settings`) besides the sidebar's state and the notice.
 - **Attach and sequence numbers:** a session's output is sent once the window took a snapshot of
   it. From then on each output chunk gets the next number. The snapshot drops the pending
   chunks (it contains them), writes an empty marker into the headless terminal and serializes in
@@ -609,11 +660,20 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is shown, so a new view fits to the height the line leaves it) in one left-aligned line: a
   `span` per item, back to back (`data-color`, the tooltip as `title`; text keeps its spaces, a
   separator is a dim `│`, a meter `▰▱` in the terminal's font, a countdown `formatRemaining`'s
-  text). It is rebuilt only when the items change; while a countdown has time left a timer just
-  after each whole second rewrites the countdowns' text. An empty bar hides the line (no height);
+  text, a time `timeText`'s; a hex colour is the span's `style.color`). It is rebuilt only when
+  the items change; spans outside their `from`/`until` are `hidden`, and one timer, armed for
+  `nextBarChange` (+10 ms, at most an hour ahead), rewrites the countdowns' and times' text and
+  the spans' visibility, then arms the next. An empty bar hides the line (no height), and so
+  does a bar with no item but separators shown at the moment (`barShown`), until one is;
   the terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it
   is shown `body.has-session-bar` lifts the error message above it (by `--session-bar-height`). A
   click on the line does not take the keyboard focus.
+- **App settings** (`main.ts`, `app-settings.ts`): the settings from `app.state` and each
+  `settings.changed` (one that arrives before the `app.state` answer wins over it) set
+  `--session-bar-height`, `--session-bar-font-size` and `--session-bar-color` on `:root`; the
+  terminal area's `ResizeObserver` refits the shown terminal to the space the bar leaves. The
+  file's problems show in the error message at the bottom of the window (one per line, hidden
+  after 5 s); settings without problems hide a message about the file at once.
 - **Statuses:** each session row has a status element (`data-state`): `working` a spinner,
   `blocked` a filled amber badge (and an amber row edge), `done` an outlined green badge,
   `error` a red badge, `idle` nothing; the status message is its tooltip. The window calls
@@ -704,7 +764,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   read fewer lines with --lines") instead. At shutdown every
   request not answered yet is answered `Mindal is shutting down` and its late result dropped.
 - `events.subscribe {workspace?}` → `{subscribed: true}`, then `{event, data}` lines for every
-  model event (with `workspace`: only that workspace's events and its sessions' events). The
+  model event (with `workspace`: only that workspace's events and its sessions' events;
+  `settings.changed` belongs to no workspace and goes only to subscribers without one). The
   workspace is resolved at subscribe time; a second subscribe on the connection replaces the
   first.
 - `session.wait {session, workspace?, statuses? | exit: true, timeoutMs?}` (exactly one of
@@ -719,7 +780,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection. A result of
   `undefined` is sent as `null`.
-- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear|report|customize`, `events`, `skill show`, `setup claude`;
+- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear|report|customize`, `events`, `settings`, `settings set`, `skill show`, `setup claude`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
 
@@ -727,7 +788,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 
 `src/cli/main.ts` holds the command table (one entry per command: arguments, options, help, a
 `run` that maps the arguments to one or two protocol requests) and a hand-written parser:
-`mindal <noun> <verb> <arguments> [--option value | --option=value]`; `--json` and
+`mindal <noun> <verb> <arguments> [--option value | --option=value]` (a noun may be a command
+itself, `events` and `settings`, and still take a verb, `settings set`); `--json` and
 `--help`/`-h` go anywhere; `--` ends the options (a text starting with `--` can be written);
 single-dash words are arguments. `runCli(argv, io)` checks the arguments first (key names
 through `parseKey` from `src/core/keys.ts`, status names, `--timeout` up to the protocol's
@@ -748,11 +810,13 @@ Mindal is not running.
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
-| `bar show <s>` | `session.get` | `barText(items, now)`, or `(empty)` |
+| `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; or `(empty)` when no item but separators is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
-| `bar report` | — without `MINDAL_SESSION_ID` or for a nested `claude`; else `session.setBar` for `$MINDAL_SESSION_ID` with the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
+| `bar report` | — without `MINDAL_SESSION_ID` or for a nested `claude`; else `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` for `$MINDAL_SESSION_ID` with `memo: {limits}` and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
+| `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
+| `settings set <key> <value>` | — (edits `<dataDir>/settings.yaml`, or the default text when it is missing, with `setSettingInText` and `atomicWrite`, keeping the file's mode; a symbolic link stays and its file is written (`linkTarget`); a running Mindal picks the change up through its watcher) | `<key> set in <path>`, then the file's other problems; an unknown key, a wrong value, or a file that does not parse (named with its YAML problem and line, left as it is) is a usage error (exit 2) |
 | `skill show` | — | `src/cli/skill.md` |
 | `setup claude` | — | what was installed |
 
@@ -763,7 +827,8 @@ the session first: a question such as the folder trust prompt, or a shell prompt
 the user instead of waiting again; after `blocked` tell the user and wait for `working,done`), follow-up messages, `read`,
 `status set`, the session bar (the `bar` commands, the item format, the bar template with its
 kinds, blocks, colours and escapes, a check of an edit by feeding `bar report` a JSON, three
-example edits, the recipe for a status line of the user's own; `tests/unit/skill-bar.test.ts`
+example edits, the recipe for a status line of the user's own; the app settings (`settings.yaml`,
+`mindal settings`, the keys, where each bar setting lives); `tests/unit/skill-bar.test.ts`
 checks its default template, block examples, example edits and recipe against the code),
 `--json` and exit codes. `setup claude` (`src/cli/setup-claude.ts`, works without
 a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
@@ -819,7 +884,7 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
 
 Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
 result object (the items for `bar show`, `{reported}` for `bar report`, `{path, created}` for
-`bar customize`, `{text}` for `read` and `skill show`, `{ok: true}` for
+`bar customize`, `{path, values, errors}` for `settings` and `settings set`, `{text}` for `read` and `skill show`, `{ok: true}` for
 `write`/`press`, `{status}` or `{exitCode}` for `wait`, `{skipped: true}` for a
 `status set --hook` the nested-claude guard skipped), an error prints
 `{"error": {"code", "message"}}` on stdout; without it errors go to stderr as
@@ -841,8 +906,9 @@ with `appData` = `~/Library/Application Support` on macOS, `%APPDATA%` on Window
 `out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ),
 `shell-integration/` (the scripts, rewritten at startup when
 they differ), `mindal.sock` (in `/tmp` when the path is over 100 bytes; a named pipe on
-Windows), `socket-path`, `bar.txt` (the session bar's template, written by `mindal bar
-customize` and never by Mindal itself), and after a corrupted state
+Windows), `socket-path`, `settings.yaml` (the app settings: written with the defaults and comments
+at the first start, then only by the user and `mindal settings set`), `bar.txt` (the session
+bar's template, written by `mindal bar customize` and never by Mindal itself), and after a corrupted state
 `state.json.corrupt-<timestamp>` and `history.corrupt-<timestamp>`. In the app the folder is Electron's `userData`, so Electron keeps
 its own files there too.
 
@@ -919,10 +985,10 @@ its own files there too.
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key, Shift+Enter's bytes from `keyInput`), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included; an id on every item, F11 off macOS only), the page menu's description of the installed menu for `win32` and `linux` (`pageMenu`: menus, items, separators, labels, accelerators and enabled state in order, `appMenu` dropped, path ids), `findMenuItem` and the `roleAction` table, the window frame per OS and `pageDrawsMenu` (`src/main/title-bar.ts`), the page menu's state (`menu-model.ts`: clicks, hover, keys, disabled items), the sidebar's context menu items and the popup's state (`context-menu.ts`: pointer, Up/Down, Home/End, Enter, Escape, disabled items and separators), the bar's and the OS window's title (`title.ts`), the bridge's `app.menu`, `app.runMenuItem`, `app.windowState` and `app.contextMenu` (refused where the page draws menus, checked params, the picked id passed through), the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app), path quoting for dropped files (`drop.ts`), wheel movement into rows (`wheel.ts`), the sidebar's width rules (`sidebar-width.ts`: clamping, the saved value, the drag's width), the column pacing during a sidebar drag (`column-pacer.ts`: the first change at once, later ones held to one per 100 ms with one refit scheduled, a refit at once at the drag's end), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, `setup claude` (merge, idempotence, backup, errors) and the nested-claude guard over process tables, SessionHost with a fake PTY (incl. readiness, write, press), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, none from a terminal with `swallowQueries`), session bars (`bar.test.ts`: items checked and normalized, meter and countdown text; `bar-template.test.ts`: the default template per plan, every block, colours, dropped parts, escapes, mistakes as red items; `bar-template-file.test.ts`: `bar.txt` or the default, `customizeBar`; `claude-plan.test.ts`: plan detection; `skill-bar.test.ts`: the skill's session bar section against the code) |
-| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone); the status line command and the SessionEnd hook with `claudeEnv()` (`bar-report.test.ts`: a Max `.claude.json` with limits, an API key's cost, a changed-format `.claude.json`, no session ID (the guard starts no CLI, also in the note's command), silent and exit 0 without Mindal, for input that is not JSON and for a closed session, the note's command for a status line of the user's own, an edited `bar.txt` after `bar customize` with an unknown block, SessionEnd clearing with any input but `reason: "clear"` and without waiting for input that never ends, keeping the bar for `reason: "clear"` on a stdin left open, a fake nested `claude` changing nothing); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries |
-| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash; on Windows `USERPROFILE` = the temp home too and `pwsh -NoLogo -NoProfile`, prompts matched per shell) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; Shift+Enter delivers `ESC CR` and Enter `CR` to a raw-mode `cat -v`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; the wheel over a program that tracks the mouse sends one SGR wheel report per two rows scrolled (a large event several, small steps added up, up and down); a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; Shift+Enter in a locked session flashes the lock line, keeps it locked and reaches no program; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not; the title bar (`title-bar.spec.ts`): the window frame (off macOS `navigator.windowControlsOverlay` with the bar's height and no native menu bar after launch, a lone Alt and F10; on macOS the centred traffic lights), the title and the window title following the selection, a CLI rename and closing every session, drag and no-drag regions, the title centred and, at 600 px, cut with an ellipsis between the left part and the window buttons, full screen dropping the traffic lights' gap (macOS), the notice bar below the bar; the page menu (with `MINDAL_TEST_PAGE_MENU=1` on every OS) equal to `pageMenu()` of the installed menu, File → New Session, Go → Next Session, Edit → Copy / Paste on the terminal (the clipboard saved and restored), hover switching, keys, Esc and presses outside closing it with the focus back in the terminal, no key opening it (Alt, F10 and Alt+F reach `cat -v`); the sidebar's drag handle (`sidebar-resize.spec.ts`): 240 px at first launch, `ew-resize` on its border, a 100 px drag widening the sidebar by 100 px with fewer terminal columns and the keyboard still in the terminal, 160 px far left, the terminal area's 300 px far right, a double-click back to 240, a press on the scrolling list's right edge not resizing, the page menu's File list keeping its click over the border, the width kept across a relaunch, a drag going on over the title bar with no mouse report reaching a program tracking the mouse (`cat -v` under SGR any-motion tracking; not on Windows), the sidebar shrinking to 399 px in a 700 px window and back to its chosen 400 px when the window grows; off macOS only (CI, not run locally), the native menu's accelerators with its bar hidden through `webContents.sendInputEvent` (Ctrl+Shift+Q, F11 from a sidebar row, Ctrl+Shift+C/V); closing from the window (`close-confirm.spec.ts`, the native question replaced in main): a running program makes the ×, the shortcut and the context menu ask (Cancel keeps, Close closes), idle shells close at once, a workspace asks for its running session, the CLI never asks, an agent's close takes an open question away, a hidden window is shown first; the sidebar's context menu (drawn by the page with `MINDAL_TEST_PAGE_MENU=1`): its items, the outlined row and the unchanged selection, Esc and a press outside closing it with the focus back in the terminal (also when the right-click closed the page menu's open list), Rename… and the keys, Close Session, New Session and Close Workspace; on macOS the native menu with `Menu.prototype.popup` replaced in main (a pick before or after the close callback, Ctrl+click as the secondary click); the session bar (`session-bar.spec.ts`): two sessions fed by `mindal bar report` (a Max `.claude.json` with limits, an API key with a cost) show their own lines and switching sessions switches the line, a shell session has none and keeps the full terminal height, meters coloured yellow and red by the part left, the countdown ticking, the line gone after the SessionEnd hook, with screenshots |
-| Packaged | Playwright `_electron` with the packaged executable (`npm run test:packaged`, after `npm run dist`; the release workflow on every OS) | `tests/packaged/` | the packaged app's name is `mindal` and `isPackaged`; its window shows the default session; the `mindal` shim (`mindal.cmd` on Windows) lists it, types `echo mindal-smoke` and presses Enter; `session read` and the window show the output line |
+| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key, Shift+Enter's bytes from `keyInput`), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included; an id on every item, F11 off macOS only), the page menu's description of the installed menu for `win32` and `linux` (`pageMenu`: menus, items, separators, labels, accelerators and enabled state in order, `appMenu` dropped, path ids), `findMenuItem` and the `roleAction` table, the window frame per OS and `pageDrawsMenu` (`src/main/title-bar.ts`), the page menu's state (`menu-model.ts`: clicks, hover, keys, disabled items), the sidebar's context menu items and the popup's state (`context-menu.ts`: pointer, Up/Down, Home/End, Enter, Escape, disabled items and separators), the bar's and the OS window's title (`title.ts`), the bridge's `app.menu`, `app.runMenuItem`, `app.windowState` and `app.contextMenu` (refused where the page draws menus, checked params, the picked id passed through), the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app), path quoting for dropped files (`drop.ts`), wheel movement into rows (`wheel.ts`), the sidebar's width rules (`sidebar-width.ts`: clamping, the saved value, the drag's width), the column pacing during a sidebar drag (`column-pacer.ts`: the first change at once, later ones held to one per 100 ms with one refit scheduled, a refit at once at the drag's end), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load and the bar's memo), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, `setup claude` (merge, idempotence, backup, errors) and the nested-claude guard over process tables, SessionHost with a fake PTY (incl. readiness, write, press), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, none from a terminal with `swallowQueries`), session bars (`bar.test.ts`: items checked and normalized, meter and countdown text; `bar-template.test.ts`: the default template per plan, every block, the settings `meters` and `meter width`, level colours in both modes, the reset estimate (ahead, passed, without a reset time), the limits given, colours (names and hex), dropped parts, escapes, mistakes as red items; `cli.test.ts`: `reportedBarItems` and `reportedLimits` with the previous report's windows (kept until the old reset, the estimate after, ignored by an API-key line and when malformed); `bar-template-file.test.ts`: `bar.txt` or the default, `customizeBar`; `claude-plan.test.ts`: plan detection; `skill-bar.test.ts`: the skill's session bar section against the code), app settings (`settings.test.ts`: the table and the default file, `parseSettings` with each kind of problem, reading and creating the file, `setSettingInText` keeping comments, the comment column and unknown keys and refusing bad keys, values, broken YAML and non-map sections, the Model's `settings.changed`, the window's CSS variables; `bridge.test.ts`: `app.state`'s settings and `settings.changed` after a write to `settings.yaml`) |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder; run-core writing the default `settings.yaml` and sending `settings.changed` to a subscriber after `settings set` and a hand edit; `settings` and `settings set` without Mindal: plain and `--json` output, refusals that write nothing, a file that does not parse left as it is); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone); the status line command and the SessionEnd hook with `claudeEnv()` (`bar-report.test.ts`: a Max `.claude.json` with limits (the default line with the reset times in a fixed `TZ`), a reset already passed drawn as the estimate, a report without `five_hour` keeping the previous report's 5h part (until a report has it again or the bar is cleared), `meters: left` and `meter width: 6` in `bar.txt` and a wrong setting as a red item, an API key's cost, a changed-format `.claude.json`, no session ID (the guard starts no CLI, also in the note's command), silent and exit 0 without Mindal, for input that is not JSON and for a closed session, the note's command for a status line of the user's own, an edited `bar.txt` after `bar customize` with an unknown block, SessionEnd clearing with any input but `reason: "clear"` and without waiting for input that never ends, keeping the bar for `reason: "clear"` on a stdin left open, a fake nested `claude` changing nothing); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries |
+| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash; on Windows `USERPROFILE` = the temp home too and `pwsh -NoLogo -NoProfile`, prompts matched per shell) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; Shift+Enter delivers `ESC CR` and Enter `CR` to a raw-mode `cat -v`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; the wheel over a program that tracks the mouse sends one SGR wheel report per two rows scrolled (a large event several, small steps added up, up and down); a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; Shift+Enter in a locked session flashes the lock line, keeps it locked and reaches no program; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not; the title bar (`title-bar.spec.ts`): the window frame (off macOS `navigator.windowControlsOverlay` with the bar's height and no native menu bar after launch, a lone Alt and F10; on macOS the centred traffic lights), the title and the window title following the selection, a CLI rename and closing every session, drag and no-drag regions, the title centred and, at 600 px, cut with an ellipsis between the left part and the window buttons, full screen dropping the traffic lights' gap (macOS), the notice bar below the bar; the page menu (with `MINDAL_TEST_PAGE_MENU=1` on every OS) equal to `pageMenu()` of the installed menu, File → New Session, Go → Next Session, Edit → Copy / Paste on the terminal (the clipboard saved and restored), hover switching, keys, Esc and presses outside closing it with the focus back in the terminal, no key opening it (Alt, F10 and Alt+F reach `cat -v`); the sidebar's drag handle (`sidebar-resize.spec.ts`): 240 px at first launch, `ew-resize` on its border, a 100 px drag widening the sidebar by 100 px with fewer terminal columns and the keyboard still in the terminal, 160 px far left, the terminal area's 300 px far right, a double-click back to 240, a press on the scrolling list's right edge not resizing, the page menu's File list keeping its click over the border, the width kept across a relaunch, a drag going on over the title bar with no mouse report reaching a program tracking the mouse (`cat -v` under SGR any-motion tracking; not on Windows), the sidebar shrinking to 399 px in a 700 px window and back to its chosen 400 px when the window grows; off macOS only (CI, not run locally), the native menu's accelerators with its bar hidden through `webContents.sendInputEvent` (Ctrl+Shift+Q, F11 from a sidebar row, Ctrl+Shift+C/V); closing from the window (`close-confirm.spec.ts`, the native question replaced in main): a running program makes the ×, the shortcut and the context menu ask (Cancel keeps, Close closes), idle shells close at once, a workspace asks for its running session, the CLI never asks, an agent's close takes an open question away, a hidden window is shown first; the sidebar's context menu (drawn by the page with `MINDAL_TEST_PAGE_MENU=1`): its items, the outlined row and the unchanged selection, Esc and a press outside closing it with the focus back in the terminal (also when the right-click closed the page menu's open list), Rename… and the keys, Close Session, New Session and Close Workspace; on macOS the native menu with `Menu.prototype.popup` replaced in main (a pick before or after the close callback, Ctrl+click as the secondary click); the session bar (`session-bar.spec.ts`): two sessions fed by `mindal bar report` (a Max `.claude.json` with limits, an API key with a cost) show their own lines and switching sessions switches the line, a shell session has none and keeps the full terminal height, the default line with 10-cell meters of the part used, the percentage and the local reset times, meters coloured yellow and red by the part used (the hidden estimate meters beside them), the line gone after the SessionEnd hook; `bar set` items switching at their `from`/`until` with a countdown in minutes and a hex colour; a `bar.txt` line with `{plan|#ff8800}` and `{5h.reset}` (minutes), switching to the estimate (`0%`, the next clock time) when the 5-hour reset passes while shown, on the sidebar's background, 28px high; `mindal settings set bar.height 40`, `bar.font-size 16`, `bar.color '#ffffff'` changing the open window's bar (the terminal refits above it), a hand-written wrong value in `settings.yaml` showing the message and the fix hiding it, with screenshots |
+| Packaged | Playwright `_electron` with the packaged executable (`npm run test:packaged`, after `npm run dist`; the release workflow on every OS) | `tests/packaged/` | the packaged app's name is `mindal` and `isPackaged`; its window shows the default session; the `mindal` shim (`mindal.cmd` on Windows) lists it, types `echo mindal-smoke` and presses Enter; `session read` and the window show the output line; `mindal settings --json` reads the `settings.yaml` the app created (the `yaml` package loads) |
 | Perf | Playwright `_electron` (`npm run perf`, `tests/perf/playwright.config.ts`) | `tests/perf/` | the app with 20 sessions (the default shell plus 19 created through the CLI), 10 printing heavy output and one of them shown in the window: main's event-loop delay (`monitorEventLoopDelay`, minus its 1 ms interval), RSS, CPU and the app's total memory, idle and under load, printed as a table and written to `test-results/perf/`; the table's formatting is unit-tested (`report.ts`) |
 
 E2E screenshots go to `test-results/screenshots/`. CI (`.github/workflows/ci.yml`) runs

@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { Session, SessionId, Workspace, WorkspaceId } from '../core/types';
+import type { Session, SessionId, SettingsState, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -14,6 +14,7 @@ import {
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
+import { settingsMessage, settingsProperties } from './app-settings';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
@@ -52,11 +53,36 @@ errorBar.hidden = true;
 errorBar.setAttribute('role', 'alert');
 document.body.appendChild(errorBar);
 let errorTimer = 0;
+/** Whether the message shown is about the settings file (fixing the file takes it away). */
+let errorFromSettings = false;
 function showError(error: unknown): void {
   errorBar.textContent = error instanceof Error ? error.message : String(error);
   errorBar.hidden = false;
+  errorFromSettings = false;
   clearTimeout(errorTimer);
   errorTimer = window.setTimeout(() => (errorBar.hidden = true), 5000);
+}
+
+/** Whether settings have been applied (an event that arrives before `app.state` wins over its answer). */
+let settingsKnown = false;
+
+/**
+ * Applies the app settings: the session bar's height, text size and colour (the terminal area's
+ * ResizeObserver refits the shown terminal to the space the bar leaves). The file's problems show
+ * at the bottom of the window; settings without problems take away a message about the file.
+ */
+function applySettings(settings: SettingsState): void {
+  settingsKnown = true;
+  for (const [name, value] of settingsProperties(settings.values)) document.documentElement.style.setProperty(name, value);
+  const message = settingsMessage(settings);
+  if (message !== null) {
+    showError(message);
+    errorFromSettings = true;
+  } else if (errorFromSettings && !errorBar.hidden) {
+    clearTimeout(errorTimer);
+    errorBar.hidden = true;
+    errorFromSettings = false;
+  }
 }
 
 /**
@@ -261,7 +287,7 @@ function runCommand(command: AppCommand): void {
 }
 
 // Subscribe first: events that arrive before the state are applied on top of it.
-api.onEvent((message) => state.apply(message));
+api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
 // The window's full-screen state: a message that arrives before the first answer wins over it.
@@ -314,4 +340,5 @@ void (async () => {
   const initial = await run<WindowState>('app.state');
   state.load(initial ?? { workspaces: [], sessions: [] });
   if (initial?.notice) showNotice(initial.notice);
+  if (initial && !settingsKnown) applySettings(initial.settings);
 })();

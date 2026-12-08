@@ -75,6 +75,9 @@ export class AppState {
       case 'session.closed':
         this.removeSession(message.data.id);
         break;
+      case 'settings.changed':
+        // Not part of the sidebar's state: the window applies the settings itself (`main.ts`).
+        break;
       default:
         this.sessions.set(message.data.id, message.data);
     }
