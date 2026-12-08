@@ -3,9 +3,9 @@
 // API, and `shutdown()`.
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
-import { watch, type FSWatcher } from 'node:fs';
+import { realpathSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
@@ -17,7 +17,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { ensureSettingsFile, readSettings, SETTINGS_FILE } from './settings';
+import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
@@ -142,6 +142,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   } catch (error) {
     console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
   }
+  // Watched before the first read, so a change saved while the core starts reaches the Model (the
+  // callback runs on a timer, after the Model exists).
+  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
 
   const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000), settings: readSettings(dataDir) });
   const persistence = new Persistence({
@@ -240,6 +243,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     persistence.saveNow();
   } catch (error) {
     // Do not leave started shells behind without a handle to stop them.
+    settingsWatcher.close();
     unsubscribe();
     persistence.dispose();
     await host.dispose();
@@ -296,8 +300,6 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   api?.serve({ model, dispatch });
 
-  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
-
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (): Promise<void> => {
     shutdownPromise ??= (async () => {
@@ -341,37 +343,48 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
 /**
  * Watches the data folder for changes to `settings.yaml` and calls `changed` once they have
  * settled for `debounceMs`. The folder is watched, not the file: an editor's save and
- * `atomicWrite` replace the file by a rename, which ends a watch on the file itself. A watch that
- * fails (or cannot start) is reported and the settings stay as they are.
+ * `atomicWrite` replace the file by a rename, which ends a watch on the file itself. When
+ * `settings.yaml` is a symbolic link (into a dotfiles repository), the linked file's folder is
+ * watched too: `settings set` and an editor change the linked file there. A watch that fails (or
+ * cannot start) is reported and the settings stay as they are.
  */
 function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void } {
   let timer: NodeJS.Timeout | undefined;
-  let watcher: FSWatcher | null = null;
+  const watchers: FSWatcher[] = [];
   const close = (): void => {
     clearTimeout(timer);
-    watcher?.close();
-    watcher = null;
+    for (const watcher of watchers.splice(0)) watcher.close();
   };
+  const watchFolder = (folder: string, name: string): void => {
+    try {
+      const watcher = watch(folder, { persistent: false }, (_event, filename) => {
+        // Some platforms give no file name: any change may be the settings then.
+        if (filename !== null && filename.toString() !== name) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          try {
+            changed();
+          } catch (error) {
+            console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
+          }
+        }, debounceMs);
+        timer.unref();
+      });
+      watchers.push(watcher);
+      watcher.on('error', (error) => {
+        console.error(`Mindal: watching ${SETTINGS_FILE} stopped:`, error);
+        close();
+      });
+    } catch (error) {
+      console.error(`Mindal: watching ${SETTINGS_FILE} failed:`, error);
+    }
+  };
+  watchFolder(dataDir, SETTINGS_FILE);
   try {
-    watcher = watch(dataDir, { persistent: false }, (_event, filename) => {
-      // Some platforms give no file name: any change may be the settings then.
-      if (filename !== null && filename.toString() !== SETTINGS_FILE) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        try {
-          changed();
-        } catch (error) {
-          console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
-        }
-      }, debounceMs);
-      timer.unref();
-    });
-    watcher.on('error', (error) => {
-      console.error(`Mindal: watching ${SETTINGS_FILE} stopped:`, error);
-      close();
-    });
+    const target = linkTarget(settingsPath(dataDir));
+    if (target !== join(realpathSync(dataDir), SETTINGS_FILE)) watchFolder(dirname(target), basename(target));
   } catch (error) {
-    console.error(`Mindal: watching ${SETTINGS_FILE} failed:`, error);
+    console.error(`Mindal: following the ${SETTINGS_FILE} link failed:`, error);
   }
   return { close };
 }

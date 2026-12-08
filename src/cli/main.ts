@@ -14,7 +14,7 @@ import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBar
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
-import { DEFAULT_SETTINGS_TEXT, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
+import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { ConnectionLostError, dataDirFrom, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
@@ -665,7 +665,8 @@ export const COMMANDS: Command[] = [
         throw error;
       }
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-      atomicWrite(path, edited, fileMode(path) ?? 0o644);
+      // Through a symbolic link to the linked file, so the link stays.
+      atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
       const state = parseSettings(edited);
       const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
       return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };

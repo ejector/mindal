@@ -228,7 +228,7 @@ without it fails at start; checked with `npm run dist && npm run test:packaged`)
   default (28, 12, `#d4d4d4`), check (integer 20–48, integer 9–20, a hex colour `#rgb` or
   `#rrggbb`), comment. One place: the default file, the checks, `mindal
   settings` and the skill's table follow it.
-- `AppSettings` type `{bar: {height: number, fontSize: number, color: string}}` (in `types.ts`, the renderer
+- `AppSettings` type `{bar: {height: number, 'font-size': number, color: string}}` (in `types.ts`, the renderer
   imports it); `SettingsState {values: AppSettings, errors: string[]}`.
 - `parseSettings(text): SettingsState` — YAML parse errors, an unknown key, a non-integer or
   out-of-range value each give an error naming the key and the allowed range (`settings.yaml:
@@ -365,7 +365,7 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - [x] Docs: skill "Settings" section (the file, the commands, the keys, show a broken-YAML refusal to the person, where each bar setting lives), README, ARCHITECTURE.md (settings, event, CLI table), AGENTS.md (source layout `settings.ts`; the temp data folder holds `settings.yaml`)
 
 ### Task 5: The bar's look (user-facing)
-- [ ] `src/renderer/styles.css`: `--session-bar-height: 28px`, `--session-bar-font-size: 12px`, `--session-bar-color: #d4d4d4` (the bar's text and `[data-color='default']`; `dim`, separators and level colours keep theirs); `#session-bar` background `var(--sidebar-bg)`, font size from the variable, text centred vertically, meters at the font size + 2, top border kept; the error message keeps above the bar
+- [x] `src/renderer/styles.css`: `--session-bar-height: 28px`, `--session-bar-font-size: 12px`, `--session-bar-color: #d4d4d4` (the bar's text and `[data-color='default']`; `dim`, separators and level colours keep theirs); `#session-bar` background `var(--sidebar-bg)`, font size from the variable, text centred vertically, meters at the font size + 2, top border kept; the error message keeps above the bar
 - [ ] E2E (`tests/e2e/session-bar.spec.ts`): the default line with 10-cell meters, the percentage and the clock time; a countdown without seconds through a `bar.txt` with `{5h.reset}`; a reset passing while shown switches to the estimate (`0%`, the new clock time; `resets_at` a few seconds ahead); the bar's background is the sidebar's and its height 28px; `{plan|#ff8800}` in `bar.txt` draws the plan in that colour; `mindal settings set bar.height 40`, `bar.font-size 16` and `bar.color '#ffffff'` change the open window's bar, the terminal then has fewer rows (`terminalSize`) and its last row stays above the bar; a hand-written wrong value shows the message, and fixing the file hides it; screenshots in `test-results/screenshots/`
 - [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots
 - [ ] `npm run dist && npm run test:packaged` pass (the packaged app starts with `yaml`)
@@ -417,3 +417,8 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - An `events.subscribe` with a workspace filter does not get `settings.changed`. Proposed by: coder. Why: the settings belong to no workspace; `mindal events --workspace` promises only that workspace's events.
 - `settings set` replaces a value's text in place (the comment's column kept where the spaces allow) and keeps the file's mode; a key or section that is missing is added through the YAML document. Proposed by: coder. Why: a hand-aligned file stays as the person wrote it.
 - The settings' problems show one per line in the window's error message (`white-space: pre-line`). Proposed by: coder. Why: a file can have several problems at once.
+- Not done: an unknown setting such as `bar.colour` could suggest the nearest key (`bar.color`). Proposed by: user agent. Why: beyond the task.
+- The settings' JSON (`settings --json`, `settings.changed`, `app.state`) uses the file's keys (`{"bar": {"font-size": …}}`); `AppSettings` has the same shape, without a conversion. Proposed by: review. Why: a script reading `bar["font-size"]` after `settings set bar.font-size` must find it.
+- A `settings.yaml` that is a symbolic link stays one: `settings set` and the first start write the linked file (`linkTarget`), and the core watches the linked file's folder too. Proposed by: review. Why: a settings file kept in a dotfiles repository must keep getting the changes.
+- An alias (`font-size: *h`) reads as its anchored value; `settings set` refuses to change a value that another setting shares through an anchor. Proposed by: review. Why: editing the anchored value would silently change the other setting too.
+- The settings watcher starts before the first read of `settings.yaml`. Proposed by: review. Why: a change saved while the core starts would otherwise never reach the Model.

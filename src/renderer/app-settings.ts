@@ -6,7 +6,7 @@ import type { AppSettings, SettingsState } from '../core/types';
 export function settingsProperties(values: AppSettings): [string, string][] {
   return [
     ['--session-bar-height', `${values.bar.height}px`],
-    ['--session-bar-font-size', `${values.bar.fontSize}px`],
+    ['--session-bar-font-size', `${values.bar['font-size']}px`],
     ['--session-bar-color', values.bar.color],
   ];
 }

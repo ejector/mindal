@@ -1,7 +1,7 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -259,7 +259,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
       // A hand edit with a wrong value: its default, and the problem.
       writeFileSync(path, 'bar:\n  height: 40\n  font-size: 99\n');
       await vi.waitFor(() => expect(changes.at(-1)?.errors).toEqual(['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used']), { timeout: 5000 });
-      expect(changes.at(-1)?.values.bar).toEqual({ height: 40, fontSize: 12, color: '#d4d4d4' });
+      expect(changes.at(-1)?.values.bar).toEqual({ height: 40, 'font-size': 12, color: '#d4d4d4' });
     } finally {
       client.close();
       writeFileSync(path, DEFAULT_SETTINGS_TEXT);
@@ -382,12 +382,12 @@ describe('mindal CLI without a running Mindal', () => {
     // `set` writes the default file with the one change.
     expect(await json(['settings', 'set', 'bar.font-size', '16'], { env: senv })).toEqual({
       path,
-      values: { bar: { height: 28, fontSize: 16, color: '#d4d4d4' } },
+      values: { bar: { height: 28, 'font-size': 16, color: '#d4d4d4' } },
       errors: [],
     });
     expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT.replace('font-size: 12', 'font-size: 16'));
     expect(await ok(['settings', 'set', 'bar.color', '#FFFFFF'], { env: senv })).toBe(`bar.color set in ${path}`);
-    expect(await json(['settings'], { env: senv })).toEqual({ path, values: { bar: { height: 28, fontSize: 16, color: '#ffffff' } }, errors: [] });
+    expect(await json(['settings'], { env: senv })).toEqual({ path, values: { bar: { height: 28, 'font-size': 16, color: '#ffffff' } }, errors: [] });
     expect(readFileSync(path, 'utf8')).toContain('# session bar text colour');
 
     // Refusals are usage errors and write nothing.
@@ -409,6 +409,20 @@ describe('mindal CLI without a running Mindal', () => {
     const shown = await cli(['settings'], { env: senv });
     expect(shown.code).toBe(0);
     expect(shown.stdout).toContain('Problems:\n  settings.yaml: All mapping items must start at the same column at line 3, column 1; the defaults are used');
+  });
+
+  it('settings set writes through a symbolic link, which stays a link', async () => {
+    const settingsDir = join(root, 'settings-link');
+    const dotfiles = join(root, 'dotfiles');
+    mkdirSync(settingsDir);
+    mkdirSync(dotfiles);
+    const target = join(dotfiles, 'mindal.yaml');
+    writeFileSync(target, DEFAULT_SETTINGS_TEXT);
+    const path = join(settingsDir, 'settings.yaml');
+    symlinkSync(target, path);
+    expect(await ok(['settings', 'set', 'bar.height', '30'], { env: { MINDAL_DATA_DIR: settingsDir } })).toBe(`bar.height set in ${path}`);
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT.replace('height: 28', 'height: 30'));
   });
 
   it('exits 2 for bad arguments before looking for Mindal', async () => {

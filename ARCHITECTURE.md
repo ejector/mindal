@@ -70,7 +70,7 @@ window draws under the selected session's terminal; plan in
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules, session bars | **implemented** (state only; processes follow its events) |
 | Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown, a time and the line (`meterText`, `formatRemaining`, `timeText`, `barItemText`, `barText`), which items are shown when (`itemVisible`, `countdownTarget`, `timeTarget`) and the line's next change (`nextBarChange`); no Node APIs: the renderer and the CLI import it | **implemented** |
-| Settings | `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment), parsing with errors (`parseSettings`), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettings`, `ensureSettingsFile`) and editing one value in place (`setSettingInText`); the window's CSS variables and message from them (`app-settings.ts`, no DOM) | **implemented** |
+| Settings | `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment), parsing with errors (`parseSettings`), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettings`, `ensureSettingsFile`), the file a write goes to through a symbolic link (`linkTarget`) and editing one value in place (`setSettingInText`); the window's CSS variables and message from them (`app-settings.ts`, no DOM) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
@@ -283,7 +283,8 @@ window draws under the selected session's terminal; plan in
 data folder fails before it reads or writes the state), runs `beforeStart` (run-core writes its
 shim there), installs the shell-integration scripts
 into `<dataDir>/shell-integration`, writes `<dataDir>/settings.yaml` with the defaults and comments
-when there is none (`ensureSettingsFile`; a failure is logged), creates the Model with the
+when there is none (`ensureSettingsFile`; a failure is logged), starts watching it (below; before
+the first read, so a change saved during the start is not missed), creates the Model with the
 settings read from it (`readSettings`), the Persistence and the SessionHost
 (shell = the override or the default shell; exec sessions use the login environment captured
 once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), wires them, and at the
@@ -297,10 +298,11 @@ end starts serving the API (`core.api`):
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
-  and `atomicWrite` replace it by a rename) for changes to `settings.yaml`; 100 ms after the last
+  and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
+  file's folder when `settings.yaml` is a symbolic link; 100 ms after the last
   one (`settingsDebounceMs`) the file is read again and `model.setSettings` sends
   `settings.changed`. `core.settings()` gives the settings in use. A watch that fails is logged and
-  the settings stay; the watcher closes at shutdown.
+  the settings stay; the watcher closes at shutdown or when the start fails.
 - Startup: restore the saved state (below), or on a missing or corrupted `state.json` create
   workspace `default` in the home folder with one shell session; the state is saved at once.
   `core.corruptStateCopy` is the kept copy of a corrupted file (else null). Snapshot files of
@@ -811,7 +813,7 @@ Mindal is not running.
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
-| `settings set <key> <value>` | — (edits `<dataDir>/settings.yaml`, or the default text when it is missing, with `setSettingInText` and `atomicWrite`, keeping the file's mode; a running Mindal picks the change up through its watcher) | `<key> set in <path>`, then the file's other problems; an unknown key, a wrong value, or a file that does not parse (named with its YAML problem and line, left as it is) is a usage error (exit 2) |
+| `settings set <key> <value>` | — (edits `<dataDir>/settings.yaml`, or the default text when it is missing, with `setSettingInText` and `atomicWrite`, keeping the file's mode; a symbolic link stays and its file is written (`linkTarget`); a running Mindal picks the change up through its watcher) | `<key> set in <path>`, then the file's other problems; an unknown key, a wrong value, or a file that does not parse (named with its YAML problem and line, left as it is) is a usage error (exit 2) |
 | `skill show` | — | `src/cli/skill.md` |
 | `setup claude` | — | what was installed |
 

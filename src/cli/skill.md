@@ -322,8 +322,11 @@ The open window applies a saved change at once; both commands work without a run
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
 refuses a `settings.yaml` that does not parse (a half-done hand edit): it names the YAML problem
 and its line and leaves the file as it is; show that error to the person rather than rewriting
-the file. A hand edit with a wrong value, an unknown key or broken YAML shows a message at the
-bottom of the window and that setting's default is used; `mindal settings` lists the problems.
+the file. A hand edit with a problem shows a message at the bottom of the window, and
+`mindal settings` lists the problems: a wrong value gives that setting's default, broken YAML
+gives all the defaults, and an unknown key is only reported.
+`mindal settings --json` prints `{"path", "values", "errors"}`, with the values under the file's
+keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}}`.
 In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment.
 
 ## Output and exit codes

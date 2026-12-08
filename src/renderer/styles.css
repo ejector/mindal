@@ -21,8 +21,12 @@
   --blocked: #e9a23b;
   --done: #3fb950;
   --working: #3794ff;
-  /* The session bar's height (border included): the error message keeps above it. */
-  --session-bar-height: 22px;
+  /* The session bar's height (border included; the error message keeps above it), text size and
+     colour: main.ts sets them from the app settings (`bar.height`, `bar.font-size`, `bar.color`
+     in settings.yaml); these are the settings' defaults. */
+  --session-bar-height: 28px;
+  --session-bar-font-size: 12px;
+  --session-bar-color: #d4d4d4;
 }
 
 html,
@@ -572,17 +576,18 @@ body.sidebar-resizing * {
 }
 
 /* The session bar: the selected session's items in one line under the terminal, left-aligned
-   and drawn back to back; no height when the session has none. */
+   and drawn back to back, on the sidebar's background; no height when the session has none. The
+   line fills the height under the border, so the text sits in the middle. */
 #session-bar {
   flex: none;
   box-sizing: border-box;
   height: var(--session-bar-height);
-  padding: 3px 12px;
+  padding: 0 12px;
   border-top: 1px solid var(--border);
-  background: var(--terminal-bg);
-  color: #d4d4d4;
-  font-size: 11px;
-  line-height: 15px;
+  background: var(--sidebar-bg);
+  color: var(--session-bar-color);
+  font-size: var(--session-bar-font-size);
+  line-height: calc(var(--session-bar-height) - 1px);
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -607,7 +612,7 @@ body.sidebar-resizing * {
    making the line taller. */
 #session-bar .bar-meter {
   font-family: var(--terminal-font, monospace);
-  font-size: 13px;
+  font-size: calc(var(--session-bar-font-size) + 2px);
   line-height: 0;
   vertical-align: 1px;
 }
@@ -623,7 +628,7 @@ body.sidebar-resizing * {
 }
 
 #session-bar [data-color='default'] {
-  color: #d4d4d4;
+  color: var(--session-bar-color);
 }
 
 #session-bar [data-color='green'] {

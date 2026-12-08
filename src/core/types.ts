@@ -106,7 +106,7 @@ export interface AppSettings {
     /** The session bar's height in CSS pixels (20–48). */
     height: number;
     /** The session bar's text size in CSS pixels (9–20). */
-    fontSize: number;
+    'font-size': number;
     /** The colour of the session bar's text without a colour of its own: `#rgb` / `#rrggbb`, lower-case. */
     color: string;
   };

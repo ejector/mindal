@@ -3,9 +3,9 @@
 // the file with the defaults and comments at its first start, re-reads it when it changes and sends
 // `settings.changed`; `mindal settings set` edits it in place, keeping its comments and unknown keys.
 // Host-free: plain Node and the `yaml` package.
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { isMap, isScalar, parseDocument, type Document } from 'yaml';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { isAlias, isMap, isScalar, parseDocument, type Document } from 'yaml';
 import { atomicWrite } from './atomic-write';
 import { MindalError, type AppSettings, type SettingsState } from './types';
 
@@ -88,13 +88,13 @@ function colorSetting(
 /** Every setting, in the order of the default file. */
 export const SETTINGS: readonly SettingSpec[] = [
   integerSetting('bar.height', 20, 48, 28, 'session bar height, 20–48 px', (v) => ({ get: () => v.bar.height, set: (x) => (v.bar.height = x) })),
-  integerSetting('bar.font-size', 9, 20, 12, 'session bar text, 9–20 px', (v) => ({ get: () => v.bar.fontSize, set: (x) => (v.bar.fontSize = x) })),
+  integerSetting('bar.font-size', 9, 20, 12, 'session bar text, 9–20 px', (v) => ({ get: () => v.bar['font-size'], set: (x) => (v.bar['font-size'] = x) })),
   colorSetting('bar.color', '#d4d4d4', 'session bar text colour, #rgb or #rrggbb', (v) => ({ get: () => v.bar.color, set: (x) => (v.bar.color = x) })),
 ];
 
 /** The defaults of every setting. */
 export function defaultSettings(): AppSettings {
-  const values: AppSettings = { bar: { height: 0, fontSize: 0, color: '' } };
+  const values: AppSettings = { bar: { height: 0, 'font-size': 0, color: '' } };
   for (const spec of SETTINGS) spec.apply(values, spec.default);
   return values;
 }
@@ -179,7 +179,9 @@ export function parseSettings(text: string): SettingsState {
         errors.push(`${SETTINGS_FILE}: unknown setting ${key}`);
         continue;
       }
-      const raw = isScalar(item.value) ? item.value.value : item.value;
+      // An alias (`font-size: *h`) reads as the anchored value.
+      const node = isAlias(item.value) ? item.value.resolve(doc) : item.value;
+      const raw = isScalar(node) ? node.value : node;
       const value = spec.check(raw);
       if (value === undefined) {
         errors.push(`${SETTINGS_FILE}: ${key} must be ${spec.allowed}; ${String(spec.default)} is used`);
@@ -233,8 +235,36 @@ export function ensureSettingsFile(dataDir: string): boolean {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  atomicWrite(path, DEFAULT_SETTINGS_TEXT, 0o644);
+  atomicWrite(linkTarget(path), DEFAULT_SETTINGS_TEXT, 0o644);
   return true;
+}
+
+/**
+ * The file a write to `path` must replace: the target of a symbolic link (or a chain of them),
+ * also one that is not there yet, so that `atomicWrite`'s rename replaces the linked file, not
+ * the link (a `settings.yaml` kept in a dotfiles repository stays linked). `path` itself when
+ * it is no link.
+ */
+export function linkTarget(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  // Missing, or a dangling link: follow the links by hand to the name that is not there.
+  let current = path;
+  for (let hops = 0; hops < 40; hops++) {
+    let target: string;
+    try {
+      if (!lstatSync(current).isSymbolicLink()) return current;
+      target = readlinkSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return current;
+      throw error;
+    }
+    current = resolve(realpathSync(dirname(current)), target);
+  }
+  throw new Error(`${path}: too many symbolic links`);
 }
 
 /** The setting with this key; an unknown key is an `invalid_params` error listing the keys. */
@@ -273,13 +303,29 @@ export function setSettingInText(text: string, key: string, valueText: string): 
   if (isScalar(node) && node.range) {
     const [start, end] = node.range;
     const spliced = text.slice(0, start) + keepCommentColumn(yamlSource(value), end - start, text.slice(end));
-    if (readsBack(spliced, spec, value)) return spliced;
+    if (readsBack(spliced, spec, value)) return othersKept(text, spliced, spec, unchanged);
   }
   // `bar:` without settings: a map takes the empty value's place.
   if (emptyBody && isMap(root) && root.has(section)) doc.setIn([section], doc.createNode({}));
   doc.setIn([section, name], value);
   const edited = doc.toString();
   if (!readsBack(edited, spec, value)) throw new MindalError('internal', `${SETTINGS_FILE}: ${key} could not be written; ${unchanged}`);
+  return othersKept(text, edited, spec, unchanged);
+}
+
+/**
+ * `edited` when every setting but `spec`'s reads as in `text`; otherwise an `invalid_params`
+ * error: the value is shared with another setting (a YAML anchor and its alias), which an edit of
+ * one value would change too.
+ */
+function othersKept(text: string, edited: string, spec: SettingSpec, unchanged: string): string {
+  const before = parseSettings(text).values;
+  const after = parseSettings(edited).values;
+  const changed = SETTINGS.filter((other) => other !== spec && other.get(before) !== other.get(after));
+  if (changed.length > 0) {
+    const keys = changed.map((other) => other.key).join(', ');
+    throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${spec.key} shares its value with ${keys} (a YAML anchor); edit the file by hand; ${unchanged}`);
+  }
   return edited;
 }
 

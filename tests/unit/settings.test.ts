@@ -1,6 +1,6 @@
 // App settings (`settings.yaml`): parsing, the default file, reading, creating and editing it, the
 // window's view of them. Temp folders only.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import {
   DEFAULT_SETTINGS_TEXT,
   defaultSettings,
   ensureSettingsFile,
+  linkTarget,
   parseSettings,
   readSettings,
   SETTINGS,
@@ -28,7 +29,7 @@ function dataDir(): string {
   return dir;
 }
 
-const DEFAULTS = { bar: { height: 28, fontSize: 12, color: '#d4d4d4' } };
+const DEFAULTS = { bar: { height: 28, 'font-size': 12, color: '#d4d4d4' } };
 
 /** The error `setSettingInText` throws. */
 function refusal(text: string, key: string, value: string): MindalError {
@@ -73,7 +74,7 @@ describe('parseSettings', () => {
 
   it('reads the values, a hex colour lower-cased', () => {
     expect(parseSettings('bar:\n  height: 40\n  font-size: 16\n  color: "#FFF"\n')).toEqual({
-      values: { bar: { height: 40, fontSize: 16, color: '#fff' } },
+      values: { bar: { height: 40, 'font-size': 16, color: '#fff' } },
       errors: [],
     });
     expect(parseSettings('bar: {height: 20}\n').values.bar.height).toBe(20);
@@ -95,7 +96,7 @@ describe('parseSettings', () => {
 
   it('keeps the good values next to a wrong one', () => {
     const state = parseSettings('bar:\n  height: 19\n  font-size: 9\n');
-    expect(state.values.bar).toEqual({ height: 28, fontSize: 9, color: '#d4d4d4' });
+    expect(state.values.bar).toEqual({ height: 28, 'font-size': 9, color: '#d4d4d4' });
     expect(state.errors).toHaveLength(1);
   });
 
@@ -152,7 +153,7 @@ describe('setSettingInText', () => {
     const colour = setSettingInText(text, 'bar.color', '#FFF');
     expect(colour).toContain('  color: "#fff"     # session bar text colour');
     expect(setSettingInText(colour, 'bar.color', '#ffffff')).toContain('  color: "#ffffff"  # session bar text colour');
-    expect(parseSettings(setSettingInText(DEFAULT_SETTINGS_TEXT, 'bar.font-size', '9')).values.bar.fontSize).toBe(9);
+    expect(parseSettings(setSettingInText(DEFAULT_SETTINGS_TEXT, 'bar.font-size', '9')).values.bar['font-size']).toBe(9);
   });
 
   it('keeps unknown keys and other comments, and adds a missing key or section', () => {
@@ -162,7 +163,7 @@ describe('setSettingInText', () => {
     expect(edited).toContain('height: 30 # tall');
     expect(edited).toContain('shadow: yes');
     expect(edited).toContain('theme: dark # later');
-    expect(parseSettings(edited).values.bar).toEqual({ height: 30, fontSize: 14, color: '#d4d4d4' });
+    expect(parseSettings(edited).values.bar).toEqual({ height: 30, 'font-size': 14, color: '#d4d4d4' });
     expect(parseSettings(setSettingInText('theme: dark\n', 'bar.height', '22')).values.bar.height).toBe(22);
     expect(parseSettings(setSettingInText('', 'bar.color', '#123')).values.bar.color).toBe('#123');
     expect(parseSettings(setSettingInText('bar:\n', 'bar.height', '25')).values.bar.height).toBe(25);
@@ -189,6 +190,46 @@ describe('setSettingInText', () => {
     expect(refusal('- one\n', 'bar.height', '30').message).toBe('settings.yaml: the file is not a map of settings; settings.yaml was not changed');
     expect(refusal('bar: 30\n', 'bar.height', '30').message).toBe('settings.yaml: bar is not a map of settings; settings.yaml was not changed');
     expect(refusal('bar: [1]\n', 'bar.height', '30').code).toBe('invalid_params');
+  });
+
+  it('refuses a value shared with another setting through a YAML anchor', () => {
+    const text = 'bar:\n  height: &h 20\n  font-size: *h\n';
+    expect(parseSettings(text).values.bar).toEqual({ height: 20, 'font-size': 20, color: '#d4d4d4' });
+    expect(refusal(text, 'bar.height', '30')).toMatchObject({
+      code: 'invalid_params',
+      message: 'settings.yaml: bar.height shares its value with bar.font-size (a YAML anchor); edit the file by hand; settings.yaml was not changed',
+    });
+    // The alias's own setting can change: only it moves.
+    expect(parseSettings(setSettingInText(text, 'bar.font-size', '14')).values.bar).toEqual({ height: 20, 'font-size': 14, color: '#d4d4d4' });
+  });
+});
+
+describe('linkTarget', () => {
+  it('gives the file a symbolic link points to, also a dangling one, and a plain path as it is', () => {
+    const dir = realpathSync(dataDir());
+    const file = join(dir, 'real.yaml');
+    writeFileSync(file, 'bar:\n');
+    const link = join(dir, 'link.yaml');
+    symlinkSync('real.yaml', link);
+    const chain = join(dir, 'chain.yaml');
+    symlinkSync(link, chain);
+    expect(linkTarget(link)).toBe(file);
+    expect(linkTarget(chain)).toBe(file);
+    expect(linkTarget(file)).toBe(file);
+    expect(linkTarget(join(dir, 'missing.yaml'))).toBe(join(dir, 'missing.yaml'));
+    const dangling = join(dir, 'dangling.yaml');
+    symlinkSync(join(dir, 'later', '..', 'gone.yaml'), dangling);
+    mkdirSync(join(dir, 'later'));
+    expect(linkTarget(dangling)).toBe(join(dir, 'gone.yaml'));
+  });
+
+  it('lets ensureSettingsFile write the default file through a dangling link, which stays a link', () => {
+    const dir = realpathSync(dataDir());
+    const target = join(dir, 'dotfiles.yaml');
+    symlinkSync(target, settingsPath(dir));
+    expect(ensureSettingsFile(dir)).toBe(true);
+    expect(lstatSync(settingsPath(dir)).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
   });
 });
 
@@ -225,7 +266,7 @@ describe('the skill', () => {
 
 describe('the window applies the settings', () => {
   it('sets the bar variables and shows the problems', () => {
-    expect(settingsProperties({ bar: { height: 40, fontSize: 16, color: '#ffffff' } })).toEqual([
+    expect(settingsProperties({ bar: { height: 40, 'font-size': 16, color: '#ffffff' } })).toEqual([
       ['--session-bar-height', '40px'],
       ['--session-bar-font-size', '16px'],
       ['--session-bar-color', '#ffffff'],
