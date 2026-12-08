@@ -45,9 +45,17 @@ describe('foregroundOf', () => {
     expect(foregroundOf(table(['200 200 200 sleep']), 100)).toBeNull();
   });
 
-  it('keeps spaces in a program name and drops a login shell dash', () => {
-    const app = table(['100 100 300 zsh', '300 300 300 /Applications/My App.app/Contents/MacOS/My App']);
-    expect(foregroundOf(app, 100)).toBe('My App');
+  it('keeps spaces in an existing path and drops a login shell dash', () => {
+    const path = '/Applications/My App.app/Contents/MacOS/My App';
+    const app = table(['100 100 300 zsh', `300 300 300 ${path}`]);
+    expect(foregroundOf(app, 100, (comm) => comm === path)).toBe('My App');
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 -bash']), 100)).toBe('bash');
+  });
+
+  it('names a process title by its first word', () => {
+    const exists = () => true;
+    expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 npm start']), 100, exists)).toBe('npm');
+    expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 node ./server/index.js']), 100, exists)).toBe('node');
+    expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 /usr/bin/node ./server/index.js']), 100, () => false)).toBe('node');
   });
 });

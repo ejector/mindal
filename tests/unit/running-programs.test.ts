@@ -53,7 +53,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function setup() {
+async function setup(loginEnv: Record<string, string> | Promise<Record<string, string>> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mindal-running-'));
   roots.push(root);
   const home = join(root, 'home');
@@ -65,7 +65,7 @@ async function setup() {
     backend,
     shellOverride: '/bin/sh',
     shellEnv: {},
-    loginEnv: {},
+    loginEnv,
     snapshotIntervalMs: 60_000,
     host: { killGraceMs: 10 },
   });
@@ -87,10 +87,14 @@ describe('core.runningPrograms', () => {
   });
 
   it('names a running exec session by its program, and leaves it out once it has exited', async () => {
-    const { core, backend, shell } = await setup();
+    let releaseEnv!: (env: Record<string, string>) => void;
+    const { core, backend, shell } = await setup(new Promise((resolve) => (releaseEnv = resolve)));
     const exec = (await core.dispatch('session.create', { workspace: shell.workspace, exec: 'FOO=1 /usr/bin/npm run dev' })) as Session;
     // The exec session counts at once, even before its process started (it waits for the login env).
+    expect(backend.spawned).toHaveLength(1); // the shell only
     expect(await core.runningPrograms([exec.id])).toEqual(new Map([[exec.id, 'npm']]));
+    expect(backend.spawned).toHaveLength(1);
+    releaseEnv({});
     await vi.waitFor(() => expect(backend.spawned).toHaveLength(2));
     backend.last().exit(0);
     expect(core.model.getSession(exec.id)?.state).toBe('exited');

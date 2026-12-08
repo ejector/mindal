@@ -93,6 +93,8 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     await vi.waitFor(async () => expect(await s.runningProgram()).toBe('sleep'), { timeout: 10_000, interval: 50 });
     // A background job is not what a close would interrupt.
     s.input('\x03');
+    s.input(`echo after-int\r`);
+    await waitForLine(s, (l) => l === 'after-int');
     s.input(`sleep 100 &\r`);
     s.input(`echo bg-started\r`);
     await waitForLine(s, (l) => l === 'bg-started');
