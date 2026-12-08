@@ -15,7 +15,7 @@ import { appPage } from './app-page';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
-import { corruptStateNotice, quitConfirmMessage } from './lifecycle';
+import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
 import { pageDrawsMenu } from './title-bar';
@@ -115,6 +115,27 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
   return true;
 }
 
+/**
+ * Asks before closing a session or workspace a program runs in: Close (the default, as VS Code's
+ * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS. `signal` takes
+ * the question away (an agent closed the target). `MINDAL_TEST_AUTO_CONFIRM=1` answers Close (tests).
+ */
+async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<boolean> {
+  if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return true;
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    buttons: ['Close', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: question.message,
+    detail: question.detail,
+    signal,
+  };
+  const parent = window && !window.isDestroyed() ? window : null;
+  const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  return response === 0;
+}
+
 /** A failed start: says why, stops what already started and exits 1. */
 async function failStart(error: unknown): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
@@ -162,6 +183,7 @@ async function start(): Promise<void> {
       appMenu,
       runMenuItem,
       windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
+      confirmClose,
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),

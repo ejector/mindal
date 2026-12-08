@@ -50,6 +50,11 @@ Quit?`. On the next start every workspace and session comes back with its previo
 `── restarted · <date> ──` line and a new shell in the last folder; programs started with
 `--exec` are not restarted.
 
+Closing a session or workspace from the window (its `×` or ⌘W / Ctrl+Shift+W) asks first when
+a program other than the shell runs in it, e.g. `Close session "shell"? "claude" is still
+running.`; an idle shell or an exited session closes at once. `mindal session close` and
+`mindal workspace close` never ask.
+
 ## The `mindal` CLI
 
 Every session gets the `mindal` command on its `PATH`: Mindal writes a small shim to

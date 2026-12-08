@@ -9,7 +9,10 @@
 //   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
 //   hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
 //   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
-//   as the native menu does) and `app.windowState` (full screen or not).
+//   as the native menu does) and `app.windowState` (full screen or not). The window closes
+//   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user
+//   first (`confirmClose`) when a program runs in a session that would close; the agent API's
+//   `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens.
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -23,8 +26,16 @@ import { basename } from 'node:path';
 import type { Core } from '../core/core';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
-import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
+import {
+  MindalError,
+  type EventMessage,
+  type Session,
+  type SessionId,
+  type Workspace,
+  type WorkspaceId,
+} from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import { closeSessionQuestion, closeWorkspaceQuestion, type CloseQuestion } from './lifecycle';
 import {
   FOCUS_REPORTS,
   UNLOCK_KEY,
@@ -48,7 +59,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -65,6 +76,11 @@ export interface BridgeOptions {
   runMenuItem?: (id: string) => boolean;
   /** The window's state for the title bar. */
   windowState?: () => WindowStateMessage;
+  /**
+   * Asks the user whether to close a session or workspace a program runs in: true closes it.
+   * `signal` aborts the question (an agent closed the target meanwhile). Absent: closes without asking.
+   */
+  confirmClose?: (question: CloseQuestion, signal: AbortSignal) => Promise<boolean>;
   flushMs?: number;
   quietFlushMs?: number;
   maxPendingChars?: number;
@@ -131,6 +147,18 @@ export function workspaceNameFor(folder: string): string {
   return nameProblem(name) ? `${name} folder` : name;
 }
 
+/** The answer of `app.closeSession` / `app.closeWorkspace`: false when the user kept it. */
+export interface CloseResult {
+  closed: boolean;
+}
+
+/** The close question on screen: what it is about, and how to take it away. */
+interface OpenQuestion {
+  /** The session or workspace the question would close. */
+  target: SessionId | WorkspaceId;
+  abort: AbortController;
+}
+
 /** Stops an attachment's output and rejects the snapshots it is still taking. */
 function detach(a: Attachment): void {
   a.unsubscribe();
@@ -146,6 +174,8 @@ export class WindowBridge {
   /** When output was last sent (`performance.now()`). */
   private lastFlushAt = -Infinity;
   private disposed = false;
+  /** The close question this window shows, if any (one at a time). */
+  private question: OpenQuestion | null = null;
   private readonly flushMs: number;
   private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
@@ -186,6 +216,10 @@ export class WindowBridge {
         return this.input(params);
       case 'workspace.new':
         return this.newWorkspace();
+      case 'app.closeSession':
+        return this.closeSession(params);
+      case 'app.closeWorkspace':
+        return this.closeWorkspace(params);
       default:
         return this.core.dispatch(method, params);
     }
@@ -213,6 +247,7 @@ export class WindowBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.question?.abort.abort();
     this.reset();
     this.unsubscribeModel();
   }
@@ -344,7 +379,68 @@ export class WindowBridge {
     return { workspace: this.core.model.getWorkspace(workspace.id) ?? workspace, session };
   }
 
+  /** A session closed from the window: asks first when a program runs in it. */
+  private async closeSession(params: Params): Promise<CloseResult> {
+    const session = this.core.model.resolveSession(params);
+    const running = await this.core.runningPrograms([session.id]);
+    const program = running.get(session.id);
+    const question = program === undefined ? null : closeSessionQuestion(session.name, program);
+    return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
+  }
+
+  /** A workspace closed from the window: asks first when a program runs in one of its sessions. */
+  private async closeWorkspace(params: Params): Promise<CloseResult> {
+    const workspace = this.core.model.resolveWorkspace(params?.workspace);
+    const sessions = this.core.model.listSessions({ workspace: workspace.id });
+    const running = await this.core.runningPrograms(sessions.map((s) => s.id));
+    const programs = sessions.flatMap((s) => {
+      const program = running.get(s.id);
+      return program === undefined ? [] : [{ session: s.name, program }];
+    });
+    const question = programs.length === 0 ? null : closeWorkspaceQuestion(workspace.name, programs);
+    return this.closeAfter(workspace.id, question, () => this.core.dispatch('workspace.close', { workspace: workspace.id }));
+  }
+
+  /**
+   * Closes `target` with `close`, after the user confirmed `question` (none: at once). While a
+   * question is open, another close from this window is refused (no stacked dialogs). The target
+   * closed meanwhile (by an agent) takes the question away and counts as closed, as does a
+   * `not_found` from `close`.
+   */
+  private async closeAfter(
+    target: SessionId | WorkspaceId,
+    question: CloseQuestion | null,
+    close: () => Promise<unknown>,
+  ): Promise<CloseResult> {
+    // Closed while its programs were being checked: nothing to ask about.
+    const exists = this.core.model.getSession(target) !== undefined || this.core.model.getWorkspace(target) !== undefined;
+    if (!exists) return { closed: true };
+    if (question && this.options.confirmClose) {
+      if (this.question) return { closed: false };
+      const open: OpenQuestion = { target, abort: new AbortController() };
+      this.question = open;
+      let confirmed: boolean;
+      try {
+        confirmed = await this.options.confirmClose(question, open.abort.signal);
+      } finally {
+        this.question = null;
+      }
+      if (this.disposed) return { closed: false };
+      if (open.abort.signal.aborted) return { closed: true };
+      if (!confirmed) return { closed: false };
+    }
+    try {
+      await close();
+    } catch (error) {
+      if (!(error instanceof MindalError && error.code === 'not_found')) throw error;
+    }
+    return { closed: true };
+  }
+
   private onModelEvent(message: EventMessage): void {
+    // An agent closed what the open question is about: take the question away.
+    const closed = message.event === 'session.closed' || message.event === 'workspace.closed';
+    if (closed && message.data.id === this.question?.target) this.question.abort.abort();
     if (message.event === 'session.closed') {
       const a = this.attached.get(message.data.id);
       if (a) {

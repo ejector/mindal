@@ -48,7 +48,7 @@ Tests must never touch the real user setup:
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
-- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit confirmation) and writes
+- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and writes
   screenshots to `test-results/screenshots/`.
 
 ## Commands

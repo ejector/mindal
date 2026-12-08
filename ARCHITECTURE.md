@@ -70,11 +70,11 @@ on Windows and Linux).
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
-| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation and shutdown on quit | **implemented** |
-| IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods, Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
+| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
+| IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (closes that ask while a program runs), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
-| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
+| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close question's texts, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
 | Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`) |
 
@@ -423,6 +423,26 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     `shutdown` (macOS and Linux logout, restart or shutdown; it calls `preventDefault()` so the
     system waits for the exit, and the question would cancel the system's termination) and the
     window's `session-end` (Windows logout or shutdown, where Electron emits no `before-quit`).
+  - Closing a session or workspace from the window (its `×`, the Close Session shortcut and app
+    menu item, which all end in the renderer's `actions.closeSession` / `closeWorkspace`) goes
+    through the bridge's `app.closeSession` / `app.closeWorkspace`. The bridge asks the core's
+    `runningPrograms()` about the session, or every session of the workspace; when nothing runs
+    (idle shells, exited sessions) it closes at once. Otherwise it asks `confirmClose` (like the
+    quit question: `index.ts` shows a message box with Close / Cancel, Close the default as in
+    VS Code's question before killing a terminal's process, Esc cancels; a sheet on the window
+    on macOS) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
+    running.` (`A program is still running.` when the name is unknown), or `Close workspace
+    "main"?` / `"claude" is still running in session "agent".` (several: `Programs are still
+    running in 2 sessions: "agent" (claude), "build" (npm).`). Cancel → `{closed: false}`, and
+    the renderer gives the focus back to the element that had it (the terminal after the
+    shortcut). Close → the core's `session.close` / `workspace.close`; a `not_found` from it
+    (closed meanwhile) counts as closed. One question at a time per window: another
+    `app.close*` that would ask while one is open returns `{closed: false}` at once (an idle
+    session still closes). The model's `session.closed` / `workspace.closed` for the question's
+    target (an agent closed it) aborts the message box (`showMessageBox`'s `signal`) and the
+    request returns `{closed: true}` without closing anything; a target already gone after the
+    check closes without a question. `MINDAL_TEST_AUTO_CONFIRM=1` answers Close. The agent
+    API's `session.close` / `workspace.close` (the CLI, agents) never ask.
   - A crashed renderer (`render-process-gone`) reloads the window: the IPC bridge forgets what
     it had attached, and the new renderer reads `app.state` and re-attaches the sessions it
     shows with snapshots; the sessions never stop. At most 3 reloads a minute
@@ -462,8 +482,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `session.resize {session, workspace?, cols, rows}` → `{ok}` (`cols`/`rows` at least 1), `session.input {session, data, binary?}` → `{ok}` (a
   locked session drops the input, focus reports aside; Enter unlocks it, unsent; `binary` input is written byte for byte), `workspace.new`
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the
-  folder's basename with one shell session, `{workspace, session}`; null when cancelled), and
-  passes everything else to the core's dispatch (the agent API's methods; `session.wait` and
+  folder's basename with one shell session, `{workspace, session}`; null when cancelled),
+  `app.closeSession {session, workspace?}` / `app.closeWorkspace {workspace}` → `{closed}` (the
+  close confirmation, under Lifecycle), and passes everything else to the core's dispatch (the agent API's methods; `session.wait` and
   `events.subscribe` stay API-only). Every Model event is forwarded.
 - **Attach and sequence numbers:** a session's output is sent once the window took a snapshot of
   it. From then on each output chunk gets the next number. The snapshot drops the pending

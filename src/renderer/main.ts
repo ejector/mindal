@@ -110,6 +110,18 @@ function markShownSeen(opened: boolean): void {
   );
 }
 
+/**
+ * A close from the window (`app.closeSession` / `app.closeWorkspace`). When the user keeps it at
+ * the question, the focus goes back where it was (the terminal after the shortcut).
+ */
+async function closeAsking(method: string, params: Record<string, unknown>): Promise<void> {
+  const before = document.activeElement;
+  const result = await run<{ closed: boolean }>(method, params);
+  if (result?.closed !== false) return;
+  if (before instanceof HTMLElement && before.isConnected && before !== document.body) before.focus();
+  else terminals.focus();
+}
+
 const actions = {
   /** The user opens a session (click, shortcut, keyboard in the sidebar). */
   selectSession(id: SessionId, focusTerminal = true): void {
@@ -139,11 +151,13 @@ const actions = {
     state.select(created.session.id);
     terminals.focus();
   },
+  /** Closes a session; main asks first when a program runs in it. */
   closeSession(id: SessionId | null = state.selected): void {
-    if (id !== null) void run('session.close', { session: id });
+    if (id !== null) void closeAsking('app.closeSession', { session: id });
   },
+  /** Closes a workspace; main asks first when a program runs in one of its sessions. */
   closeWorkspace(id: WorkspaceId): void {
-    void run('workspace.close', { workspace: id });
+    void closeAsking('app.closeWorkspace', { workspace: id });
   },
   async renameSession(id: SessionId, name: string): Promise<void> {
     await run('session.rename', { session: id, name });
