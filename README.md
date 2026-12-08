@@ -91,7 +91,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal bar customize` | copy the default bar template to the data folder (`bar.txt`) for editing, and print its path |
 | `mindal events [--workspace W]` | print one JSON line per change until interrupted |
 | `mindal skill show` | print the instructions for agents |
-| `mindal setup claude` | install the Claude Code skill and status hooks |
+| `mindal setup claude` | install the Claude Code skill, status hooks and the status line (session bar) |
 
 Exit codes: `0` success, `1` error or timeout, `2` invalid arguments, `3` session or workspace
 not found or ambiguous, `4` Mindal is not running.

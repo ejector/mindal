@@ -249,6 +249,22 @@ describe('the status line', () => {
     expect(isMindalStatusLine({ type: 'command', command: 'mindal usage report' })).toBe(false);
     expect(isMindalStatusLine({ type: 'command', command: 'mindal bar report' })).toBe(false);
     expect(isMindalStatusLine('x')).toBe(false);
+    expect(isMindalStatusLine({ type: 'command', command: statusLineCommand("/it's/mindal") })).toBe(true);
+  });
+
+  it("does not take a command of the user's own that ends like Mindal's for Mindal's", () => {
+    const endings = [
+      `{ [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | '/x/mindal' bar report; } >/dev/null 2>&1; exit 0`,
+      `printf '%s' "$input" | '${SHIM}' bar report >/dev/null 2>&1; exit 0`,
+      statusLineCommand(SHIM),
+      `'${SHIM}' usage report >/dev/null 2>&1; exit 0`,
+    ];
+    for (const ending of endings) {
+      const command = `input=$(cat); printf '%s' "$input" | ~/bin/statusline.sh; ${ending}`;
+      expect(isMindalStatusLine({ type: 'command', command })).toBe(false);
+      const own = { statusLine: { type: 'command', command } };
+      expect(mergeStatusLine(own, SHIM)).toEqual({ settings: own, outcome: 'kept' });
+    }
   });
 
   it('is added when there is none, rewritten for another shim, and the user\'s own is kept', () => {
@@ -291,6 +307,14 @@ describe('the status line', () => {
     expect(fed.message).toContain('has a status line of its own, which was kept; it feeds the session bar.');
     expect(fed.message).not.toContain('make this its "command"');
     expect(fed.message).toContain('Claude Code sessions started from now on report their status and their session bar to Mindal.');
+
+    // A recipe pasted for another shim does not feed this Mindal's bar: the note gives it again
+    // for this shim, around the same own command.
+    writeFileSync(join(other.dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: feedingStatusLineCommand('/moved/bin/mindal', 'my-line') } }));
+    const moved = await setupClaude({ env: other.env });
+    expect(moved.message).toContain('which was kept, so the session bar stays empty.');
+    expect(moved.message).toContain(`\n  "command": ${JSON.stringify(feedingStatusLineCommand(moved.shim, 'my-line'))}`);
+    expect(moved.message).toContain('Claude Code sessions started from now on report their status to Mindal.');
   });
 
   it("gives a command that feeds the session bar and keeps the user's own output", () => {

@@ -167,7 +167,7 @@ free: {plan} │ 5h {5h} │ Week {week}
 | --- | --- |
 | `subscription` | a claude.ai subscription (Pro, Max 5x, Max 20x, Team, Enterprise, …; `Subscription` when only the limits tell) |
 | `extra` | a subscription with extra usage on; without an `extra` line, the `subscription` line |
-| `api` | an API key (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`), unless Claude reports subscription limits |
+| `api` | an API key (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`), unless Claude reports subscription limits; a subscriber with such a key in the environment sees this line until Claude's first answer brings the limits (at start, after `/clear`, on resume) |
 | `cloud` | Bedrock, Vertex or Foundry (`CLAUDE_CODE_USE_…`); without a `cloud` line, the `api` line |
 | `free` | the free plan; without a `free` line, the `subscription` line |
 

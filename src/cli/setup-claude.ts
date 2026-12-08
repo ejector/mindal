@@ -60,12 +60,25 @@ export const HOOK_TIMEOUT_SECONDS = 10;
  */
 const MINDAL_HOOK = /\/mindal' status set "\$MINDAL_SESSION_ID" [a-z]+ --hook; \} >\/dev\/null 2>&1; exit 0$/;
 
+/** A shim path as `shQuote` quotes it, for any path ending in `/mindal`. */
+const QUOTED_SHIM = String.raw`'(?:[^']|'\\'')*\/mindal'`;
+
 /**
- * How Mindal recognizes its own status line command (`statusLineCommand`), for any shim path; also
- * the older forms without the `MINDAL_SESSION_ID` guard (`bar report`, and PR #1's `usage report`),
- * which are rewritten to the current command.
+ * How Mindal recognizes its own status line command: the whole command, as `statusLineCommand`
+ * writes it, for any shim path; also the older whole commands without the `MINDAL_SESSION_ID`
+ * guard (`bar report`, and PR #1's `usage report`), which are rewritten to the current command. A
+ * command of the user's own that only ends like Mindal's does not match.
  */
-const MINDAL_STATUS_LINE = /\/mindal' (?:bar report; \}|(?:bar|usage) report) >\/dev\/null 2>&1; exit 0$/;
+const MINDAL_STATUS_LINE = new RegExp(
+  String.raw`^(?:\{ \[ -z "\$MINDAL_SESSION_ID" \] \|\| ${QUOTED_SHIM} bar report; \}|${QUOTED_SHIM} (?:bar|usage) report) >\/dev\/null 2>&1; exit 0$`,
+);
+
+/**
+ * The recipe `feedingStatusLineCommand` gives, for any shim path: the user's own command is group 1.
+ */
+const FEEDING_RECIPE = new RegExp(
+  String.raw`^input=\$\(cat\); \{ \[ -z "\$MINDAL_SESSION_ID" \] \|\| printf '%s' "\$input" \| ${QUOTED_SHIM} bar report; \} >\/dev\/null 2>&1; printf '%s' "\$input" \| \{ ([\s\S]*)\n\}$`,
+);
 
 /**
  * The status line command: feeds the session bar, prints nothing (the status line stays empty),
@@ -88,9 +101,9 @@ export function feedingStatusLineCommand(shim: string, command: string): string 
   return `input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | ${shQuote(shim)} bar report; } >/dev/null 2>&1; printf '%s' "$input" | { ${own}\n}`;
 }
 
-/** Whether a status line command of the user's own already feeds the session bar. */
-function feedsBar(command: string): boolean {
-  return /\bbar report\b/.test(command);
+/** Whether a status line command of the user's own already feeds the session bar of this shim. */
+function feedsBar(command: string, shim: string): boolean {
+  return command.includes(`${shQuote(shim)} bar report`);
 }
 
 /** Whether a `statusLine` setting is Mindal's. */
@@ -284,16 +297,19 @@ function readIfExists(path: string): string | null {
 }
 
 /**
- * The note about a status line of the user's own: it was kept; unless it already runs `bar
- * report`, the command to paste as its `command` so that it feeds the session bar too.
+ * The note about a status line of the user's own: it was kept; unless it already runs this shim's
+ * `bar report`, the command to paste as its `command` so that it feeds the session bar too. A
+ * recipe pasted for another shim (a moved data folder) is given again with this shim around the
+ * same own command.
  */
 function keptStatusLineNote(statusLine: unknown, shim: string): string[] {
   const command = isObject(statusLine) && typeof statusLine.command === 'string' && statusLine.command.trim() !== '' ? statusLine.command : null;
-  if (command !== null && feedsBar(command)) return ['Note: settings.json has a status line of its own, which was kept; it feeds the session bar.'];
+  if (command !== null && feedsBar(command, shim)) return ['Note: settings.json has a status line of its own, which was kept; it feeds the session bar.'];
+  const own = command === null ? '<your status line command>' : (FEEDING_RECIPE.exec(command)?.[1] ?? command);
   return [
     'Note: settings.json has a status line of its own, which was kept, so the session bar stays empty.',
     'To keep its output and feed the session bar too, make this its "command" (JSON-encoded, as settings.json holds it):',
-    `  "command": ${JSON.stringify(feedingStatusLineCommand(shim, command ?? '<your status line command>'))}`,
+    `  "command": ${JSON.stringify(feedingStatusLineCommand(shim, own))}`,
   ];
 }
 
@@ -356,7 +372,7 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
 
   const changed = skillChanged || settingsChanged;
   const keptCommand = isObject(merged.statusLine) && typeof merged.statusLine.command === 'string' ? merged.statusLine.command : '';
-  const reportsBar = statusLine !== 'kept' || feedsBar(keptCommand);
+  const reportsBar = statusLine !== 'kept' || feedsBar(keptCommand, shim);
   const lines = changed
     ? [
         `Installed Mindal into Claude Code (${configDir}):`,

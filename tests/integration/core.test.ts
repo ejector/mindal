@@ -373,15 +373,15 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     const [session] = await call<Session[]>(core, 'session.list');
     await run(core, session!.id, 'echo ready-$((2*4))');
     await waitForText(core, session!.id, /^ready-8$/m);
-    // A marker in place of the file: any save would replace it.
-    const marker = '{"marker": true}\n';
-    writeFileSync(join(dataDir, 'state.json'), marker);
+    // The Model's events reach the core synchronously, so a save scheduled by a bar change would be
+    // seen once `session.setBar` returns.
+    const scheduleSave = vi.spyOn(core.persistence, 'scheduleSave');
     await call(core, 'session.setBar', { session: session!.id, items: [{ type: 'text', text: 'Max 5x' }] });
     await call(core, 'session.setBar', { session: session!.id, items: [] });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(readFileSync(join(dataDir, 'state.json'), 'utf8')).toBe(marker);
+    expect(scheduleSave).not.toHaveBeenCalled();
     // A structural change does save.
     await call(core, 'session.rename', { session: session!.id, name: 'renamed' });
+    expect(scheduleSave).toHaveBeenCalled();
     await vi.waitFor(() => expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('renamed'), { timeout: 5000 });
   });
 
