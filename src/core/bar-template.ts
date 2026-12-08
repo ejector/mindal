@@ -714,7 +714,8 @@ function spacedSeparator(): BarItem[] {
 /**
  * `errors` in front of `items`, each followed by a separator with a space on each side; at most
  * `MAX_BAR_ITEMS` items in all (the Model takes no more): past that the rest is cut and a red `…`
- * item says so.
+ * item says so. An item shown until a reset whose estimate (shown from it) was cut goes too, so
+ * the line never loses a part at the reset.
  */
 export function withBarErrors(errors: readonly BarItem[], items: readonly BarItem[]): BarItem[] {
   const result: BarItem[] = [];
@@ -728,7 +729,12 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
   const ending = [...spacedSeparator(), barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`)];
   const shown = result.slice(0, MAX_BAR_ITEMS - ending.length);
   const isGap = (item: BarItem | undefined): boolean => item?.type === 'separator' || (item?.type === 'text' && item.text.trim() === '');
-  while (isGap(shown[shown.length - 1])) shown.pop();
+  // A limit part is a pair: the real item `until` the reset, the estimate `from` it.
+  const partnerCut = (item: BarItem | undefined): boolean => {
+    if (item === undefined || item.type === 'separator' || item.until === undefined) return false;
+    return result.slice(shown.length).some((cut) => cut.type !== 'separator' && cut.from === item.until);
+  };
+  while (isGap(shown[shown.length - 1]) || partnerCut(shown[shown.length - 1])) shown.pop();
   shown.push(...ending);
   return shown;
 }

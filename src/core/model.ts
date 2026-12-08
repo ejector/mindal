@@ -51,8 +51,6 @@ export interface ModelOptions {
    * stops the other listeners; defaults to `console.error`.
    */
   onListenerError?: (error: unknown, message: EventMessage) => void;
-  /** The app settings in use at the start; default: every setting's default, no errors. */
-  settings?: SettingsState;
 }
 
 /**
@@ -186,7 +184,7 @@ export class Model {
   private settings: SettingsState;
 
   constructor(options: ModelOptions = {}) {
-    this.settings = clone(options.settings ?? { values: defaultSettings(), errors: [] });
+    this.settings = { values: defaultSettings(), errors: [] };
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);

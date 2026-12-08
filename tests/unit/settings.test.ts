@@ -234,10 +234,9 @@ describe('linkTarget', () => {
 });
 
 describe('the Model keeps the settings', () => {
-  it('starts with the given settings (default: the defaults) and sends settings.changed on every read', () => {
-    expect(new Model().getSettings()).toEqual({ values: DEFAULTS, errors: [] });
-    const model = new Model({ settings: parseSettings('bar:\n  height: 40\n') });
-    expect(model.getSettings().values.bar.height).toBe(40);
+  it('starts with the defaults and sends settings.changed on every read', () => {
+    const model = new Model();
+    expect(model.getSettings()).toEqual({ values: DEFAULTS, errors: [] });
     const events: EventMessage[] = [];
     model.subscribe((m) => events.push(m));
     const state = parseSettings('bar:\n  height: 1\n');

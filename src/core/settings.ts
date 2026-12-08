@@ -1,8 +1,8 @@
 // App settings in `<data folder>/settings.yaml` (YAML). `SETTINGS` (in `settings-table.ts`) is the
 // one table of settings: the default file, the checks, `mindal settings` and the skill's table
-// follow it. The core creates
-// the file with the defaults and comments at its first start, re-reads it when it changes and sends
-// `settings.changed`; `mindal settings set` edits it in place, keeping its comments and unknown keys.
+// follow it. The core creates the file with the defaults and comments at its first start, re-reads
+// it when it changes and sends `settings.changed`; `mindal settings set` edits it in place, keeping
+// its comments and unknown keys.
 // Host-free: plain Node and the `yaml` package.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

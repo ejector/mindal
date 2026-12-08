@@ -161,8 +161,9 @@ function parseItem(value: unknown, index: number): BarItem {
  * `title` 500); a colour is a name or a hex colour (stored lower-case); `from`, `until`, `to` and
  * `at` are numbers (`from ≥ until` is accepted: the item never shows); a meter's `value` is
  * clamped to 0–1 and its `width` rounded and clamped to 1–20; a `repeat` is rounded and clamped to
- * 60 – 31 536 000 seconds; a time's `day` is `auto` or `never`; unknown keys are dropped (a newer program still draws on an older Mindal). Anything else throws
- * `invalid_params` naming the item (`items[2]: …`).
+ * 60 – 31 536 000 seconds; a time's `day` is `auto` or `never`; unknown keys are dropped (a newer
+ * program still draws on an older Mindal). Anything else throws `invalid_params` naming the item
+ * (`items[2]: …`).
  */
 export function parseBarItems(value: unknown): BarItem[] {
   if (!Array.isArray(value)) throw new MindalError('invalid_params', 'items must be an array');

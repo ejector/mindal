@@ -395,8 +395,10 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
     if (closed) return;
     let target: string | null;
     try {
-      const resolved = linkTarget(settingsPath(dataDir));
-      target = resolved === join(realpathSync(dataDir), SETTINGS_FILE) ? null : resolved;
+      const path = settingsPath(dataDir);
+      const resolved = linkTarget(path);
+      // A missing file comes back as given, not resolved (the data folder's path may hold a link).
+      target = resolved === path || resolved === join(realpathSync(dataDir), SETTINGS_FILE) ? null : resolved;
     } catch (error) {
       console.error(`Mindal: following the ${SETTINGS_FILE} link failed:`, error);
       return;

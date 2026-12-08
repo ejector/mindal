@@ -625,4 +625,18 @@ describe('withBarErrors', () => {
     expect(barText(withBarErrors(Array.from({ length: 40 }, () => error), [item]), 0)).toMatch(/^E( │ E)+ │ …$/);
     expect(withBarErrors([], Array.from({ length: 64 }, () => item))).toHaveLength(64);
   });
+
+  it('drops an item shown until a reset when the cut takes its estimate shown from it', () => {
+    const real: BarItem = { type: 'text', text: 'R', until: 100 };
+    const estimate: BarItem = { type: 'text', text: 'S', from: 100 };
+    const plain = (count: number): BarItem[] => Array.from({ length: count }, () => item);
+    // 60 items fit in front of the ` │ …` ending: the pair's real item is the 60th.
+    const items = withBarErrors([], [...plain(59), real, estimate, ...plain(10)]);
+    expect(items).not.toContainEqual(real);
+    expect(items.slice(-5)).toEqual([item, ...gap, expect.objectContaining({ text: '…', color: 'red' })]);
+    expect(barText(items, 0)).toBe(barText(items, 200));
+    // Both kept: nothing more goes.
+    const both = withBarErrors([], [...plain(58), real, estimate, ...plain(10)]);
+    expect(both.slice(-6)).toEqual([real, estimate, ...gap, expect.objectContaining({ text: '…' })]);
+  });
 });

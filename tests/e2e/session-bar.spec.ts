@@ -128,8 +128,7 @@ test('items drawn with bar set switch at their from/until, count in minutes and 
   // Far enough ahead for bar set, the checks and the screenshot before the switch on a slow runner.
   const switchAt = now + 20;
   const at = now + 2 * 3600;
-  const date = new Date(at * 1000);
-  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const clock = localClock(at, false);
   const items = [
     { type: 'text', text: 'A ', color: '#FF8800' },
     { type: 'text', text: 'now', until: switchAt },

@@ -7,14 +7,14 @@
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
-//   http(s) or mailto link (a terminal hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
-//   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
-//   as the native menu does) and `app.windowState` (full screen or not). Where the page draws no
-//   menu (macOS), `app.contextMenu` pops up a sidebar row's context menu as a native menu and
-//   answers the picked item's id (null: none). The window closes
-//   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user
-//   first (`confirmClose`) when a program runs in a session that would close; the agent API's
-//   `session.close` / `workspace.close` never ask.
+//   http(s) or mailto link (a terminal hyperlink) with the system's handler. For the title bar:
+//   `app.menu` (the page's description of the app menu, or null when the page draws none),
+//   `app.runMenuItem` (runs one of its items as the native menu does) and `app.windowState` (full
+//   screen or not). Where the page draws no menu (macOS), `app.contextMenu` pops up a sidebar
+//   row's context menu as a native menu and answers the picked item's id (null: none). The window
+//   closes sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask
+//   the user first (`confirmClose`) when a program runs in a session that would close; the agent
+//   API's `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -22,8 +22,9 @@
 //   collected per session and flushed at most every ~16 ms while the window has acknowledged
 //   enough of what it was sent; output after a quiet period goes out after ~2 ms instead, so an
 //   echo or a program's redraw (a TUI scrolled with the wheel) reaches the window at once and not
-//   a random part of a frame later. Output the window cannot keep up with piles up, and past 4 MiB it is
-//   dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never throttled.
+//   a random part of a frame later. Output the window cannot keep up with piles up, and past 4 MiB
+//   it is dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never
+//   throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
 import type { Params } from '../core/model';
