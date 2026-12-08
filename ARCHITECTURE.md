@@ -695,9 +695,9 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   Claude Code runs it after each answer with the status line JSON, and it feeds the session bar
   (see the data flow). It prints nothing (the status line stays empty), always exits 0, and runs
   in every Claude Code session on the machine; outside Mindal (`MINDAL_SESSION_ID` empty) the
-  guard starts no CLI, like the hooks'. Mindal's status line is recognized by the end of its
-  command (also the older `'<shim>' bar report >/dev/null 2>&1; exit 0` without the guard and
-  PR #1's `usage report`, both rewritten), so a second run changes nothing and another shim
+  guard starts no CLI, like the hooks'. Mindal's status line is recognized by its whole command,
+  for any shim path: the current form, the older `'<shim>' bar report >/dev/null 2>&1; exit 0`
+  without the guard and PR #1's `usage report` (both rewritten), so a second run changes nothing and another shim
   path is rewritten (other keys of the object are kept). A status line of the user's own is kept
   (Claude Code runs one command): the result says `statusLine: 'kept'`, and the message gives a
   command to use as its `command` that keeps its output and feeds the bar, JSON-encoded as
@@ -705,7 +705,8 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   (`input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | '<shim>' bar report; } >/dev/null 2>&1; printf '%s' "$input" | { <the user's command>⏎}`:
   `bar report` only inside Mindal, so elsewhere the user's line does not wait for the CLI; a
   newline before `}`, so a command ending in a `#` comment or `&` still parses), or says it
-  already feeds the bar when it runs `bar report`; only then does the message say sessions
+  already feeds the bar when it runs this shim's `bar report` (a recipe naming another shim is
+  given again for this one); only then does the message say sessions
   report their session bar.
 - The SessionEnd hook's `status set <s> idle --hook` also clears the session bar after the same
   nested-claude check. It reads the hook's JSON from stdin only when stdin is not a terminal,

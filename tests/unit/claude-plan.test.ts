@@ -128,6 +128,15 @@ describe('planFrom', () => {
     expect(planFrom({ env: {}, claudeJson: max, settings: { apiKeyHelper: 3 } }).name).toBe('Max');
   });
 
+  it("takes .claude.json's primaryApiKey (an Anthropic Console login) as API, before the account", () => {
+    const leftover = { primaryApiKey: 'sk-ant-test', oauthAccount: { organizationType: 'claude_max' } };
+    expect(planFrom({ env: {}, claudeJson: leftover })).toEqual({ kind: 'api', name: 'API', extraUsage: false, source: 'config' });
+    expect(planFrom({ env: {}, claudeJson: { primaryApiKey: 'sk-ant-test' }, statusLine: {} })).toMatchObject({ kind: 'api', source: 'config' });
+    expect(planFrom({ env: {}, claudeJson: leftover, statusLine: LIMITS }).name).toBe('Max');
+    expect(planFrom({ env: {}, claudeJson: { ...leftover, primaryApiKey: ' ' } }).name).toBe('Max');
+    expect(planFrom({ env: {}, claudeJson: { ...leftover, primaryApiKey: 3 } }).name).toBe('Max');
+  });
+
   it('names the cloud providers, before any other rule', () => {
     const max = account({ organizationType: 'claude_max' });
     for (const [variable, name] of [

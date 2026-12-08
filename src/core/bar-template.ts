@@ -11,7 +11,7 @@
 // one neighbouring separator. Mistakes become red items naming the problem; the rest is drawn.
 // The template has no code: nothing in it can run.
 // No Node APIs: the renderer and the CLI may import this module.
-import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE } from './bar';
+import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, clamp, isRecord } from './bar';
 import { BAR_COLORS, type BarColor, type BarItem } from './types';
 
 /** The plan kinds a template line may be for. */
@@ -67,16 +67,8 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** How much of a wrong name an error item quotes. */
 const QUOTE_LIMIT = 40;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function finite(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
 }
 
 function codePoints(text: string): string[] {

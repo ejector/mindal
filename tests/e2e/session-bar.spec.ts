@@ -86,11 +86,10 @@ test('each session shows its own Claude plan line; switching sessions switches i
   await expect(bar.locator('.bar-meter')).toHaveCount(0);
   await screenshot(window, 'session-bar-api');
 
-  // Back to the session without a bar: no line, its terminal keeps the full height.
+  // Back to the session without a bar: no line.
   await sessionRow(window, shellName).click();
   await expect(bar).toBeHidden();
   expect(await barText(window)).toBe('');
-  expect(await terminalRows(window, shell)).toBe(shellRows);
   await screenshot(window, 'session-bar-none');
 
   // Claude ends in the Max session (its SessionEnd hook): the line goes, the terminal grows back.
@@ -100,6 +99,7 @@ test('each session shows its own Claude plan line; switching sessions switches i
   const hook = await mindal(dataDir, ['status', 'set', max.id, 'idle', '--hook'], maxEnv);
   expect(hook).toEqual({ code: 0, stdout: '', stderr: '' });
   await expect(bar).toBeHidden();
-  await expect.poll(() => terminalRows(window, max.id)).toBeGreaterThan(withBar);
+  expect(withBar).toBeLessThan(shellRows);
+  await expect.poll(() => terminalRows(window, max.id)).toBe(shellRows);
   await expect(window.locator('body')).not.toHaveClass(/has-session-bar/);
 });

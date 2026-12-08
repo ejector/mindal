@@ -1,10 +1,12 @@
 // The Claude plan of the Claude Code that runs `mindal bar report`: what the session bar shows
 // (a subscription's limits, an API key's cost). Worked out from Claude's environment, its config
-// (`.claude.json`'s `oauthAccount`, `settings.json`'s `apiKeyHelper`) and the status line JSON:
+// (`.claude.json`'s `oauthAccount` and `primaryApiKey`, `settings.json`'s `apiKeyHelper`) and the
+// status line JSON:
 //   1. `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY` → that cloud provider;
-//   2. `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or the user settings' `apiKeyHelper` → API,
-//      unless the status line has `rate_limits` (Claude Code reports limits only for claude.ai
-//      subscribers: the key is not in use);
+//   2. `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, the user settings' `apiKeyHelper` or
+//      `.claude.json`'s `primaryApiKey` (an Anthropic Console login) → API, unless the status
+//      line has `rate_limits` (Claude Code reports limits only for claude.ai subscribers: the key
+//      is not in use);
 //   3. `oauthAccount.organizationType` (`claude_max` → Max, an unknown `claude_xyz` → Xyz), a
 //      `5x`/`20x` from the rate-limit tier, `hasExtraUsageEnabled`;
 //   4. otherwise a guess: `rate_limits` present → Subscription, absent → API.
@@ -109,7 +111,12 @@ function decidePlan(env: EnvVars, statusLine: unknown, settings: () => unknown, 
       return { kind: 'api', name: 'API', extraUsage: false, source: 'config' };
     }
   }
-  const account = planFromAccount(claudeJson());
+  const config = claudeJson();
+  // An Anthropic Console login keeps its key here; a leftover `oauthAccount` must not name a plan.
+  if (!hasLimits && isObject(config) && nonEmptyString(config.primaryApiKey)) {
+    return { kind: 'api', name: 'API', extraUsage: false, source: 'config' };
+  }
+  const account = planFromAccount(config);
   if (account) return account;
   return hasLimits
     ? { kind: 'subscription', name: 'Subscription', extraUsage: false, source: 'guess' }

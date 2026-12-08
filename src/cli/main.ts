@@ -85,8 +85,8 @@ interface Context {
   /** Prints one line to stdout (for streaming commands). */
   print: (line: string) => void;
   /**
-   * All of stdin as text: empty for a terminal; with `timeoutMs`, empty when it has not ended by
-   * then (`bar report` reads the status line JSON, the SessionEnd hook's `status set idle --hook`
+   * All of stdin as text: empty for a terminal; with `timeoutMs`, what came in by then when stdin
+   * has not ended (`bar report` reads the status line JSON, the SessionEnd hook's `status set idle --hook`
    * the hook's JSON).
    */
   readStdin: (timeoutMs?: number) => Promise<string>;
@@ -779,7 +779,7 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
 export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
-  /** All of stdin as text; empty when not given (with `timeoutMs`: also when it has not ended by then). */
+  /** All of stdin as text; empty when not given (with `timeoutMs`, what came in by then when stdin has not ended). */
   stdin?: (timeoutMs?: number) => Promise<string>;
   env: EnvVars;
   cwd: string;

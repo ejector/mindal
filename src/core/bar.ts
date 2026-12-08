@@ -23,8 +23,14 @@ const BAR_ITEM_TYPES = ['text', 'meter', 'countdown', 'separator'] as const;
 // C0 and C1 control characters: `mindal bar show` prints the text raw (the rule names follow).
 const CONTROL_CHARACTERS = /[\x00-\x1f\x7f-\x9f]/g;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** A plain object (not null, not an array). */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** `value` kept within `min`–`max`. */
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
 function fail(what: string, problem: string): never {
@@ -82,10 +88,10 @@ function parseItem(value: unknown, index: number): BarItem {
       return withStyle({ type: 'text' as const, text }, color, title);
     }
     case 'meter': {
-      const meter: BarItem & { type: 'meter' } = { type: 'meter', value: Math.min(1, Math.max(0, requiredNumber(value, 'value', what))) };
+      const meter: BarItem & { type: 'meter' } = { type: 'meter', value: clamp(requiredNumber(value, 'value', what), 0, 1) };
       if (value.width !== undefined && value.width !== null) {
         const width = Math.round(requiredNumber(value, 'width', what));
-        meter.width = Math.min(MAX_METER_WIDTH, Math.max(MIN_METER_WIDTH, width));
+        meter.width = clamp(width, MIN_METER_WIDTH, MAX_METER_WIDTH);
       }
       return withStyle(meter, color, title);
     }
@@ -114,8 +120,8 @@ export function parseBarItems(value: unknown): BarItem[] {
 /** A meter's text: `▰` for the part `value` (0–1) of `width` cells, at least one when above 0, `▱` for the rest. */
 export function meterText(value: number, width: number = DEFAULT_METER_WIDTH): string {
   const cells = Math.max(0, Math.round(width));
-  const part = Math.min(1, Math.max(0, value));
-  const filled = part > 0 ? Math.min(cells, Math.max(1, Math.round(part * cells))) : 0;
+  const part = clamp(value, 0, 1);
+  const filled = part > 0 ? clamp(Math.round(part * cells), 1, cells) : 0;
   return '▰'.repeat(filled) + '▱'.repeat(cells - filled);
 }
 
