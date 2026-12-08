@@ -126,9 +126,11 @@ Under the terminal of the selected session, Mindal draws one line with what that
 Claude Code costs: the plan and the subscription limits left with the time to their reset
 (`Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h`), or the session's estimated cost at API
 prices for an API key or a cloud provider (`API │ $1.84`). The plan comes from the session's
-Claude Code: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`, or the account
-in `.claude.json` of its `CLAUDE_CONFIG_DIR` (or `~/.claude.json`), so sessions with different
-accounts show different lines. A meter turns yellow at 25 % left and red at 10 %; the
+Claude Code: `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`; `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` or an `apiKeyHelper` in its settings, unless Claude Code reports
+subscription limits; or the account in `.claude.json` of its `CLAUDE_CONFIG_DIR` (or
+`~/.claude.json`), so sessions with different accounts show different lines (`mindal skill show`
+has the exact rules). A meter turns yellow at 25 % left and red at 10 %; the
 countdowns tick every second. A session without Claude Code has no line; the line goes when
 Claude Code ends.
 

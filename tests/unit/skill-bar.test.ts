@@ -1,10 +1,12 @@
 // The skill's "Session bar" section says what the code does: its default template is the built-in
 // one, its block table and examples render as it says, its items parse, its recipe is the one
-// `setup claude` prints. Pure: no files but the skill and the default template.
+// `setup claude` prints, its sample status lines pick the plans it says. Pure: no files but the
+// skill and the default template.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BAR_TEMPLATE } from '../../src/cli/bar-template-file';
+import { planFrom } from '../../src/cli/claude-plan';
 import { feedingStatusLineCommand } from '../../src/cli/setup-claude';
 import { barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../../src/core/bar';
 import { BAR_TEMPLATE_BLOCKS, BAR_TEMPLATE_KINDS, renderBarTemplate, type BarTemplatePlan } from '../../src/core/bar-template';
@@ -70,7 +72,8 @@ describe("the skill's session bar section", () => {
   });
 
   it('states the item limits the Model applies', () => {
-    expect(section).toContain(`At most ${MAX_BAR_ITEMS} items; a text or \`done\` at most ${MAX_BAR_TEXT} characters, a\ntitle at most ${MAX_BAR_TITLE}`);
+    const text = section.replace(/\s+/g, ' ');
+    expect(text).toContain(`At most ${MAX_BAR_ITEMS} items; a text or \`done\` at most ${MAX_BAR_TEXT} characters, a title at most ${MAX_BAR_TITLE}`);
   });
 
   it("shows each block's example for the data it describes", () => {
@@ -131,16 +134,36 @@ describe("the skill's session bar section", () => {
     expect(section).toContain('`items[1]: value must be a number`');
   });
 
-  it("feeds `bar report` a JSON that draws the subscription line without mistakes", () => {
-    const json = /printf '%s' '(\{[^']+\})' \| mindal bar report/.exec(section)?.[1];
-    const items = render(DEFAULT_BAR_TEMPLATE, JSON.parse(json ?? ''));
+  it('feeds `bar report` a JSON with limits that draws the subscription line with its countdowns', () => {
+    const match =
+      /printf '(\{[^']+\})' \$\(\( \$\(date \+%s\) \+ (\d+) \)\) \$\(\( \$\(date \+%s\) \+ (\d+) \)\) \| mindal bar report && mindal bar show "\$MINDAL_SESSION_ID"/.exec(
+        section,
+      );
+    const offsets = [Number(match?.[2]), Number(match?.[3])];
+    const json = (match?.[1] ?? '').replace(/%d/g, () => String(NOW + (offsets.shift() ?? 0)));
+    const statusLine: unknown = JSON.parse(json);
+    const items = render(DEFAULT_BAR_TEMPLATE, statusLine);
     expect(reds(items)).toEqual([]);
-    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ │ Week ▰▰▱▱▱▱');
+    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h');
+    // Limits reported: an API key does not make it the api line.
+    expect(planFrom({ env: { ANTHROPIC_API_KEY: 'x' }, statusLine }).kind).toBe('subscription');
+  });
+
+  it('feeds `bar report` a JSON without limits that draws the api and cloud lines', () => {
+    const match = /printf '%s' '(\{[^']+\})' \| ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "\$MINDAL_SESSION_ID"/.exec(section);
+    const statusLine: unknown = JSON.parse(match?.[1] ?? '');
+    const subscriber = { oauthAccount: { organizationType: 'claude_max' } };
+    const api = planFrom({ env: { ANTHROPIC_API_KEY: 'x' }, claudeJson: subscriber, statusLine });
+    expect(api.kind).toBe('api');
+    expect(barText(render(DEFAULT_BAR_TEMPLATE, statusLine, api), NOW)).toBe('API │ $1.84');
+    const cloud = planFrom({ env: { CLAUDE_CODE_USE_BEDROCK: '1' }, claudeJson: subscriber, statusLine });
+    expect(cloud.kind).toBe('cloud');
+    expect(barText(render(DEFAULT_BAR_TEMPLATE, statusLine, cloud), NOW)).toBe('Bedrock │ $1.84');
+    expect(section).toContain('`CLAUDE_CODE_USE_BEDROCK=1` in its place picks the `cloud` line');
   });
 
   it("gives the recipe `setup claude` prints for a status line of the user's own", () => {
     const recipe = feedingStatusLineCommand('/path/to/bin/mindal', "<the user's command>");
-    expect(fenced('sh')).toContain(recipe.split('\n')[0]);
     expect(section).toContain(`\`\`\`sh\n${recipe}\n\`\`\``);
   });
 });

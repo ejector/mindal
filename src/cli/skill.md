@@ -172,8 +172,8 @@ free: {plan} │ 5h {5h} │ Week {week}
 | `free` | the free plan; without a `free` line, the `subscription` line |
 
 A plan without a line shows `{plan}` alone; an empty line (`api:`) shows no bar for that plan.
-Only the first line of a kind is used: a second one shows as a red item. The spaces right after
-`kind:` are not part of the line.
+Only the first line of a kind is used: a second one shows as a red item when that line is used.
+The spaces right after `kind:` are not part of the line.
 
 In a line, text is shown as written (spaces kept), `│` (U+2502, not `|`) is a separator, and
 `{blocks}` are filled in from Claude Code's status line. With 42% of the 5-hour limit used and
@@ -209,11 +209,22 @@ model Opus and 63% of the context left:
   read, is over 64 KB or is not a regular file gives the default with a red item.
 
 To check an edit without waiting for your next message, feed `bar report` a status line JSON of
-your own: it sets your session's bar until Claude Code runs the status line again.
+your own and read the bar in the same Bash call: Claude Code runs the status line again after a
+tool result, and the real one then replaces yours. This JSON has limits that reset in 2h 15m and
+3d 4h (without `resets_at`, the `.reset` blocks and the countdowns of `{5h}` and `{week}` show
+nothing):
 
 ```sh
-printf '%s' '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42}, "seven_day": {"used_percentage": 75}}}' | mindal bar report
-mindal bar show "$MINDAL_SESSION_ID"
+printf '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+```
+
+Reported limits mean a subscription, so this JSON never draws the `api` line, and the `cloud`
+line only with a `CLAUDE_CODE_USE_…` variable set. To check the `api` line, leave `rate_limits`
+out; `ANTHROPIC_API_KEY=x` picks that line in a session without an API key (it only picks the
+plan), and `CLAUDE_CODE_USE_BEDROCK=1` in its place picks the `cloud` line:
+
+```sh
+printf '%s' '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}}' | ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
 ```
 
 Examples of edits to `bar.txt` (change the line of each kind the user wants, usually
@@ -232,8 +243,9 @@ Examples of edits to `bar.txt` (change the line of each kind the user wants, usu
 
 Claude Code runs one status line command. `mindal setup claude` keeps a status line the user
 already has. Unless that command already runs `bar report`, the session bar then stays empty,
-and the setup prints a command to use instead, which keeps the user's output and feeds the bar. Its shape, with the shim's full path (`$MINDAL_BIN/mindal` in a session) and the user's
-command filled in:
+and the setup prints a command to use instead, which keeps the user's output and feeds the bar.
+Its shape, with the shim's full path (`$MINDAL_BIN/mindal` in a session) and the user's command
+filled in:
 
 ```sh
 input=$(cat); printf '%s' "$input" | '/path/to/bin/mindal' bar report >/dev/null 2>&1; printf '%s' "$input" | { <the user's command>
