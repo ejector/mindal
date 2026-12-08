@@ -219,13 +219,13 @@ question: when closing asks, and the right-click menu), the plan's `## Decisions
 ## Tasks
 
 ### Task 1: Tell what runs in a session (core)
-- [ ] `src/core/pty-backend.ts`: pure `foregroundOf(rows, shellPid)` over `ps -A -o pid=,pgid=,tpgid=,comm=` rows (name = basename of `comm` of the foreground group's leader, else of any member; `null` when the shell's group is in the foreground or `tpgid <= 0`); optional `PtyProcess.foreground?(): Promise<string | null | undefined>`; `NodePtyProcess.foreground()` runs `ps` asynchronously (`execFile`, 2 s timeout) on macOS/Linux, returns `undefined` on Windows and when `ps` fails
-- [ ] `src/core/session-host.ts`: the OSC 133 handler tracks `C` (command running) until the next `D` or `A`; `HostedSession.runningProgram(): Promise<string | null>` as the architecture says (exited/not spawned → `null`; `foreground()` string/null; `undefined` → `commandRunning ? '' : null`)
-- [ ] `src/core/core.ts`: `core.runningPrograms(ids): Promise<Map<SessionId, string>>`, not reachable through `dispatch` (exec running → `programName(exec)`; shell → `host.runningProgram`), checks in parallel
-- [ ] `src/core/shell-integration/pwsh/mindal.ps1`: `133;C` after a command line is read, by wrapping `PSConsoleHostReadLine` when PSReadLine is loaded (as VS Code does); unchanged behaviour without PSReadLine
-- [ ] Unit tests: `foregroundOf` (shell in front, program in front, leader gone, `tpgid` 0/-1, `comm` with a path and spaces), `runningProgram` with a fake PTY (string / null / undefined with and without `C`, `D` and `A` clearing it, exited), `runningPrograms` (exec running, exec exited, idle shell, busy shell)
-- [ ] Integration test with `NodePtyBackend` and `/bin/bash --noprofile --norc`: idle → `null`; `sleep 100` running → `'sleep'`
-- [ ] `ARCHITECTURE.md`: foreground detection, the `C` tracking, the pwsh `C` mark
+- [x] `src/core/pty-backend.ts`: pure `foregroundOf(rows, shellPid)` over `ps -A -o pid=,pgid=,tpgid=,comm=` rows (name = basename of `comm` of the foreground group's leader, else of any member; `null` when the shell's group is in the foreground or `tpgid <= 0`); optional `PtyProcess.foreground?(): Promise<string | null | undefined>`; `NodePtyProcess.foreground()` runs `ps` asynchronously (`execFile`, 2 s timeout) on macOS/Linux, returns `undefined` on Windows and when `ps` fails
+- [x] `src/core/session-host.ts`: the OSC 133 handler tracks `C` (command running) until the next `D` or `A`; `HostedSession.runningProgram(): Promise<string | null>` as the architecture says (exited/not spawned → `null`; `foreground()` string/null; `undefined` → `commandRunning ? '' : null`)
+- [x] `src/core/core.ts`: `core.runningPrograms(ids): Promise<Map<SessionId, string>>`, not reachable through `dispatch` (exec running → `programName(exec)`; shell → `host.runningProgram`), checks in parallel
+- [x] `src/core/shell-integration/pwsh/mindal.ps1`: `133;C` after a command line is read, by wrapping `PSConsoleHostReadLine` when PSReadLine is loaded (as VS Code does); unchanged behaviour without PSReadLine
+- [x] Unit tests: `foregroundOf` (shell in front, program in front, leader gone, `tpgid` 0/-1, `comm` with a path and spaces), `runningProgram` with a fake PTY (string / null / undefined with and without `C`, `D` and `A` clearing it, exited), `runningPrograms` (exec running, exec exited, idle shell, busy shell)
+- [x] Integration test with `NodePtyBackend` and `/bin/bash --noprofile --norc`: idle → `null`; `sleep 100` running → `'sleep'`
+- [x] `ARCHITECTURE.md`: foreground detection, the `C` tracking, the pwsh `C` mark
 
 ### Task 2: Ask before closing a session or workspace with a running program (user-facing)
 - [ ] `src/main/lifecycle.ts`: `closeSessionQuestion` and `closeWorkspaceQuestion` (texts as in the architecture, unknown name variants), unit-tested

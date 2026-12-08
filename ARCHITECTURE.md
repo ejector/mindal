@@ -63,7 +63,7 @@ on Windows and Linux).
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules | **implemented** (state only; processes follow its events) |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
-| PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`); the only node-pty import | **implemented** |
+| PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts`, `src/core/terminal-queries.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133, replies to terminal queries, exit | **implemented** |
 | Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim and `setup claude`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
@@ -172,9 +172,11 @@ on Windows and Linux).
   PowerShell: `-NoExit -Command` that runs the script's text as a script block (not subject to
   the execution policy). Only plain interactive starts are injected (other arguments, e.g. `-c`
   or a script, leave the shell alone). Every script emits OSC 133 `A` (prompt start), `B`
-  (prompt end; not fish), `C` (command output start; not PowerShell), `D;<exit>` (command end)
-  and OSC 7 (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after
-  the user's startup files and at every prompt. fish and PowerShell are unverified.
+  (prompt end; not fish), `C` (command output start), `D;<exit>` (command end) and OSC 7
+  (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
+  user's startup files and at every prompt. PowerShell sends `C` only when PSReadLine is loaded:
+  as VS Code does, it wraps `PSConsoleHostReadLine` to write `C` after the line is read and
+  before it runs. fish and PowerShell are unverified.
 - **Readiness** (what `write` waits for): the first OSC 133 `A` since the process started (from
   any shell, injected or not) followed by 150 ms without output (zsh turns bracketed paste on
   after drawing the prompt, so `write` must not pick the paste mode right at `A`); otherwise a
@@ -194,6 +196,18 @@ on Windows and Linux).
   `write` still waiting, except `ctrl+c`, which is sent at once. Both reject `exited` for an
   exited session. User keystrokes (`input`)
   bypass all of this.
+- **What runs in a session** (`HostedSession.runningProgram()`, for the window's close
+  question): `null` when nothing would be lost (the shell is idle, the session has exited or its
+  process has not started), else the program's name (`''` when unknown). The PTY tells its
+  foreground (`PtyProcess.foreground()`): on macOS/Linux one async `ps -A -o
+  pid=,pgid=,tpgid=,comm=` (2 s timeout; concurrent checks share one run), and `foregroundOf()`
+  decides: the shell's row gives its terminal's foreground group (`tpgid`); `tpgid <= 0` or the
+  shell's own group → `null`; else the basename of `comm` of the group's leader, or of any
+  process left in the group. Foreground, not "any child": shell helpers (powerlevel10k's
+  `gitstatusd`) and background jobs do not count, as Terminal.app and iTerm2 decide. Where the
+  PTY cannot tell (Windows: ConPTY has no foreground group; `ps` failed; a fake PTY without
+  `foreground`), the OSC 133 marks decide: a command runs from `C` until the next `D` or `A`
+  (`''`, the name is unknown).
 - **Missing cwd:** the session starts in the home folder after the line
   `Folder <cwd> no longer exists; started in <home>.` and reports the home folder as its cwd.
 - **Exit:** `[Session exited (code N)]` is written to the terminal and the output stream; a
@@ -254,6 +268,10 @@ end starts serving the API (`core.api`):
   workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
   `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
   (`session.wait` and `events.subscribe` belong to a connection: the API server serves them).
+- `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
+  what closing those sessions would stop, checked in parallel: a running exec session's program
+  (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
+  exited or unknown ones are left out.
 - `shutdown()`: closes the API server (every request not answered yet is answered `internal`
   `Mindal is shutting down`, the socket and `socket-path` are removed), saves every snapshot,
   then the state (running sessions stay `running` on disk so they get a new shell after the

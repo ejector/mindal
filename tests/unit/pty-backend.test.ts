@@ -1,0 +1,53 @@
+// The pure part of the foreground check: which program runs in front of a shell, from `ps` rows.
+import { describe, expect, it } from 'vitest';
+import { foregroundOf, parseForegroundTable } from '../../src/core/pty-backend';
+
+const table = (lines: string[]) => parseForegroundTable(lines.join('\n'));
+
+describe('parseForegroundTable', () => {
+  it('reads pid, pgid, tpgid and the rest of the line as the program, spaces included', () => {
+    const rows = table([
+      '    1     1    0 /sbin/launchd',
+      '  500   500  612 -zsh',
+      '  612   612  612 /Applications/Visual Studio Code.app/Contents/MacOS/Electron',
+      '  700   700   -1 kworker/0:1',
+      'garbage',
+      '',
+    ]);
+    expect(rows).toEqual([
+      { pid: 1, pgid: 1, tpgid: 0, comm: '/sbin/launchd' },
+      { pid: 500, pgid: 500, tpgid: 612, comm: '-zsh' },
+      { pid: 612, pgid: 612, tpgid: 612, comm: '/Applications/Visual Studio Code.app/Contents/MacOS/Electron' },
+      { pid: 700, pgid: 700, tpgid: -1, comm: 'kworker/0:1' },
+    ]);
+  });
+});
+
+describe('foregroundOf', () => {
+  it('is null while the shell itself is in the foreground (helpers under it do not count)', () => {
+    const rows = table(['100 100 100 -zsh', '101 101 100 gitstatusd', '102 102 100 /bin/sleep']);
+    expect(foregroundOf(rows, 100)).toBeNull();
+  });
+
+  it('names the leader of the foreground group, by its basename', () => {
+    const rows = table(['100 100 200 /bin/zsh', '200 200 200 /usr/local/bin/claude', '201 200 200 node']);
+    expect(foregroundOf(rows, 100)).toBe('claude');
+  });
+
+  it('names another member of the group when the leader is gone, null when none is left', () => {
+    expect(foregroundOf(table(['100 100 200 bash', '201 200 200 npm', '202 200 200 node']), 100)).toBe('npm');
+    expect(foregroundOf(table(['100 100 200 bash']), 100)).toBeNull();
+  });
+
+  it('is null without a foreground group (tpgid 0 or -1) or when the shell is not in the table', () => {
+    expect(foregroundOf(table(['100 100 0 bash', '0 0 0 kernel_task']), 100)).toBeNull();
+    expect(foregroundOf(table(['100 100 -1 bash', '1 1 1 init']), 100)).toBeNull();
+    expect(foregroundOf(table(['200 200 200 sleep']), 100)).toBeNull();
+  });
+
+  it('keeps spaces in a program name and drops a login shell dash', () => {
+    const app = table(['100 100 300 zsh', '300 300 300 /Applications/My App.app/Contents/MacOS/My App']);
+    expect(foregroundOf(app, 100)).toBe('My App');
+    expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 -bash']), 100)).toBe('bash');
+  });
+});

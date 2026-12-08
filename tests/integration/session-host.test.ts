@@ -84,6 +84,21 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     expect(events.cwd).toEqual(['/tmp/osc dir']);
   });
 
+  it('tells the program in the shell\'s foreground: none when idle, sleep while it runs', async () => {
+    const s = makeHost().start(shell());
+    s.input(`echo ready\r`);
+    await waitForLine(s, (l) => l === 'ready');
+    expect(await s.runningProgram()).toBeNull();
+    s.input(`sleep 100\r`);
+    await vi.waitFor(async () => expect(await s.runningProgram()).toBe('sleep'), { timeout: 10_000, interval: 50 });
+    // A background job is not what a close would interrupt.
+    s.input('\x03');
+    s.input(`sleep 100 &\r`);
+    s.input(`echo bg-started\r`);
+    await waitForLine(s, (l) => l === 'bg-started');
+    expect(await s.runningProgram()).toBeNull();
+  });
+
   it('reports an exec exit code with the exit line in the terminal and the output stream', async () => {
     const s = makeHost().start(exec(`sh -c 'echo before; exit 3'`));
     const chunks: string[] = [];
