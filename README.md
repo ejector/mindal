@@ -111,9 +111,10 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
   `blocked`, the end of a turn → `done`, the end of the Claude Code session → `idle`. The hooks
   are silent and do nothing outside Mindal. Your other settings and hooks stay; the original
   file is copied once to `settings.json.mindal-backup`. Running it again changes nothing;
-- a status line in `settings.json`: `'<shim>' bar report >/dev/null 2>&1; exit 0`. Claude Code
+- a status line in `settings.json`:
+  `{ [ -z "$MINDAL_SESSION_ID" ] || '<shim>' bar report; } >/dev/null 2>&1; exit 0`. Claude Code
   runs it after each message with its status line JSON; it prints nothing (Claude Code's own
-  status line stays empty) and feeds the session bar. A status line of your own is kept, as
+  status line stays empty) and feeds the session bar. Outside Mindal it starts nothing. A status line of your own is kept, as
   Claude Code runs only one: the bar then stays empty, and `setup claude` prints a command to
   put in its place that keeps your status line's output and feeds the bar too.
 

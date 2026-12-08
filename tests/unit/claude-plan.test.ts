@@ -64,6 +64,10 @@ describe('planFrom', () => {
       source: 'config',
     });
     expect(planFrom({ env: {}, claudeJson: account({ organizationType: 'claude_super_plan' }) }).name).toBe('Super Plan');
+    // Names of Object.prototype members are types like any other.
+    expect(planFrom({ env: {}, claudeJson: account({ organizationType: 'constructor' }) }).name).toBe('Constructor');
+    expect(planFrom({ env: {}, claudeJson: account({ organizationType: 'toString' }) }).name).toBe('Tostring');
+    expect(planFrom({ env: {}, claudeJson: account({ organizationType: '__proto__' }) }).name).toBe('Proto');
     const tiered = account({ organizationType: 'studio', organizationRateLimitTier: 'tier_studio_10x' });
     expect(planFrom({ env: {}, claudeJson: tiered }).name).toBe('Studio 10x');
   });

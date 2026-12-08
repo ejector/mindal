@@ -239,10 +239,13 @@ describe('setupClaude', () => {
 });
 
 describe('the status line', () => {
-  it('is silent, always exits 0 and is recognized for any shim path', () => {
-    expect(statusLineCommand(SHIM)).toBe(`'${SHIM}' bar report >/dev/null 2>&1; exit 0`);
+  it('is silent, always exits 0, starts nothing outside Mindal and is recognized for any shim path', () => {
+    expect(statusLineCommand(SHIM)).toBe(`{ [ -z "$MINDAL_SESSION_ID" ] || '${SHIM}' bar report; } >/dev/null 2>&1; exit 0`);
     expect(isMindalStatusLine({ type: 'command', command: statusLineCommand('/other/bin/mindal') })).toBe(true);
+    // The older forms without the guard.
+    expect(isMindalStatusLine({ type: 'command', command: `'${SHIM}' bar report >/dev/null 2>&1; exit 0` })).toBe(true);
     expect(isMindalStatusLine({ type: 'command', command: `'${SHIM}' usage report >/dev/null 2>&1; exit 0` })).toBe(true);
+    expect(isMindalStatusLine({ type: 'command', command: feedingStatusLineCommand(SHIM, 'my-line') })).toBe(false);
     expect(isMindalStatusLine({ type: 'command', command: 'mindal usage report' })).toBe(false);
     expect(isMindalStatusLine({ type: 'command', command: 'mindal bar report' })).toBe(false);
     expect(isMindalStatusLine('x')).toBe(false);
@@ -255,7 +258,9 @@ describe('the status line', () => {
     expect(mergeStatusLine(old, SHIM)).toEqual({ settings: { statusLine: { ...ours, padding: 1 } }, outcome: 'installed' });
     const same = { statusLine: ours };
     expect(mergeStatusLine(same, SHIM).settings).toBe(same);
-    // PR #1's `usage report` status line becomes `bar report`.
+    // The older `bar report` without the guard and PR #1's `usage report` become the current command.
+    const unguarded = { statusLine: { type: 'command', command: `'${SHIM}' bar report >/dev/null 2>&1; exit 0` } };
+    expect(mergeStatusLine(unguarded, SHIM)).toEqual({ settings: { statusLine: ours }, outcome: 'installed' });
     const usage = { statusLine: { type: 'command', command: `'${SHIM}' usage report >/dev/null 2>&1; exit 0` } };
     expect(mergeStatusLine(usage, SHIM)).toEqual({ settings: { statusLine: ours }, outcome: 'installed' });
     const own = { statusLine: { type: 'command', command: '~/.claude/statusline.sh' } };
@@ -290,7 +295,7 @@ describe('the status line', () => {
 
   it("gives a command that feeds the session bar and keeps the user's own output", () => {
     expect(feedingStatusLineCommand(SHIM, '~/.claude/statusline.sh')).toBe(
-      `input=$(cat); printf '%s' "$input" | '${SHIM}' bar report >/dev/null 2>&1; printf '%s' "$input" | { ~/.claude/statusline.sh\n}`,
+      `input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | '${SHIM}' bar report; } >/dev/null 2>&1; printf '%s' "$input" | { ~/.claude/statusline.sh\n}`,
     );
     expect(feedingStatusLineCommand(SHIM, 'a && b ;  ')).toMatch(/\| \{ a && b ;\n\}$/);
     expect(feedingStatusLineCommand(SHIM, 'statusline.sh # mine')).toMatch(/\| \{ statusline\.sh # mine\n\}$/);

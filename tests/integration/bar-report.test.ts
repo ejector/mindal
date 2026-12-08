@@ -4,13 +4,14 @@
 // `claudeEnv()`: a temp CLAUDE_CONFIG_DIR with the test's `.claude.json`, a temp HOME and no API
 // key, so the developer's real Claude setup is never read.
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { feedingStatusLineCommand, hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
+import { writeCliShim } from '../../src/core/cli-shim';
 import type { BarItem, Session } from '../../src/core/protocol';
-import { runProcess, startRunCore, type RunCore } from '../run-core-process';
+import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
 import { claudeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -115,6 +116,42 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     const bare = await runProcess(core.shim, ['bar', 'report'], env(null, MAX_5X, { MINDAL_SOCKET: core.socket }), root, JSON.stringify(withLimits()));
     expect(bare).toEqual(SILENT);
     expect(await barShow(id)).toBe('(empty)');
+  });
+
+  it('starts no CLI without MINDAL_SESSION_ID, also in the note\'s command', async () => {
+    // A stand-in shim that leaves a mark when it runs.
+    const dir = join(root, 'guard');
+    mkdirSync(dir);
+    const mark = join(dir, 'ran');
+    const shim = join(dir, 'mindal');
+    writeFileSync(shim, `#!/bin/sh\ncat >/dev/null\ntouch '${mark}'\n`);
+    chmodSync(shim, 0o755);
+    const json = JSON.stringify(withLimits());
+    expect(await runProcess('/bin/sh', ['-c', statusLineCommand(shim)], env(null), root, json)).toEqual(SILENT);
+    const own = await runProcess('/bin/sh', ['-c', feedingStatusLineCommand(shim, "printf 'own:'; cat")], env(null), root, json);
+    expect(own).toEqual({ code: 0, stdout: `own:${json}`, stderr: '' });
+    expect(existsSync(mark)).toBe(false);
+    // Inside a session the same commands run it.
+    expect(await runProcess('/bin/sh', ['-c', statusLineCommand(shim)], env(null, undefined, { MINDAL_SESSION_ID: 's_abcd' }), root, json)).toEqual(SILENT);
+    expect(existsSync(mark)).toBe(true);
+  });
+
+  it('is silent and exits 0 when Mindal is not running, for input that is not JSON and for a closed session', async () => {
+    const dataDir = join(root, 'stopped');
+    const stopped = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
+    const outside = env(null, MAX_5X, { MINDAL_SESSION_ID: 's_abcd' });
+    const json = JSON.stringify(withLimits());
+    expect(await runProcess('/bin/sh', ['-c', statusLineCommand(stopped)], outside, root, json)).toEqual(SILENT);
+    // The same CLI call without the wrapping fails with 4: the wrapping is what hides it.
+    expect((await runProcess(stopped, ['bar', 'report'], outside, root, json)).code).toBe(4);
+
+    const id = await newSession('not-json');
+    expect(await runProcess('/bin/sh', ['-c', statusLineCommand(core.shim)], env(id, MAX_5X), root, 'not json')).toEqual(SILENT);
+    expect((await runProcess(core.shim, ['bar', 'report'], env(id, MAX_5X), root, 'not json')).code).toBe(2);
+    expect(await barShow(id)).toBe('(empty)');
+
+    expect((await core.cli(['session', 'close', id])).code).toBe(0);
+    expect(await statusLine(env(id, MAX_5X), withLimits())).toEqual(SILENT);
   });
 
   it("keeps the output of the user's own status line and feeds the bar with the note's command", async () => {

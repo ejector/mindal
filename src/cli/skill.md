@@ -248,13 +248,13 @@ Its shape, with the shim's full path (`$MINDAL_BIN/mindal` in a session) and the
 filled in:
 
 ```sh
-input=$(cat); printf '%s' "$input" | '/path/to/bin/mindal' bar report >/dev/null 2>&1; printf '%s' "$input" | { <the user's command>
+input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | '/path/to/bin/mindal' bar report; } >/dev/null 2>&1; printf '%s' "$input" | { <the user's command>
 }
 ```
 
 It goes into `statusLine.command` of `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`
 (`setup claude` prints it JSON-encoded, ready to paste there). `MINDAL_SESSION_ID` is inherited:
-there is nothing to pass.
+there is nothing to pass. Outside Mindal it runs only the user's command.
 
 ## Output and exit codes
 

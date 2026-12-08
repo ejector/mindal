@@ -12,11 +12,12 @@
 // (https://code.claude.com/docs/en/hooks):
 //   UserPromptSubmit, PostToolUse → working; Notification (matcher permission_prompt) and
 //   PermissionRequest → blocked; Stop → done; SessionEnd → idle.
-// - `settings.json` also gets a `statusLine` (`mindal bar report`, prints nothing): Claude Code
-//   runs it after each answer with the status line JSON, and it draws the plan, limits or cost in
-//   the session bar. A status line of the user's own is kept (Claude Code has one status line
-//   command), and the message gives a command that runs both; Mindal's is recognized by its
-//   command (also PR #1's `usage report`) and rewritten for another shim path.
+// - `settings.json` also gets a `statusLine` (`mindal bar report` when `MINDAL_SESSION_ID` is set,
+//   prints nothing): Claude Code runs it after each answer with the status line JSON, and it draws
+//   the plan, limits or cost in the session bar. A status line of the user's own is kept (Claude
+//   Code has one status line command), and the message gives a command that runs both; Mindal's
+//   is recognized by its command (also the older ones without the guard and PR #1's
+//   `usage report`) and rewritten for another shim path.
 // `idle_prompt` notifications are left out: they fire ~60 s after Stop and would turn every
 // `done` into `blocked`. The hooks are synchronous (an async hook could deliver `working` after
 // `done`), and each is silent and always exits 0: a UserPromptSubmit hook's stdout is added to
@@ -61,27 +62,30 @@ const MINDAL_HOOK = /\/mindal' status set "\$MINDAL_SESSION_ID" [a-z]+ --hook; \
 
 /**
  * How Mindal recognizes its own status line command (`statusLineCommand`), for any shim path; also
- * PR #1's `usage report`, which is rewritten to the new command.
+ * the older forms without the `MINDAL_SESSION_ID` guard (`bar report`, and PR #1's `usage report`),
+ * which are rewritten to the current command.
  */
-const MINDAL_STATUS_LINE = /\/mindal' (bar|usage) report >\/dev\/null 2>&1; exit 0$/;
+const MINDAL_STATUS_LINE = /\/mindal' (?:bar report; \}|(?:bar|usage) report) >\/dev\/null 2>&1; exit 0$/;
 
 /**
  * The status line command: feeds the session bar, prints nothing (the status line stays empty),
- * always exits 0. Outside a Mindal session `bar report` does nothing.
+ * always exits 0. Outside a Mindal session it starts nothing, like `hookCommand`: Claude Code runs
+ * the status line after every message, in every session on the machine.
  */
 export function statusLineCommand(shim: string): string {
-  return `${shQuote(shim)} bar report >/dev/null 2>&1; exit 0`;
+  return `{ [ -z "$MINDAL_SESSION_ID" ] || ${shQuote(shim)} bar report; } >/dev/null 2>&1; exit 0`;
 }
 
 /**
  * A status line command that feeds the session bar and keeps the output of the user's own
- * `command`: both get the status line JSON (read once); the braces give a command with `;` or
+ * `command`: both get the status line JSON (read once), `bar report` only inside a Mindal session,
+ * so the user's line does not wait for the CLI elsewhere; the braces give a command with `;` or
  * `&&` the JSON whole. The command ends with a newline before `}`, so one ending in a `#` comment,
  * `&` or `;` still parses; its trailing spaces are dropped.
  */
 export function feedingStatusLineCommand(shim: string, command: string): string {
   const own = command.replace(/\s+$/, '');
-  return `input=$(cat); printf '%s' "$input" | ${shQuote(shim)} bar report >/dev/null 2>&1; printf '%s' "$input" | { ${own}\n}`;
+  return `input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | ${shQuote(shim)} bar report; } >/dev/null 2>&1; printf '%s' "$input" | { ${own}\n}`;
 }
 
 /** Whether a status line command of the user's own already feeds the session bar. */

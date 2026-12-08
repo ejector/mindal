@@ -44,13 +44,13 @@ const CLOUD_PROVIDERS: Array<[variable: string, name: string]> = [
   ['CLAUDE_CODE_USE_FOUNDRY', 'Foundry'],
 ];
 
-/** Known organization types; any other is named from its words. */
-const KNOWN_TYPES: Record<string, string> = {
-  claude_pro: 'Pro',
-  claude_max: 'Max',
-  claude_team: 'Team',
-  claude_enterprise: 'Enterprise',
-};
+/** Known organization types; any other is named from its words. A Map: `constructor` is no type. */
+const KNOWN_TYPES = new Map<string, string>([
+  ['claude_pro', 'Pro'],
+  ['claude_max', 'Max'],
+  ['claude_team', 'Team'],
+  ['claude_enterprise', 'Enterprise'],
+]);
 
 /** An environment flag that is set, as Claude Code reads one: `1`, `true`, `yes` or `on`. */
 function isTruthy(value: string | undefined): boolean {
@@ -88,7 +88,7 @@ function planFromAccount(claudeJson: unknown): ClaudePlan | undefined {
   const lower = type.trim().toLowerCase();
   const extraUsage = account.hasExtraUsageEnabled === true;
   if (lower.includes('free')) return { kind: 'free', name: 'Free', extraUsage, source: 'config' };
-  const base = KNOWN_TYPES[lower] ?? nameFromType(lower);
+  const base = KNOWN_TYPES.get(lower) ?? nameFromType(lower);
   if (base === '') return undefined;
   const multiplier = tierMultiplier(account.organizationRateLimitTier) ?? tierMultiplier(account.userRateLimitTier);
   return { kind: 'subscription', name: multiplier ? `${base} ${multiplier}` : base, extraUsage, source: 'config' };
