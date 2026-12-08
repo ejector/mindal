@@ -16,6 +16,7 @@ import {
   parseItemsOption,
   parseStatusList,
   reportedBarItems,
+  reportedLimits,
   runCli,
   sessionEndKeepsBar,
   UsageError,
@@ -438,6 +439,37 @@ describe('reportedBarItems', () => {
     expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% 09:00 │ Week ▰▰▰▰▰▰▰▰▱▱ 80% Sat 08:00');
     expect(items.some((item) => item.type === 'meter' && item.color === 'yellow')).toBe(true);
     expect(barText(reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, { cost: { total_cost_usd: 1.5 } }, now), now)).toBe('API │ $1.50');
+  });
+
+  it("keeps a window the report lacks from the previous report's: as it was until its reset, estimated after", () => {
+    const previous = { fiveHour: { used: 42, resetsAt: now + 3600 }, sevenDay: { used: 10, resetsAt: now + 86400 } };
+    const statusLine = { rate_limits: { seven_day: { used_percentage: 67, resets_at: now + 2 * 86400 } } };
+    // The report's own window wins; the missing 5h one comes from the previous report.
+    expect(reportedLimits(statusLine, previous)).toEqual({ fiveHour: previous.fiveHour, sevenDay: { used: 67, resetsAt: now + 2 * 86400 } });
+    const items = reportedBarItems(env, root, statusLine, now, previous);
+    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 09:00 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Sun 08:00');
+    // The window switches to the estimate at the old reset, without a new report…
+    expect(barText(items, now + 3600)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 14:00 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Sun 08:00');
+    // …and a report after it draws the estimate, anchored at the old reset.
+    const later = now + 3600 + 600;
+    expect(barText(reportedBarItems(env, root, statusLine, later, previous), later)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 14:00 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Sun 08:00');
+  });
+
+  it('picks the plan from the report alone: an API-key report shows no kept limits', () => {
+    const previous = { fiveHour: { used: 42, resetsAt: now + 3600 } };
+    const items = reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, { cost: { total_cost_usd: 1.5 } }, now, previous);
+    expect(barText(items, now)).toBe('API │ $1.50');
+  });
+
+  it("ignores a malformed previous report's windows", () => {
+    const statusLine = { rate_limits: { seven_day: { used_percentage: 67, resets_at: now + 2 * 86400 } } };
+    const expected = barText(reportedBarItems(env, root, statusLine, now), now);
+    for (const previous of ['junk', null, [1], { fiveHour: 'x' }, { fiveHour: { used: 'a', resetsAt: -5 } }, { five_hour: { used: 42 } }]) {
+      expect(reportedLimits(statusLine, previous)).toEqual({ sevenDay: { used: 67, resetsAt: now + 2 * 86400 } });
+      expect(barText(reportedBarItems(env, root, statusLine, now, previous), now)).toBe(expected);
+    }
+    // Checked as the status line's windows: the percent clamped, a reset time outside a Date dropped.
+    expect(reportedLimits({}, { fiveHour: { used: 140, resetsAt: 1e300 }, extra: 1 })).toEqual({ fiveHour: { used: 100 } });
   });
 
   it("uses the data folder's bar.txt, its mistakes as red items", () => {

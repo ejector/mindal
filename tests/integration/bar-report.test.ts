@@ -132,6 +132,29 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     });
   });
 
+  it("keeps the 5h part from the previous report when a report has no five_hour", async () => {
+    const id = await newSession('kept');
+    const now = Math.floor(Date.now() / 1000);
+    const json = withLimits(now);
+    const fiveHourReset = json.rate_limits.five_hour.resets_at;
+    const weekReset = now + 86_400 * 2;
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), json)).toEqual(SILENT);
+    const withoutFiveHour = { rate_limits: { seven_day: { used_percentage: 20, resets_at: weekReset } } };
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), withoutFiveHour)).toEqual(SILENT);
+    expect(await barShow(id)).toBe(`Max 5x │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% ${utcClock(fiveHourReset, false)} │ Week ▰▰▱▱▱▱▱▱▱▱ 20% ${utcClock(weekReset, true)}`);
+    // Kept on through the next report too (the memo carries it), until a report has it again.
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), withoutFiveHour)).toEqual(SILENT);
+    expect(await barShow(id)).toMatch(/^Max 5x │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% /);
+    const fresh = { rate_limits: { ...withoutFiveHour.rate_limits, five_hour: { used_percentage: 50, resets_at: fiveHourReset } } };
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), fresh)).toEqual(SILENT);
+    expect(await barShow(id)).toMatch(/^Max 5x │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% /);
+    // A cleared bar forgets the windows.
+    expect((await core.cli(['bar', 'clear', id])).code).toBe(0);
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), withoutFiveHour)).toEqual(SILENT);
+    expect(await barShow(id)).not.toContain('30%');
+    expect(await barShow(id)).not.toContain('50%');
+  });
+
   it('draws meters of the part left and of another width with the settings in bar.txt, a wrong setting as a red item', async () => {
     const id = await newSession('settings');
     await withBarTxt('meters: left\nmeter width: 6\nsubscription: {plan} │ 5h {5h.meter} {5h.percent} │ {week.meter}\n', async () => {

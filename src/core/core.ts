@@ -351,6 +351,7 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
     'session.setBar': (p) => model.setBar(p),
+    'session.getBar': (p) => model.getBar(p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);
       const lines = optionalNumber(p, 'lines');

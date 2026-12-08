@@ -9,7 +9,7 @@
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
-import { barErrorItem, renderBarTemplate, withBarErrors } from '../core/bar-template';
+import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
 import { customizeBar, readBarTemplate } from './bar-template-file';
@@ -223,15 +223,27 @@ export function sessionEndKeepsBar(input: string): boolean {
 }
 
 /**
- * `bar report`'s items for a status line JSON: the plan of the Claude Code whose environment is
- * `env`, the bar template of the data folder (`<dataDir>/bar.txt`, else the default) filled in at
- * `now` (Unix seconds), checked as the Model checks them. A result the Model would refuse becomes
- * one red item, so the bar shows the mistake instead of keeping stale items.
+ * The limit windows a report draws and remembers (`memo.limits` of its `session.setBar`): the
+ * status line's (`rate_limits`), and a window it lacks taken from `previous`, the session's last
+ * report's windows read through the same checks (anything else in it is ignored).
  */
-export function reportedBarItems(env: EnvVars, cwd: string, statusLine: unknown, now: number): BarItem[] {
+export function reportedLimits(statusLine: unknown, previous?: unknown): BarLimits {
+  return { ...checkedLimits(previous), ...statusLineLimits(statusLine) };
+}
+
+/**
+ * `bar report`'s items for a status line JSON: the plan of the Claude Code whose environment is
+ * `env` (picked from this report alone), the bar template of the data folder (`<dataDir>/bar.txt`,
+ * else the default) filled in at `now` (Unix seconds) with the limit windows of `reportedLimits`
+ * (`previousLimits`: the session's last report's), checked as the Model checks them. A result the
+ * Model would refuse becomes one red item, so the bar shows the mistake instead of keeping stale
+ * items.
+ */
+export function reportedBarItems(env: EnvVars, cwd: string, statusLine: unknown, now: number, previousLimits?: unknown): BarItem[] {
   const plan = readClaudePlan(env, statusLine, cwd);
   const template = readBarTemplate(dataDirFrom(env, cwd));
-  const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine, plan }, now));
+  const limits = reportedLimits(statusLine, previousLimits);
+  const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine, plan, limits }, now));
   try {
     return parseBarItems(items);
   } catch (error) {
@@ -525,8 +537,9 @@ export const COMMANDS: Command[] = [
       'Claude Code runs it as its status line (`mindal setup claude` installs it) with the status',
       'line JSON on stdin. It works out the plan (subscription, API key, cloud provider), fills in',
       'the bar template (<data folder>/bar.txt, else the built-in default; see `mindal bar',
-      'customize`) and sets the bar of $MINDAL_SESSION_ID. Prints nothing; does nothing outside a',
-      'Mindal session or for a claude started by another claude in the session.',
+      'customize`) and sets the bar of $MINDAL_SESSION_ID. A limit window (5h, week) the status line',
+      'lacks is kept from the session\'s previous report (estimated after its reset). Prints nothing;',
+      'does nothing outside a Mindal session or for a claude started by another claude in the session.',
     ],
     args: [],
     options: [],
@@ -541,8 +554,11 @@ export const COMMANDS: Command[] = [
         throw new UsageError("stdin is not JSON: bar report reads Claude Code's status line JSON", 'mindal bar report');
       }
       if (!hookShouldReport({ env: ctx.env })) return silent({ reported: false });
-      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000);
-      await ctx.call('session.setBar', { session, items });
+      // The last report's windows: a window this report lacks is kept (estimated after its reset).
+      const bar = await ctx.call('session.getBar', { session });
+      const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
+      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, previous);
+      await ctx.call('session.setBar', { session, items, memo: { limits: reportedLimits(statusLine, previous) } });
       return silent({ reported: true });
     },
   },

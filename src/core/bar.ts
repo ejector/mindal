@@ -11,6 +11,8 @@ export const MAX_BAR_ITEMS = 64;
 export const MAX_BAR_TEXT = 200;
 /** Most characters of a tooltip. */
 export const MAX_BAR_TITLE = 500;
+/** `session.setBar`'s `memo` is at most this many bytes as JSON. */
+export const MAX_BAR_MEMO_BYTES = 4096;
 /** A meter's width in cells: the default and the range. */
 export const DEFAULT_METER_WIDTH = 6;
 export const MIN_METER_WIDTH = 1;

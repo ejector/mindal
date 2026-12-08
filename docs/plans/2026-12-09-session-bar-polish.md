@@ -347,12 +347,12 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - [x] Docs: skill (hex colours in `bar.txt` and `bar set`, template settings, thresholds per mode, new blocks, `{context}` follows `meters`, where each bar setting lives), README (examples, thresholds, minutes), ARCHITECTURE.md (template)
 
 ### Task 3: Keep the last limit windows between reports (user-facing)
-- [ ] `src/core/model.ts`: `setBar {…, memo?}` (any JSON of at most 4 KB serialized, else `invalid_params`), kept with the session, not in the `Session` wire shape, events or `state.json`; replaced or removed on every `setBar`, cleared with the bar (`items: []`, exit); `getBar {session, workspace?}` → `{items, memo}` (`memo` null when none)
-- [ ] `src/core/core.ts`: `session.getBar` in the dispatch table
-- [ ] `src/cli/main.ts` `bar report`: `session.getBar` first; windows missing from the status line taken from `memo.limits` read through the same checks as `statusLineLimits`; the plan picked only from the current report; `session.setBar` with `memo: {limits}`; `reportedBarItems(env, cwd, statusLine, now, previousLimits?)`
-- [ ] Unit tests: Model memo (stored, size limit, cleared on `[]` and exit, not in events or the saved state), `getBar`; `reportedBarItems` with previous limits (window kept until the old reset, estimate after; an API-key report ignores the memo; a malformed memo ignored)
-- [ ] Integration (`bar-report.test.ts`): a report with `five_hour` then one without keeps the 5h part
-- [ ] Docs: ARCHITECTURE.md (`session.getBar`, `memo`, data flow), skill if it lists API methods
+- [x] `src/core/model.ts`: `setBar {…, memo?}` (any JSON of at most 4 KB serialized, else `invalid_params`), kept with the session, not in the `Session` wire shape, events or `state.json`; replaced or removed on every `setBar`, cleared with the bar (`items: []`, exit); `getBar {session, workspace?}` → `{items, memo}` (`memo` null when none)
+- [x] `src/core/core.ts`: `session.getBar` in the dispatch table
+- [x] `src/cli/main.ts` `bar report`: `session.getBar` first; windows missing from the status line taken from `memo.limits` read through the same checks as `statusLineLimits`; the plan picked only from the current report; `session.setBar` with `memo: {limits}`; `reportedBarItems(env, cwd, statusLine, now, previousLimits?)`
+- [x] Unit tests: Model memo (stored, size limit, cleared on `[]` and exit, not in events or the saved state), `getBar`; `reportedBarItems` with previous limits (window kept until the old reset, estimate after; an API-key report ignores the memo; a malformed memo ignored)
+- [x] Integration (`bar-report.test.ts`): a report with `five_hour` then one without keeps the 5h part
+- [x] Docs: ARCHITECTURE.md (`session.getBar`, `memo`, data flow), skill if it lists API methods
 
 ### Task 4: App settings in `settings.yaml` (user-facing)
 - [ ] `yaml` added to `dependencies`, pinned
@@ -408,3 +408,4 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - The default line has no countdown any more, so the E2E check of a countdown ticking by the minute moves to Task 5 (a `bar.txt` with `{5h.reset}`); the `bar set` countdown E2E still runs. Proposed by: coder. Why: Task 5 lists that test.
 - Not done: a `{context.percent}` block following `meters` (with `meters: used`, the context meter shows the part used next to `{context.left}`). Proposed by: user agent. Why: beyond the task.
 - Not done: at 95 % used a 10-cell meter rounds to full and looks like the limit is hit. Proposed by: user agent. Why: beyond the task.
+- A `setBar` with `memo: null` removes the memo (as one without `memo`), and the 4 KB limit counts UTF-8 bytes of the JSON. Proposed by: coder. Why: `getBar` reports no memo as null, so null cannot be a kept value; bytes bound what the Model holds.

@@ -230,6 +230,9 @@ with the default settings:
   after the old one by the clock and in `{….reset}` (`5h 0m` at the reset moment), rolling over
   again; its tooltip says it is an estimate. Each limit item is drawn twice for this: the
   reported one `until` the reset and the estimate `from` it (`bar show --json` lists both).
+- A report without a limit window (5h or week) that the session's previous report had keeps
+  that window: as it was until its reset time, the estimate after it. The plan, and so the line,
+  comes from the current report alone (a session switched to an API key shows `API │ $…`).
 - Colours: `{model|blue}` colours a block (and replaces a meter's level colour);
   `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`;
   or a hex colour `#rgb` / `#rrggbb`: `{plan|#ff8800}`, `{"extra"|#888}`.

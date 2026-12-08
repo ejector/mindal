@@ -200,8 +200,12 @@ export function statusLineLimits(statusLine: unknown): BarLimits {
   return limitsOf(statusLineWindow(statusLine.rate_limits, 'five_hour'), statusLineWindow(statusLine.rate_limits, 'seven_day'));
 }
 
-/** Limit windows given from outside (`BarTemplateData.limits`) through the status line's checks. */
-function checkedLimits(limits: BarLimits): BarLimits {
+/**
+ * Limit windows given from outside (`BarTemplateData.limits`, a report's memo) through the status
+ * line's checks; anything that is not a `BarLimits` shape is left out.
+ */
+export function checkedLimits(limits: unknown): BarLimits {
+  if (!isRecord(limits)) return {};
   const window = (value: unknown): BarLimitWindow | undefined => (isRecord(value) ? checkedWindow(value.used, value.resetsAt) : undefined);
   return limitsOf(window(limits.fiveHour), window(limits.sevenDay));
 }
