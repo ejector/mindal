@@ -137,7 +137,7 @@ export function skillFile(shim: string): string {
   return [
     '---',
     `name: ${SKILL_NAME}`,
-    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user mentions Mindal or mindal.',
+    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done), and change the session bar (the line under the terminal with the Claude plan, limits or cost). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user asks to change the session bar or mentions Mindal or mindal.',
     'allowed-tools:',
     '  - Bash(mindal skill show)',
     `  - ${JSON.stringify(`Bash(${showOutside})`)}`,

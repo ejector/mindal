@@ -110,10 +110,33 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
 - status hooks in `settings.json`: a prompt or tool use → `working`, a permission question →
   `blocked`, the end of a turn → `done`, the end of the Claude Code session → `idle`. The hooks
   are silent and do nothing outside Mindal. Your other settings and hooks stay; the original
-  file is copied once to `settings.json.mindal-backup`. Running it again changes nothing.
+  file is copied once to `settings.json.mindal-backup`. Running it again changes nothing;
+- a status line in `settings.json`: `'<shim>' bar report >/dev/null 2>&1; exit 0`. Claude Code
+  runs it after each message with its status line JSON; it prints nothing (Claude Code's own
+  status line stays empty) and feeds the session bar. A status line of your own is kept, as
+  Claude Code runs only one: the bar then stays empty, and `setup claude` prints a command to
+  put in its place that keeps your status line's output and feeds the bar too.
 
 Run it from inside a Mindal session (or with the shim's full path) so the hooks point at the
 right shim. Then `claude` in any Mindal session shows its status in the sidebar.
+
+### The session bar
+
+Under the terminal of the selected session, Mindal draws one line with what that session's
+Claude Code costs: the plan and the subscription limits left with the time to their reset
+(`Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h`), or the session's estimated cost at API
+prices for an API key or a cloud provider (`API │ $1.84`). The plan comes from the session's
+Claude Code: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`, or the account
+in `.claude.json` of its `CLAUDE_CONFIG_DIR` (or `~/.claude.json`), so sessions with different
+accounts show different lines. A meter turns yellow at 25 % left and red at 10 %; the
+countdowns tick every second. A session without Claude Code has no line; the line goes when
+Claude Code ends.
+
+The line comes from a template. `mindal bar customize` copies the default to `bar.txt` in the
+data folder and prints its path; edit it to move, remove or add blocks (`{model}`,
+`{context}`, `{cost}`, …), your own text and colours, and Claude Code shows the edit after its
+next message. Deleting `bar.txt` brings back the default. `mindal skill show` describes the
+format, and Claude Code in a Mindal session can change the line when you ask it to.
 
 ## Keyboard shortcuts
 
@@ -146,7 +169,8 @@ The data folder is `MINDAL_DATA_DIR` if set, otherwise:
 - Windows: `%APPDATA%\mindal`
 
 It holds `state.json` (workspaces and sessions), `history/` (each session's saved output),
-`bin/` (the `mindal` shims), `shell-integration/`, the socket `mindal.sock` and `socket-path`.
+`bin/` (the `mindal` shims), `shell-integration/`, the socket `mindal.sock` and `socket-path`,
+and `bar.txt` (the session bar's template) after `mindal bar customize`.
 Only one Mindal runs per data folder. A corrupted `state.json` is kept as
 `state.json.corrupt-<timestamp>` and Mindal starts fresh.
 
