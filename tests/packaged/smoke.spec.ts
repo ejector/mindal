@@ -1,7 +1,8 @@
 // Smoke check of the packaged app (`npm run dist`, then `npm run test:packaged`; the release
 // workflow runs it on every OS before publishing). It proves what only a packaged build can
 // break: the window loads from app.asar, node-pty loads from app.asar.unpacked and starts a shell,
-// and the `mindal` shim runs the CLI from app.asar with the app's executable as Node.
+// the `mindal` shim runs the CLI from app.asar with the app's executable as Node, and the `yaml`
+// package loads: the app creates `settings.yaml` and `mindal settings` reads it.
 // `MINDAL_PACKAGED_APP` names the executable; the default is the unpacked build in `release/`.
 import { execFile } from 'node:child_process';
 import { rmSync } from 'node:fs';
@@ -57,6 +58,15 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
     const list = await mindal(dataDir, ['session', 'list', '--json']);
     expect(list.code, list.stderr).toBe(0);
     expect(list.stdout).toContain(session!);
+
+    // `yaml` is a runtime dependency of main and the CLI: the app wrote the default settings file.
+    const settings = await mindal(dataDir, ['settings', '--json']);
+    expect(settings.code, settings.stderr).toBe(0);
+    expect(JSON.parse(settings.stdout)).toEqual({
+      path: join(dataDir, 'settings.yaml'),
+      values: { bar: { height: 28, 'font-size': 12, color: '#d4d4d4' } },
+      errors: [],
+    });
 
     const write = await mindal(dataDir, ['session', 'write', session!, 'echo mindal-smoke']);
     expect(write.code, write.stderr).toBe(0);

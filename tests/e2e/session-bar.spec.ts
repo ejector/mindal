@@ -3,8 +3,12 @@
 // another. Switching sessions switches the line; a session without a bar has none and its
 // terminal takes the height; the reset times show by the clock; meters are coloured by the part
 // used; items drawn with `bar set` switch at their from/until and take hex colours; the
-// SessionEnd hook (`status set idle --hook`) takes the line away. Every `bar report` and hook
-// run gets `claudeEnv()`: a temp Claude config and home, no API key unless the test sets one.
+// SessionEnd hook (`status set idle --hook`) takes the line away. A `bar.txt` line takes hex
+// colours and countdowns in minutes, and shows the estimate once a reset passes while shown;
+// `settings.yaml` (`mindal settings set`, a hand edit) changes the open window's bar. Every
+// `bar report` and hook run gets `claudeEnv()`: a temp Claude config and home, no API key unless
+// the test sets one.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
@@ -152,4 +156,127 @@ test('items drawn with bar set switch at their from/until, count in minutes and 
   await expect(bar.locator('span', { hasText: 'now' })).toBeHidden();
   await expect(bar.locator('span', { hasText: 'later' })).toBeVisible();
   await screenshot(window, 'session-bar-set-after');
+});
+
+/** Whether a Unix time falls on another local day than now (the weekly clock time shows the weekday then). */
+function notToday(unixSeconds: number): boolean {
+  return new Date(unixSeconds * 1000).toDateString() !== new Date().toDateString();
+}
+
+test('a bar.txt line: a hex-coloured plan, countdowns in minutes, the estimate once a reset passes while shown', async () => {
+  // The 5-hour reset is 15 s ahead, and the poll after it may wait 40 s more.
+  test.setTimeout(120_000);
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('#session-bar');
+  writeFileSync(
+    join(dataDir, 'bar.txt'),
+    'meters: used\nmeter width: 10\nsubscription: {plan|#ff8800} │ 5h {5h} {5h.reset} │ Week {week} {week.reset}\n',
+  );
+  const now = Math.floor(Date.now() / 1000);
+  // Far enough ahead for the report, the checks and the screenshot before the reset on a slow runner.
+  const fiveHourReset = now + 15;
+  const weekReset = now + 2 * 3600 + 15 * 60 + 30;
+  const statusLine = {
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: fiveHourReset },
+      seven_day: { used_percentage: 67, resets_at: weekReset },
+    },
+  };
+  const env = claudeEnv(join(dataDir, 'claude'), { MINDAL_SESSION_ID: shell }, MAX_5X);
+  expect(await mindal(dataDir, ['bar', 'report'], env, JSON.stringify(statusLine))).toEqual({ code: 0, stdout: '', stderr: '' });
+
+  const fiveHourAt = localClock(fiveHourReset, false);
+  const weekAt = localClock(weekReset, notToday(weekReset));
+  const week = `Week ▰▰▰▰▰▰▰▱▱▱ 67% ${weekAt}`;
+  await expect.poll(() => barText(window)).toBe(`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% ${fiveHourAt} 0m │ ${week} 2h 15m`);
+  // The plan in its hex colour; the countdowns in whole minutes.
+  const plan = bar.locator('span', { hasText: 'Max 5x' });
+  await expect(plan).toHaveCSS('color', 'rgb(255, 136, 0)');
+  await expect(bar.locator('.bar-countdown:not([hidden])')).toHaveText(['0m', '2h 15m']);
+  // The bar stands out: the sidebar's background, 28px high, 12px text.
+  const sidebarBg = await window.locator('#sidebar').evaluate((element) => getComputedStyle(element).backgroundColor);
+  await expect(bar).toHaveCSS('background-color', sidebarBg);
+  await expect(bar).toHaveCSS('background-color', 'rgb(37, 37, 38)');
+  await expect(bar).toHaveCSS('font-size', '12px');
+  expect((await bar.boundingBox())!.height).toBe(28);
+  await screenshot(window, 'session-bar-template-before-reset');
+  expect(Date.now() / 1000, 'the checks before the reset ran past it').toBeLessThan(fiveHourReset);
+
+  // The 5-hour reset passes while shown: without a report, the line shows the estimate (nothing
+  // used, the next reset 5 hours after the old one, its countdown from the full window).
+  const nextAt = localClock(fiveHourReset + 5 * 3600, false);
+  await expect
+    .poll(() => barText(window), { timeout: 40_000 })
+    .toMatch(new RegExp(`^Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% ${nextAt} (5h 0m|4h 59m) │ ${week} 2h 1[45]m$`));
+  const meter = bar.locator('.bar-meter:not([hidden])').first();
+  await expect(meter).not.toHaveAttribute('data-color');
+  await expect(meter).toHaveAttribute('title', /^5-hour limit: reset at .*; next reset estimated at .* until Claude's next answer$/);
+  await screenshot(window, 'session-bar-template-after-reset');
+});
+
+test("settings.yaml changes the open window's bar; a wrong value shows a message until the file is fixed", async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('#session-bar');
+  const settingsFile = join(dataDir, 'settings.yaml');
+  expect(readFileSync(settingsFile, 'utf8')).toContain('# Mindal settings.');
+  const noBarRows = await terminalRows(window, shell);
+  const items = [{ type: 'text', text: 'Mindal ' }, { type: 'meter', value: 0.5 }, { type: 'text', text: ' red', color: 'red' }];
+  expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(items)])).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toBe('Mindal ▰▰▰▱▱▱ red');
+  const first = bar.locator('span').first();
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(28);
+  await expect(first).toHaveCSS('font-size', '12px');
+  await expect(first).toHaveCSS('color', 'rgb(212, 212, 212)');
+  await expect.poll(() => terminalRows(window, shell)).toBeLessThan(noBarRows);
+  const rows28 = await terminalRows(window, shell);
+
+  for (const [key, value] of [['bar.height', '40'], ['bar.font-size', '16'], ['bar.color', '#ffffff']]) {
+    const result = await mindal(dataDir, ['settings', 'set', key!, value!]);
+    expect(result.code, result.stderr).toBe(0);
+  }
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(40);
+  await expect(first).toHaveCSS('font-size', '16px');
+  await expect(first).toHaveCSS('color', 'rgb(255, 255, 255)');
+  // The level colours keep theirs.
+  await expect(bar.locator('span', { hasText: 'red' })).toHaveCSS('color', 'rgb(241, 76, 76)');
+  // The terminal refits to the space left: no room for another row, the last one above the bar,
+  // fewer rows than without a bar (the 12px more may still fit the rows of a 28px bar).
+  const view = window.locator(`.terminal-view[data-session="${shell}"]`);
+  await expect
+    .poll(async () => {
+      const host = (await view.locator('.terminal-host').boundingBox())!;
+      const screen = (await view.locator('.xterm-screen').boundingBox())!;
+      const line = (await bar.boundingBox())!;
+      const rowHeight = screen.height / (await terminalRows(window, shell));
+      const above = host.y + host.height <= line.y + 0.5 && screen.y + screen.height <= line.y + 0.5;
+      return above && host.height - screen.height < rowHeight;
+    })
+    .toBe(true);
+  const rows40 = await terminalRows(window, shell);
+  expect(rows40).toBeLessThanOrEqual(rows28);
+  expect(rows40).toBeLessThan(noBarRows);
+  // The comments stay.
+  const text = readFileSync(settingsFile, 'utf8');
+  expect(text).toContain('# Mindal settings.');
+  expect(text).toMatch(/height: 40 +# session bar height/);
+  await screenshot(window, 'session-bar-settings');
+
+  // A hand-written wrong value: the message names it, the default is used.
+  writeFileSync(settingsFile, text.replace(/height: 40/, 'height: 100'));
+  const message = window.locator('.error-bar');
+  await expect(message).toBeVisible();
+  await expect(message).toHaveText('settings.yaml: bar.height must be a whole number from 20 to 48; 28 is used');
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(28);
+  // The message keeps above the bar.
+  const box = await message.boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+  await screenshot(window, 'session-bar-settings-error');
+  // Fixing the file hides the message at once (before its 5 s).
+  writeFileSync(settingsFile, text);
+  await expect(message).toBeHidden({ timeout: 3_000 });
+  await expect.poll(async () => (await bar.boundingBox())?.height).toBe(40);
 });

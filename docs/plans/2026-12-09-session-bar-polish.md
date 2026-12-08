@@ -366,10 +366,10 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 
 ### Task 5: The bar's look (user-facing)
 - [x] `src/renderer/styles.css`: `--session-bar-height: 28px`, `--session-bar-font-size: 12px`, `--session-bar-color: #d4d4d4` (the bar's text and `[data-color='default']`; `dim`, separators and level colours keep theirs); `#session-bar` background `var(--sidebar-bg)`, font size from the variable, text centred vertically, meters at the font size + 2, top border kept; the error message keeps above the bar
-- [ ] E2E (`tests/e2e/session-bar.spec.ts`): the default line with 10-cell meters, the percentage and the clock time; a countdown without seconds through a `bar.txt` with `{5h.reset}`; a reset passing while shown switches to the estimate (`0%`, the new clock time; `resets_at` a few seconds ahead); the bar's background is the sidebar's and its height 28px; `{plan|#ff8800}` in `bar.txt` draws the plan in that colour; `mindal settings set bar.height 40`, `bar.font-size 16` and `bar.color '#ffffff'` change the open window's bar, the terminal then has fewer rows (`terminalSize`) and its last row stays above the bar; a hand-written wrong value shows the message, and fixing the file hides it; screenshots in `test-results/screenshots/`
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots
-- [ ] `npm run dist && npm run test:packaged` pass (the packaged app starts with `yaml`)
-- [ ] Docs: the session bar plan's (`docs/plans/2026-12-08-session-bar.md`) decisions note what this plan changed; AGENTS.md links this plan
+- [x] E2E (`tests/e2e/session-bar.spec.ts`): the default line with 10-cell meters, the percentage and the clock time; a countdown without seconds through a `bar.txt` with `{5h.reset}`; a reset passing while shown switches to the estimate (`0%`, the new clock time; `resets_at` a few seconds ahead); the bar's background is the sidebar's and its height 28px; `{plan|#ff8800}` in `bar.txt` draws the plan in that colour; `mindal settings set bar.height 40`, `bar.font-size 16` and `bar.color '#ffffff'` change the open window's bar, the terminal then has fewer rows (`terminalSize`) and its last row stays above the bar; a hand-written wrong value shows the message, and fixing the file hides it; screenshots in `test-results/screenshots/`
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots
+- [x] `npm run dist && npm run test:packaged` pass (the packaged app starts with `yaml`)
+- [x] Docs: the session bar plan's (`docs/plans/2026-12-08-session-bar.md`) decisions note what this plan changed; AGENTS.md links this plan
 
 ## Decisions
 
@@ -422,3 +422,5 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - A `settings.yaml` that is a symbolic link stays one: `settings set` and the first start write the linked file (`linkTarget`), and the core watches the linked file's folder too. Proposed by: review. Why: a settings file kept in a dotfiles repository must keep getting the changes.
 - An alias (`font-size: *h`) reads as its anchored value; `settings set` refuses to change a value that another setting shares through an anchor. Proposed by: review. Why: editing the anchored value would silently change the other setting too.
 - The settings watcher starts before the first read of `settings.yaml`. Proposed by: review. Why: a change saved while the core starts would otherwise never reach the Model.
+- E2E checks of a larger bar (`bar.height 40`) assert that the terminal refits with no room left for another row and its last row above the bar, and that it has fewer rows than without a bar, not fewer than with a 28px bar. Proposed by: coder. Why: the 12px more may still fit the same rows (a 15px row: 732px and 720px both give 48 rows).
+- The packaged smoke test also runs `mindal settings --json` and checks the defaults the app wrote to `settings.yaml`. Proposed by: coder. Why: it shows the `yaml` package loads in the packaged main and CLI, beyond the app merely starting.
