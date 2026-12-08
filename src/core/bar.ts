@@ -37,7 +37,8 @@ function optionalText(item: Record<string, unknown>, key: string, max: number, w
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') fail(what, `${key} must be a string`);
   const text = value.replace(CONTROL_CHARACTERS, '');
-  if ([...text].length > max) fail(what, `${key} is longer than ${max} characters`);
+  // A code point is at most two UTF-16 units: a much longer string fails without being split.
+  if (text.length > max * 2 || [...text].length > max) fail(what, `${key} is longer than ${max} characters`);
   return text;
 }
 

@@ -80,7 +80,10 @@ interface Context {
   cwd: string;
   /** Prints one line to stdout (for streaming commands). */
   print: (line: string) => void;
-  /** All of stdin as text. */
+  /**
+   * All of stdin as text. No command reads it yet: kept for `bar report` (the status line JSON)
+   * and the SessionEnd hook's `status set idle --hook` (Task 5 of the session-bar plan).
+   */
   readStdin: () => Promise<string>;
   /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -423,10 +426,10 @@ export const COMMANDS: Command[] = [
   {
     noun: 'setup',
     verb: 'claude',
-    summary: 'Install the Mindal skill, status hooks and usage status line into Claude Code',
+    summary: 'Install the Mindal skill, status hooks and status line into Claude Code',
     details: [
       'Writes the skill to <config>/skills/mindal/SKILL.md and adds status hooks and a status line',
-      '(it reports the usage limits to the usage bar; a status line of your own is kept) to',
+      '(a status line of your own is kept) to',
       '<config>/settings.json, keeping the other settings (the original is copied once to',
       'settings.json.mindal-backup). <config> is $CLAUDE_CONFIG_DIR or ~/.claude.',
       'Running it again changes nothing. Works without a running Mindal.',

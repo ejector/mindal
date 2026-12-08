@@ -479,11 +479,16 @@ export class Model {
   /**
    * `{session, workspace?, items}`: the session's bar (`parseBarItems` checks and normalizes the
    * items; `[]` clears it). Emits `session.bar` only when the items changed: Claude Code reports
-   * after every message, mostly the same line.
+   * after every message, mostly the same line. An exited session keeps an empty bar (`setExited`
+   * cleared it): items for it are refused with `exited`, as `write` is (a status line run still in
+   * flight when the process exits arrives too late); `[]` is accepted.
    */
   setBar(params: Params): Session {
     const s = this.findSession(params);
     const items = parseBarItems(params?.items);
+    if (s.state === 'exited' && items.length > 0) {
+      throw new MindalError('exited', `Session ${s.id} has exited`);
+    }
     if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
       s.bar = items;
       this.emitEvent('session.bar', s);

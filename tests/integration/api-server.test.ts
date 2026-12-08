@@ -222,6 +222,28 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(all.events[0]).toMatchObject({ event: 'workspace.created', data: { name: 'demo' } });
   });
 
+  it('passes session.bar to a workspace subscription only for its own workspace, and never wakes a wait', async () => {
+    const core = await start();
+    const one = await Client.connect(core.socketPath);
+    const agent = await Client.connect(core.socketPath);
+    const demo = await agent.call<Workspace>('workspace.create', { name: 'demo', cwd: home });
+    const other = await agent.call<Workspace>('workspace.create', { name: 'other', cwd: home });
+    const s = await agent.call<Session>('session.create', { workspace: demo.id, name: 'worker' });
+    const elsewhere = await agent.call<Session>('session.create', { workspace: other.id, name: 'elsewhere' });
+    expect(await one.call('events.subscribe', { workspace: 'demo' })).toEqual({ subscribed: true });
+
+    const wait = agent.request('session.wait', { session: s.id, statuses: ['done'] });
+    const items = [{ type: 'text', text: 'Max 5x' }];
+    await agent.call('session.setBar', { session: elsewhere.id, items });
+    await agent.call('session.setBar', { session: s.id, items });
+    await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('session.bar'));
+    // The shells may still announce their titles: only the bar events matter here.
+    expect(one.events.filter((e) => e.event === 'session.bar')).toEqual([{ event: 'session.bar', data: expect.objectContaining({ id: s.id, bar: items }) }]);
+    expect(await pendingAfter(wait, 200)).toBe(true);
+    await agent.call('session.setStatus', { session: s.id, state: 'done' });
+    expect(await wait).toMatchObject({ result: { status: 'done' } });
+  });
+
   it('waits for a status: already reported, still reported after markSeen, cleared by write', async () => {
     const core = await start();
     const client = await Client.connect(core.socketPath);

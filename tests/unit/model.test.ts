@@ -594,6 +594,20 @@ describe('bars', () => {
     expect(events.map((e) => e.event)).toEqual(['session.exited']);
   });
 
+  it('refuses items for an exited session, so its bar stays empty', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    const s = model.createSession({ workspace: 'w' });
+    model.setExited(s.id, 0);
+    events.length = 0;
+    // A status line run still in flight when the process exited arrives too late.
+    expectError(() => model.setBar({ session: s.id, items }), 'exited');
+    expectError(() => model.setBar({ session: s.id, items: [{ type: 'bogus' }] }), 'invalid_params');
+    expect(model.setBar({ session: s.id, items: [] }).bar).toEqual([]);
+    expect(events).toEqual([]);
+    expect(model.getSession(s.id)!.bar).toEqual([]);
+  });
+
   it('is not exported, and loaded sessions start without one', () => {
     const { model: source } = setup();
     source.createWorkspace({ name: 'w' });

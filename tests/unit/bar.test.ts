@@ -81,6 +81,10 @@ describe('parseBarItems', () => {
     expect(problem([{ type: 'text', text: 'a'.repeat(201) }])).toBe('items[0]: text is longer than 200 characters');
     expect(problem([{ type: 'text', text: 'a', title: 'a'.repeat(501) }])).toBe('items[0]: title is longer than 500 characters');
     expect(problem([{ type: 'countdown', to: 1, done: 'a'.repeat(201) }])).toBe('items[0]: done is longer than 200 characters');
+    // A huge string fails on its length alone; two-unit characters count once.
+    expect(problem([{ type: 'text', text: 'a'.repeat(1_000_000) }])).toBe('items[0]: text is longer than 200 characters');
+    expect(parseBarItems([{ type: 'text', text: '😀'.repeat(200) }])).toHaveLength(1);
+    expect(problem([{ type: 'text', text: '😀'.repeat(201) }])).toBe('items[0]: text is longer than 200 characters');
   });
 });
 

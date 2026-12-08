@@ -198,8 +198,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
   prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, e.g. Claude Code's
-  status line JSON), and `terminalText()` reads what a session's
+  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given;
+  no test passes one yet), and `terminalText()` reads what a session's
   xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
   `attaches(session)` counts a view's snapshots).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell

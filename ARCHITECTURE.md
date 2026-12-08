@@ -649,18 +649,16 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   yet; keeping the file's mode, `0600` for a new file), copies the original once to
   `settings.json.mindal-backup` (never over an existing file or through a symlink there), and refuses (exit 1,
   nothing written) a file that is not a JSON object or whose `hooks` it cannot merge.
-- `settings.json` also gets `statusLine: {type: 'command', command: "'<shim>' usage report >/dev/null 2>&1; exit 0"}`:
-  Claude Code runs it after each answer with its status line JSON on stdin, whose `rate_limits`
-  (`five_hour`/`seven_day`: `used_percentage`, `resets_at`; claude.ai Pro, Max and Ultra only,
-  after the session's first answer; https://code.claude.com/docs/en/statusline) `usage report`
-  sent to Mindal's global usage bar. That command and the bar are gone (the session bar replaces
-  them: `bar report`, Task 5 of `docs/plans/2026-12-08-session-bar.md`), so until then the
-  status line does nothing. It prints nothing (the status line stays empty), always exits 0, and runs in
-  every Claude Code session on the machine, also outside Mindal (the usage is the account's).
-  Mindal's status line is recognized by the end of its command, so a second run changes nothing
-  and another shim path is rewritten (other keys of the object are kept). A status line of the
-  user's own is kept (Claude Code runs one command): the result says `statusLine: 'kept'` and the
-  message tells how to feed the usage bar from it.
+- `settings.json` also gets `statusLine: {type: 'command', command: "'<shim>' usage report >/dev/null 2>&1; exit 0"}`.
+  This command is a leftover of PR #1's global usage bar: `usage report` no longer exists, so
+  the installed status line does nothing for now (Claude Code runs it after each answer, the CLI
+  answers "unknown command" and the redirect hides it). Task 5 of
+  `docs/plans/2026-12-08-session-bar.md` replaces it with `bar report`. It prints nothing (the
+  status line stays empty), always exits 0, and runs in every Claude Code session on the
+  machine, also outside Mindal. Mindal's status line is recognized by the end of its command, so
+  a second run changes nothing and another shim path is rewritten (other keys of the object are
+  kept). A status line of the user's own is kept (Claude Code runs one command): the result says
+  `statusLine: 'kept'` and the message says it was kept.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -o pid=,ppid=,comm=` (`args=` on
   Linux) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the

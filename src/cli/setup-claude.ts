@@ -12,10 +12,11 @@
 // (https://code.claude.com/docs/en/hooks):
 //   UserPromptSubmit, PostToolUse → working; Notification (matcher permission_prompt) and
 //   PermissionRequest → blocked; Stop → done; SessionEnd → idle.
-// - `settings.json` also gets a `statusLine` whose command (`mindal usage report`) sends the
-//   Claude usage limits Claude Code passes to its status line (`rate_limits`) to Mindal's usage
-//   bar, and prints nothing. A status line of the user's own is kept (Claude Code has one status
-//   line command); Mindal's is recognized by its command and rewritten for another shim path.
+// - `settings.json` also gets a `statusLine` (`mindal usage report`, prints nothing). It is a
+//   leftover of PR #1's usage bar: that command is gone, so for now the status line does nothing;
+//   Task 5 of docs/plans/2026-12-08-session-bar.md replaces it with `mindal bar report`. A status
+//   line of the user's own is kept (Claude Code has one status line command); Mindal's is
+//   recognized by its command and rewritten for another shim path.
 // `idle_prompt` notifications are left out: they fire ~60 s after Stop and would turn every
 // `done` into `blocked`. The hooks are synchronous (an async hook could deliver `working` after
 // `done`), and each is silent and always exits 0: a UserPromptSubmit hook's stdout is added to
@@ -62,9 +63,8 @@ const MINDAL_HOOK = /\/mindal' status set "\$MINDAL_SESSION_ID" [a-z]+ --hook; \
 const MINDAL_STATUS_LINE = /\/mindal' usage report >\/dev\/null 2>&1; exit 0$/;
 
 /**
- * The status line command: sends the JSON on its stdin to `mindal usage report`, prints nothing,
- * always exits 0. It runs in every Claude Code session on the machine (the usage is the
- * account's, wherever Claude runs) and does nothing while Mindal is not running.
+ * The status line command: prints nothing, always exits 0. `usage report` no longer exists, so it
+ * does nothing until Task 5 of the session-bar plan makes it `bar report`.
  */
 export function statusLineCommand(shim: string): string {
   return `${shQuote(shim)} usage report >/dev/null 2>&1; exit 0`;
@@ -149,7 +149,7 @@ export interface SetupClaudeResult {
   shim: string;
   skill: { path: string; changed: boolean };
   settings: { path: string; changed: boolean; backup: string | null };
-  /** `kept`: the user's own status line stays, so the usage bar gets no data. */
+  /** `kept`: the user's own status line stays. */
   statusLine: StatusLineOutcome;
   message: string;
 }
@@ -317,10 +317,7 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
       ]
     : [`Mindal is already set up in Claude Code (${configDir}); nothing was changed.`];
   if (statusLine === 'kept') {
-    lines.push(
-      'Note: settings.json has a status line of its own, which was kept, so the usage bar gets no data.',
-      `To feed it, also pipe the status line JSON to: ${statusLineCommand(shim)}`,
-    );
+    lines.push('Note: settings.json has a status line of its own, which was kept.');
   }
   if (!existsSync(shim)) lines.push(`Note: ${shim} does not exist yet; Mindal writes it when it starts.`);
   return {
