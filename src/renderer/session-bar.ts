@@ -4,8 +4,9 @@
 // `▰▱` for a meter, the time left for a countdown (in whole minutes), a clock time for a time
 // item. Items outside their `from`/`until` are hidden; one timer redraws the line at its next
 // change (a countdown's minute, a time item's rollover or midnight, an item's `from`/`until`).
-// The line has no height when the session has no items. See `src/core/bar.ts`.
-import { barItemText, barText, itemVisible, nextBarChange } from '../core/bar';
+// The line has no height when the session has no items, or none but separators shown now. See
+// `src/core/bar.ts`.
+import { barItemText, barShown, itemVisible, nextBarChange } from '../core/bar';
 import type { BarItem } from '../core/types';
 
 /** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
@@ -44,9 +45,13 @@ export class SessionBar {
     this.refresh();
   }
 
-  /** The line's text as shown ('' when hidden): E2E tests and diagnostics (`mindalDebug.bar()`). */
+  /** The line's text as drawn: the shown spans' text ('' when hidden). E2E tests and diagnostics (`mindalDebug.bar()`). */
   text(): string {
-    return this.element.hidden ? '' : barText(this.items, nowSeconds());
+    if (this.element.hidden) return '';
+    return this.spans
+      .filter(({ span }) => !span.hidden)
+      .map(({ span }) => span.textContent ?? '')
+      .join('');
   }
 
   private build(): void {
@@ -69,10 +74,6 @@ export class SessionBar {
       return { span, item };
     });
     this.element.replaceChildren(...this.spans.map(({ span }) => span));
-    const shown = this.items.length > 0;
-    this.element.hidden = !shown;
-    // The error message keeps clear of the line only while it is shown.
-    document.body.classList.toggle('has-session-bar', shown);
   }
 
   /** Writes the texts and visibility that changed as of now, and arms the timer for the next change. */
@@ -84,6 +85,11 @@ export class SessionBar {
       const text = barItemText(item, now);
       if (span.textContent !== text) span.textContent = text;
     }
+    // The line goes while no item but separators is shown, as for an empty bar.
+    const shown = barShown(this.items, now);
+    if (this.element.hidden === shown) this.element.hidden = !shown;
+    // The error message keeps clear of the line only while it is shown.
+    document.body.classList.toggle('has-session-bar', shown);
     clearTimeout(this.timer);
     this.timer = 0;
     const next = nextBarChange(this.items, now);

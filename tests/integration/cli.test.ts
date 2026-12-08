@@ -198,6 +198,12 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await jsonError(['bar', 'set', id, '--items', 'nope'])).toMatchObject({ exit: 2, code: 'invalid_params' });
     expect(await ok(['bar', 'show', id])).toBe('API');
 
+    // Nothing shown now (every item past its until): (empty), and --json still has the items.
+    await ok(['bar', 'set', id, '--items', '[{"type": "meter", "value": 0.5, "until": 1}, {"type": "separator"}]']);
+    expect(await ok(['bar', 'show', id])).toBe('(empty)');
+    expect(await json<unknown[]>(['bar', 'show', id])).toHaveLength(2);
+    expect(await jsonError(['bar', 'set', id, '--items', '[{"type": "time", "at": 1e13}]'])).toMatchObject({ exit: 2, code: 'invalid_params', message: 'items[0]: at must be a Unix time in seconds' });
+
     expect(await ok(['bar', 'clear', id])).toBe('');
     expect(await ok(['bar', 'show', id])).toBe('(empty)');
     await ok(['bar', 'set', id, '--items', '[{"type": "separator"}]']);

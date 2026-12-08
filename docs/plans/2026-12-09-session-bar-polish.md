@@ -215,8 +215,10 @@ description updated (`▰▰▰▱▱▱▱▱▱▱ 42% 18:40`); plan lines unc
 `bar-time` spans, rewritten like countdowns), sets `hidden` on spans not
 visible at `now`; one timer to `nextBarChange(items, now)` (+10 ms, the delay capped at one
 hour: `setTimeout` fires at once past 2^31−1 ms) that rewrites countdown texts and visibility and
-arms the next; none when undefined. `text()` (`mindalDebug.bar()`) returns
-`barText(items, now)` while shown, so hidden spans do not count.
+arms the next; none when undefined. `text()` (`mindalDebug.bar()`) joins the text of the
+spans not hidden, so it reports what is drawn. The line is hidden while `barShown(items, now)`
+is false (no item but separators shown), as for an empty bar; `bar show` prints `(empty)` then.
+`at`, `to`, `from` and `until` beyond ±8.64e12 (outside a `Date`) fail with `invalid_params`.
 
 **`src/core/settings.ts`** (new; host-free, plain Node; the `yaml` package, a new runtime
 dependency: in `dependencies`, pinned, because main `require`s it at run time and a packaged app
@@ -323,7 +325,7 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - [x] `src/core/types.ts`: `BarColor` = the six names or a hex colour `#rgb`/`#rrggbb` (`isBarColor`, stored lower-case); `from?`/`until?` on `text`, `meter`, `countdown`; `repeat?` on `countdown`; new `time` item `{type: 'time', at, day?: 'auto' | 'never', repeat?, color?, title?, from?, until?}`; doc comments (whole minutes; visibility; repeat; time in local time)
 - [x] `src/core/bar.ts`: `parseBarItems` accepts hex colours (the error names both forms), checks the new fields and the `time` type (`repeat` rounded, clamped to 60–31 536 000; `day` one of the two names); `MAX_BAR_ITEMS` 64; `DEFAULT_METER_WIDTH` stays 6
 - [x] `src/core/bar.ts`: `formatRemaining` → `1d 4h`, `2h 15m`, `15m`, `0m`; `itemVisible`, `countdownTarget` (with `repeat`), `timeText(at, day, now)` (`HH:MM`, `Ddd HH:MM` when `auto` and not today, 24-hour, local time), `barItemText` for `time`, `barText` only visible items, `nextBarChange(items, now)` (countdown minute change or target, time item repeat target, next local midnight for a visible `auto` time item, `from`/`until`)
-- [x] `src/renderer/session-bar.ts`: a hex colour as the span's `style.color` (names stay `data-color`); `bar-time` spans; spans hidden when not visible; one timer to `nextBarChange` (+10 ms, delay capped at one hour) rewriting countdown/time texts and visibility; `text()` returns `barText(items, now)` while shown
+- [x] `src/renderer/session-bar.ts`: a hex colour as the span's `style.color` (names stay `data-color`); `bar-time` spans; spans hidden when not visible; one timer to `nextBarChange` (+10 ms, delay capped at one hour) rewriting countdown/time texts and visibility; `text()` joins the shown spans' text; the line hidden while `barShown` is false
 - [x] `src/cli/main.ts`: `bar set` help (new fields, `time` item, item limit from `MAX_BAR_ITEMS`), `bar show` help (`--json` prints all items, the shown ones are those with `from ≤ now < until`)
 - [x] Unit tests (`tests/unit/bar.test.ts` and the renderer-free parts): `formatRemaining`, parsing of hex colours (valid, upper-case normalized, `#zz` refused), the new fields and `time`, `itemVisible`, `countdownTarget`, `timeText` (today, another day, `never`, with a fixed `TZ`), `barText` hiding, `nextBarChange` (each kind of boundary, nothing to change)
 - [x] Update existing unit/integration/E2E expectations that assumed seconds (`15m 30s`, `45s`) or a 32-item limit

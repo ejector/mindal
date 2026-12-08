@@ -1,7 +1,7 @@
 // Bar items (`src/core/bar.ts`): checking and normalizing items from any program, and the text
 // of a meter, a countdown and the whole line.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { barItemText, barText, countdownTarget, formatRemaining, itemVisible, meterText, nextBarChange, parseBarItems, timeTarget, timeText } from '../../src/core/bar';
+import { barItemText, barShown, barText, countdownTarget, formatRemaining, itemVisible, meterText, nextBarChange, parseBarItems, timeTarget, timeText } from '../../src/core/bar';
 import { MindalError, type BarItem } from '../../src/core/types';
 
 function problem(value: unknown): string {
@@ -80,6 +80,14 @@ describe('parseBarItems', () => {
     expect(problem([{ type: 'time' }])).toBe('items[0]: at must be a number');
     expect(problem([{ type: 'time', at: 1, day: 'always' }])).toBe('items[0]: day must be one of: auto, never');
     expect(problem([{ type: 'time', at: 1, repeat: Number.POSITIVE_INFINITY }])).toBe('items[0]: repeat must be a number');
+  });
+
+  it('takes times only within what a Date holds (±8.64e12 s)', () => {
+    expect(problem([{ type: 'time', at: 1e13 }])).toBe('items[0]: at must be a Unix time in seconds');
+    expect(problem([{ type: 'countdown', to: -8.64e12 - 1 }])).toBe('items[0]: to must be a Unix time in seconds');
+    expect(problem([{ type: 'text', text: 'a', from: 9e12 }])).toBe('items[0]: from must be a Unix time in seconds');
+    expect(problem([{ type: 'meter', value: 1, until: -9e12 }])).toBe('items[0]: until must be a Unix time in seconds');
+    expect(parseBarItems([{ type: 'time', at: 8.64e12, from: -8.64e12 }])).toEqual([{ type: 'time', at: 8.64e12, from: -8.64e12 }]);
   });
 
   it('takes hex colours #rgb and #rrggbb, stored lower-case', () => {
@@ -218,6 +226,19 @@ describe('itemVisible', () => {
     expect(itemVisible({ type: 'countdown', to: now, from: now - 10, until: now + 10 }, now)).toBe(true);
     expect(itemVisible({ type: 'text', text: 'a', from: now + 10, until: now - 10 }, now)).toBe(false);
     expect(itemVisible({ type: 'separator' }, now)).toBe(true);
+  });
+});
+
+describe('barShown', () => {
+  const now = 1_800_000_000;
+
+  it('is true while some item other than a separator is shown', () => {
+    expect(barShown([], now)).toBe(false);
+    expect(barShown([{ type: 'separator' }], now)).toBe(false);
+    expect(barShown([{ type: 'meter', value: 0.5, until: now }, { type: 'separator' }], now)).toBe(false);
+    expect(barShown([{ type: 'text', text: 'a', from: now + 1 }], now)).toBe(false);
+    expect(barShown([{ type: 'text', text: 'a', from: now }, { type: 'separator' }], now)).toBe(true);
+    expect(barShown([{ type: 'text', text: '' }], now)).toBe(true);
   });
 });
 

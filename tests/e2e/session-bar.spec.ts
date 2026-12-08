@@ -106,12 +106,15 @@ test('each session shows its own Claude plan line; switching sessions switches i
 });
 
 test('items drawn with bar set switch at their from/until, count in minutes and take hex colours', async () => {
+  // The switch is 20 s ahead, and the poll after it may wait 40 s more.
+  test.setTimeout(120_000);
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
   const bar = window.locator('#session-bar');
   const now = Math.floor(Date.now() / 1000);
-  const switchAt = now + 5;
+  // Far enough ahead for bar set, the checks and the screenshot before the switch on a slow runner.
+  const switchAt = now + 20;
   const at = now + 2 * 3600;
   const date = new Date(at * 1000);
   const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
@@ -134,8 +137,10 @@ test('items drawn with bar set switch at their from/until, count in minutes and 
   await expect(bar.locator('.bar-time')).toHaveText(clock);
   await expect(bar.locator('span', { hasText: 'later' })).toBeHidden();
   await screenshot(window, 'session-bar-set-before');
+  expect(Date.now() / 1000, 'the checks before the switch ran past it').toBeLessThan(switchAt);
   // At switchAt the line switches on its own: the other text, the countdown from its full repeat.
-  await expect.poll(() => barText(window), { timeout: 15_000 }).toMatch(new RegExp(`^A later│(1h 0m|59m)│${clock}$`));
+  await expect.poll(() => barText(window), { timeout: 40_000 }).toMatch(new RegExp(`^A later│(1h 0m|59m)│${clock}$`));
+  await expect(bar.locator('.bar-countdown')).toHaveText(/^(1h 0m|59m)$/);
   await expect(bar.locator('span', { hasText: 'now' })).toBeHidden();
   await expect(bar.locator('span', { hasText: 'later' })).toBeVisible();
   await screenshot(window, 'session-bar-set-after');

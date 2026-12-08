@@ -8,7 +8,7 @@
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
-import { barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
+import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, renderBarTemplate, withBarErrors } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
@@ -495,7 +495,8 @@ export const COMMANDS: Command[] = [
     summary: "Print a session's bar as text",
     details: [
       'Prints the line as the window shows it now: the items with from ≤ now < until, in this',
-      "computer's local time; (empty) when the session has no bar. --json prints all the items,",
+      "computer's local time; (empty) when the session has no bar or no item is shown now (the",
+      'window then draws no line). --json prints all the items,',
       'those not shown now too.',
       ...SESSION_REF_DETAILS,
     ],
@@ -503,8 +504,8 @@ export const COMMANDS: Command[] = [
     options: [SESSION_WORKSPACE],
     run: async (ctx) => {
       const session = (await ctx.call('session.get', sessionRef(ctx))) as Session;
-      const text = barText(session.bar, Date.now() / 1000);
-      return { json: session.bar, text: session.bar.length === 0 ? '(empty)' : text };
+      const now = Date.now() / 1000;
+      return { json: session.bar, text: barShown(session.bar, now) ? barText(session.bar, now) : '(empty)' };
     },
   },
   {

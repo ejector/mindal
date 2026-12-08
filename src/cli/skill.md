@@ -149,7 +149,8 @@ Every item but a separator may have `"color"` (`default`, `dim`, `green`, `yello
 `blue`, or a hex colour `#rgb` / `#rrggbb` such as `"#ff8800"`), `"title"` (a tooltip) and
 `"from"` / `"until"` (Unix seconds): the item is shown while `from ≤ now < until` (either may be
 left out), so a line can switch at a given time without a new `bar set`, e.g. a meter `"until":
-T` followed by another `"from": T`. At most 64 items; a text or `done` at most 200 characters, a
+T` followed by another `"from": T`. When no item but separators is shown, the line goes, as for
+an empty bar, and `bar show` prints `(empty)`. At most 64 items; a text or `done` at most 200 characters, a
 title at most 500; control characters are removed and unknown keys dropped. `bar set` with a bad
 item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar. `bar show`
 prints the line as the window shows it at that moment (in this computer's local time); `bar show

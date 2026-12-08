@@ -622,7 +622,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   text, a time `timeText`'s; a hex colour is the span's `style.color`). It is rebuilt only when
   the items change; spans outside their `from`/`until` are `hidden`, and one timer, armed for
   `nextBarChange` (+10 ms, at most an hour ahead), rewrites the countdowns' and times' text and
-  the spans' visibility, then arms the next. An empty bar hides the line (no height);
+  the spans' visibility, then arms the next. An empty bar hides the line (no height), and so
+  does a bar with no item but separators shown at the moment (`barShown`), until one is;
   the terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it
   is shown `body.has-session-bar` lifts the error message above it (by `--session-bar-height`). A
   click on the line does not take the keyboard focus.
@@ -760,7 +761,7 @@ Mindal is not running.
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
-| `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; or `(empty)`; `--json` all the items |
+| `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; or `(empty)` when no item but separators is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
 | `bar report` | — without `MINDAL_SESSION_ID` or for a nested `claude`; else `session.setBar` for `$MINDAL_SESSION_ID` with the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |

@@ -15,6 +15,8 @@ export const MAX_BAR_TITLE = 500;
 export const DEFAULT_METER_WIDTH = 6;
 export const MIN_METER_WIDTH = 1;
 export const MAX_METER_WIDTH = 20;
+/** The largest Unix time (seconds, either sign) a `Date` holds: `at`, `to`, `from` and `until` stay within it. */
+export const MAX_BAR_TIME = 8.64e12;
 /** What a countdown shows once its time is reached, unless it says otherwise. */
 export const DEFAULT_COUNTDOWN_DONE = '—';
 /** A countdown's or a time's `repeat` in seconds: the range (a minute to a year). */
@@ -64,6 +66,19 @@ function optionalNumber(item: Record<string, unknown>, key: string, what: string
   return requiredNumber(item, key, what);
 }
 
+/** A Unix time in seconds that a `Date` can hold (`at`, `to`, `from`, `until`). */
+function requiredTime(item: Record<string, unknown>, key: string, what: string): number {
+  const value = requiredNumber(item, key, what);
+  if (Math.abs(value) > MAX_BAR_TIME) fail(what, `${key} must be a Unix time in seconds`);
+  return value;
+}
+
+function optionalTime(item: Record<string, unknown>, key: string, what: string): number | undefined {
+  const value = item[key];
+  if (value === undefined || value === null) return undefined;
+  return requiredTime(item, key, what);
+}
+
 function optionalColor(item: Record<string, unknown>, what: string): BarColor | undefined {
   const value = item.color;
   if (value === undefined || value === null) return undefined;
@@ -98,8 +113,8 @@ function parseItem(value: unknown, index: number): BarItem {
   const style: BarItemStyle = {
     color: optionalColor(value, what),
     title: optionalText(value, 'title', MAX_BAR_TITLE, what),
-    from: optionalNumber(value, 'from', what),
-    until: optionalNumber(value, 'until', what),
+    from: optionalTime(value, 'from', what),
+    until: optionalTime(value, 'until', what),
   };
   switch (type) {
     case 'text': {
@@ -116,7 +131,7 @@ function parseItem(value: unknown, index: number): BarItem {
       return withStyle(meter, style);
     }
     case 'time': {
-      const time: BarItem & { type: 'time' } = { type: 'time', at: requiredNumber(value, 'at', what) };
+      const time: BarItem & { type: 'time' } = { type: 'time', at: requiredTime(value, 'at', what) };
       if (value.day !== undefined && value.day !== null) {
         if (typeof value.day !== 'string' || !(BAR_TIME_DAYS as readonly string[]).includes(value.day)) {
           fail(what, `day must be one of: ${BAR_TIME_DAYS.join(', ')}`);
@@ -128,7 +143,7 @@ function parseItem(value: unknown, index: number): BarItem {
       return withStyle(time, style);
     }
     default: {
-      const countdown: BarItem & { type: 'countdown' } = { type: 'countdown', to: requiredNumber(value, 'to', what) };
+      const countdown: BarItem & { type: 'countdown' } = { type: 'countdown', to: requiredTime(value, 'to', what) };
       const done = optionalText(value, 'done', MAX_BAR_TEXT, what);
       if (done !== undefined) countdown.done = done;
       const repeat = optionalRepeat(value, what);
@@ -235,6 +250,14 @@ export function barItemText(item: BarItem, now: number): string {
     case 'separator':
       return '│';
   }
+}
+
+/**
+ * Whether the line is drawn at `now` (Unix seconds): some item other than a separator is shown
+ * then. Otherwise the line goes, as for an empty bar, and comes back when an item is shown.
+ */
+export function barShown(items: readonly BarItem[], now: number): boolean {
+  return items.some((item) => item.type !== 'separator' && itemVisible(item, now));
 }
 
 /** The bar as plain text at `now` (Unix seconds): the texts of the items shown then, back to back. */
