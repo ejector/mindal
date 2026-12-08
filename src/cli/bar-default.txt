@@ -1,0 +1,34 @@
+# Mindal session bar: the line under the terminal of a session where Claude Code runs.
+# `mindal bar report` (Claude Code's status line) fills it in after every Claude answer.
+# Edit this file to change the line; delete it to get the default back.
+#
+# One line per plan kind, `kind: line`:
+#   subscription  Pro, Max, Team, Enterprise, ...
+#   extra         a subscription with extra usage on (else the subscription line)
+#   api           an API key
+#   cloud         Bedrock, Vertex, Foundry (else the api line)
+#   free          the free plan (else the subscription line)
+# A kind without a line shows the plan name; an empty line (`api:`) shows no bar for that plan.
+#
+# In a line, text is shown as written, `│` is a separator, and blocks are filled in:
+#   {plan}          the plan: Max 5x, Pro, API, Bedrock, ...
+#   {5h}            the 5-hour limit left as a meter and the time to its reset: ▰▰▰▰▱▱ 2h 15m
+#   {5h.meter}      the meter alone: ▰▰▰▰▱▱ (yellow at 25 % left or less, red at 10 % or less)
+#   {5h.left}       the part left: 58%
+#   {5h.used}       the part used: 42%
+#   {5h.reset}      the time to the reset: 2h 15m
+#   {week} {week.meter} {week.left} {week.used} {week.reset}   the same for the weekly limit
+#   {cost}          this Claude session's estimated cost at API prices: $1.84
+#   {model}         the model: Opus
+#   {context}       the context window left as a meter
+#   {context.left}  the context window left: 63%
+# A part of the line (up to the next │) whose blocks all have no data is left out.
+#
+# Colours: {model|blue}, {"any text"|red}. Names: default, dim, green, yellow, red, blue.
+# {{ and }} are a literal { and }; in "quoted text", \" is " and \\ is \.
+
+subscription: {plan} │ 5h {5h} │ Week {week}
+extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
+api: {plan} │ {cost}
+cloud: {plan} │ {cost}
+free: {plan} │ 5h {5h} │ Week {week}

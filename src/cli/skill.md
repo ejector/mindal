@@ -106,6 +106,156 @@ mindal status set "$MINDAL_SESSION_ID" working --msg "running the tests"
 mindal status set <s> error --msg "build failed"
 ```
 
+## Session bar
+
+Under the terminal of the selected session the window draws one line, the session bar: for a
+Claude Code session, its plan and either the subscription limits or the money spent, e.g.
+`Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h` or `API │ $1.84`. A session with an empty bar
+has no line. Claude Code fills it in through its status line command `mindal bar report`
+(`mindal setup claude` installs it), which runs after every Claude message. The bar is cleared
+when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's program
+exits; bars are not kept across a restart of Mindal.
+
+```sh
+mindal bar show <s>                 # the bar as text, or (empty); --json: the items
+mindal bar set <s> --items '[{"type": "text", "text": "build "}, {"type": "meter", "value": 0.4}]'
+mindal bar clear <s>                # empty bar: the line goes
+mindal bar customize                # copies the default template to bar.txt, prints its path
+```
+
+Any program can draw a session's bar with `bar set`; in a session where Claude Code runs
+Mindal's status line, `bar report` replaces the items after Claude's next message.
+
+### Items
+
+`--items` is a JSON array of items, drawn back to back on one line (put spaces into the text):
+
+- `{"type": "text", "text": "Max 5x "}`: the text as written, spaces kept;
+- `{"type": "meter", "value": 0.4, "width": 6}`: `value` 0–1 (clamped) as `▰▰▱▱▱▱`; `width` in
+  cells, 1–20, default 6;
+- `{"type": "countdown", "to": 1798761600, "done": "—"}`: the time left until `to` (Unix
+  seconds) as `1d 4h`, `2h 15m`, `15m 30s` or `45s`, counted down every second; `done` (default
+  `—`) once the time is reached;
+- `{"type": "separator"}`: `│`, dim.
+
+Every item but a separator may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
+`blue`) and `"title"` (a tooltip). At most 32 items; a text or `done` at most 200 characters, a
+title at most 500; control characters are removed and unknown keys dropped. `bar set` with a bad
+item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar.
+
+### The bar template
+
+`bar report` draws the bar from a template: the built-in default, or `bar.txt` in Mindal's data
+folder once `mindal bar customize` has copied the default there (it prints the path; it keeps a
+file that is already there). Edit that file to change the line; Claude Code shows the edit after
+its next message, when it runs the status line again. Deleting `bar.txt` brings back the
+default. The template holds no code: only text and the blocks below, so a block that needs a new
+kind of data needs a Mindal update.
+
+One line per plan kind, `kind: line`; lines starting with `#` and blank lines are ignored. The
+default:
+
+```text
+subscription: {plan} │ 5h {5h} │ Week {week}
+extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
+api: {plan} │ {cost}
+cloud: {plan} │ {cost}
+free: {plan} │ 5h {5h} │ Week {week}
+```
+
+| Kind | Used for |
+| --- | --- |
+| `subscription` | a claude.ai subscription (Pro, Max 5x, Max 20x, Team, Enterprise, …; `Subscription` when only the limits tell) |
+| `extra` | a subscription with extra usage on; without an `extra` line, the `subscription` line |
+| `api` | an API key (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`, an Anthropic Console login's `primaryApiKey` in `.claude.json`), unless Claude reports subscription limits; a subscriber with such a key in the environment sees this line until Claude's first answer brings the limits (at start, after `/clear`, on resume) |
+| `cloud` | Bedrock, Vertex or Foundry (`CLAUDE_CODE_USE_…`); without a `cloud` line, the `api` line |
+| `free` | the free plan; without a `free` line, the `subscription` line |
+
+A plan without a line shows `{plan}` alone; an empty line (`api:`) shows no bar for that plan.
+Only the first line of a kind is used: a second one shows as a red item when that line is used.
+The spaces right after `kind:` are not part of the line.
+
+In a line, text is shown as written (spaces kept), `│` (U+2502, not `|`) is a separator, and
+`{blocks}` are filled in from Claude Code's status line. With 42% of the 5-hour limit used and
+2h 15m to its reset, 75% of the weekly limit used and 3d 4h to its reset, a cost of $1.84, the
+model Opus and 63% of the context left:
+
+| Block | Shows | Example |
+| --- | --- | --- |
+| `{plan}` | the plan's name | `Max 5x` |
+| `{5h}` | `{5h.meter}`, a space and `{5h.reset}` | `▰▰▰▱▱▱ 2h 15m` |
+| `{5h.meter}` | the part of the 5-hour limit left, 6 cells | `▰▰▰▱▱▱` |
+| `{5h.left}` | the part of the 5-hour limit left | `58%` |
+| `{5h.used}` | the part of the 5-hour limit used | `42%` |
+| `{5h.reset}` | the time to the 5-hour limit's reset, counted down | `2h 15m` |
+| `{week}` | the same for the weekly limit; also `{week.meter}`, `{week.left}`, `{week.used}`, `{week.reset}` | `▰▰▱▱▱▱ 3d 4h` |
+| `{cost}` | this Claude session's estimated cost at API prices (not the bill) | `$1.84` |
+| `{model}` | the model's name | `Opus` |
+| `{context}` | the part of the context window left, 6 cells | `▰▰▰▰▱▱` |
+| `{context.left}` | the part of the context window left | `63%` |
+
+- Meters (`{5h}`, `{5h.meter}`, `{week}`, `{week.meter}`, `{context}`) are yellow at 25% left
+  or less and red at 10% or less; the limit blocks have a tooltip with the part left and the
+  local reset time, `{cost}` one saying it is an estimate.
+- Colours: `{model|blue}` colours a block (and replaces a meter's level colour);
+  `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`.
+- Escapes: in text, `{{` and `}}` are a literal `{` and `}`; inside `{"…"}`, `\"` is `"` and `\\` is `\`.
+- Empty blocks vanish: the line is split at `│` into parts, and a part whose blocks all have no
+  data goes with its text and one separator (`│ 5h {5h}` goes when Claude reports no 5-hour
+  limit; the free plan without limits shows `Free`). A part without blocks always stays.
+- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a `{` without
+  its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
+  --json` prints it as `title`); the rest of the line is still drawn. A `bar.txt` that cannot be
+  read, is over 64 KB or is not a regular file gives the default with a red item.
+
+To check an edit without waiting for your next message, feed `bar report` a status line JSON of
+your own and read the bar in the same Bash call: Claude Code runs the status line again after a
+tool result, and the real one then replaces yours. This JSON has limits that reset in 2h 15m and
+3d 4h (without `resets_at`, the `.reset` blocks and the countdowns of `{5h}` and `{week}` show
+nothing):
+
+```sh
+printf '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+```
+
+Reported limits mean a subscription, so this JSON never draws the `api` line, and the `cloud`
+line only with a `CLAUDE_CODE_USE_…` variable set. To check the `api` line, leave `rate_limits`
+out; `ANTHROPIC_API_KEY=x` picks that line in a session without an API key (it only picks the
+plan), and `CLAUDE_CODE_USE_BEDROCK=1` in its place picks the `cloud` line:
+
+```sh
+printf '%s' '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}}' | ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+```
+
+Examples of edits to `bar.txt` (change the line of each kind the user wants, usually
+`subscription`, and `extra` too, which a subscription with extra usage uses instead):
+
+- Add the model's name: `subscription: {plan} │ {model|blue} │ 5h {5h} │ Week {week}` →
+  `Max 5x │ Opus │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h`.
+- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context} {context.left}`
+  → `Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h │ Context ▰▰▰▰▱▱ 63%`.
+- Always show the cost (the `extra`, `api` and `cloud` lines already do):
+  `subscription: {plan} │ 5h {5h} │ Week {week} │ {cost}` and
+  `free: {plan} │ 5h {5h} │ Week {week} │ {cost}` →
+  `Max 5x │ 5h ▰▰▰▱▱▱ 2h 15m │ Week ▰▰▱▱▱▱ 3d 4h │ $1.84`.
+
+### A status line of the user's own
+
+Claude Code runs one status line command. `mindal setup claude` keeps a status line the user
+already has. Unless that command already runs `bar report`, the session bar then stays empty,
+and the setup prints a command to use instead, which keeps the user's output and feeds the bar.
+Its shape, with the shim's full path (`$MINDAL_BIN/mindal` in a session) and the user's command
+filled in:
+
+```sh
+input=$(cat); { [ -z "$MINDAL_SESSION_ID" ] || printf '%s' "$input" | '/path/to/bin/mindal' bar report; } >/dev/null 2>&1; printf '%s' "$input" | { <the user's command>
+}
+```
+
+It goes into `statusLine.command` of `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`
+(`setup claude` prints it JSON-encoded, ready to paste there). `MINDAL_SESSION_ID` is inherited:
+there is nothing to pass. Outside Mindal it runs only the user's command.
+
 ## Output and exit codes
 
 Every command takes `--json` (the result as JSON; errors as `{"error": {"code", "message"}}`)

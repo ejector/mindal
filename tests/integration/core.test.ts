@@ -367,6 +367,24 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await vi.waitFor(() => expect(savedState(dataDir).sessions[0]).toMatchObject({ state: 'exited', title: 'busy' }), { timeout: 5000 });
   });
 
+  it('schedules no save for a bar change', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir, { saveDebounceMs: 0 });
+    const [session] = await call<Session[]>(core, 'session.list');
+    await run(core, session!.id, 'echo ready-$((2*4))');
+    await waitForText(core, session!.id, /^ready-8$/m);
+    // The Model's events reach the core synchronously, so a save scheduled by a bar change would be
+    // seen once `session.setBar` returns.
+    const scheduleSave = vi.spyOn(core.persistence, 'scheduleSave');
+    await call(core, 'session.setBar', { session: session!.id, items: [{ type: 'text', text: 'Max 5x' }] });
+    await call(core, 'session.setBar', { session: session!.id, items: [] });
+    expect(scheduleSave).not.toHaveBeenCalled();
+    // A structural change does save.
+    await call(core, 'session.rename', { session: session!.id, name: 'renamed' });
+    expect(scheduleSave).toHaveBeenCalled();
+    await vi.waitFor(() => expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('renamed'), { timeout: 5000 });
+  });
+
   it('saves the current history on demand', async () => {
     const dataDir = newDataDir();
     const core = await start(dataDir);

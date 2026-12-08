@@ -191,7 +191,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Statuses are not saved. A title change alone schedules no save either: programs animate
     // their titles (Claude Code several times a second), and the title is only restored for an
     // exited session, so it is written with the next other change, the exit or the shutdown.
-    if (message.event !== 'session.status' && !titleChange) persistence.scheduleSave();
+    // Bars are not saved either.
+    if (message.event !== 'session.status' && message.event !== 'session.bar' && !titleChange) persistence.scheduleSave();
   };
 
   // Startup: restore the saved state, or start like a first launch.
@@ -342,12 +343,14 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
     'workspace.rename': (p) => model.renameWorkspace(p),
     'workspace.close': (p) => model.closeWorkspace(p),
     'session.list': (p) => model.listSessions(p),
+    'session.get': (p) => model.resolveSession(p),
     'session.create': (p) => model.createSession(p),
     'session.rename': (p) => model.renameSession(p),
     'session.close': (p) => model.closeSession(p),
     'session.setStatus': (p) => model.setStatus(p),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
+    'session.setBar': (p) => model.setBar(p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);
       const lines = optionalNumber(p, 'lines');

@@ -163,6 +163,50 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await ok(['session', 'list', '--workspace', 'status-ws'])).toMatch(/blocked: needs approval/);
   });
 
+  it("sets, shows and clears a session's bar", async () => {
+    await ok(['workspace', 'new', 'bar-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', 'bar-ws', '--name', 'barred']);
+    expect(await ok(['bar', 'show', id])).toBe('(empty)');
+    expect(await json(['bar', 'show', id])).toEqual([]);
+
+    const to = Math.floor(Date.now() / 1000) + 2 * 3600 + 15 * 60 + 30;
+    const items = [
+      { type: 'text', text: 'Max 5x ', color: 'blue', title: 'plan', extra: true },
+      { type: 'separator' },
+      { type: 'text', text: ' 5h ' },
+      { type: 'meter', value: 0.5, color: 'yellow' },
+      { type: 'text', text: ' ' },
+      { type: 'countdown', to },
+    ];
+    expect(await ok(['bar', 'set', id, '--items', JSON.stringify(items)])).toBe('');
+    expect(await ok(['bar', 'show', 'barred', '--workspace', 'bar-ws'])).toMatch(/^Max 5x │ 5h ▰▰▰▱▱▱ 2h 1[45]m$/);
+    const shown = await json<unknown[]>(['bar', 'show', id]);
+    // Normalized: the unknown key is dropped.
+    expect(shown[0]).toEqual({ type: 'text', text: 'Max 5x ', color: 'blue', title: 'plan' });
+    expect(shown).toHaveLength(6);
+
+    // --json prints the session.
+    const set = await json<Session>(['bar', 'set', 'barred', '--workspace', 'bar-ws', '--items', '[{"type": "text", "text": "API"}]']);
+    expect(set).toMatchObject({ id, bar: [{ type: 'text', text: 'API' }] });
+    expect(await ok(['bar', 'show', id])).toBe('API');
+
+    // Invalid items: exit 2 naming the item, and the bar stays as it was.
+    const bad = await cli(['bar', 'set', id, '--items', '[{"type": "text", "text": "ok"}, {"type": "bogus"}]']);
+    expect(bad).toMatchObject({ code: 2, stdout: '' });
+    expect(bad.stderr).toMatch(/^mindal: items\[1\]: type must be one of/);
+    expect(await jsonError(['bar', 'set', id, '--items', '[{"type": "meter"}]'])).toMatchObject({ exit: 2, code: 'invalid_params', message: 'items[0]: value must be a number' });
+    expect(await jsonError(['bar', 'set', id, '--items', 'nope'])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await ok(['bar', 'show', id])).toBe('API');
+
+    expect(await ok(['bar', 'clear', id])).toBe('');
+    expect(await ok(['bar', 'show', id])).toBe('(empty)');
+    await ok(['bar', 'set', id, '--items', '[{"type": "separator"}]']);
+    expect(await json<Session>(['bar', 'clear', 'barred', '--workspace', 'bar-ws'])).toMatchObject({ id, bar: [] });
+
+    expect(await jsonError(['bar', 'show', 's_zzzz'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['bar', 'clear', 'ghost', '--workspace', 'bar-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
+  });
+
   it('streams events as JSON lines', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'events-ws', '--cwd', home]);
     const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
