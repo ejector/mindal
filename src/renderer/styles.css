@@ -453,6 +453,8 @@ body {
   position: relative;
   z-index: 5;
   cursor: ew-resize;
+  /* A touch or pen drag stays a drag: no pan gesture takes it over with a pointercancel. */
+  touch-action: none;
 }
 
 #sidebar-sash::before {

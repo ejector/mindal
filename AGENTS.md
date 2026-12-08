@@ -118,7 +118,8 @@ src/
                         menu-model.ts (the page menu's state, no DOM),
                         sidebar-width.ts (the sidebar's width limits and saved value,
                         no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
-                        kept in localStorage), title-bar.ts (the title bar and the page
+                        kept in localStorage), column-pacer.ts (the terminal's column
+                        changes paced during a sidebar drag, no DOM), title-bar.ts (the title bar and the page
                         menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
                         types)
@@ -186,7 +187,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`, `wheel.ts`,
-  `sidebar-width.ts`); the menu
+  `sidebar-width.ts`, `column-pacer.ts`); the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules

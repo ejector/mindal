@@ -1,6 +1,7 @@
 // The drag handle on the sidebar's right edge (`#sidebar-sash`): dragging it sets the sidebar's
 // width live, a double-click resets it, and the chosen width is kept in `localStorage`. The width
-// rules live in sidebar-width.ts; the terminal refits through its own ResizeObserver.
+// rules live in sidebar-width.ts; the terminal refits through its own ResizeObserver, and
+// `onDrag` tells it when a drag starts and ends (it paces column changes in between).
 import {
   DEFAULT_SIDEBAR_WIDTH,
   SIDEBAR_WIDTH_KEY,
@@ -27,6 +28,8 @@ export class SidebarSash {
     private readonly sash: HTMLElement,
     private readonly sidebar: HTMLElement,
     private readonly storage: Storage,
+    /** Called with true when a drag starts and with false when it ends. */
+    private readonly onDrag: (dragging: boolean) => void = () => {},
   ) {
     this.preference = parseSavedWidth(this.load());
     this.apply();
@@ -52,10 +55,16 @@ export class SidebarSash {
   private start(event: PointerEvent): void {
     if (event.button !== 0 || this.drag !== null) return;
     event.preventDefault();
+    // Without the capture (the pointer is no longer active) there is no drag: it could not end.
+    try {
+      this.sash.setPointerCapture(event.pointerId);
+    } catch {
+      return;
+    }
     this.drag = { pointerId: event.pointerId, startX: event.clientX, startWidth: this.shown };
-    this.sash.setPointerCapture(event.pointerId);
     this.sash.classList.add('dragging');
     document.body.classList.add('sidebar-resizing');
+    this.onDrag(true);
   }
 
   private move(event: PointerEvent): void {
@@ -78,6 +87,7 @@ export class SidebarSash {
     if (this.sash.hasPointerCapture(pointerId)) this.sash.releasePointerCapture(pointerId);
     this.sash.classList.remove('dragging');
     document.body.classList.remove('sidebar-resizing');
+    this.onDrag(false);
     this.save();
   }
 

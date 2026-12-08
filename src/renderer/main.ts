@@ -164,8 +164,11 @@ const sidebar = new Sidebar(
   },
   api.platform,
 );
-// The sidebar's right edge resizes it; the width is the one thing the window keeps itself.
-new SidebarSash(document.getElementById('sidebar-sash')!, sidebarElement, window.localStorage);
+// The sidebar's right edge resizes it; the width is the one thing the window keeps itself. While
+// it is dragged, the shown terminal's column changes are paced.
+new SidebarSash(document.getElementById('sidebar-sash')!, sidebarElement, window.localStorage, (dragging) =>
+  terminals.setColumnPacing(dragging),
+);
 
 state.onChange(() => {
   sidebar.render();
