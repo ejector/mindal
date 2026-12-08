@@ -840,8 +840,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 }
 
 /**
- * All of the process's stdin; empty for a terminal (nothing is piped in). With `timeoutMs`,
- * empty when stdin has not ended by then (stdin is then let go, so the CLI can exit).
+ * All of the process's stdin; empty for a terminal (nothing is piped in). With `timeoutMs`, what
+ * came in by then when stdin has not ended (stdin is then let go, so the CLI can exit).
  */
 function readStdin(timeoutMs?: number): Promise<string> {
   const stdin = process.stdin;
@@ -860,7 +860,7 @@ function readStdin(timeoutMs?: number): Promise<string> {
     stdin.on('data', onData).on('end', onEnd).on('error', onError);
     if (timeoutMs !== undefined) {
       timer = setTimeout(() => {
-        finish('');
+        finish(Buffer.concat(chunks).toString('utf8'));
         stdin.destroy();
       }, timeoutMs);
     }

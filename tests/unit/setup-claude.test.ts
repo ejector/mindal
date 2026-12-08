@@ -275,22 +275,26 @@ describe('the status line', () => {
     const result = await setupClaude({ env: other.env });
     expect(result.statusLine).toBe('kept');
     expect(result.message).toContain('has a status line of its own, which was kept, so the session bar stays empty.');
-    expect(result.message).toContain(`\n  ${feedingStatusLineCommand(result.shim, 'my-line')}`);
+    expect(result.message).toContain(`\n  "command": ${JSON.stringify(feedingStatusLineCommand(result.shim, 'my-line'))}`);
     expect(readSettings(other.dir).statusLine).toEqual({ type: 'command', command: 'my-line' });
-    expect(result.message).toContain('Claude Code sessions started from now on report their status and their session bar to Mindal.');
+    expect(result.message).toContain('Claude Code sessions started from now on report their status to Mindal.');
+    expect(result.message).not.toContain('their session bar to Mindal');
 
     // Once the user's own status line runs `bar report`, the note only says it feeds the bar.
     writeFileSync(join(other.dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: feedingStatusLineCommand(result.shim, 'my-line') } }));
     const fed = await setupClaude({ env: other.env });
     expect(fed.message).toContain('has a status line of its own, which was kept; it feeds the session bar.');
     expect(fed.message).not.toContain('make this its "command"');
+    expect(fed.message).toContain('Claude Code sessions started from now on report their status and their session bar to Mindal.');
   });
 
   it("gives a command that feeds the session bar and keeps the user's own output", () => {
     expect(feedingStatusLineCommand(SHIM, '~/.claude/statusline.sh')).toBe(
-      `input=$(cat); printf '%s' "$input" | '${SHIM}' bar report >/dev/null 2>&1; printf '%s' "$input" | { ~/.claude/statusline.sh; }`,
+      `input=$(cat); printf '%s' "$input" | '${SHIM}' bar report >/dev/null 2>&1; printf '%s' "$input" | { ~/.claude/statusline.sh\n}`,
     );
-    expect(feedingStatusLineCommand(SHIM, 'a && b ;  ')).toMatch(/\| \{ a && b; \}$/);
+    expect(feedingStatusLineCommand(SHIM, 'a && b ;  ')).toMatch(/\| \{ a && b ;\n\}$/);
+    expect(feedingStatusLineCommand(SHIM, 'statusline.sh # mine')).toMatch(/\| \{ statusline\.sh # mine\n\}$/);
+    expect(feedingStatusLineCommand(SHIM, 'statusline.sh &')).toMatch(/\| \{ statusline\.sh &\n\}$/);
     expect(feedingStatusLineCommand("/it's/mindal", 'x')).toContain(`| '/it'\\''s/mindal' bar report`);
   });
 });

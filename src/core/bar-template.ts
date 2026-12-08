@@ -524,22 +524,30 @@ function kindsFor(plan: BarTemplatePlan): BarTemplateKind[] {
   }
 }
 
+/** A separator with a space on each side, as `withBarErrors` puts it between its items: ` │ `. */
+function spacedSeparator(): BarItem[] {
+  return [textItem(' '), { type: 'separator' }, textItem(' ')];
+}
+
 /**
- * `errors` in front of `items`, each followed by a separator; at most `MAX_BAR_ITEMS` items in all
- * (the Model takes no more): past that the rest is cut and a red `…` item says so.
+ * `errors` in front of `items`, each followed by a separator with a space on each side; at most
+ * `MAX_BAR_ITEMS` items in all (the Model takes no more): past that the rest is cut and a red `…`
+ * item says so.
  */
 export function withBarErrors(errors: readonly BarItem[], items: readonly BarItem[]): BarItem[] {
   const result: BarItem[] = [];
   for (const error of errors) {
-    if (result.length > 0) result.push({ type: 'separator' });
+    if (result.length > 0) result.push(...spacedSeparator());
     result.push(error);
   }
-  if (result.length > 0 && items.length > 0) result.push({ type: 'separator' });
+  if (result.length > 0 && items.length > 0) result.push(...spacedSeparator());
   result.push(...items);
   if (result.length <= MAX_BAR_ITEMS) return result;
-  const shown = result.slice(0, MAX_BAR_ITEMS - 2);
-  while (shown[shown.length - 1]?.type === 'separator') shown.pop();
-  shown.push({ type: 'separator' }, barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`));
+  const ending = [...spacedSeparator(), barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`)];
+  const shown = result.slice(0, MAX_BAR_ITEMS - ending.length);
+  const isGap = (item: BarItem | undefined): boolean => item?.type === 'separator' || (item?.type === 'text' && item.text.trim() === '');
+  while (isGap(shown[shown.length - 1])) shown.pop();
+  shown.push(...ending);
   return shown;
 }
 

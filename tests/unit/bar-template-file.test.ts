@@ -50,7 +50,7 @@ describe('readBarTemplate', () => {
     expect(template.text).toBe(DEFAULT_BAR_TEMPLATE);
     expect(template.errors).toEqual([{ type: 'text', text: 'bar.txt: larger than 64 KB, the default is used', color: 'red', title: 'bar.txt: larger than 64 KB, the default is used' }]);
     const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine: {}, plan: PLAN }, 0));
-    expect(barText(items, 0)).toBe('bar.txt: larger than 64 KB, the default is used│Pro');
+    expect(barText(items, 0)).toBe('bar.txt: larger than 64 KB, the default is used │ Pro');
   });
 
   it('reads a file of exactly 64 KB', () => {

@@ -306,7 +306,7 @@ describe('mistakes', () => {
 
   it('shows an unknown kind and a line without a kind in front of the line', () => {
     const items = render('# comment\nsubscripton: {plan}\njust text\nsubscription: {plan}', {});
-    expect(barText(items, NOW)).toBe('bar.txt:2: unknown plan kind "subscripton"│bar.txt:3: no plan kind│Max 5x');
+    expect(barText(items, NOW)).toBe('bar.txt:2: unknown plan kind "subscripton" │ bar.txt:3: no plan kind │ Max 5x');
     expect(reds(items).map((item) => item.title)).toEqual([
       'Plan kinds: subscription, extra, api, cloud, free',
       'A line starts with a plan kind and ":" (subscription, extra, api, cloud, free)',
@@ -316,7 +316,7 @@ describe('mistakes', () => {
   it('uses the first line of a kind and shows a second one as a red item', () => {
     const template = 'subscription: first\napi: A\nsubscription: second';
     const items = render(template, {});
-    expect(barText(items, NOW)).toBe('bar.txt:3: second "subscription" line│first');
+    expect(barText(items, NOW)).toBe('bar.txt:3: second "subscription" line │ first');
     expect(reds(items)[0]?.title).toBe('Only the first "subscription" line (line 1) is used');
     expect(render(template, {}, API)).toEqual([{ type: 'text', text: 'A' }]);
   });
@@ -328,16 +328,20 @@ describe('mistakes', () => {
   it('cuts a bar of too many items, the mistakes first and a red "…" last', () => {
     const template = `${'bogus: x\n'.repeat(20)}subscription: {plan}`;
     const items = render(template, {});
-    // 20 mistakes and the plan with their separators make 41 items: 15 mistakes are kept.
-    expect(items).toHaveLength(31);
+    // 20 mistakes and the plan with their spaced separators make 81 items: 7 mistakes are kept.
+    const gap = [{ type: 'text', text: ' ' }, { type: 'separator' }, { type: 'text', text: ' ' }];
+    expect(items).toHaveLength(29);
     expect(items[0]).toMatchObject({ type: 'text', text: 'bar.txt:1: unknown plan kind "bogus"', color: 'red' });
-    expect(items[28]).toMatchObject({ type: 'text', text: 'bar.txt:15: unknown plan kind "bogus"', color: 'red' });
-    expect(items.slice(-2)).toEqual([{ type: 'separator' }, { type: 'text', text: '…', color: 'red', title: 'Too many items: 41; the bar shows at most 32' }]);
+    expect(items.slice(1, 4)).toEqual(gap);
+    expect(items[24]).toMatchObject({ type: 'text', text: 'bar.txt:7: unknown plan kind "bogus"', color: 'red' });
+    expect(items.slice(-4)).toEqual([...gap, { type: 'text', text: '…', color: 'red', title: 'Too many items: 81; the bar shows at most 32' }]);
     const blocks = render(sub('{5h} │ '.repeat(20)), FULL);
     expect(blocks.length).toBeLessThanOrEqual(32);
     expect(blocks[blocks.length - 1]).toMatchObject({ text: '…', color: 'red' });
-    expect(blocks[blocks.length - 2]).toEqual({ type: 'separator' });
-    expect(blocks[blocks.length - 3]?.type).not.toBe('separator');
+    expect(blocks.slice(-4, -1)).toEqual(gap);
+    const last = blocks[blocks.length - 5];
+    expect(last?.type).not.toBe('separator');
+    expect(last?.type === 'text' && last.text.trim() === '').toBe(false);
   });
 
   it('names the template as told and shortens long names', () => {
@@ -352,17 +356,22 @@ describe('withBarErrors', () => {
   const error: BarItem = { type: 'text', text: 'E', color: 'red' };
   const item: BarItem = { type: 'text', text: 'I' };
 
-  it('puts the errors in front, each followed by a separator', () => {
+  const space: BarItem = { type: 'text', text: ' ' };
+  const gap: BarItem[] = [space, { type: 'separator' }, space];
+
+  it('puts the errors in front, each followed by a separator with a space on each side', () => {
     expect(withBarErrors([], [item])).toEqual([item]);
     expect(withBarErrors([error], [])).toEqual([error]);
-    expect(withBarErrors([error, error], [item])).toEqual([error, { type: 'separator' }, error, { type: 'separator' }, item]);
+    expect(withBarErrors([error, error], [item])).toEqual([error, ...gap, error, ...gap, item]);
+    expect(barText(withBarErrors([error, error], [item]), 0)).toBe('E │ E │ I');
   });
 
   it('keeps at most 32 items', () => {
     const items = withBarErrors([error], Array.from({ length: 40 }, () => item));
     expect(items).toHaveLength(32);
-    expect(items.slice(0, 3)).toEqual([error, { type: 'separator' }, item]);
-    expect(items.slice(-2)).toEqual([{ type: 'separator' }, expect.objectContaining({ text: '…', color: 'red' })]);
+    expect(items.slice(0, 5)).toEqual([error, ...gap, item]);
+    expect(items.slice(-4)).toEqual([...gap, expect.objectContaining({ text: '…', color: 'red' })]);
+    expect(barText(withBarErrors(Array.from({ length: 20 }, () => error), [item]), 0)).toMatch(/^E( │ E)+ │ …$/);
     expect(withBarErrors([], Array.from({ length: 32 }, () => item))).toHaveLength(32);
   });
 });

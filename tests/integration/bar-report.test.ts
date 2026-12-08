@@ -119,7 +119,7 @@ describe.runIf(posix)('the status line command (bar report)', () => {
 
   it("keeps the output of the user's own status line and feeds the bar with the note's command", async () => {
     const id = await newSession('own');
-    const command = feedingStatusLineCommand(core.shim, "printf 'own:'; cat");
+    const command = feedingStatusLineCommand(core.shim, "printf 'own:'; cat # mine");
     const json = JSON.stringify({ cost: { total_cost_usd: 2 } });
     const result = await runProcess('/bin/sh', ['-c', command], env(id, undefined, { ANTHROPIC_API_KEY: 'sk-ant-test' }), root, json);
     expect(result).toEqual({ code: 0, stdout: `own:${json}`, stderr: '' });
@@ -177,23 +177,33 @@ describe.runIf(posix)('the SessionEnd hook (status set idle --hook)', () => {
     expect(await barShow(id)).toMatch(/^Max 5x/);
   });
 
-  it('does not wait for input that never ends (at most 500 ms), and clears the bar', async () => {
-    const { id, environment } = await reported('late');
-    const started = Date.now();
-    const code = await new Promise<number | null>((resolve, reject) => {
-      // stdin stays open (never ended) until the hook has exited.
+  /** Runs the SessionEnd hook with `input` written to a stdin that stays open (never ended) until the hook has exited. */
+  function sessionEndOpenStdin(environment: Record<string, string>, input: string): Promise<number | null> {
+    return new Promise<number | null>((resolve, reject) => {
       const child = spawn('/bin/sh', ['-c', hookCommand(core.shim, 'idle')], { env: environment, cwd: root, stdio: ['pipe', 'ignore', 'ignore'] });
-      child.stdin!.write('{"reason":');
+      child.stdin!.write(input);
       child.on('error', reject);
       child.on('exit', (exitCode) => {
         child.stdin!.destroy();
         resolve(exitCode);
       });
     });
-    expect(code).toBe(0);
+  }
+
+  it('does not wait for input that never ends (at most 500 ms), and clears the bar', async () => {
+    const { id, environment } = await reported('late');
+    const started = Date.now();
+    expect(await sessionEndOpenStdin(environment, '{"reason":')).toBe(0);
     expect(Date.now() - started).toBeLessThan(5000);
     expect(await sessionStatus(id)).toBe('idle');
     expect(await barShow(id)).toBe('(empty)');
+  });
+
+  it('keeps the bar for reason "clear" written to a stdin that stays open', async () => {
+    const { id, environment } = await reported('late-clear');
+    expect(await sessionEndOpenStdin(environment, JSON.stringify({ hook_event_name: 'SessionEnd', reason: 'clear' }))).toBe(0);
+    expect(await sessionStatus(id)).toBe('idle');
+    expect(await barShow(id)).toMatch(/^Max 5x/);
   });
 
   it('leaves the bar alone for a claude started by another claude', async () => {

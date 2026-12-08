@@ -76,11 +76,12 @@ export function statusLineCommand(shim: string): string {
 /**
  * A status line command that feeds the session bar and keeps the output of the user's own
  * `command`: both get the status line JSON (read once); the braces give a command with `;` or
- * `&&` the JSON whole. Trailing spaces and `;` of `command` are dropped (`{ cmd;; }` would not parse).
+ * `&&` the JSON whole. The command ends with a newline before `}`, so one ending in a `#` comment,
+ * `&` or `;` still parses; its trailing spaces are dropped.
  */
 export function feedingStatusLineCommand(shim: string, command: string): string {
-  const own = command.replace(/[\s;]+$/, '');
-  return `input=$(cat); printf '%s' "$input" | ${shQuote(shim)} bar report >/dev/null 2>&1; printf '%s' "$input" | { ${own}; }`;
+  const own = command.replace(/\s+$/, '');
+  return `input=$(cat); printf '%s' "$input" | ${shQuote(shim)} bar report >/dev/null 2>&1; printf '%s' "$input" | { ${own}\n}`;
 }
 
 /** Whether a status line command of the user's own already feeds the session bar. */
@@ -287,8 +288,8 @@ function keptStatusLineNote(statusLine: unknown, shim: string): string[] {
   if (command !== null && feedsBar(command)) return ['Note: settings.json has a status line of its own, which was kept; it feeds the session bar.'];
   return [
     'Note: settings.json has a status line of its own, which was kept, so the session bar stays empty.',
-    'To keep its output and feed the session bar too, make this its "command":',
-    `  ${feedingStatusLineCommand(shim, command ?? '<your status line command>')}`,
+    'To keep its output and feed the session bar too, make this its "command" (JSON-encoded, as settings.json holds it):',
+    `  "command": ${JSON.stringify(feedingStatusLineCommand(shim, command ?? '<your status line command>'))}`,
   ];
 }
 
@@ -350,13 +351,17 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
   }
 
   const changed = skillChanged || settingsChanged;
+  const keptCommand = isObject(merged.statusLine) && typeof merged.statusLine.command === 'string' ? merged.statusLine.command : '';
+  const reportsBar = statusLine !== 'kept' || feedsBar(keptCommand);
   const lines = changed
     ? [
         `Installed Mindal into Claude Code (${configDir}):`,
         `  skill: ${skillPath}${skillChanged ? '' : ' (unchanged)'}`,
         `  hooks and status line: ${settingsPath}${settingsChanged ? '' : ' (unchanged)'}`,
         ...(backup ? [`  the previous settings were copied to ${backup}`] : []),
-        'Claude Code sessions started from now on report their status and their session bar to Mindal.',
+        reportsBar
+          ? 'Claude Code sessions started from now on report their status and their session bar to Mindal.'
+          : 'Claude Code sessions started from now on report their status to Mindal.',
       ]
     : [`Mindal is already set up in Claude Code (${configDir}); nothing was changed.`];
   if (statusLine === 'kept') lines.push(...keptStatusLineNote(merged.statusLine, shim));

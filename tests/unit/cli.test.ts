@@ -23,6 +23,7 @@ import {
 } from '../../src/cli/main';
 import { barText } from '../../src/core/bar';
 import type { Session } from '../../src/core/protocol';
+import { claudeEnv } from '../test-env';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-cli-unit-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -414,17 +415,13 @@ describe('sessionEndKeepsBar', () => {
 });
 
 describe('reportedBarItems', () => {
-  // A temp Claude config and home: the developer's real Claude setup is never read.
-  const claude = join(root, 'report-claude');
-  const home = join(root, 'report-home');
+  // A temp Claude config and home (`claudeEnv()`): the developer's real Claude setup is never read.
   const dataDir = join(root, 'report-data');
-  mkdirSync(claude, { recursive: true });
-  mkdirSync(home, { recursive: true });
-  const env = { CLAUDE_CONFIG_DIR: claude, HOME: home, USERPROFILE: home, MINDAL_DATA_DIR: dataDir, ANTHROPIC_API_KEY: '' };
+  const claudeJson = { oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x' } };
+  const env = claudeEnv(join(root, 'report'), { MINDAL_DATA_DIR: dataDir }, claudeJson);
   const now = 1_800_000_000;
 
   it('fills the default template with the plan from the config', () => {
-    writeFileSync(join(claude, '.claude.json'), JSON.stringify({ oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x' } }));
     const statusLine = { rate_limits: { five_hour: { used_percentage: 50, resets_at: now + 3600 }, seven_day: { used_percentage: 80, resets_at: now + 86400 } } };
     const items = reportedBarItems(env, root, statusLine, now);
     expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 1h 0m │ Week ▰▱▱▱▱▱ 1d 0h');
@@ -435,9 +432,12 @@ describe('reportedBarItems', () => {
   it("uses the data folder's bar.txt, its mistakes as red items", () => {
     mkdirSync(dataDir, { recursive: true });
     writeFileSync(join(dataDir, 'bar.txt'), 'api: {plan} {nope}\n');
-    const items = reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, {}, now);
-    expect(barText(items, now)).toBe('API {nope?}');
-    expect(items).toContainEqual(expect.objectContaining({ type: 'text', color: 'red', text: expect.stringContaining('nope') }));
-    rmSync(join(dataDir, 'bar.txt'));
+    try {
+      const items = reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, {}, now);
+      expect(barText(items, now)).toBe('API {nope?}');
+      expect(items).toContainEqual(expect.objectContaining({ type: 'text', color: 'red', text: expect.stringContaining('nope') }));
+    } finally {
+      rmSync(join(dataDir, 'bar.txt'));
+    }
   });
 });
