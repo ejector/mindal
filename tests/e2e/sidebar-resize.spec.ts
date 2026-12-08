@@ -217,8 +217,11 @@ test('a drag goes on over the title bar and sends no mouse event to a program tr
     expect(await sidebarWidth(window)).toBe(340);
     await expect(window.locator('body')).not.toHaveClass(/sidebar-resizing/);
 
-    // Nothing reached the program during the drag.
-    await window.waitForTimeout(300);
+    // Nothing reached the program during the drag: a line typed after it comes back (the tty's
+    // echo, then cat's copy) with no report before it, as reports and keys reach the program in
+    // the order they were sent.
+    await typeCommand(launched, 'sentinel');
+    await expectTerminalText(window, session, /^sentinel\nsentinel$/m);
     expect(await terminalText(window, session)).not.toContain('[<');
     // The tracking works: a click on the terminal does reach it.
     const area = (await window.locator('#terminal-area').boundingBox())!;

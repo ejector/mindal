@@ -119,10 +119,9 @@ src/
                         sidebar-width.ts (the sidebar's width limits and saved value,
                         no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
                         kept in localStorage), column-pacer.ts (the terminal's column
-                        changes paced during a sidebar drag, no DOM), title-bar.ts (the title bar and the page
-                        menu's DOM), sidebar.ts,
-                        terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
-                        types)
+                        changes paced during a sidebar drag, no DOM), title-bar.ts (the
+                        title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
+                        lock-line.ts, styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill + hooks), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`)

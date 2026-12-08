@@ -270,9 +270,10 @@ export class TerminalView {
     this.fit();
   }
 
+  /** Shows the terminal and fits it to the window's size at once, even during a sidebar drag. */
   show(): void {
     this.element.hidden = false;
-    this.fit();
+    this.fit(false);
   }
 
   focus(): void {
@@ -286,15 +287,16 @@ export class TerminalView {
   /**
    * Fits the terminal to its element (only while shown); a new size goes to main through
    * `onResize`. A column change that `mayChangeColumns` holds back keeps the columns (their refit
-   * comes later); the rows still change at once.
+   * comes later); the rows still change at once. `paced` false skips that check: a terminal just
+   * shown takes the window's columns at once, so main never gets a stale width for it.
    */
-  fit(): void {
+  fit(paced = true): void {
     if (this.disposed || this.element.hidden) return;
     const size = this.fitAddon.proposeDimensions();
     if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return;
     let cols = Math.max(2, size.cols);
     const rows = Math.max(1, size.rows);
-    if (cols !== this.terminal.cols && !this.mayChangeColumns()) cols = this.terminal.cols;
+    if (paced && cols !== this.terminal.cols && !this.mayChangeColumns()) cols = this.terminal.cols;
     if (cols !== this.terminal.cols || rows !== this.terminal.rows) this.terminal.resize(cols, rows);
   }
 
