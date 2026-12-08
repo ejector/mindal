@@ -1,6 +1,6 @@
 // The `mindal` CLI without a server: parsing, help, exit codes, output formatting and socket
 // discovery.
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -15,10 +15,13 @@ import {
   parseArgs,
   parseItemsOption,
   parseStatusList,
+  reportedBarItems,
   runCli,
+  sessionEndKeepsBar,
   UsageError,
   type Parsed,
 } from '../../src/cli/main';
+import { barText } from '../../src/core/bar';
 import type { Session } from '../../src/core/protocol';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-cli-unit-'));
@@ -93,6 +96,15 @@ describe('parseArgs', () => {
     expect(help.kind === 'help' && help.text).toMatch(/"type": "meter".*\n.*"type": "countdown"/s);
   });
 
+  it('parses bar report and bar customize, which take no arguments', () => {
+    expect(command(['bar', 'report'])).toMatchObject({ args: {}, options: {}, json: false });
+    expect(command(['bar', 'customize', '--json'])).toMatchObject({ args: {}, options: {}, json: true });
+    expect(usage(['bar', 'report', 's_ab12']).message).toBe('Unexpected argument: s_ab12');
+    expect(usage(['bar', 'customize', '--workspace', 'demo']).message).toBe('Unknown option: --workspace');
+    const help = parseArgs(['bar', 'report', '--help']);
+    expect(help.kind === 'help' && help.text).toContain('with the status\nline JSON on stdin');
+  });
+
   it('knows the commands without a verb', () => {
     expect(command(['events', '--workspace', 'demo']).options).toEqual({ workspace: 'demo' });
   });
@@ -115,6 +127,8 @@ describe('parseArgs', () => {
       'bar set',
       'bar show',
       'bar clear',
+      'bar report',
+      'bar customize',
       'events',
       'skill show',
       'setup claude',
@@ -327,6 +341,39 @@ describe('runCli without a server', () => {
     expect(JSON.parse((await run(['setup', 'claude', '--json'], env)).stdout)).toMatchObject({ installed: true, changed: false });
   });
 
+  it('runs bar report outside a Mindal session without reading stdin or connecting', async () => {
+    let read = false;
+    let stdout = '';
+    const code = await runCli(['bar', 'report'], {
+      stdout: (t) => (stdout += t),
+      stderr: (t) => (stdout += t),
+      stdin: async () => ((read = true), 'not json'),
+      env: { MINDAL_DATA_DIR: join(root, 'empty') },
+      cwd: root,
+    });
+    expect({ code, stdout, read }).toEqual({ code: 0, stdout: '', read: false });
+    expect(await run(['bar', 'report', '--json'])).toEqual({ code: 0, stdout: '{"reported":false}\n', stderr: '' });
+  });
+
+  it('refuses stdin that is not JSON in bar report, before connecting', async () => {
+    const env = { MINDAL_DATA_DIR: join(root, 'empty'), MINDAL_SESSION_ID: 's_ab12' };
+    const result = await run(['bar', 'report'], env, '{"rate_limits":');
+    expect(result.code).toBe(2);
+    expect(result.stderr).toMatch(/^mindal: stdin is not JSON/);
+    expect((await run(['bar', 'report'], env, '')).code).toBe(2);
+  });
+
+  it('copies the default bar template once with bar customize, without Mindal', async () => {
+    const env = { MINDAL_DATA_DIR: join(root, 'customize') };
+    const path = join(root, 'customize', 'bar.txt');
+    expect(await run(['bar', 'customize'], env)).toEqual({ code: 0, stdout: `Bar template: ${path} (created from the default)\n`, stderr: '' });
+    expect(readFileSync(path, 'utf8')).toContain('subscription:');
+    writeFileSync(path, 'api: mine\n');
+    expect((await run(['bar', 'customize'], env)).stdout).toBe(`Bar template: ${path} (already there, unchanged)\n`);
+    expect(JSON.parse((await run(['bar', 'customize', '--json'], env)).stdout)).toEqual({ path, created: false });
+    expect(readFileSync(path, 'utf8')).toBe('api: mine\n');
+  });
+
   it('fails setup claude with exit 1 for a settings file it cannot merge', async () => {
     const config = join(root, 'claude-bad');
     mkdirSync(config, { recursive: true });
@@ -352,5 +399,45 @@ describe('runCli without a server', () => {
     ]) {
       expect(text).toContain(needle);
     }
+  });
+});
+
+describe('sessionEndKeepsBar', () => {
+  it('keeps the bar only for reason "clear"', () => {
+    expect(sessionEndKeepsBar('{"hook_event_name":"SessionEnd","reason":"clear"}')).toBe(true);
+    expect(sessionEndKeepsBar('{"reason":"logout"}')).toBe(false);
+    expect(sessionEndKeepsBar('{"reason":"prompt_input_exit"}')).toBe(false);
+    expect(sessionEndKeepsBar('')).toBe(false);
+    expect(sessionEndKeepsBar('{"reason":"clear"')).toBe(false);
+    expect(sessionEndKeepsBar('"clear"')).toBe(false);
+  });
+});
+
+describe('reportedBarItems', () => {
+  // A temp Claude config and home: the developer's real Claude setup is never read.
+  const claude = join(root, 'report-claude');
+  const home = join(root, 'report-home');
+  const dataDir = join(root, 'report-data');
+  mkdirSync(claude, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  const env = { CLAUDE_CONFIG_DIR: claude, HOME: home, USERPROFILE: home, MINDAL_DATA_DIR: dataDir, ANTHROPIC_API_KEY: '' };
+  const now = 1_800_000_000;
+
+  it('fills the default template with the plan from the config', () => {
+    writeFileSync(join(claude, '.claude.json'), JSON.stringify({ oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x' } }));
+    const statusLine = { rate_limits: { five_hour: { used_percentage: 50, resets_at: now + 3600 }, seven_day: { used_percentage: 80, resets_at: now + 86400 } } };
+    const items = reportedBarItems(env, root, statusLine, now);
+    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▱▱▱ 1h 0m │ Week ▰▱▱▱▱▱ 1d 0h');
+    expect(items.some((item) => item.type === 'meter' && item.color === 'yellow')).toBe(true);
+    expect(barText(reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, { cost: { total_cost_usd: 1.5 } }, now), now)).toBe('API │ $1.50');
+  });
+
+  it("uses the data folder's bar.txt, its mistakes as red items", () => {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'bar.txt'), 'api: {plan} {nope}\n');
+    const items = reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, {}, now);
+    expect(barText(items, now)).toBe('API {nope?}');
+    expect(items).toContainEqual(expect.objectContaining({ type: 'text', color: 'red', text: expect.stringContaining('nope') }));
+    rmSync(join(dataDir, 'bar.txt'));
   });
 });

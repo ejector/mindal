@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   claudeConfigDir,
   claudeHome,
+  feedingStatusLineCommand,
   HOOKS,
   hookCommand,
   isMindalHandler,
@@ -239,9 +240,11 @@ describe('setupClaude', () => {
 
 describe('the status line', () => {
   it('is silent, always exits 0 and is recognized for any shim path', () => {
-    expect(statusLineCommand(SHIM)).toBe(`'${SHIM}' usage report >/dev/null 2>&1; exit 0`);
+    expect(statusLineCommand(SHIM)).toBe(`'${SHIM}' bar report >/dev/null 2>&1; exit 0`);
     expect(isMindalStatusLine({ type: 'command', command: statusLineCommand('/other/bin/mindal') })).toBe(true);
+    expect(isMindalStatusLine({ type: 'command', command: `'${SHIM}' usage report >/dev/null 2>&1; exit 0` })).toBe(true);
     expect(isMindalStatusLine({ type: 'command', command: 'mindal usage report' })).toBe(false);
+    expect(isMindalStatusLine({ type: 'command', command: 'mindal bar report' })).toBe(false);
     expect(isMindalStatusLine('x')).toBe(false);
   });
 
@@ -252,6 +255,9 @@ describe('the status line', () => {
     expect(mergeStatusLine(old, SHIM)).toEqual({ settings: { statusLine: { ...ours, padding: 1 } }, outcome: 'installed' });
     const same = { statusLine: ours };
     expect(mergeStatusLine(same, SHIM).settings).toBe(same);
+    // PR #1's `usage report` status line becomes `bar report`.
+    const usage = { statusLine: { type: 'command', command: `'${SHIM}' usage report >/dev/null 2>&1; exit 0` } };
+    expect(mergeStatusLine(usage, SHIM)).toEqual({ settings: { statusLine: ours }, outcome: 'installed' });
     const own = { statusLine: { type: 'command', command: '~/.claude/statusline.sh' } };
     expect(mergeStatusLine(own, SHIM)).toEqual({ settings: own, outcome: 'kept' });
   });
@@ -268,7 +274,23 @@ describe('the status line', () => {
     writeFileSync(join(other.dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'my-line' } }));
     const result = await setupClaude({ env: other.env });
     expect(result.statusLine).toBe('kept');
-    expect(result.message).toContain('has a status line of its own');
+    expect(result.message).toContain('has a status line of its own, which was kept, so the session bar stays empty.');
+    expect(result.message).toContain(`\n  ${feedingStatusLineCommand(result.shim, 'my-line')}`);
     expect(readSettings(other.dir).statusLine).toEqual({ type: 'command', command: 'my-line' });
+    expect(result.message).toContain('Claude Code sessions started from now on report their status and their session bar to Mindal.');
+
+    // Once the user's own status line runs `bar report`, the note only says it feeds the bar.
+    writeFileSync(join(other.dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: feedingStatusLineCommand(result.shim, 'my-line') } }));
+    const fed = await setupClaude({ env: other.env });
+    expect(fed.message).toContain('has a status line of its own, which was kept; it feeds the session bar.');
+    expect(fed.message).not.toContain('make this its "command"');
+  });
+
+  it("gives a command that feeds the session bar and keeps the user's own output", () => {
+    expect(feedingStatusLineCommand(SHIM, '~/.claude/statusline.sh')).toBe(
+      `input=$(cat); printf '%s' "$input" | '${SHIM}' bar report >/dev/null 2>&1; printf '%s' "$input" | { ~/.claude/statusline.sh; }`,
+    );
+    expect(feedingStatusLineCommand(SHIM, 'a && b ;  ')).toMatch(/\| \{ a && b; \}$/);
+    expect(feedingStatusLineCommand("/it's/mindal", 'x')).toContain(`| '/it'\\''s/mindal' bar report`);
   });
 });

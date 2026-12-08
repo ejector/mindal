@@ -1,0 +1,225 @@
+// Claude Code feeding the session bar: the status line command `mindal setup claude` installs
+// (`bar report`) and the SessionEnd hook (`status set idle --hook`), run as Claude Code runs them
+// (`sh -c <command>`, JSON on stdin) against the bundled run-core. Every process gets
+// `claudeEnv()`: a temp CLAUDE_CONFIG_DIR with the test's `.claude.json`, a temp HOME and no API
+// key, so the developer's real Claude setup is never read.
+import { spawn } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { feedingStatusLineCommand, hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
+import type { BarItem, Session } from '../../src/core/protocol';
+import { runProcess, startRunCore, type RunCore } from '../run-core-process';
+import { claudeEnv } from '../test-env';
+
+const posix = process.platform !== 'win32';
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-br-')));
+let core: RunCore;
+let counter = 0;
+
+beforeAll(async () => {
+  if (posix) core = await startRunCore(root);
+});
+
+afterAll(async () => {
+  await core?.stop();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const MAX_5X = { oauthAccount: { organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x', hasExtraUsageEnabled: false } };
+
+/** A status line JSON with limits: 30 % of the 5-hour limit used, 10 % of the week. */
+function withLimits(now = Math.floor(Date.now() / 1000)): Record<string, unknown> {
+  return {
+    model: { display_name: 'Opus' },
+    cost: { total_cost_usd: 4.2 },
+    rate_limits: {
+      five_hour: { used_percentage: 30, resets_at: now + 2 * 3600 + 15 * 60 + 30 },
+      seven_day: { used_percentage: 10, resets_at: now + 3 * 86400 + 4 * 3600 + 30 * 60 },
+    },
+  };
+}
+
+/** A fresh Claude environment (its own config folder) for a session of this core. */
+function env(session: string | null, claudeJson?: unknown, extra: Record<string, string> = {}): Record<string, string> {
+  const ids: Record<string, string> = session === null ? {} : { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: session };
+  return claudeEnv(join(root, `c${++counter}`), { ...ids, ...extra }, claudeJson);
+}
+
+/** Runs Mindal's status line command as Claude Code runs it, with `statusLine` on stdin. */
+function statusLine(environment: Record<string, string>, json: unknown) {
+  return runProcess('/bin/sh', ['-c', statusLineCommand(core.shim)], environment, root, JSON.stringify(json));
+}
+
+/** Runs the SessionEnd hook as Claude Code runs it; `input` is the hook's JSON (stdin closed when absent). */
+function sessionEnd(environment: Record<string, string>, input?: string) {
+  return runProcess('/bin/sh', ['-c', hookCommand(core.shim, 'idle')], environment, root, input);
+}
+
+async function newSession(name: string): Promise<string> {
+  const result = await core.cli(['session', 'new', '--workspace', 'default', '--name', name]);
+  expect(result, result.stderr).toMatchObject({ code: 0 });
+  return result.stdout.trim();
+}
+
+async function barShow(id: string): Promise<string> {
+  const result = await core.cli(['bar', 'show', id]);
+  expect(result, result.stderr).toMatchObject({ code: 0 });
+  return result.stdout.replace(/\n$/, '');
+}
+
+async function barItems(id: string): Promise<BarItem[]> {
+  return JSON.parse((await core.cli(['bar', 'show', id, '--json'])).stdout) as BarItem[];
+}
+
+async function sessionStatus(id: string): Promise<string> {
+  const result = await core.cli(['session', 'list', '--json']);
+  return (JSON.parse(result.stdout) as Session[]).find((s) => s.id === id)?.status.state ?? 'missing';
+}
+
+const SILENT = { code: 0, stdout: '', stderr: '' };
+
+describe.runIf(posix)('the status line command (bar report)', () => {
+  it("draws a Max subscription's limits from .claude.json and the status line JSON", async () => {
+    const id = await newSession('max');
+    expect(await statusLine(env(id, MAX_5X), withLimits())).toEqual(SILENT);
+    expect(await barShow(id)).toMatch(/^Max 5x │ 5h ▰▰▰▰▱▱ 2h 1[45]m │ Week ▰▰▰▰▰▱ 3d 4h$/);
+    const meters = (await barItems(id)).filter((item) => item.type === 'meter');
+    expect(meters).toEqual([
+      expect.objectContaining({ value: 0.7, title: expect.stringMatching(/^5-hour limit: 70% left, resets /) }),
+      expect.objectContaining({ value: 0.9, title: expect.stringMatching(/^Weekly limit: 90% left, resets /) }),
+    ]);
+  });
+
+  it('draws API and the cost with ANTHROPIC_API_KEY', async () => {
+    const id = await newSession('api');
+    expect(await statusLine(env(id, MAX_5X, { ANTHROPIC_API_KEY: 'sk-ant-test' }), { cost: { total_cost_usd: 1.8432 } })).toEqual(SILENT);
+    expect(await barShow(id)).toBe('API │ $1.84');
+  });
+
+  it('still names the plan when .claude.json has a changed format', async () => {
+    const id = await newSession('changed');
+    const changed = { oauthAccount: { organizationType: 'claude_ultra', userRateLimitTier: 'tier_ultra_20x' } };
+    await statusLine(env(id, changed), withLimits());
+    expect(await barShow(id)).toMatch(/^Ultra 20x │ 5h /);
+    await statusLine(env(id, { somethingElse: true }), withLimits());
+    expect(await barShow(id)).toMatch(/^Subscription │ 5h /);
+    await statusLine(env(id, { somethingElse: true }), { cost: { total_cost_usd: 0.5 } });
+    expect(await barShow(id)).toBe('API │ $0.50');
+  });
+
+  it('does nothing without MINDAL_SESSION_ID', async () => {
+    const id = await newSession('outside');
+    expect(await statusLine(env(null, MAX_5X, { MINDAL_SOCKET: core.socket }), withLimits())).toEqual(SILENT);
+    const bare = await runProcess(core.shim, ['bar', 'report'], env(null, MAX_5X, { MINDAL_SOCKET: core.socket }), root, JSON.stringify(withLimits()));
+    expect(bare).toEqual(SILENT);
+    expect(await barShow(id)).toBe('(empty)');
+  });
+
+  it("keeps the output of the user's own status line and feeds the bar with the note's command", async () => {
+    const id = await newSession('own');
+    const command = feedingStatusLineCommand(core.shim, "printf 'own:'; cat");
+    const json = JSON.stringify({ cost: { total_cost_usd: 2 } });
+    const result = await runProcess('/bin/sh', ['-c', command], env(id, undefined, { ANTHROPIC_API_KEY: 'sk-ant-test' }), root, json);
+    expect(result).toEqual({ code: 0, stdout: `own:${json}`, stderr: '' });
+    expect(await barShow(id)).toBe('API │ $2.00');
+  });
+
+  it('draws an edited bar.txt after bar customize, an unknown block as a red item', async () => {
+    const customize = await core.cli(['bar', 'customize']);
+    const path = join(core.dataDir, 'bar.txt');
+    expect(customize).toEqual({ code: 0, stdout: `Bar template: ${path} (created from the default)\n`, stderr: '' });
+    expect(readFileSync(path, 'utf8')).toContain('subscription:');
+    try {
+      writeFileSync(path, 'subscription: {model|blue} on {plan} │ 5h left {5h.left} {"!"|red} │ {bogus}\n');
+      const id = await newSession('custom');
+      await statusLine(env(id, MAX_5X), withLimits());
+      expect(await barShow(id)).toBe('Opus on Max 5x │ 5h left 70% ! │ {bogus?}');
+      const items = await barItems(id);
+      expect(items).toContainEqual({ type: 'text', text: 'Opus', color: 'blue' });
+      expect(items).toContainEqual({ type: 'text', text: '!', color: 'red' });
+      expect(items).toContainEqual(expect.objectContaining({ type: 'text', text: '{bogus?}', color: 'red' }));
+      expect((await core.cli(['bar', 'customize', '--json'])).stdout).toBe(`${JSON.stringify({ path, created: false })}\n`);
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+});
+
+describe.runIf(posix)('the SessionEnd hook (status set idle --hook)', () => {
+  async function reported(name: string): Promise<{ id: string; environment: Record<string, string> }> {
+    const id = await newSession(name);
+    const environment = env(id, MAX_5X);
+    await statusLine(environment, withLimits());
+    expect(await barShow(id)).toMatch(/^Max 5x/);
+    return { id, environment };
+  }
+
+  it('clears the bar when Claude ends, also with empty or invalid input', async () => {
+    const { id, environment } = await reported('ends');
+    expect(await sessionEnd(environment, JSON.stringify({ hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' }))).toEqual(SILENT);
+    expect(await sessionStatus(id)).toBe('idle');
+    expect(await barShow(id)).toBe('(empty)');
+
+    for (const input of [undefined, '', '{"reason":']) {
+      await statusLine(environment, withLimits());
+      expect(await barShow(id)).not.toBe('(empty)');
+      expect(await sessionEnd(environment, input)).toEqual(SILENT);
+      expect(await barShow(id)).toBe('(empty)');
+    }
+  });
+
+  it('keeps the bar for /clear (reason "clear")', async () => {
+    const { id, environment } = await reported('cleared');
+    expect(await sessionEnd(environment, JSON.stringify({ hook_event_name: 'SessionEnd', reason: 'clear' }))).toEqual(SILENT);
+    expect(await sessionStatus(id)).toBe('idle');
+    expect(await barShow(id)).toMatch(/^Max 5x/);
+  });
+
+  it('does not wait for input that never ends (at most 500 ms), and clears the bar', async () => {
+    const { id, environment } = await reported('late');
+    const started = Date.now();
+    const code = await new Promise<number | null>((resolve, reject) => {
+      // stdin stays open (never ended) until the hook has exited.
+      const child = spawn('/bin/sh', ['-c', hookCommand(core.shim, 'idle')], { env: environment, cwd: root, stdio: ['pipe', 'ignore', 'ignore'] });
+      child.stdin!.write('{"reason":');
+      child.on('error', reject);
+      child.on('exit', (exitCode) => {
+        child.stdin!.destroy();
+        resolve(exitCode);
+      });
+    });
+    expect(code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(await sessionStatus(id)).toBe('idle');
+    expect(await barShow(id)).toBe('(empty)');
+  });
+
+  it('leaves the bar alone for a claude started by another claude', async () => {
+    const { id, environment } = await reported('nested');
+    expect((await core.cli(['status', 'set', id, 'working'])).code).toBe(0);
+    const dir = join(root, 'fake');
+    mkdirSync(dir);
+    const claude = join(dir, 'claude');
+    symlinkSync('/bin/bash', claude); // `ps` shows the process as …/claude
+    const script = (name: string, lines: string[]): string => {
+      const path = join(dir, name);
+      writeFileSync(path, `${lines.join('\n')}\n`);
+      chmodSync(path, 0o755);
+      return path;
+    };
+    // The inner claude's status line (an API key: it would draw `API │ …`) and SessionEnd hook.
+    const statusLineScript = script('status-line.sh', [statusLineCommand(core.shim)]);
+    const hookScript = script('session-end.sh', [hookCommand(core.shim, 'idle')]);
+    const inner = script('inner.sh', [
+      `printf '%s' '{"cost":{"total_cost_usd":9}}' | ANTHROPIC_API_KEY=sk-ant-test /bin/sh ${statusLineScript}`,
+      `printf '%s' '{"reason":"other"}' | /bin/sh ${hookScript}`,
+    ]);
+    // The outer claude's Bash tool runs the inner claude; a shell stays between the two.
+    const outer = script('outer.sh', [`/bin/sh -c '${claude} ${inner}; true'`]);
+    expect(await runProcess(claude, [outer], environment, root)).toEqual(SILENT);
+    expect(await barShow(id)).toMatch(/^Max 5x/);
+    expect(await sessionStatus(id)).toBe('working');
+  });
+});

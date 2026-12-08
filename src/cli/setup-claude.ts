@@ -12,11 +12,11 @@
 // (https://code.claude.com/docs/en/hooks):
 //   UserPromptSubmit, PostToolUse → working; Notification (matcher permission_prompt) and
 //   PermissionRequest → blocked; Stop → done; SessionEnd → idle.
-// - `settings.json` also gets a `statusLine` (`mindal usage report`, prints nothing). It is a
-//   leftover of PR #1's usage bar: that command is gone, so for now the status line does nothing;
-//   Task 5 of docs/plans/2026-12-08-session-bar.md replaces it with `mindal bar report`. A status
-//   line of the user's own is kept (Claude Code has one status line command); Mindal's is
-//   recognized by its command and rewritten for another shim path.
+// - `settings.json` also gets a `statusLine` (`mindal bar report`, prints nothing): Claude Code
+//   runs it after each answer with the status line JSON, and it draws the plan, limits or cost in
+//   the session bar. A status line of the user's own is kept (Claude Code has one status line
+//   command), and the message gives a command that runs both; Mindal's is recognized by its
+//   command (also PR #1's `usage report`) and rewritten for another shim path.
 // `idle_prompt` notifications are left out: they fire ~60 s after Stop and would turn every
 // `done` into `blocked`. The hooks are synchronous (an async hook could deliver `working` after
 // `done`), and each is silent and always exits 0: a UserPromptSubmit hook's stdout is added to
@@ -59,15 +59,33 @@ export const HOOK_TIMEOUT_SECONDS = 10;
  */
 const MINDAL_HOOK = /\/mindal' status set "\$MINDAL_SESSION_ID" [a-z]+ --hook; \} >\/dev\/null 2>&1; exit 0$/;
 
-/** How Mindal recognizes its own status line command (`statusLineCommand`), for any shim path. */
-const MINDAL_STATUS_LINE = /\/mindal' usage report >\/dev\/null 2>&1; exit 0$/;
+/**
+ * How Mindal recognizes its own status line command (`statusLineCommand`), for any shim path; also
+ * PR #1's `usage report`, which is rewritten to the new command.
+ */
+const MINDAL_STATUS_LINE = /\/mindal' (bar|usage) report >\/dev\/null 2>&1; exit 0$/;
 
 /**
- * The status line command: prints nothing, always exits 0. `usage report` no longer exists, so it
- * does nothing until Task 5 of the session-bar plan makes it `bar report`.
+ * The status line command: feeds the session bar, prints nothing (the status line stays empty),
+ * always exits 0. Outside a Mindal session `bar report` does nothing.
  */
 export function statusLineCommand(shim: string): string {
-  return `${shQuote(shim)} usage report >/dev/null 2>&1; exit 0`;
+  return `${shQuote(shim)} bar report >/dev/null 2>&1; exit 0`;
+}
+
+/**
+ * A status line command that feeds the session bar and keeps the output of the user's own
+ * `command`: both get the status line JSON (read once); the braces give a command with `;` or
+ * `&&` the JSON whole. Trailing spaces and `;` of `command` are dropped (`{ cmd;; }` would not parse).
+ */
+export function feedingStatusLineCommand(shim: string, command: string): string {
+  const own = command.replace(/[\s;]+$/, '');
+  return `input=$(cat); printf '%s' "$input" | ${shQuote(shim)} bar report >/dev/null 2>&1; printf '%s' "$input" | { ${own}; }`;
+}
+
+/** Whether a status line command of the user's own already feeds the session bar. */
+function feedsBar(command: string): boolean {
+  return /\bbar report\b/.test(command);
 }
 
 /** Whether a `statusLine` setting is Mindal's. */
@@ -260,6 +278,20 @@ function readIfExists(path: string): string | null {
   }
 }
 
+/**
+ * The note about a status line of the user's own: it was kept; unless it already runs `bar
+ * report`, the command to paste as its `command` so that it feeds the session bar too.
+ */
+function keptStatusLineNote(statusLine: unknown, shim: string): string[] {
+  const command = isObject(statusLine) && typeof statusLine.command === 'string' && statusLine.command.trim() !== '' ? statusLine.command : null;
+  if (command !== null && feedsBar(command)) return ['Note: settings.json has a status line of its own, which was kept; it feeds the session bar.'];
+  return [
+    'Note: settings.json has a status line of its own, which was kept, so the session bar stays empty.',
+    'To keep its output and feed the session bar too, make this its "command":',
+    `  ${feedingStatusLineCommand(shim, command ?? '<your status line command>')}`,
+  ];
+}
+
 /** Installs the skill and the hooks; idempotent. Throws `SettingsError` for an unreadable settings file. */
 export async function setupClaude(options: SetupClaudeOptions = {}): Promise<SetupClaudeResult> {
   const env = options.env ?? process.env;
@@ -324,12 +356,10 @@ export async function setupClaude(options: SetupClaudeOptions = {}): Promise<Set
         `  skill: ${skillPath}${skillChanged ? '' : ' (unchanged)'}`,
         `  hooks and status line: ${settingsPath}${settingsChanged ? '' : ' (unchanged)'}`,
         ...(backup ? [`  the previous settings were copied to ${backup}`] : []),
-        'Claude Code sessions started from now on report their status to Mindal.',
+        'Claude Code sessions started from now on report their status and their session bar to Mindal.',
       ]
     : [`Mindal is already set up in Claude Code (${configDir}); nothing was changed.`];
-  if (statusLine === 'kept') {
-    lines.push('Note: settings.json has a status line of its own, which was kept.');
-  }
+  if (statusLine === 'kept') lines.push(...keptStatusLineNote(merged.statusLine, shim));
   if (!existsSync(shim)) lines.push(`Note: ${shim} does not exist yet; Mindal writes it when it starts.`);
   return {
     installed: true,

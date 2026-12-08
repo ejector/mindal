@@ -135,8 +135,8 @@ export interface CliResult {
  * `env` adds variables (e.g. `MINDAL_SESSION_ID`, to act as an agent in that session). On Windows
  * it runs what `mindal.cmd` runs (Electron as Node with the bundled CLI and the data folder):
  * Node starts a `.cmd` only through cmd.exe, whose quoting would change the arguments. Sessions
- * there run `mindal.cmd` itself. `input` is its stdin (empty when not given): no test passes one
- * yet; kept for `bar report`, which reads the status line JSON (Task 5 of the session-bar plan).
+ * there run `mindal.cmd` itself. `input` is its stdin (empty when not given), e.g. the status line
+ * JSON for `bar report`.
  */
 export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
   const [file, fileArgs, shimEnv]: [string, string[], Record<string, string>] = windows

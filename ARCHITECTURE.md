@@ -78,7 +78,7 @@ the line the window will draw under the terminal, plan in `docs/plans/2026-12-08
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
 | Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`) |
-| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`); plan detection for the session bar (`claude-plan.ts`), not wired yet |
+| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`); `bar report`'s plan detection (`claude-plan.ts`) and bar template (`src/core/bar-template.ts`, no Node APIs; `bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there) |
 
 ## Model
 
@@ -323,6 +323,18 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   native menu's does.
 - **Title:** Model events → `AppState` → `barTitle()` / `windowTitle()` → the bar's text and
   `document.title` (Electron makes it the OS window title).
+- **Session bar:** Claude Code in a session runs its status line command (`mindal bar report`,
+  installed by `setup claude`) after each answer, with the status line JSON on stdin and the
+  session's environment (`MINDAL_SESSION_ID`, `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`). The CLI
+  process works out the plan (`readClaudePlan`: the env, `<config>/.claude.json`,
+  `settings.json`, the JSON's `rate_limits`), fills in the template (`readBarTemplate`:
+  `<dataDir>/bar.txt` or the built-in default; `renderBarTemplate`, template mistakes as red
+  items), checks the result with `parseBarItems` (a failure becomes one red item) and sends
+  `session.setBar {session: $MINDAL_SESSION_ID, items}` → Model → `session.bar` event → the
+  window. Claude's SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []`
+  unless the hook's JSON says `reason: "clear"`; the session's exit clears the bar in the Model.
+  Both commands do nothing for a `claude` started by another `claude` in the session (the
+  nested-claude guard).
 
 ## Window and IPC
 
@@ -593,7 +605,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection. A result of
   `undefined` is sent as `null`.
-- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear`, `events`, `skill show`, `setup claude`;
+- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear|report|customize`, `events`, `skill show`, `setup claude`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
 
@@ -620,10 +632,12 @@ Mindal is not running.
 | `session press <s> <key>` | `session.press` | nothing |
 | `session wait <s> (--status a,b \| --exit) [--timeout sec]` | `session.wait` | the status reached, or the exit code (`unknown` when there is none) |
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
-| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`) | nothing |
+| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
 | `bar show <s>` | `session.get` | `barText(items, now)`, or `(empty)` |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
+| `bar report` | — without `MINDAL_SESSION_ID` or for a nested `claude`; else `session.setBar` for `$MINDAL_SESSION_ID` with the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
+| `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
 | `skill show` | — | `src/cli/skill.md` |
 | `setup claude` | — | what was installed |
@@ -653,16 +667,21 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   yet; keeping the file's mode, `0600` for a new file), copies the original once to
   `settings.json.mindal-backup` (never over an existing file or through a symlink there), and refuses (exit 1,
   nothing written) a file that is not a JSON object or whose `hooks` it cannot merge.
-- `settings.json` also gets `statusLine: {type: 'command', command: "'<shim>' usage report >/dev/null 2>&1; exit 0"}`.
-  This command is a leftover of PR #1's global usage bar: `usage report` no longer exists, so
-  the installed status line does nothing for now (Claude Code runs it after each answer, the CLI
-  answers "unknown command" and the redirect hides it). Task 5 of
-  `docs/plans/2026-12-08-session-bar.md` replaces it with `bar report`. It prints nothing (the
-  status line stays empty), always exits 0, and runs in every Claude Code session on the
-  machine, also outside Mindal. Mindal's status line is recognized by the end of its command, so
-  a second run changes nothing and another shim path is rewritten (other keys of the object are
-  kept). A status line of the user's own is kept (Claude Code runs one command): the result says
-  `statusLine: 'kept'` and the message says it was kept.
+- `settings.json` also gets `statusLine: {type: 'command', command: "'<shim>' bar report >/dev/null 2>&1; exit 0"}`:
+  Claude Code runs it after each answer with the status line JSON, and it feeds the session bar
+  (see the data flow). It prints nothing (the status line stays empty), always exits 0, and runs
+  in every Claude Code session on the machine; outside Mindal (`MINDAL_SESSION_ID` empty) it
+  does nothing. Mindal's status line is recognized by the end of its command (also PR #1's
+  `usage report`, rewritten to `bar report`), so a second run changes nothing and another shim
+  path is rewritten (other keys of the object are kept). A status line of the user's own is kept
+  (Claude Code runs one command): the result says `statusLine: 'kept'`, and the message gives a
+  command to use as its `command` that keeps its output and feeds the bar
+  (`input=$(cat); printf '%s' "$input" | '<shim>' bar report >/dev/null 2>&1; printf '%s' "$input" | { <the user's command>; }`),
+  or says it already feeds the bar when it runs `bar report`.
+- The SessionEnd hook's `status set <s> idle --hook` also clears the session bar after the same
+  nested-claude check. It reads the hook's JSON from stdin only when stdin is not a terminal,
+  for at most 500 ms; `reason: "clear"` (`/clear`) keeps the bar, anything else (also empty,
+  late or invalid input) clears it, so a hand-run `status set idle --hook` never hangs.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -o pid=,ppid=,comm=` (`args=` on
   Linux) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the
@@ -674,7 +693,8 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   runtime). An unreadable chain reports; Windows always reports (unverified).
 
 Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
-result object (the items for `bar show`, `{text}` for `read` and `skill show`, `{ok: true}` for
+result object (the items for `bar show`, `{reported}` for `bar report`, `{path, created}` for
+`bar customize`, `{text}` for `read` and `skill show`, `{ok: true}` for
 `write`/`press`, `{status}` or `{exitCode}` for `wait`, `{skipped: true}` for a
 `status set --hook` the nested-claude guard skipped), an error prints
 `{"error": {"code", "message"}}` on stdout; without it errors go to stderr as
@@ -774,7 +794,7 @@ its own files there too.
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
 | Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, the per-OS shortcut table, which keys xterm.js lets through, the rename key, Shift+Enter's bytes from `keyInput`), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included; an id on every item, F11 off macOS only), the page menu's description of the installed menu for `win32` and `linux` (`pageMenu`: menus, items, separators, labels, accelerators and enabled state in order, `appMenu` dropped, path ids), `findMenuItem` and the `roleAction` table, the window frame per OS and `pageDrawsMenu` (`src/main/title-bar.ts`), the page menu's state (`menu-model.ts`: clicks, hover, keys, disabled items), the bar's and the OS window's title (`title.ts`), the bridge's `app.menu`, `app.runMenuItem` and `app.windowState`, the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app), path quoting for dropped files (`drop.ts`), wheel movement into rows (`wheel.ts`), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, `setup claude` (merge, idempotence, backup, errors) and the nested-claude guard over process tables, SessionHost with a fake PTY (incl. readiness, write, press), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, none from a terminal with `swallowQueries`) |
-| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight) and the shim; the bundled CLI against the bundled run-core (every command, plain and `--json` output, exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone); the status line command and the SessionEnd hook with `claudeEnv()` (`bar-report.test.ts`: a Max `.claude.json` with limits, an API key's cost, a changed-format `.claude.json`, no session ID, the note's command for a status line of the user's own, an edited `bar.txt` after `bar customize` with an unknown block, SessionEnd clearing with any input but `reason: "clear"` and without waiting for input that never ends, a fake nested `claude` changing nothing); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries |
 | E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash; on Windows `USERPROFILE` = the temp home too and `pwsh -NoLogo -NoProfile`, prompts matched per shell) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; Shift+Enter delivers `ESC CR` and Enter `CR` to a raw-mode `cat -v`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; the wheel over a program that tracks the mouse sends one SGR wheel report per two rows scrolled (a large event several, small steps added up, up and down); a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; Shift+Enter in a locked session flashes the lock line, keeps it locked and reaches no program; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not; the title bar (`title-bar.spec.ts`): the window frame (off macOS `navigator.windowControlsOverlay` with the bar's height and no native menu bar after launch, a lone Alt and F10; on macOS the centred traffic lights), the title and the window title following the selection, a CLI rename and closing every session, drag and no-drag regions, the title centred and, at 600 px, cut with an ellipsis between the left part and the window buttons, full screen dropping the traffic lights' gap (macOS), the notice bar below the bar; the page menu (with `MINDAL_TEST_PAGE_MENU=1` on every OS) equal to `pageMenu()` of the installed menu, File → New Session, Go → Next Session, Edit → Copy / Paste on the terminal (the clipboard saved and restored), hover switching, keys, Esc and presses outside closing it with the focus back in the terminal, no key opening it (Alt, F10 and Alt+F reach `cat -v`); off macOS only (CI, not run locally), the native menu's accelerators with its bar hidden through `webContents.sendInputEvent` (Ctrl+Shift+Q, F11 from a sidebar row, Ctrl+Shift+C/V) |
 | Packaged | Playwright `_electron` with the packaged executable (`npm run test:packaged`, after `npm run dist`; the release workflow on every OS) | `tests/packaged/` | the packaged app's name is `mindal` and `isPackaged`; its window shows the default session; the `mindal` shim (`mindal.cmd` on Windows) lists it, types `echo mindal-smoke` and presses Enter; `session read` and the window show the output line |
 | Perf | Playwright `_electron` (`npm run perf`, `tests/perf/playwright.config.ts`) | `tests/perf/` | the app with 20 sessions (the default shell plus 19 created through the CLI), 10 printing heavy output and one of them shown in the window: main's event-loop delay (`monitorEventLoopDelay`, minus its 1 ms interval), RSS, CPU and the app's total memory, idle and under load, printed as a table and written to `test-results/perf/`; the table's formatting is unit-tested (`report.ts`) |

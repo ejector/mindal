@@ -87,6 +87,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown` and `separator` items (`mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
 | `mindal bar clear <s>` | clear a session's bar |
+| `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |
+| `mindal bar customize` | copy the default bar template to the data folder (`bar.txt`) for editing, and print its path |
 | `mindal events [--workspace W]` | print one JSON line per change until interrupted |
 | `mindal skill show` | print the instructions for agents |
 | `mindal setup claude` | install the Claude Code skill and status hooks |
