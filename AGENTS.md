@@ -129,7 +129,8 @@ src/
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
                         title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
-                        terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
+                        terminal-view.ts, lock-line.ts, session-bar.ts (the selected
+                        session's bar under the terminal), styles.css (own tsconfig with DOM
                         types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
@@ -214,10 +215,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
   prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given;
-  no test passes one yet), and `terminalText()` reads what a session's
-  xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM text;
-  `attaches(session)` counts a view's snapshots).
+  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given,
+  e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
+  what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
+  text; `attaches(session)` counts a view's snapshots, `terminalSize(session)` gives its cols and
+  rows, `bar()` the session bar's text).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the

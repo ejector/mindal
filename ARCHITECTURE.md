@@ -20,8 +20,9 @@ its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts,
 lifecycle: the tray, closing the window without quitting, the quit confirmation, crash reload
 and the corrupted-state message; the performance check and the CI workflow. After the first
 version: the title bar the page draws (the selected session's title on every OS, the page menu
-on Windows and Linux); session bars in the Model (`session.setBar`, the `session.bar` event;
-the line the window will draw under the terminal, plan in `docs/plans/2026-12-08-session-bar.md`).
+on Windows and Linux); session bars (`session.setBar`, the `session.bar` event, the line the
+window draws under the selected session's terminal; plan in
+`docs/plans/2026-12-08-session-bar.md`).
 
 ## Processes
 
@@ -31,6 +32,7 @@ the line the window will draw under the terminal, plan in `docs/plans/2026-12-08
 │  Sidebar        workspaces, sessions, statuses  │
 │  TerminalView   one xterm.js per session,       │
 │                 created when first opened       │
+│  SessionBar     the selected session's bar      │
 └──────────────┬──────────────────────────────────┘
                │ IPC (preload + contextBridge)
 ┌──────────────┴──────── main ────────────────────┐
@@ -77,7 +79,7 @@ the line the window will draw under the terminal, plan in `docs/plans/2026-12-08
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
-| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`) |
+| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses and keyboard (`sidebar.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`); `bar report`'s plan detection (`claude-plan.ts`) and bar template (`src/core/bar-template.ts`, no Node APIs; `bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there) |
 
 ## Model
@@ -332,7 +334,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   mistakes as red items, each followed by ` │ `), checks the result with `parseBarItems` (a
   failure becomes one red item) and sends
   `session.setBar {session: $MINDAL_SESSION_ID, items}` → Model → `session.bar` event → the
-  window. Claude's SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []`
+  window (`AppState` stores the session, `SessionBar` draws the selected one's items). Claude's SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []`
   unless the hook's JSON says `reason: "clear"`; the session's exit clears the bar in the Model.
   Both commands do nothing for a `claude` started by another `claude` in the session (the
   nested-claude guard). `bar.txt` is read from the data folder of the shim in `settings.json`,
@@ -534,6 +536,16 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (fewer rows, the PTY resized; the full height comes back on unlock); input the terminal produces while
   locked (except Enter, focus reports and mouse reports) flashes it; it goes away when the session's
   `session.updated` event says `unlocked`. Main decides what is dropped; the line only shows it.
+- **Session bar** (`session-bar.ts`): the `<footer id="session-bar">` under the terminal area
+  draws the selected session's `bar` (`state.onChange` → `SessionBar.show`, before the terminal
+  is shown, so a new view fits to the height the line leaves it) in one left-aligned line: a
+  `span` per item, back to back (`data-color`, the tooltip as `title`; text keeps its spaces, a
+  separator is a dim `│`, a meter `▰▱` in the terminal's font, a countdown `formatRemaining`'s
+  text). It is rebuilt only when the items change; while a countdown is shown a timer just after
+  each whole second rewrites the countdowns' text. An empty bar hides the line (no height); the
+  terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it is
+  shown `body.has-session-bar` lifts the error message above it. A click on the line keeps the
+  keyboard in the terminal.
 - **Statuses:** each session row has a status element (`data-state`): `working` a spinner,
   `blocked` a filled amber badge (and an amber row edge), `done` an outlined green badge,
   `error` a red badge, `idle` nothing; the status message is its tooltip. The window calls
@@ -566,7 +578,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   reaches it, the terminal keeps its place), Enter on macOS / F2 on Windows and Linux renames
   the cursor's item, Esc (and Enter on Windows/Linux) goes back to the terminal. Clicking a
   session row focuses its terminal.
-  `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`) exposes what the window shows,
+  `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`,
+  `terminalSize(session)`, `bar()`) exposes what the window shows,
   for diagnostics and E2E tests.
 
 ## Agent API and protocol

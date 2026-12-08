@@ -16,8 +16,9 @@ import {
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
+import { SessionBar } from './session-bar';
 import { AppState } from './state';
-import { TerminalArea } from './terminal-view';
+import { TERMINAL_FONT_FAMILY, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
 import { TitleBar } from './title-bar';
 
@@ -30,6 +31,7 @@ sidebarElement.dataset.platform = api.platform;
 document.documentElement.style.setProperty('--titlebar-height', `${TITLE_BAR_HEIGHT}px`);
 document.documentElement.style.setProperty('--sidebar-bg', TITLE_BAR_COLOR);
 document.documentElement.style.setProperty('--traffic-light-gap', `${TRAFFIC_LIGHT_GAP}px`);
+document.documentElement.style.setProperty('--terminal-font', TERMINAL_FONT_FAMILY);
 const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
@@ -37,6 +39,8 @@ titleBar.setTitle(barTitle(state));
 const terminals = new TerminalArea(terminalElement, {
   isLocked: (session) => state.session(session)?.userInput === 'locked',
 });
+/** The selected session's bar under the terminal. */
+const sessionBar = new SessionBar(document.getElementById('session-bar')!);
 
 /** A short message at the bottom of the window (a failed action). */
 const errorBar = document.createElement('div');
@@ -172,6 +176,9 @@ state.onChange(() => {
   const title = windowTitle(state);
   if (document.title !== title) document.title = title;
   terminals.retain(state.sessionIds());
+  // Before the terminal is shown: a new view fits to the height the line leaves it (the terminal
+  // area's ResizeObserver refits a shown one when the line comes or goes).
+  sessionBar.show(state.selected === null ? [] : (state.session(state.selected)?.bar ?? []));
   // A newly shown session takes the keyboard, unless the user is working in the sidebar.
   if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();
   markShownSeen(false);
@@ -255,6 +262,8 @@ Object.defineProperty(window, 'mindalDebug', {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
     selected: (): SessionId | null => state.selected,
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
+    terminalSize: (session: SessionId): { cols: number; rows: number } | null => terminals.view(session)?.size ?? null,
+    bar: (): string => sessionBar.text(),
   },
 });
 

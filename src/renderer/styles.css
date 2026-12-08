@@ -504,6 +504,69 @@ body {
   }
 }
 
+/* The session bar: the selected session's items in one line under the terminal, left-aligned
+   and drawn back to back; no height when the session has none. */
+#session-bar {
+  flex: none;
+  padding: 3px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--terminal-bg);
+  color: #d4d4d4;
+  font-size: 11px;
+  line-height: 15px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+
+#session-bar[hidden] {
+  display: none;
+}
+
+#session-bar span {
+  white-space: pre;
+}
+
+/* The meters' ▰▱ are flat glyphs: drawn a little larger, raised to the text's middle, without
+   making the line taller. */
+#session-bar .bar-meter {
+  font-family: var(--terminal-font, monospace);
+  font-size: 13px;
+  line-height: 0;
+  vertical-align: 1px;
+}
+
+#session-bar .bar-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+#session-bar .bar-separator,
+#session-bar [data-color='dim'] {
+  color: var(--text-dim);
+}
+
+#session-bar [data-color='default'] {
+  color: #d4d4d4;
+}
+
+#session-bar [data-color='green'] {
+  color: var(--done);
+}
+
+#session-bar [data-color='yellow'] {
+  color: var(--blocked);
+}
+
+#session-bar [data-color='red'] {
+  color: var(--error);
+}
+
+#session-bar [data-color='blue'] {
+  color: var(--working);
+}
+
 .terminal-empty {
   position: absolute;
   inset: 0;
@@ -528,6 +591,11 @@ body {
   background: #5a1d1d;
   border: 1px solid var(--error);
   color: #fff;
+}
+
+/* Above the session bar while it is shown. */
+body.has-session-bar .error-bar {
+  bottom: 40px;
 }
 
 .error-bar[hidden] {
