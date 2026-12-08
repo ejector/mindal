@@ -7,13 +7,15 @@
 // paths into the shown session, like typed input; a file dropped elsewhere in the window does
 // nothing (the window never opens it). Cmd+click (Ctrl+click elsewhere) on a terminal hyperlink
 // (OSC 8) opens it through main. The wheel over a program that tracks the mouse sends one wheel
-// report per two rows scrolled (`WheelRows`).
+// report per two rows scrolled (`WheelRows`). While the sidebar is dragged, column changes are
+// paced (`ColumnPacer`): at most one per 100 ms, the final size at once when the drag ends.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import { swallowQueries, TERMINAL_THEME } from '../core/terminal-queries';
 import type { SessionId } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
+import { ColumnPacer } from './column-pacer';
 import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
@@ -88,6 +90,8 @@ export class TerminalView {
     readonly session: SessionId,
     container: HTMLElement,
     private readonly options: TerminalOptions,
+    /** Whether the columns may change now (false while a sidebar drag holds them back). */
+    private readonly mayChangeColumns: () => boolean = () => true,
   ) {
     this.element = document.createElement('div');
     this.element.className = 'terminal-view';
@@ -266,9 +270,10 @@ export class TerminalView {
     this.fit();
   }
 
+  /** Shows the terminal and fits it to the window's size at once, even during a sidebar drag. */
   show(): void {
     this.element.hidden = false;
-    this.fit();
+    this.fit(false);
   }
 
   focus(): void {
@@ -279,13 +284,19 @@ export class TerminalView {
     this.element.hidden = true;
   }
 
-  /** Fits the terminal to its element (only while shown); a new size goes to main through `onResize`. */
-  fit(): void {
+  /**
+   * Fits the terminal to its element (only while shown); a new size goes to main through
+   * `onResize`. A column change that `mayChangeColumns` holds back keeps the columns (their refit
+   * comes later); the rows still change at once. `paced` false skips that check: a terminal just
+   * shown takes the window's columns at once, so main never gets a stale width for it.
+   */
+  fit(paced = true): void {
     if (this.disposed || this.element.hidden) return;
     const size = this.fitAddon.proposeDimensions();
     if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return;
-    const cols = Math.max(2, size.cols);
+    let cols = Math.max(2, size.cols);
     const rows = Math.max(1, size.rows);
+    if (paced && cols !== this.terminal.cols && !this.mayChangeColumns()) cols = this.terminal.cols;
     if (cols !== this.terminal.cols || rows !== this.terminal.rows) this.terminal.resize(cols, rows);
   }
 
@@ -311,6 +322,15 @@ export class TerminalArea {
   private readonly views = new Map<SessionId, TerminalView>();
   private current: SessionId | null = null;
   private readonly empty: HTMLDivElement;
+  /** Paces the shown terminal's column changes while the sidebar is dragged. */
+  private readonly columns = new ColumnPacer(
+    {
+      now: () => performance.now(),
+      setTimer: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimer: (timer) => window.clearTimeout(timer as number),
+    },
+    () => this.currentView()?.fit(),
+  );
 
   constructor(
     private readonly container: HTMLElement,
@@ -381,7 +401,7 @@ export class TerminalArea {
     if (session === null) return true;
     let view = this.views.get(session);
     if (!view) {
-      view = new TerminalView(session, this.container, this.options);
+      view = new TerminalView(session, this.container, this.options, () => this.columns.mayChangeColumns());
       this.views.set(session, view);
       view.show(); // sized before the snapshot, so main's terminal already has the window's size
       void view.attach();
@@ -389,6 +409,14 @@ export class TerminalArea {
       view.show();
     }
     return true;
+  }
+
+  /**
+   * Starts or ends pacing the shown terminal's column changes (a sidebar drag); the end refits
+   * at once, to the final size.
+   */
+  setColumnPacing(pacing: boolean): void {
+    this.columns.setPacing(pacing);
   }
 
   /** Puts the keyboard focus into the shown terminal. */
