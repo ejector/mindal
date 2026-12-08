@@ -374,6 +374,20 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     await window.keyboard.press('Escape');
     await expect(terminalFocused(window)).toHaveCount(1);
     expect(await selectedSession(window)).toBe(shell);
+
+    // A right-click while the page menu's list is open: the press closes that list (which had the
+    // focus), and Escape still gives the focus to the terminal.
+    await window.locator('.titlebar-menu-top', { hasText: /^File$/ }).click();
+    await expect(window.locator('.titlebar-dropdown')).toBeFocused();
+    await rightClickSession(window, 'other');
+    await expect(window.locator('.titlebar-dropdown')).toHaveCount(0);
+    // The bar's check after the press runs first (it finds the popup focused and does nothing).
+    await window.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await expect(contextMenu(window)).toBeFocused();
+    await window.keyboard.press('Escape');
+    await expect(contextMenu(window)).toHaveCount(0);
+    await expect(terminalFocused(window)).toHaveCount(1);
+    expect(await selectedSession(window)).toBe(shell);
   });
 
   test('Rename… starts the inline rename; the keyboard picks items', async () => {
@@ -466,27 +480,63 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
   });
 });
 
+/** What the replaced `Menu.prototype.popup` records and does (in main). */
+interface PopupStub {
+  popups?: string[][];
+  /** The label of the item it clicks (null: none). */
+  pick?: string | null;
+  /** Whether it calls the close callback before the item's click. */
+  callbackFirst?: boolean;
+}
+
 test('on macOS the context menu is a native menu', async () => {
   test.skip(!mac, 'the page draws the context menu off macOS');
   const launch = await launchAsking();
   const { app, window, dataDir } = launch;
-  await readySelectedSession(launch);
-  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other']);
-  await expect(sessionRow(window, 'other')).toBeVisible();
+  const shell = await readySelectedSession(launch);
+  for (const name of ['other', 'third']) {
+    await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', name]);
+    await expect(sessionRow(window, name)).toBeVisible();
+  }
+  await sessionRow(window, 'shell').click();
+  await expect(terminalFocused(window)).toHaveCount(1);
   await stubQuestion(app, null);
-  // The native popup records its labels and picks Close Session, then closes.
+  // The native popup records its labels, clicks the item `pick` names and closes, in either order.
   await app.evaluate(({ Menu }) => {
-    const g = globalThis as { popups?: string[][] };
+    const g = globalThis as PopupStub;
     g.popups = [];
     Menu.prototype.popup = function (this: Electron.Menu, options?: Electron.PopupOptions) {
       g.popups!.push(this.items.map((item) => (item.type === 'separator' ? '-' : item.label)));
-      (this.items.find((item) => item.label === 'Close Session')?.click as (() => void) | undefined)?.();
-      options?.callback?.();
+      const click = () => (this.items.find((item) => item.label === g.pick)?.click as (() => void) | undefined)?.();
+      if (g.callbackFirst) {
+        options?.callback?.();
+        click();
+      } else {
+        click();
+        options?.callback?.();
+      }
     };
   });
+  const stubPopup = (pick: string | null, callbackFirst: boolean) =>
+    app.evaluate((_, [pick, callbackFirst]) => Object.assign(globalThis as PopupStub, { pick, callbackFirst }), [pick, callbackFirst] as const);
+  const popups = () => app.evaluate(() => (globalThis as PopupStub).popups);
+
+  // Ctrl+click is the secondary click: it shows the menu and leaves the focus and the selection.
+  await stubPopup(null, false);
+  await sessionRow(window, 'other').locator('.session-name').click({ modifiers: ['Control'] });
+  await expect.poll(popups).toEqual([['Rename…', 'Close Session']]);
+  await expect(terminalFocused(window)).toHaveCount(1);
+  await expect(window.locator('.sidebar-list')).not.toBeFocused();
+  expect(await selectedSession(window)).toBe(shell);
+
+  // Close Session runs whichever of the click and the close callback comes first.
+  await stubPopup('Close Session', false);
   await sessionRow(window, 'other').locator('.session-name').click({ button: 'right' });
   await expect(sessionRow(window, 'other')).toHaveCount(0);
-  expect(await app.evaluate(() => (globalThis as { popups?: string[][] }).popups)).toEqual([['Rename…', 'Close Session']]);
+  await stubPopup('Close Session', true);
+  await sessionRow(window, 'third').locator('.session-name').click({ button: 'right' });
+  await expect(sessionRow(window, 'third')).toHaveCount(0);
+  expect(await popups()).toHaveLength(3);
   await expect(contextMenu(window)).toHaveCount(0);
   expect(await sessionNames(dataDir)).toEqual(['shell']);
 });

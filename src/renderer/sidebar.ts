@@ -271,12 +271,14 @@ export class Sidebar {
   }
 
   /**
-   * Right-click on an item's row opens its context menu. The right button's press does not move
-   * the focus (the terminal keeps it), and no menu opens while a name is being edited.
+   * Right-click on an item's row (on macOS Ctrl+click as well) opens its context menu. The
+   * secondary press does not move the focus (the terminal keeps it), and no menu opens while a
+   * name is being edited.
    */
   private listenForContextMenu(row: HTMLElement, kind: Item['kind'], id: string): void {
     row.addEventListener('mousedown', (event) => {
-      if (event.button === 2 && !this.editing) event.preventDefault();
+      const secondary = event.button === 2 || (this.platform === 'darwin' && event.button === 0 && event.ctrlKey);
+      if (secondary && !this.editing) event.preventDefault();
     });
     row.addEventListener('contextmenu', (event) => {
       event.preventDefault();
@@ -293,6 +295,8 @@ export class Sidebar {
     } finally {
       row.classList.remove('context-target');
     }
+    // An agent may have closed the item while the menu was open: its items have nothing to act on.
+    if (kind === 'session' ? !this.state.session(id) : !this.state.workspace(id)) return;
     switch (picked) {
       case CONTEXT_ITEM.sessionRename:
         this.startRename('session', id);

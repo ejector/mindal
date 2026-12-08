@@ -118,19 +118,20 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
 /**
  * A sidebar row's context menu as a native menu (macOS) at (`x`, `y`) in `window`: resolves with
  * the picked item's id (null: none) once the menu has closed, so the page runs the item after it.
+ * A pick resolves from its `click`; the close `callback` resolves null a turn later, so the result
+ * does not depend on which of the two Electron calls first (a later resolve does nothing).
  */
 function popupMenu(items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null): Promise<string | null> {
   return new Promise((resolve) => {
-    let picked: string | null = null;
     const menu = Menu.buildFromTemplate(
       items.map((item): Electron.MenuItemConstructorOptions =>
         item.kind === 'separator'
           ? { type: 'separator' }
-          : { label: item.label, enabled: item.enabled, click: () => (picked = item.id) },
+          : { label: item.label, enabled: item.enabled, click: () => resolve(item.id) },
       ),
     );
     const target = window && !window.isDestroyed() ? window : undefined;
-    menu.popup({ window: target, x, y, callback: () => resolve(picked) });
+    menu.popup({ window: target, x, y, callback: () => setImmediate(() => resolve(null)) });
   });
 }
 

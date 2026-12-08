@@ -12,6 +12,7 @@
 // the terminal program's.
 import iconUrl from '../../resources/icon.png';
 import type { PageMenu } from '../preload/messages';
+import { createMenuList, drawMenuRows, showActiveRow } from './menu-list';
 import { MenuModel, type MenuAction } from './menu-model';
 
 export interface MenuHandlers {
@@ -190,12 +191,7 @@ class MenuView {
       return;
     }
     if (this.list?.dataset.menu !== String(open)) this.drawList(open);
-    const active = this.model.activeItem;
-    this.rows.forEach((row, index) => row.classList.toggle('active', index === active));
-    // Assistive technology follows the active item while the list keeps the focus.
-    const activeRow = active === null ? undefined : this.rows[active];
-    if (activeRow) this.list?.setAttribute('aria-activedescendant', activeRow.id);
-    else this.list?.removeAttribute('aria-activedescendant');
+    if (this.list) showActiveRow(this.list, this.rows, this.model.activeItem);
   }
 
   /** Draws the open menu's list below its top-level item and gives it the keyboard focus. */
@@ -203,39 +199,9 @@ class MenuView {
     const list = this.list ?? this.createList();
     list.dataset.menu = String(open);
     list.setAttribute('aria-label', this.model.menu[open]?.label ?? '');
-    this.rows = this.model.items.map((item, index) => {
-      const row = document.createElement('div');
-      if (item.kind === 'separator') {
-        row.className = 'titlebar-menu-separator menu-separator';
-        row.setAttribute('role', 'separator');
-        return row;
-      }
-      row.className = 'titlebar-menu-entry menu-entry';
-      row.id = `titlebar-menu-${open}-${index}`;
-      row.setAttribute('role', 'menuitem');
-      row.dataset.id = item.id;
-      if (!item.enabled) {
-        row.classList.add('disabled');
-        row.setAttribute('aria-disabled', 'true');
-      }
-      const label = document.createElement('span');
-      label.className = 'titlebar-menu-label menu-label';
-      label.textContent = item.label;
-      const accelerator = document.createElement('span');
-      accelerator.className = 'titlebar-menu-accelerator menu-accelerator';
-      accelerator.textContent = item.accelerator ?? '';
-      row.append(label, accelerator);
-      row.addEventListener('pointerenter', () => {
-        this.model.point(index);
-        this.render();
-      });
-      row.addEventListener('pointerleave', () => {
-        if (this.model.activeItem !== index) return;
-        this.model.point(null);
-        this.render();
-      });
-      row.addEventListener('click', () => this.apply(this.model.activate(index)));
-      return row;
+    this.rows = drawMenuRows(this.model.items, 'titlebar-menu', `titlebar-menu-${open}`, this.model, {
+      render: () => this.render(),
+      apply: (action) => this.apply(action),
     });
     list.replaceChildren(...this.rows);
 
@@ -249,26 +215,18 @@ class MenuView {
   }
 
   private createList(): HTMLElement {
-    const list = document.createElement('div');
-    list.className = 'titlebar-dropdown menu-list';
-    list.setAttribute('role', 'menu');
-    list.tabIndex = -1;
-    // Presses inside the list keep the focus in it.
-    list.addEventListener('mousedown', (event) => event.preventDefault());
-    list.addEventListener('keydown', (event) => {
-      if (!LIST_KEYS.has(event.key)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this.apply(this.model.key(event.key));
-    });
-    // The keyboard focus moved elsewhere in the page (a shortcut's command focused a terminal):
-    // the list closes and the focus stays where it went.
-    list.addEventListener('focusout', (event) => {
-      const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
-      if (!this.model.isOpen || next === null || list.contains(next)) return;
-      this.model.close();
-      this.render();
-    });
+    const list = createMenuList(
+      'titlebar-dropdown',
+      LIST_KEYS,
+      (key) => this.apply(this.model.key(key)),
+      // The keyboard focus moved elsewhere in the page (a shortcut's command focused a terminal):
+      // the list closes and the focus stays where it went.
+      () => {
+        if (!this.model.isOpen) return;
+        this.model.close();
+        this.render();
+      },
+    );
     this.bar.appendChild(list);
     this.list = list;
     return list;

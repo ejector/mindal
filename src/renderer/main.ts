@@ -134,7 +134,9 @@ const pageMenuAnswer = run<PageMenu | null>('app.menu');
 /** A context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
 async function contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null> {
   if (await pageMenuAnswer) {
-    return new Promise((resolve) => showPopupMenu(items, x, y, { run: resolve, closed: () => resolve(null) }));
+    return new Promise((resolve) =>
+      showPopupMenu(items, x, y, { run: resolve, closed: () => resolve(null), focusFallback: () => terminals.focus() }),
+    );
   }
   return (await run<string | null>('app.contextMenu', { items, x, y })) ?? null;
 }

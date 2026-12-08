@@ -119,6 +119,8 @@ src/
                         menu-model.ts (the page menu's state, no DOM),
                         context-menu.ts (the sidebar's context menu items and the popup's
                         state, no DOM), popup-menu.ts (the page-drawn context menu's DOM),
+                        menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
+                        title-bar.ts and popup-menu.ts),
                         title-bar.ts (the title bar and the page menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, styles.css (own tsconfig with DOM
                         types)
@@ -225,7 +227,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
   (it records the questions). `MINDAL_TEST_PAGE_MENU=1` makes the page draw the sidebar's context
   menu too, so its tests and screenshots run on every OS; the native context menu (macOS) is
-  tested with `Menu.prototype.popup` replaced in main (it records the labels and clicks an item).
+  tested with `Menu.prototype.popup` replaced in main (it records the labels and clicks an item,
+  before or after the close callback); Ctrl+click is checked there as macOS's secondary click.
 
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
