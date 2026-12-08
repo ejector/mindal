@@ -10,12 +10,12 @@ import { join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import type { PageMenu } from '../preload/messages';
+import type { PageMenu, PageMenuItem } from '../preload/messages';
 import { appPage } from './app-page';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
-import { corruptStateNotice, quitConfirmMessage } from './lifecycle';
+import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
 import { pageDrawsMenu } from './title-bar';
@@ -65,9 +65,14 @@ function showWindow(): void {
     if (core) mainWindow = openWindow();
     return;
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  reveal(mainWindow);
+}
+
+/** Brings a window forward: restored if minimized, shown and focused. */
+function reveal(window: BrowserWindow): void {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 /** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
@@ -113,6 +118,51 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
     clickable.click(undefined, window ?? undefined, contents);
   }
   return true;
+}
+
+/**
+ * A sidebar row's context menu as a native menu (macOS) at (`x`, `y`) in `window`: resolves with
+ * the picked item's id (null: none) once the menu has closed, so the page runs the item after it.
+ * A pick resolves from its `click`; the close `callback` resolves null a turn later, so the result
+ * does not depend on which of the two Electron calls first (a later resolve does nothing).
+ */
+function popupMenu(items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null): Promise<string | null> {
+  return new Promise((resolve) => {
+    const menu = Menu.buildFromTemplate(
+      items.map((item): Electron.MenuItemConstructorOptions =>
+        item.kind === 'separator'
+          ? { type: 'separator' }
+          : { label: item.label, enabled: item.enabled, click: () => resolve(item.id) },
+      ),
+    );
+    const target = window && !window.isDestroyed() ? window : undefined;
+    menu.popup({ window: target, x, y, callback: () => setImmediate(() => resolve(null)) });
+  });
+}
+
+/**
+ * Asks before closing a session or workspace a program runs in: Close (the default, as VS Code's
+ * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS, on the window
+ * shown first when it is hidden or minimized. `signal` takes the question away (an agent closed
+ * the target). `MINDAL_TEST_AUTO_CONFIRM=1` answers Close (tests).
+ */
+async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<boolean> {
+  if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return true;
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    buttons: ['Close', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: question.message,
+    detail: question.detail,
+    signal,
+  };
+  const parent = window && !window.isDestroyed() ? window : null;
+  // Hidden (macOS: ⌘W reaches the app menu with the window closed to the tray) or minimized: show
+  // the window first, or a sheet on it would hang unseen.
+  if (parent && (!parent.isVisible() || parent.isMinimized())) reveal(parent);
+  const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  return response === 0;
 }
 
 /** A failed start: says why, stops what already started and exits 1. */
@@ -162,6 +212,8 @@ async function start(): Promise<void> {
       appMenu,
       runMenuItem,
       windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
+      popupMenu,
+      confirmClose,
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),

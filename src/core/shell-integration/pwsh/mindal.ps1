@@ -1,7 +1,8 @@
 # Mindal shell integration for PowerShell (pwsh and Windows PowerShell). Mindal starts the shell
 # with `-NoExit -Command` loading this file after the user's profiles. Adds OSC 133 prompt marks
-# (A prompt start, B command start, D;<exit code> command end), OSC 7 with the current folder,
-# and puts the folder with the `mindal` CLI first on PATH after the profiles and at every prompt.
+# (A prompt start, B command start, C command runs (with PSReadLine only), D;<exit code> command
+# end), OSC 7 with the current folder, and puts the folder with the `mindal` CLI first on PATH
+# after the profiles and at every prompt.
 if (-not $global:__MindalLoaded) {
     $global:__MindalLoaded = $true
     $global:__MindalLastHistoryId = $null
@@ -39,5 +40,16 @@ if (-not $global:__MindalLoaded) {
         $text = if ($global:__MindalOriginalPrompt) { & $global:__MindalOriginalPrompt } else { "PS $($PWD.Path)> " }
         $global:LASTEXITCODE = $code
         return "$out$text$esc]133;B$bel"
+    }
+
+    # C (a command line runs) once PSReadLine has read the line and before it runs, as VS Code
+    # does. Without PSReadLine no C is sent.
+    if (Get-Module -Name PSReadLine) {
+        $global:__MindalOriginalReadLine = $function:PSConsoleHostReadLine
+        function global:PSConsoleHostReadLine {
+            $line = $global:__MindalOriginalReadLine.Invoke()
+            [Console]::Write("$([char]27)]133;C$([char]7)")
+            $line
+        }
     }
 }

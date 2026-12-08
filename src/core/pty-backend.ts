@@ -1,6 +1,7 @@
 // PtyBackend interface and NodePtyBackend, the only module that imports node-pty.
 // The SessionHost talks to PTYs only through this interface, so tests can swap in a fake.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import * as pty from 'node-pty';
 
 export type Env = Record<string, string>;
@@ -55,6 +56,12 @@ export interface PtyProcess {
    * Windows: the process is killed and the signal is ignored; nothing is done once it has exited.
    */
   kill(signal?: NodeJS.Signals): void | Promise<void>;
+  /**
+   * The name of the program in the PTY's foreground other than the process itself (the shell):
+   * `null` when the shell is in the foreground (or has exited), `undefined` when this OS cannot
+   * tell (Windows: ConPTY has no foreground process group) or the process table cannot be read.
+   */
+  foreground?(): Promise<string | null | undefined>;
 }
 
 export interface PtyBackend {
@@ -64,22 +71,24 @@ export interface PtyBackend {
 
 const isWindows = process.platform === 'win32';
 
-/** The `ps` run in flight: kills that start meanwhile share its answer (shutdown kills every session at once). */
-let processTableRun: Promise<string | undefined> | null = null;
-
 /**
- * The process table as `pid ppid pgid start` lines (start: the start time, `lstart`), read with
- * `ps` without blocking the event loop; undefined when `ps` fails.
+ * A reader of the process table with `ps -A -o <columns>`, run without blocking the event loop.
+ * Calls made while a run is in flight share its answer, parsed once (shutdown kills every session
+ * at once; a close checks the foreground of several sessions); undefined when `ps` fails.
  */
-export function readProcessTable(): Promise<string | undefined> {
-  processTableRun ??= new Promise<string | undefined>((resolve) => {
-    execFile('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
-      processTableRun = null;
-      resolve(error ? undefined : stdout);
-    });
-  });
-  return processTableRun;
+function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
+  let run: Promise<T | undefined> | null = null;
+  return () =>
+    (run ??= new Promise<T | undefined>((resolve) => {
+      execFile('ps', ['-A', '-o', columns], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
+        run = null;
+        resolve(error ? undefined : parse(stdout));
+      });
+    }));
 }
+
+/** The process table as `pid ppid pgid start` lines (start: the start time, `lstart`); undefined when `ps` fails. */
+export const readProcessTable: () => Promise<string | undefined> = sharedPsReader('pid=,ppid=,pgid=,lstart=', (out) => out);
 
 export interface ProcessRow {
   pid: number;
@@ -153,6 +162,59 @@ export function liveTreeGroups(members: Map<number, TreeMember>, rows: ProcessRo
   return new Set(alive.map((pid) => members.get(pid)!.pgid));
 }
 
+export interface ForegroundRow {
+  pid: number;
+  pgid: number;
+  /** The foreground process group of the process's terminal; 0 or -1 without a terminal. */
+  tpgid: number;
+  /**
+   * `ps`'s `comm`: on macOS argv[0] or the process title a program set (a path, a name, or a title
+   * with arguments such as `npm start`; may hold spaces), on Linux the kernel's 15-character name.
+   */
+  comm: string;
+}
+
+/** The rows of a `ps -A -o pid=,pgid=,tpgid=,comm=` output. */
+export function parseForegroundTable(psOutput: string): ForegroundRow[] {
+  const rows: ForegroundRow[] = [];
+  for (const line of psOutput.split('\n')) {
+    const match = /^\s*(\d+)\s+(-?\d+)\s+(-?\d+)\s(.*)$/.exec(line);
+    if (!match) continue;
+    rows.push({ pid: Number(match[1]), pgid: Number(match[2]), tpgid: Number(match[3]), comm: match[4]!.trim() });
+  }
+  return rows;
+}
+
+/**
+ * The process table as foreground rows (`pid pgid tpgid comm`; tpgid: the foreground process group
+ * of the process's terminal); undefined when `ps` fails.
+ */
+const readForegroundRows = sharedPsReader('pid=,pgid=,tpgid=,comm=', parseForegroundTable);
+
+/**
+ * The program name shown for a `comm`, without a login shell's leading `-`: the basename of the
+ * whole `comm` when it is an existing path (`isPath`; a macOS app's path may hold spaces), else of
+ * its first word (a process title such as `npm start` or `node ./server/index.js`).
+ */
+function programOf(comm: string, isPath: (comm: string) => boolean): string {
+  const path = comm.startsWith('/') && isPath(comm) ? comm : (comm.split(/\s+/)[0] ?? '');
+  return (path.split('/').pop() ?? '').replace(/^-/, '');
+}
+
+/**
+ * The program in the foreground of `shellPid`'s terminal, from the process table: `null` when
+ * the shell is not in the table, its terminal has no foreground group (`tpgid <= 0`), or its own
+ * group is in the foreground; else the name of the foreground group's leader, or of any process
+ * in that group when the leader is gone (`null` when none is left). `isPath` tells whether an
+ * absolute `comm` is an existing path (see `programOf`); by default none is.
+ */
+export function foregroundOf(rows: ForegroundRow[], shellPid: number, isPath: (comm: string) => boolean = () => false): string | null {
+  const shell = rows.find((row) => row.pid === shellPid);
+  if (!shell || shell.tpgid <= 0 || shell.tpgid === shell.pgid) return null;
+  const front = rows.find((row) => row.pid === shell.tpgid) ?? rows.find((row) => row.pgid === shell.tpgid);
+  return front ? programOf(front.comm, isPath) : null;
+}
+
 class NodePtyProcess implements PtyProcess {
   /** PID → group and start time of every process seen in the tree (at the first signal and later ones). */
   private readonly members = new Map<number, TreeMember>();
@@ -203,6 +265,15 @@ class NodePtyProcess implements PtyProcess {
     }
     this.killRound = this.killRound.then(() => this.signalTree(signal));
     return this.killRound;
+  }
+
+  async foreground(): Promise<string | null | undefined> {
+    if (isWindows) return undefined;
+    if (this.exited) return null;
+    const rows = await readForegroundRows();
+    if (rows === undefined) return undefined;
+    // Exited while `ps` ran: its PID may belong to another process now.
+    return this.exited ? null : foregroundOf(rows, this.pty.pid, existsSync);
   }
 
   /**
