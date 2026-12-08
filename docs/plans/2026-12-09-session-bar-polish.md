@@ -409,3 +409,6 @@ hidden ones too: the skill and `bar show --help` say so and that the shown ones 
 - Not done: a `{context.percent}` block following `meters` (with `meters: used`, the context meter shows the part used next to `{context.left}`). Proposed by: user agent. Why: beyond the task.
 - Not done: at 95 % used a 10-cell meter rounds to full and looks like the limit is hit. Proposed by: user agent. Why: beyond the task.
 - A `setBar` with `memo: null` removes the memo (as one without `memo`), and the 4 KB limit counts UTF-8 bytes of the JSON. Proposed by: coder. Why: `getBar` reports no memo as null, so null cannot be a kept value; bytes bound what the Model holds.
+- Not done: the skill does not say that `bar clear`, `bar set` and Claude Code's end forget the kept limit windows. Proposed by: user agent. Why: beyond the task.
+- Not done: a `bar clear` (or the SessionEnd hook) landing between a report's `session.getBar` and `session.setBar` is undone by that report, memo included; a version check on `setBar` would close it. Proposed by: review. Why: the same race already existed for the items; the window is milliseconds and the next SessionEnd or exit clears again.
+- A previous report's window without a reset time is not kept. Proposed by: review. Why: no estimate could ever replace it, so it would show its old percentage as current for ever.

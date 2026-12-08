@@ -94,7 +94,7 @@ window draws under the selected session's terminal; plan in
   server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
   backs `session wait --status`.
 - Operations: `workspace.list|create|rename|close`,
-  `session.list|get|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|wait`,
+  `session.list|get|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
   `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
   `session.status`, `session.bar`; each carries the full object after the change (`*.closed`: the object as it
@@ -139,7 +139,7 @@ window draws under the selected session's terminal; plan in
   `done`. `barText` gives only the items shown at the time (`itemVisible`); `nextBarChange` the
   next time the line's text changes without new items (a countdown's minute or target, a
   repeating time's target, the next local midnight under an `auto` time, a `from`/`until`).
-  `session.setBar {session, workspace?, items}` checks and normalizes the items
+  `session.setBar {session, workspace?, items, memo?}` checks and normalizes the items
   (`parseBarItems` in `src/core/bar.ts`: at most 64; C0/C1 control characters removed from
   strings; text and `done` at most 200 characters, `title` 500; `value` clamped to 0–1, `width`
   rounded and clamped to 1–20; `repeat` rounded and clamped to 60–31 536 000; `day` one of the
@@ -297,7 +297,7 @@ end starts serving the API (`core.api`):
   without a list (on demand, shutdown) save only the sessions started in this run: a session
   restored without a process keeps its saved snapshot as it is.
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
-  `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar` → the Model
+  `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar|getBar` → the Model
   (results are the objects); `session.get {session, workspace?}` → the session
   (`resolveSession`); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
   `\n`); `session.write {session, workspace?, text, timeoutMs?}` (`timeoutMs` at most
@@ -371,8 +371,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   windows come from `statusLineLimits(statusLine)` unless `BarTemplateData.limits` gives them
   (`bar report` gives them: `reportedLimits`, the status line's windows and, for a window it
   lacks, the session's previous report's, read back with `session.getBar` from `memo.limits` and
-  through the same checks, `checkedLimits`; the plan, and so the template line, comes from this
-  report alone);
+  through the same checks, `checkedLimits`, kept only with a reset time; the same value is drawn
+  and stored as the new memo; the plan, and so the template line, comes from this report alone);
   a window with a reset time is drawn as pairs of items, the reported one `until` the reset and
   an estimate `from` it (nothing used, the clock time and the countdown at the reset plus the
   window's length, 5 h or 7 d, with `repeat` of that length, no level colour), only the estimate,
