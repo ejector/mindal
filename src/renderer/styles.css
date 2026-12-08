@@ -159,12 +159,11 @@ body {
   background: rgba(255, 255, 255, 0.1);
 }
 
-/* The open list: a dark dropdown below its top-level item, above the sidebar and the terminal. */
-.titlebar-dropdown {
+/* A menu's list: the page menu's open list (`.titlebar-dropdown`) and the sidebar's context menu
+   (`.context-menu`), dark, above the sidebar and the terminal. */
+.menu-list {
   position: fixed;
   z-index: 1000;
-  min-width: 220px;
-  max-height: calc(100vh - var(--titlebar-height) - 8px);
   overflow-y: auto;
   box-sizing: border-box;
   padding: 4px;
@@ -178,7 +177,19 @@ body {
   -webkit-app-region: no-drag;
 }
 
-.titlebar-menu-entry {
+/* The page menu's open list, below its top-level item. */
+.titlebar-dropdown {
+  min-width: 220px;
+  max-height: calc(100vh - var(--titlebar-height) - 8px);
+}
+
+/* The sidebar's context menu, at the mouse. */
+.context-menu {
+  min-width: 180px;
+  max-height: calc(100vh - 8px);
+}
+
+.menu-entry {
   display: flex;
   align-items: center;
   gap: 24px;
@@ -189,33 +200,33 @@ body {
   cursor: default;
 }
 
-.titlebar-menu-entry.active {
+.menu-entry.active {
   background: var(--selected-focus);
   color: #fff;
 }
 
-.titlebar-menu-entry.disabled {
+.menu-entry.disabled {
   color: #6b6b6b;
 }
 
-.titlebar-menu-label {
+.menu-label {
   flex: 1;
 }
 
-.titlebar-menu-accelerator {
+.menu-accelerator {
   color: var(--text-dim);
   text-align: right;
 }
 
-.titlebar-menu-entry.active .titlebar-menu-accelerator {
+.menu-entry.active .menu-accelerator {
   color: #ddd;
 }
 
-.titlebar-menu-entry.disabled .titlebar-menu-accelerator {
+.menu-entry.disabled .menu-accelerator {
   color: #555;
 }
 
-.titlebar-menu-separator {
+.menu-separator {
   height: 1px;
   margin: 4px 0;
   background: #454545;
@@ -326,6 +337,13 @@ body {
 
 .sidebar-list:focus .session.selected.cursor {
   background: var(--selected-focus);
+}
+
+/* The row a context menu is open for (right-click does not select it). */
+.workspace-row.context-target,
+.session.context-target {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 /* Status indicators: working spins, blocked/done/error are badges, idle shows nothing. */

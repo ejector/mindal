@@ -160,6 +160,8 @@ export class HostedSession {
   /** An OSC 133 A arrived: ready after the short prompt settle period instead of the quiet period. */
   private promptSeen = false;
   private sawOutput = false;
+  /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
+  private commandRunning = false;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
@@ -191,8 +193,12 @@ export class HostedSession {
     });
     // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
     // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
+    // C: a command line runs, until D (it ended) or the next A.
     this.terminal.parser.registerOscHandler(133, (data) => {
-      if ((data === 'A' || data.startsWith('A;')) && !this._ready) {
+      const mark = data.split(';', 1)[0];
+      if (mark === 'C') this.commandRunning = true;
+      else if (mark === 'D' || mark === 'A') this.commandRunning = false;
+      if (mark === 'A' && !this._ready) {
         this.promptSeen = true;
         this.restartQuietTimer();
       }
@@ -376,6 +382,29 @@ export class HostedSession {
       pty.write(keySequence(key, { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
     };
     return key.trim().toLowerCase() === 'ctrl+c' ? send() : this.enqueue(send);
+  }
+
+  /**
+   * What would be lost if the session were closed now: the name of the program running in the
+   * shell's foreground (`''` when a program runs but its name is unknown), or `null` when the
+   * shell is idle, the session has exited or its process has not started. Where the PTY cannot
+   * tell its foreground (Windows, `ps` failed), a command line between OSC 133 C and the next
+   * D or A counts as a running program.
+   */
+  async runningProgram(): Promise<string | null> {
+    const pty = this.pty;
+    if (this._state !== 'running' || !pty) return null;
+    let name: string | null | undefined;
+    try {
+      name = await pty.foreground?.();
+    } catch {
+      name = undefined;
+    }
+    if (this._state !== 'running' || this.pty !== pty) return null;
+    if (name !== undefined) return name;
+    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
+    await Promise.race([this.flush(), this.whenExited()]);
+    return this._state === 'running' && this.commandRunning ? '' : null;
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */

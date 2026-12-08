@@ -12,8 +12,22 @@ export type MenuAction = { kind: 'none' } | { kind: 'close' } | { kind: 'run'; i
 const NONE: MenuAction = { kind: 'none' };
 
 /** An item that can run: not a separator, not disabled. */
-const runnable = (item: PageMenuItem | undefined): item is Extract<PageMenuItem, { kind: 'item' }> =>
+export const runnable = (item: PageMenuItem | undefined): item is Extract<PageMenuItem, { kind: 'item' }> =>
   item?.kind === 'item' && item.enabled;
+
+/**
+ * The next runnable item of `items` from `active` in `direction`, wrapping; with none active, the
+ * first (down) or the last (up). Null when the list has no runnable item.
+ */
+export function stepItem(items: readonly PageMenuItem[], active: number | null, direction: 1 | -1): number | null {
+  const count = items.length;
+  let index = active ?? (direction === 1 ? -1 : count);
+  for (let i = 0; i < count; i++) {
+    index = (index + direction + count) % count;
+    if (runnable(items[index])) return index;
+  }
+  return null;
+}
 
 export class MenuModel {
   /** The open top-level menu, or null when the menu is closed. */
@@ -65,10 +79,10 @@ export class MenuModel {
     if (this.openIndex === null) return NONE;
     switch (key) {
       case 'ArrowDown':
-        this.activeItem = this.step(1);
+        this.activeItem = stepItem(this.items, this.activeItem, 1);
         return NONE;
       case 'ArrowUp':
-        this.activeItem = this.step(-1);
+        this.activeItem = stepItem(this.items, this.activeItem, -1);
         return NONE;
       case 'ArrowRight':
       case 'ArrowLeft': {
@@ -94,20 +108,5 @@ export class MenuModel {
   private open(top: number): void {
     this.openIndex = top;
     this.activeItem = null;
-  }
-
-  /**
-   * The next runnable item from the active one in `direction`, wrapping; with none active, the
-   * first (down) or the last (up). Null when the list has no runnable item.
-   */
-  private step(direction: 1 | -1): number | null {
-    const items = this.items;
-    const count = items.length;
-    let index = this.activeItem ?? (direction === 1 ? -1 : count);
-    for (let i = 0; i < count; i++) {
-      index = (index + direction + count) % count;
-      if (runnable(items[index])) return index;
-    }
-    return null;
   }
 }

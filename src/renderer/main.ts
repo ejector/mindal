@@ -10,9 +10,11 @@ import {
   TITLE_BAR_HEIGHT,
   TRAFFIC_LIGHT_GAP,
   type PageMenu,
+  type PageMenuItem,
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
+import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
@@ -111,6 +113,38 @@ function markShownSeen(opened: boolean): void {
   );
 }
 
+/**
+ * A close from the window (`app.closeSession` / `app.closeWorkspace`). When the user keeps it at
+ * the question, the focus goes back where it was (the terminal after the shortcut). A sidebar
+ * button (the × that started the close, focused by its click) does not count: the terminal gets
+ * the focus then.
+ */
+async function closeAsking(method: string, params: Record<string, unknown>): Promise<void> {
+  const before = document.activeElement;
+  const result = await run<{ closed: boolean }>(method, params);
+  if (result?.closed !== false) return;
+  const sidebarButton = before instanceof HTMLButtonElement && sidebarElement.contains(before);
+  if (before instanceof HTMLElement && before.isConnected && before !== document.body && !sidebarButton) before.focus();
+  else terminals.focus();
+}
+
+/**
+ * The page menu (Windows and Linux): main describes the installed app menu, or null on macOS. It
+ * also decides how context menus are shown: drawn by the page where it draws the app menu, native
+ * otherwise.
+ */
+const pageMenuAnswer = run<PageMenu | null>('app.menu');
+
+/** A context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
+async function contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null> {
+  if (await pageMenuAnswer) {
+    return new Promise((resolve) =>
+      showPopupMenu(items, x, y, { run: resolve, closed: () => resolve(null), focusFallback: () => terminals.focus() }),
+    );
+  }
+  return (await run<string | null>('app.contextMenu', { items, x, y })) ?? null;
+}
+
 const actions = {
   /** The user opens a session (click, shortcut, keyboard in the sidebar). */
   selectSession(id: SessionId, focusTerminal = true): void {
@@ -140,11 +174,13 @@ const actions = {
     state.select(created.session.id);
     terminals.focus();
   },
+  /** Closes a session; main asks first when a program runs in it. */
   closeSession(id: SessionId | null = state.selected): void {
-    if (id !== null) void run('session.close', { session: id });
+    if (id !== null) void closeAsking('app.closeSession', { session: id });
   },
+  /** Closes a workspace; main asks first when a program runs in one of its sessions. */
   closeWorkspace(id: WorkspaceId): void {
-    void run('workspace.close', { workspace: id });
+    void closeAsking('app.closeWorkspace', { workspace: id });
   },
   async renameSession(id: SessionId, name: string): Promise<void> {
     await run('session.rename', { session: id, name });
@@ -161,6 +197,7 @@ const sidebar = new Sidebar(
     ...actions,
     newSession: (workspace) => void actions.newSession(workspace),
     newWorkspace: () => void actions.newWorkspace(),
+    contextMenu,
   },
   api.platform,
 );
@@ -229,9 +266,8 @@ api.onWindowState((message) => {
 void run<WindowStateMessage>('app.windowState').then((message) => {
   if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
 });
-// The page menu (Windows and Linux): main describes the installed app menu, or null on macOS.
-// An item runs with the terminal focused, so Copy and Paste act on it.
-void run<PageMenu | null>('app.menu').then((menu) => {
+// The page menu's items run with the terminal focused, so Copy and Paste act on it.
+void pageMenuAnswer.then((menu) => {
   if (!menu) return;
   titleBar.setMenu(menu, {
     run: (id) => {

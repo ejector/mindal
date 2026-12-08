@@ -9,7 +9,12 @@
 //   user dismisses it in any window. `app.openLink` opens an http(s) or mailto link (a terminal
 //   hyperlink) with the system's handler. For the title bar: `app.menu` (the page's description
 //   of the app menu, or null when the page draws none), `app.runMenuItem` (runs one of its items
-//   as the native menu does) and `app.windowState` (full screen or not).
+//   as the native menu does) and `app.windowState` (full screen or not). Where the page draws no
+//   menu (macOS), `app.contextMenu` pops up a sidebar row's context menu as a native menu and
+//   answers the picked item's id (null: none). The window closes
+//   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user
+//   first (`confirmClose`) when a program runs in a session that would close; the agent API's
+//   `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens.
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -23,13 +28,22 @@ import { basename } from 'node:path';
 import type { Core } from '../core/core';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
-import { MindalError, type EventMessage, type Session, type SessionId, type Workspace } from '../core/protocol';
+import {
+  MindalError,
+  type EventMessage,
+  type Session,
+  type SessionId,
+  type Workspace,
+  type WorkspaceId,
+} from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import { closeSessionQuestion, closeWorkspaceQuestion, type CloseQuestion } from './lifecycle';
 import {
   FOCUS_REPORTS,
   UNLOCK_KEY,
   type OutputMessage,
   type PageMenu,
+  type PageMenuItem,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -48,7 +62,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -65,6 +79,16 @@ export interface BridgeOptions {
   runMenuItem?: (id: string) => boolean;
   /** The window's state for the title bar. */
   windowState?: () => WindowStateMessage;
+  /**
+   * Pops up `items` as a native context menu at (`x`, `y`) in the window: the picked item's id
+   * once the menu has closed, or null. Not used where the page draws its menus (`appMenu`).
+   */
+  popupMenu?: (items: PageMenuItem[], x: number, y: number) => Promise<string | null>;
+  /**
+   * Asks the user whether to close a session or workspace a program runs in: true closes it.
+   * `signal` aborts the question (an agent closed the target meanwhile). Absent: closes without asking.
+   */
+  confirmClose?: (question: CloseQuestion, signal: AbortSignal) => Promise<boolean>;
   flushMs?: number;
   quietFlushMs?: number;
   maxPendingChars?: number;
@@ -105,6 +129,40 @@ function requiredNumber(params: Params, key: string): number {
   return value;
 }
 
+/** A coordinate in the window (`app.contextMenu`): a finite number, rounded to a pixel. */
+function coordinate(params: Params, key: string): number {
+  const value = params?.[key];
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new MindalError('invalid_params', `${key} must be a number`);
+  return Math.round(value);
+}
+
+/** The most items a context menu takes. */
+const MAX_MENU_ITEMS = 64;
+
+/** The items of a context menu (`app.contextMenu`), checked: separators and items with an id and a label. */
+function menuItems(value: unknown): PageMenuItem[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
+    throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
+  }
+  return value.map((raw: unknown): PageMenuItem => {
+    const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    if (item.kind === 'separator') return { kind: 'separator' };
+    const { id, label, accelerator, enabled } = item;
+    if (
+      item.kind !== 'item' ||
+      typeof id !== 'string' ||
+      id === '' ||
+      typeof label !== 'string' ||
+      label === '' ||
+      !(accelerator === null || accelerator === undefined || typeof accelerator === 'string') ||
+      !(enabled === undefined || typeof enabled === 'boolean')
+    ) {
+      throw new MindalError('invalid_params', 'each item must be a separator or an item with an id and a label');
+    }
+    return { kind: 'item', id, label, accelerator: accelerator ?? null, enabled: enabled ?? true };
+  });
+}
+
 /** The link schemes `app.openLink` opens (as VS Code's terminal: web pages and mail). */
 const LINK_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 
@@ -131,6 +189,18 @@ export function workspaceNameFor(folder: string): string {
   return nameProblem(name) ? `${name} folder` : name;
 }
 
+/** The answer of `app.closeSession` / `app.closeWorkspace`: false when the user kept it. */
+export interface CloseResult {
+  closed: boolean;
+}
+
+/** The close question on screen: what it is about, and how to take it away. */
+interface OpenQuestion {
+  /** The session or workspace the question would close. */
+  target: SessionId | WorkspaceId;
+  abort: AbortController;
+}
+
 /** Stops an attachment's output and rejects the snapshots it is still taking. */
 function detach(a: Attachment): void {
   a.unsubscribe();
@@ -146,6 +216,8 @@ export class WindowBridge {
   /** When output was last sent (`performance.now()`). */
   private lastFlushAt = -Infinity;
   private disposed = false;
+  /** The close question this window shows, if any (one at a time). */
+  private question: OpenQuestion | null = null;
   private readonly flushMs: number;
   private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
@@ -178,6 +250,8 @@ export class WindowBridge {
         return this.runMenuItem(params);
       case 'app.windowState':
         return this.options.windowState?.() ?? { fullScreen: false };
+      case 'app.contextMenu':
+        return this.contextMenu(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -186,6 +260,10 @@ export class WindowBridge {
         return this.input(params);
       case 'workspace.new':
         return this.newWorkspace();
+      case 'app.closeSession':
+        return this.closeSession(params);
+      case 'app.closeWorkspace':
+        return this.closeWorkspace(params);
       default:
         return this.core.dispatch(method, params);
     }
@@ -213,6 +291,7 @@ export class WindowBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.question?.abort.abort();
     this.reset();
     this.unsubscribeModel();
   }
@@ -335,6 +414,16 @@ export class WindowBridge {
     return { ok: true };
   }
 
+  /** A context menu popped up natively (macOS): the picked item's id, or null. */
+  private async contextMenu(params: Params): Promise<string | null> {
+    if (this.options.appMenu?.()) throw new MindalError('invalid_params', 'The page draws its own menus');
+    const items = menuItems(params?.items);
+    const x = coordinate(params, 'x');
+    const y = coordinate(params, 'y');
+    if (!this.options.popupMenu) throw new MindalError('internal', 'Menus cannot be shown here');
+    return this.options.popupMenu(items, x, y);
+  }
+
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
   private async newWorkspace(): Promise<{ workspace: Workspace; session: Session } | null> {
     const folder = await this.options.pickFolder();
@@ -344,7 +433,102 @@ export class WindowBridge {
     return { workspace: this.core.model.getWorkspace(workspace.id) ?? workspace, session };
   }
 
+  /** A session closed from the window: asks first when a program runs in it. */
+  private async closeSession(params: Params): Promise<CloseResult> {
+    const session = this.core.model.resolveSession(params);
+    const running = await this.core.runningPrograms([session.id]);
+    const program = running.get(session.id);
+    const question = program === undefined ? null : closeSessionQuestion(session.name, program);
+    return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
+  }
+
+  /**
+   * A workspace closed from the window: asks first when a program runs in one of its sessions.
+   * After Close is confirmed its programs are checked again: one the question did not name (an
+   * agent added a session or started a program meanwhile) asks again with the new list.
+   */
+  private async closeWorkspace(params: Params): Promise<CloseResult> {
+    const workspace = this.core.model.resolveWorkspace(params?.workspace);
+    const close = (): Promise<CloseResult> => this.close(() => this.core.dispatch('workspace.close', { workspace: workspace.id }));
+    let named = new Set<string>();
+    for (;;) {
+      const sessions = this.core.model.listSessions({ workspace: workspace.id });
+      const running = await this.core.runningPrograms(sessions.map((s) => s.id));
+      const programs = sessions.flatMap((s) => {
+        const program = running.get(s.id);
+        return program === undefined ? [] : [{ id: s.id, session: s.name, program }];
+      });
+      const keys = programs.map((p) => `${p.id}\0${p.program}`);
+      // Nothing runs, or only what the user already confirmed (closed meanwhile: `close` finds nothing).
+      if (keys.every((key) => named.has(key))) return close();
+      const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
+      const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs));
+      if (answer !== 'close') return { closed: answer === 'gone' };
+      if (!this.options.confirmClose) return close();
+      named = new Set(keys);
+    }
+  }
+
+  /**
+   * Closes `target` with `close`, after the user confirmed `question` (none: at once). The target
+   * closed meanwhile (by an agent) counts as closed.
+   */
+  private async closeAfter(
+    target: SessionId | WorkspaceId,
+    question: CloseQuestion | null,
+    close: () => Promise<unknown>,
+  ): Promise<CloseResult> {
+    // Closed while its programs were being checked: nothing to ask about.
+    if (!this.exists(target)) return { closed: true };
+    if (question) {
+      const answer = await this.ask(target, question);
+      if (answer !== 'close') return { closed: answer === 'gone' };
+    }
+    return this.close(close);
+  }
+
+  /** Whether `target` (a session or a workspace) still exists. */
+  private exists(target: SessionId | WorkspaceId): boolean {
+    return this.core.model.getSession(target) !== undefined || this.core.model.getWorkspace(target) !== undefined;
+  }
+
+  /**
+   * Asks the user `question` about closing `target`: `close` when confirmed (or there is no
+   * `confirmClose`), `keep` when cancelled, when another question from this window is open (no
+   * stacked dialogs) or when the window went away, `gone` when the target no longer exists or
+   * closed meanwhile (an agent closed it: the question is taken away).
+   */
+  private async ask(target: SessionId | WorkspaceId, question: CloseQuestion): Promise<'close' | 'keep' | 'gone'> {
+    if (!this.exists(target)) return 'gone';
+    if (!this.options.confirmClose) return 'close';
+    if (this.question) return 'keep';
+    const open: OpenQuestion = { target, abort: new AbortController() };
+    this.question = open;
+    let confirmed: boolean;
+    try {
+      confirmed = await this.options.confirmClose(question, open.abort.signal);
+    } finally {
+      this.question = null;
+    }
+    if (this.disposed) return 'keep';
+    if (open.abort.signal.aborted) return 'gone';
+    return confirmed ? 'close' : 'keep';
+  }
+
+  /** Runs `close`; a `not_found` (closed meanwhile) counts as closed. */
+  private async close(close: () => Promise<unknown>): Promise<CloseResult> {
+    try {
+      await close();
+    } catch (error) {
+      if (!(error instanceof MindalError && error.code === 'not_found')) throw error;
+    }
+    return { closed: true };
+  }
+
   private onModelEvent(message: EventMessage): void {
+    // An agent closed what the open question is about: take the question away.
+    const closed = message.event === 'session.closed' || message.event === 'workspace.closed';
+    if (closed && message.data.id === this.question?.target) this.question.abort.abort();
     if (message.event === 'session.closed') {
       const a = this.attached.get(message.data.id);
       if (a) {
