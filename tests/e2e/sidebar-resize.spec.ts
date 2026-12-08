@@ -8,6 +8,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
   expectTerminalText,
   launchApp,
+  type LaunchedApp,
   mindal,
   readySelectedSession,
   screenshot,
@@ -59,8 +60,9 @@ async function dragSash(window: Page, toX: number): Promise<void> {
 
 test('dragging the sidebar edge resizes it, refits the terminal and is kept across a relaunch', async () => {
   const dataDir = tempDir('mindal-e2e-');
+  let launched: LaunchedApp | undefined;
   try {
-    let launched = await launchApp({ dataDir });
+    launched = await launchApp({ dataDir });
     let window = launched.window;
     const session = await readySelectedSession(launched);
 
@@ -115,6 +117,8 @@ test('dragging the sidebar edge resizes it, refits the terminal and is kept acro
     expect(await sidebarWidth(window)).toBe(320);
     await launched.app.close();
   } finally {
+    // Closed before the folder goes, also when an assertion failed (it may be closed already).
+    await launched?.app.close().catch(() => {});
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
@@ -139,7 +143,7 @@ test('a press on the sidebar list near its right edge (its scrollbar) does not r
 
     const at = await border(window);
     const inside = at.x - 3;
-    expect(await window.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('#sidebar') !== null, { x: inside, y: at.y })).toBe(true);
+    expect(await window.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('#sidebar'), { x: inside, y: at.y })).toBe(true);
     await drag(window, inside, at.y, inside + 80);
     expect(await sidebarWidth(window)).toBe(240);
     await expect(window.locator('body')).not.toHaveClass(/sidebar-resizing/);
@@ -169,7 +173,7 @@ test("the page menu's list keeps its clicks where it crosses the sidebar's edge"
 
     const y = entryBox.y + entryBox.height / 2;
     expect(
-      await window.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.titlebar-dropdown') !== null, { x, y }),
+      await window.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.titlebar-dropdown'), { x, y }),
     ).toBe(true);
     // A click there runs the item (a new session) and does not resize.
     await window.mouse.click(x, y);
