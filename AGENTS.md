@@ -124,7 +124,9 @@ src/
                         types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
-                        (`status set --hook`: the nested-claude check over `ps`)
+                        (`status set --hook`: the nested-claude check over `ps`), claude-plan.ts
+                        (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
+                        and the status line JSON)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
 .github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu

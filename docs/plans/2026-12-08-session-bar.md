@@ -163,11 +163,11 @@ SessionEnd hook (`status set idle --hook`) ──▶ also session.setBar [] ; se
 - [x] `npm run typecheck` and `npm test` pass
 
 ### Task 3: Plan detection
-- [ ] `src/cli/claude-plan.ts`: `ClaudePlan {kind: subscription|free|api|cloud, name, extraUsage, source: config|env|guess}`; `planFrom({env, claudeJson, settings, statusLine})` (pure: cloud providers; API key or `apiKeyHelper` unless `rate_limits` is present; `oauthAccount.organizationType` → Pro / Max / Team / Enterprise / Free / `Xyz`, `(\d+)x` from `organizationRateLimitTier`/`userRateLimitTier`, `hasExtraUsageEnabled`; the `rate_limits` guess)
-- [ ] `readClaudePlan(env, statusLine)`: config folder from `CLAUDE_CONFIG_DIR` or `~/.claude` (`HOME`/`USERPROFILE` of the env), `.claude.json` in `CLAUDE_CONFIG_DIR` when set else in the home, `settings.json` in the config folder; unreadable or non-JSON files count as absent; never throws
-- [ ] Unit tests (`tests/unit/claude-plan.test.ts`): each rule, tiers (5x, 20x), extra usage, an unknown type, missing / garbled / changed-format config, API key with and without `rate_limits`, `apiKeyHelper`, Bedrock / Vertex / Foundry, `CLAUDE_CONFIG_DIR` vs home — all with temp folders
-- [ ] `AGENTS.md` source layout: `claude-plan.ts`
-- [ ] `npm run typecheck` and `npm test` pass
+- [x] `src/cli/claude-plan.ts`: `ClaudePlan {kind: subscription|free|api|cloud, name, extraUsage, source: config|env|guess}`; `planFrom({env, claudeJson, settings, statusLine})` (pure: cloud providers; API key or `apiKeyHelper` unless `rate_limits` is present; `oauthAccount.organizationType` → Pro / Max / Team / Enterprise / Free / `Xyz`, `(\d+)x` from `organizationRateLimitTier`/`userRateLimitTier`, `hasExtraUsageEnabled`; the `rate_limits` guess)
+- [x] `readClaudePlan(env, statusLine)`: config folder from `CLAUDE_CONFIG_DIR` or `~/.claude` (`HOME`/`USERPROFILE` of the env), `.claude.json` in `CLAUDE_CONFIG_DIR` when set else in the home, `settings.json` in the config folder; unreadable or non-JSON files count as absent; never throws
+- [x] Unit tests (`tests/unit/claude-plan.test.ts`): each rule, tiers (5x, 20x), extra usage, an unknown type, missing / garbled / changed-format config, API key with and without `rate_limits`, `apiKeyHelper`, Bedrock / Vertex / Foundry, `CLAUDE_CONFIG_DIR` vs home — all with temp folders
+- [x] `AGENTS.md` source layout: `claude-plan.ts`
+- [x] `npm run typecheck` and `npm test` pass
 
 ### Task 4: The bar template
 - [ ] `src/core/bar-template.ts` (no Node APIs): `renderBarTemplate(text, data: {statusLine, plan}, now): BarItem[]` — kinds and the fallback per plan; text with its spaces; `│` separators; blocks `{plan}`, `{5h}`, `{5h.meter}`, `{5h.left}`, `{5h.used}`, `{5h.reset}`, the same for `week`, `{cost}`, `{model}`, `{context}`, `{context.left}`; `|color` on blocks and on `{"text"|color}`; level colours of meters (red ≤ 0.10 left, yellow ≤ 0.25); tooltips (limits with % left and local reset time, cost estimate, context); parts whose blocks all have no data dropped with one neighbouring separator; unknown kind / block / colour, a line without `:`, an unclosed `{` → red items naming the problem; spaces after `kind:` trimmed; an empty kind line hides the bar for that plan; a second line for a kind → red item (the first line is used); escapes `{{` `}}` in text and `\"` `\\` in quoted text
