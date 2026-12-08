@@ -134,9 +134,9 @@ tests stay isolated and a relaunch with the same data folder keeps the width.
 ## Tasks
 
 ### Task 1: Width rules module
-- [ ] Add `src/renderer/sidebar-width.ts` (DOM-free): the constants, `clampSidebarWidth`, `parseSavedWidth`, `dragWidth` as the architecture says
-- [ ] Add `tests/unit/sidebar-width.test.ts`: minimum, maximum from the window width (window − 300 − 1), the minimum winning in a too-narrow window, rounding, parsing (null, empty, not a number, below the minimum, a large value kept), drag math (+/− movement, clamped at both ends)
-- [ ] `npm run typecheck` and `npm run test:unit` pass
+- [x] Add `src/renderer/sidebar-width.ts` (DOM-free): the constants, `clampSidebarWidth`, `parseSavedWidth`, `dragWidth` as the architecture says
+- [x] Add `tests/unit/sidebar-width.test.ts`: minimum, maximum from the window width (window − 300 − 1), the minimum winning in a too-narrow window, rounding, parsing (null, empty, not a number, below the minimum, a large value kept), drag math (+/− movement, clamped at both ends)
+- [x] `npm run typecheck` and `npm run test:unit` pass
 
 ### Task 2: Drag handle in the window (user-facing)
 - [ ] Add `#sidebar-sash` to `src/renderer/index.html` between `#sidebar` and `#terminal-area`, and its CSS in `src/renderer/styles.css` (zero-width flex item, `::before` hit area `left: -1px; width: 4px`, `cursor: ew-resize`, accent on hover after 300 ms and at once while dragging, `body.sidebar-resizing` with `cursor: ew-resize !important` and `user-select: none`)
