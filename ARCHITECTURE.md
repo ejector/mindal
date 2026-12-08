@@ -265,13 +265,14 @@ end starts serving the API (`core.api`):
   without a list (on demand, shutdown) save only the sessions started in this run: a session
   restored without a process keeps its saved snapshot as it is.
 - `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
-  `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar` → the Model (results are
-  the objects); `session.get {session, workspace?}` → the session (`resolveSession`); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
+  `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar` → the Model
+  (results are the objects); `session.get {session, workspace?}` → the session
+  (`resolveSession`); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with
   `\n`); `session.write {session, workspace?, text, timeoutMs?}` (`timeoutMs` at most
-  2147483647) and `session.press {session,
-  workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
-  `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
-  (`session.wait` and `events.subscribe` belong to a connection: the API server serves them).
+  2147483647) and `session.press {session, workspace?, key}` → `{ok: true}`, after `exited` /
+  unknown-key checks and `agentInput` (clears `reported`, resets `blocked`/`done`). Anything else
+  is `invalid_params` `Unknown method: <name>` (`session.wait` and `events.subscribe` belong to a
+  connection: the API server serves them).
 - `shutdown()`: closes the API server (every request not answered yet is answered `internal`
   `Mindal is shutting down`, the socket and `socket-path` are removed), saves every snapshot,
   then the state (running sessions stay `running` on disk so they get a new shell after the
@@ -673,12 +674,13 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   runtime). An unreadable chain reports; Windows always reports (unverified).
 
 Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
-result object (the items for `bar show`, `{text}` for `read` and `skill show`, `{ok: true}` for `write`/`press`, `{status}`
-or `{exitCode}` for `wait`, `{skipped: true}` for a `status set --hook` the nested-claude guard skipped), an error prints `{"error": {"code", "message"}}` on stdout; without
-it errors go to stderr as `mindal: <message>` (usage errors add a pointer to `--help`). Error
-codes are the protocol's plus `not_running`; exit codes: `invalid_params` 2, `not_found` and
-`ambiguous` 3, `not_running` 4, everything else (`timeout`, `exited`, `internal`, a lost
-connection) 1. `src/cli/client.ts` finds the socket (`MINDAL_SOCKET`, else `<dataDir>/socket-path`
+result object (the items for `bar show`, `{text}` for `read` and `skill show`, `{ok: true}` for
+`write`/`press`, `{status}` or `{exitCode}` for `wait`, `{skipped: true}` for a
+`status set --hook` the nested-claude guard skipped), an error prints
+`{"error": {"code", "message"}}` on stdout; without it errors go to stderr as
+`mindal: <message>` (usage errors add a pointer to `--help`). Error codes are the protocol's plus
+`not_running`; exit codes: `invalid_params` 2, `not_found` and `ambiguous` 3, `not_running` 4,
+everything else (`timeout`, `exited`, `internal`, a lost connection) 1. `src/cli/client.ts` finds the socket (`MINDAL_SOCKET`, else `<dataDir>/socket-path`
 with the data folder rule below; a missing file, socket or a refused connection is
 `not_running`) and sends numbered NDJSON requests over one connection; an answer to a pending
 request that it cannot read fails that request as `internal`.

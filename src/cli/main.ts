@@ -8,7 +8,7 @@
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running.
 import { resolve } from 'node:path';
-import { barText, MAX_BAR_ITEMS } from '../core/bar';
+import { barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE } from '../core/bar';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, MAX_TIMEOUT_MS, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type Workspace } from '../core/protocol';
 import { ConnectionLostError, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
@@ -422,12 +422,13 @@ export const COMMANDS: Command[] = [
     summary: "Set a session's bar (the line under its terminal in the window)",
     details: [
       '--items is a JSON array of items, drawn back to back on one line:',
-      '  {"type": "text", "text": "Max 5x "}                  the text, spaces kept',
-      '  {"type": "meter", "value": 0.4, "width": 6}          ▰▰▱▱▱▱ (value 0–1, width 1–20)',
+      '  {"type": "text", "text": "Max 5x "}                       the text, spaces kept',
+      '  {"type": "meter", "value": 0.4, "width": 6}               ▰▰▱▱▱▱ (value 0–1, width 1–20)',
       '  {"type": "countdown", "to": <Unix seconds>, "done": "—"}  the time left, e.g. 2h 15m',
-      '  {"type": "separator"}                                │',
+      '  {"type": "separator"}                                     │',
       'Every item but a separator may have "color" and "title" (a tooltip); colors:',
-      `${BAR_COLORS.join(', ')}. At most ${MAX_BAR_ITEMS} items; unknown keys are dropped.`,
+      `${BAR_COLORS.join(', ')}. At most ${MAX_BAR_ITEMS} items; a text or "done" at most ${MAX_BAR_TEXT}`,
+      `characters, a title at most ${MAX_BAR_TITLE}; unknown keys are dropped.`,
       '[] clears the bar, as `mindal bar clear` does.',
       ...SESSION_REF_DETAILS,
     ],

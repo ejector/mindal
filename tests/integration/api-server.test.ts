@@ -185,6 +185,22 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(await client.call('app.ping')).toEqual({ pong: true });
   });
 
+  it('answers session.get with the session, by ID or by name with its workspace', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const ws = await client.call<Workspace>('workspace.create', { name: 'getter', cwd: home });
+    const session = await client.call<Session>('session.create', { workspace: ws.id, name: 'worker' });
+    await client.call('session.setBar', { session: session.id, items: [{ type: 'text', text: 'Max 5x' }] });
+    expect(await client.call('session.get', { session: session.id })).toMatchObject({ id: session.id, bar: [{ type: 'text', text: 'Max 5x' }] });
+    expect(await client.call('session.get', { session: 'worker', workspace: 'getter' })).toMatchObject({ id: session.id, workspace: ws.id });
+    expect(await client.request('session.get', {})).toMatchObject({ error: { code: 'invalid_params' } });
+    expect(await client.request('session.get', { session: 's_zzzz' })).toMatchObject({ error: { code: 'not_found' } });
+    expect(await client.request('session.get', { session: 'nobody', workspace: 'getter' })).toMatchObject({ error: { code: 'not_found' } });
+    // Session names are unique in a workspace; a workspace name need not be.
+    await client.call('workspace.create', { name: 'getter', cwd: home });
+    expect(await client.request('session.get', { session: 'worker', workspace: 'getter' })).toMatchObject({ error: { code: 'ambiguous' } });
+  });
+
   it('answers a client that half-closes after its request', async () => {
     const core = await start();
     const text = await new Promise<string>((resolve, reject) => {
