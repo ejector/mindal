@@ -76,8 +76,9 @@ test('closing the window keeps Mindal and its sessions running', async () => {
   await app.evaluate(({ app: electronApp }) => {
     electronApp.emit(process.platform === 'darwin' ? 'activate' : 'second-instance');
   });
-  await expect.poll(async () => (await windowState(app)).visible).toBe(true);
-  expect((await windowState(app)).minimized).toBe(false);
+  // A minimized window counts as visible, and on Linux the window manager restores it after
+  // `restore()` returns: wait for both.
+  await expect.poll(async () => windowState(app)).toEqual({ visible: true, minimized: false, count: 1 });
   await expectTerminalText(window, shell, /^while-hidden$/m);
   await screenshot(window, 'lifecycle-shown-again');
 });
