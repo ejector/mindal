@@ -93,6 +93,18 @@ describe('planFrom', () => {
     expect(planFrom({ env: { ANTHROPIC_API_KEY: '' }, claudeJson: max, statusLine: {} }).name).toBe('Max');
   });
 
+  it('takes a gateway token (ANTHROPIC_AUTH_TOKEN) without rate limits as API', () => {
+    const max = account({ organizationType: 'claude_max' });
+    expect(planFrom({ env: { ANTHROPIC_AUTH_TOKEN: 'token' }, claudeJson: max, statusLine: {} })).toEqual({
+      kind: 'api',
+      name: 'API',
+      extraUsage: false,
+      source: 'env',
+    });
+    expect(planFrom({ env: { ANTHROPIC_AUTH_TOKEN: ' ' }, claudeJson: max, statusLine: {} }).name).toBe('Max');
+    expect(planFrom({ env: { ANTHROPIC_AUTH_TOKEN: 'token' }, claudeJson: max, statusLine: LIMITS }).name).toBe('Max');
+  });
+
   it('takes the login when an API key is set but the status line has rate limits', () => {
     const max = account({ organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_5x' });
     expect(planFrom({ env: { ANTHROPIC_API_KEY: 'sk-test' }, claudeJson: max, statusLine: LIMITS }).name).toBe('Max 5x');
@@ -125,8 +137,11 @@ describe('planFrom', () => {
         extraUsage: false,
         source: 'env',
       });
-      expect(planFrom({ env: { [variable]: 'true' }, claudeJson: max }).name).toBe(name);
-      for (const off of ['', '0', 'false', 'off']) {
+      for (const on of ['true', 'YES', ' on ']) {
+        expect(planFrom({ env: { [variable]: on }, claudeJson: max }).name).toBe(name);
+      }
+      // Claude Code counts only 1, true, yes and on as set.
+      for (const off of ['', '0', 'false', 'no', 'off', '2', 'enabled']) {
         expect(planFrom({ env: { [variable]: off }, claudeJson: max }).name).toBe('Max');
       }
     }
@@ -180,10 +195,15 @@ describe('readClaudePlan', () => {
     expect(readClaudePlan({ HOME: home }, {}).kind).toBe('api');
   });
 
-  it('takes USERPROFILE as the home when HOME is not set', () => {
+  it('takes the home as os.homedir() does: USERPROFILE on Windows, HOME elsewhere', () => {
+    const profile = fresh();
     const home = fresh();
-    writeJson(join(home, '.claude.json'), account({ organizationType: 'claude_enterprise' }));
-    expect(readClaudePlan({ USERPROFILE: home }, {}).name).toBe('Enterprise');
+    writeJson(join(profile, '.claude.json'), account({ organizationType: 'claude_enterprise' }));
+    writeJson(join(home, '.claude.json'), account({ organizationType: 'claude_pro' }));
+    const env = { HOME: home, USERPROFILE: profile };
+    expect(readClaudePlan(env, {}, undefined, 'win32').name).toBe('Enterprise');
+    expect(readClaudePlan(env, {}, undefined, 'linux').name).toBe('Pro');
+    expect(readClaudePlan(env, {}, undefined, 'darwin').name).toBe('Pro');
   });
 
   it('guesses when the files are missing, garbled or unreadable', () => {

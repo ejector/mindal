@@ -154,10 +154,21 @@ export interface SetupClaudeResult {
   message: string;
 }
 
-/** The Claude Code config folder: `CLAUDE_CONFIG_DIR` (resolved against `cwd`) or `~/.claude`. */
-export function claudeConfigDir(env: EnvVars = process.env, cwd = process.cwd()): string {
-  if (env.CLAUDE_CONFIG_DIR) return resolve(cwd, env.CLAUDE_CONFIG_DIR);
-  return join(env.HOME || homedir(), '.claude');
+/**
+ * The home folder Claude Code uses, by `os.homedir()`'s rule: `USERPROFILE` on Windows, `HOME`
+ * elsewhere, else this process's home.
+ */
+export function claudeHome(env: EnvVars = process.env, platform: NodeJS.Platform = process.platform): string {
+  return (platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir();
+}
+
+/**
+ * The Claude Code config folder: `CLAUDE_CONFIG_DIR` (resolved against `cwd`, default the
+ * process's folder, read only then) or `<home>/.claude`.
+ */
+export function claudeConfigDir(env: EnvVars = process.env, cwd?: string, platform: NodeJS.Platform = process.platform): string {
+  if (env.CLAUDE_CONFIG_DIR) return resolve(cwd ?? process.cwd(), env.CLAUDE_CONFIG_DIR);
+  return join(claudeHome(env, platform), '.claude');
 }
 
 /** The shim the hooks call: `$MINDAL_BIN/mindal` in a session, else `<dataDir>/bin/mindal`. */
@@ -253,7 +264,7 @@ function readIfExists(path: string): string | null {
 export async function setupClaude(options: SetupClaudeOptions = {}): Promise<SetupClaudeResult> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const configDir = claudeConfigDir(env, cwd);
+  const configDir = claudeConfigDir(env, cwd, options.platform);
   const shim = shimPath(env, cwd, options.platform);
 
   // Settings first: a file that cannot be merged must stop the setup before anything is written.

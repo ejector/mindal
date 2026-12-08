@@ -2,18 +2,20 @@
 // (a subscription's limits, an API key's cost). Worked out from Claude's environment, its config
 // (`.claude.json`'s `oauthAccount`, `settings.json`'s `apiKeyHelper`) and the status line JSON:
 //   1. `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY` → that cloud provider;
-//   2. `ANTHROPIC_API_KEY` or `apiKeyHelper` → API, unless the status line has `rate_limits`
-//      (Claude Code reports limits only for claude.ai subscribers: the key is not in use);
+//   2. `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or the user settings' `apiKeyHelper` → API,
+//      unless the status line has `rate_limits` (Claude Code reports limits only for claude.ai
+//      subscribers: the key is not in use);
 //   3. `oauthAccount.organizationType` (`claude_max` → Max, an unknown `claude_xyz` → Xyz), a
 //      `5x`/`20x` from the rate-limit tier, `hasExtraUsageEnabled`;
 //   4. otherwise a guess: `rate_limits` present → Subscription, absent → API.
 // The config's format is Claude Code's own and may change: anything unexpected falls through to
-// the next rule, and `readClaudePlan` never throws.
+// the next rule, and `readClaudePlan` never throws. The files are read only when the environment
+// does not decide the plan.
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { isObject } from '../core/protocol';
 import type { EnvVars } from '../core/shell-env';
+import { claudeConfigDir, claudeHome } from './setup-claude';
 
 export interface ClaudePlan {
   /** Which line of the bar template is used. */
@@ -50,11 +52,10 @@ const KNOWN_TYPES: Record<string, string> = {
   claude_enterprise: 'Enterprise',
 };
 
-/** An environment flag that is set: not empty, `0`, `false`, `no` or `off`. */
+/** An environment flag that is set, as Claude Code reads one: `1`, `true`, `yes` or `on`. */
 function isTruthy(value: string | undefined): boolean {
   if (value === undefined) return false;
-  const v = value.trim().toLowerCase();
-  return v !== '' && v !== '0' && v !== 'false' && v !== 'no' && v !== 'off';
+  return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
 }
 
 function nonEmptyString(value: unknown): value is string {
@@ -93,53 +94,71 @@ function planFromAccount(claudeJson: unknown): ClaudePlan | undefined {
   return { kind: 'subscription', name: multiplier ? `${base} ${multiplier}` : base, extraUsage, source: 'config' };
 }
 
-/** Works out the plan from its inputs (pure). */
-export function planFrom({ env, claudeJson, settings, statusLine }: PlanInputs): ClaudePlan {
+/** The rules over lazily read files: `settings()` and `claudeJson()` run only when needed. */
+function decidePlan(env: EnvVars, statusLine: unknown, settings: () => unknown, claudeJson: () => unknown): ClaudePlan {
   for (const [variable, name] of CLOUD_PROVIDERS) {
     if (isTruthy(env[variable])) return { kind: 'cloud', name, extraUsage: false, source: 'env' };
   }
   const hasLimits = isObject(statusLine) && isObject(statusLine.rate_limits);
   if (!hasLimits) {
-    if (nonEmptyString(env.ANTHROPIC_API_KEY)) return { kind: 'api', name: 'API', extraUsage: false, source: 'env' };
-    if (isObject(settings) && nonEmptyString(settings.apiKeyHelper)) {
+    if (nonEmptyString(env.ANTHROPIC_API_KEY) || nonEmptyString(env.ANTHROPIC_AUTH_TOKEN)) {
+      return { kind: 'api', name: 'API', extraUsage: false, source: 'env' };
+    }
+    const userSettings = settings();
+    if (isObject(userSettings) && nonEmptyString(userSettings.apiKeyHelper)) {
       return { kind: 'api', name: 'API', extraUsage: false, source: 'config' };
     }
   }
-  const account = planFromAccount(claudeJson);
+  const account = planFromAccount(claudeJson());
   if (account) return account;
   return hasLimits
     ? { kind: 'subscription', name: 'Subscription', extraUsage: false, source: 'guess' }
     : { kind: 'api', name: 'API', extraUsage: false, source: 'guess' };
 }
 
-/** A JSON file's content, or undefined when it is missing, unreadable or not JSON. */
-function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    return undefined;
-  }
+/** Works out the plan from its inputs (pure). */
+export function planFrom({ env, claudeJson, settings, statusLine }: PlanInputs): ClaudePlan {
+  return decidePlan(env, statusLine, () => settings, () => claudeJson);
 }
 
-/** The home folder of the env: `HOME`, else `USERPROFILE`, else this process's. */
-function homeOf(env: EnvVars): string {
-  return env.HOME || env.USERPROFILE || homedir();
+/**
+ * A JSON file's content, or undefined when it is missing, unreadable or not JSON. Content that
+ * does not parse is read once more: Claude Code rewrites `.claude.json` often, and a read may land
+ * in the middle of a write.
+ */
+function readJson(path: string): unknown {
+  for (let attempt = 0; ; attempt++) {
+    let text: string;
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      return undefined;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      if (attempt >= 1) return undefined;
+    }
+  }
 }
 
 /**
  * The plan of the Claude Code whose environment is `env`. The config folder is
- * `CLAUDE_CONFIG_DIR` (resolved against `cwd`) or `<home>/.claude`; `.claude.json` is in
- * `CLAUDE_CONFIG_DIR` when it is set, else in the home folder; `settings.json` is in the config
- * folder. Missing, unreadable or non-JSON files count as absent. Never throws.
+ * `CLAUDE_CONFIG_DIR` (resolved against `cwd`, default the process's folder) or `<home>/.claude`
+ * (`claudeConfigDir`); `.claude.json` is in `CLAUDE_CONFIG_DIR` when it is set, else in the home
+ * folder (`claudeHome`: `USERPROFILE` on Windows, `HOME` elsewhere); `settings.json` is in the
+ * config folder. Missing, unreadable or non-JSON files count as absent. Never throws.
  */
-export function readClaudePlan(env: EnvVars, statusLine: unknown, cwd = process.cwd()): ClaudePlan {
+export function readClaudePlan(env: EnvVars, statusLine: unknown, cwd?: string, platform: NodeJS.Platform = process.platform): ClaudePlan {
   try {
-    const configVar = env.CLAUDE_CONFIG_DIR;
-    const home = configVar ? '' : homeOf(env);
-    const configDir = configVar ? resolve(cwd, configVar) : join(home, '.claude');
-    const claudeJson = readJson(join(configVar ? configDir : home, '.claude.json'));
-    const settings = readJson(join(configDir, 'settings.json'));
-    return planFrom({ env, claudeJson, settings, statusLine });
+    const configDir = (): string => claudeConfigDir(env, cwd, platform);
+    const claudeJsonPath = (): string => (env.CLAUDE_CONFIG_DIR ? configDir() : claudeHome(env, platform));
+    return decidePlan(
+      env,
+      statusLine,
+      () => readJson(join(configDir(), 'settings.json')),
+      () => readJson(join(claudeJsonPath(), '.claude.json')),
+    );
   } catch {
     return planFrom({ env, statusLine });
   }

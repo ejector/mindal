@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   claudeConfigDir,
+  claudeHome,
   HOOKS,
   hookCommand,
   isMindalHandler,
@@ -61,7 +62,11 @@ describe('hookCommand', () => {
 describe('claudeConfigDir and shimPath', () => {
   it('uses CLAUDE_CONFIG_DIR (resolved against cwd) or ~/.claude', () => {
     expect(claudeConfigDir({ CLAUDE_CONFIG_DIR: 'conf' }, '/work')).toBe(resolve('/work', 'conf'));
-    expect(claudeConfigDir({ HOME: '/home/u' }, '/work')).toBe(join('/home/u', '.claude'));
+    expect(claudeConfigDir({ HOME: '/home/u' }, '/work', 'linux')).toBe(join('/home/u', '.claude'));
+    expect(claudeConfigDir({ HOME: '/home/u', USERPROFILE: '/profile' }, '/work', 'linux')).toBe(join('/home/u', '.claude'));
+    expect(claudeConfigDir({ HOME: '/home/u', USERPROFILE: '/profile' }, '/work', 'win32')).toBe(join('/profile', '.claude'));
+    expect(claudeHome({ HOME: '/home/u', USERPROFILE: '/profile' }, 'darwin')).toBe('/home/u');
+    expect(claudeHome({ HOME: '/home/u', USERPROFILE: '/profile' }, 'win32')).toBe('/profile');
   });
 
   it('uses MINDAL_BIN inside a session, else the data folder', () => {
