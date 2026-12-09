@@ -6,7 +6,7 @@ import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, list
 import { startCore } from '../../src/core/core';
 import type { PtyBackend } from '../../src/core/pty-backend';
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-cs-')));
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-cs-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 beforeEach(() => clearClaudeSessionCache());
 
@@ -15,9 +15,22 @@ const user = (content: unknown, extra: object = {}) => ({ type: 'user', message:
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 describe('parseClaudeSession', () => {
+  it('falls back to the last prompt (as claude --resume does), then to the first message', () => {
+    const text = j(user('first'), { type: 'last-prompt', lastPrompt: 'old' }, user('second'), { type: 'last-prompt', lastPrompt: 'newest' });
+    const p = parseClaudeSession(text);
+    expect(p.lastPrompt).toBe('newest');
+    expect(p.firstPrompt).toBe('first');
+    expect(parseClaudeSession(j({ type: 'last-prompt', leafUuid: 'x' })).lastPrompt).toBeNull();
+  });
+
+  it('takes the last timestamp in the file as the activity time', () => {
+    const text = j({ type: 'user', timestamp: '2026-12-09T10:00:00.000Z' }, { type: 'last-prompt' }, { type: 'assistant', timestamp: '2026-12-09T11:00:00.000Z' }, { type: 'last-prompt' });
+    expect(parseClaudeSession(text).activity).toBe(Date.parse('2026-12-09T11:00:00.000Z'));
+  });
+
   it('prefers custom-title, then agent-name, then ai-title, then the first message', () => {
     const all = j(user('hello'), { type: 'ai-title', aiTitle: 'AI' }, { type: 'agent-name', agentName: 'Agent' }, { type: 'custom-title', customTitle: 'Custom' });
-    expect(parseClaudeSession(all)).toEqual({ title: 'Custom', firstPrompt: 'hello' });
+    expect(parseClaudeSession(all)).toEqual({ title: 'Custom', firstPrompt: 'hello', lastPrompt: null, activity: null });
     expect(parseClaudeSession(j({ type: 'ai-title', aiTitle: 'AI' }, { type: 'agent-name', agentName: 'Agent' })).title).toBe('Agent');
     expect(parseClaudeSession(j({ type: 'ai-title', aiTitle: 'AI' })).title).toBe('AI');
   });
@@ -63,14 +76,14 @@ describe('parseClaudeSession', () => {
   });
 
   it('skips broken lines; empty and titleless files give nothing', () => {
-    expect(parseClaudeSession('not json\n{"type":"ai-title","aiTitle":"T"}\n{broken')).toEqual({ title: 'T', firstPrompt: null });
-    expect(parseClaudeSession('')).toEqual({ title: null, firstPrompt: null });
-    expect(parseClaudeSession(j({ type: 'summary' }))).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession('not json\n{"type":"ai-title","aiTitle":"T"}\n{broken')).toEqual({ title: 'T', firstPrompt: null, lastPrompt: null, activity: null });
+    expect(parseClaudeSession('')).toEqual({ title: null, firstPrompt: null, lastPrompt: null, activity: null });
+    expect(parseClaudeSession(j({ type: 'summary' }))).toEqual({ title: null, firstPrompt: null, lastPrompt: null, activity: null });
   });
 
   it('relies on compact JSON: a line with spaces after the colon is not read as a user message', () => {
     // Claude Code writes compact JSON; if that changes, this test fails and the prefilter needs a rethink.
-    expect(parseClaudeSession('{"type": "user", "message": {"role": "user", "content": "hi"}}')).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession('{"type": "user", "message": {"role": "user", "content": "hi"}}')).toEqual({ title: null, firstPrompt: null, lastPrompt: null, activity: null });
     expect(parseClaudeSession('{"type":"user","message":{"role":"user","content":"hi"}}').firstPrompt).toBe('hi');
   });
 });
@@ -129,6 +142,19 @@ describe('listClaudeSessions', () => {
     expect(rows.map((r) => [r.id, r.title, r.mtime])).toEqual([
       [uuid(2), 'new', 3_000_000],
       [uuid(1), 'old', 1_000_000],
+    ]);
+  });
+
+  it('orders by the last timestamp in the file, shows the last prompt of an untitled session', async () => {
+    const dir = folder('ord');
+    const at = (iso: string) => ({ type: 'assistant', timestamp: iso });
+    // b was touched later than a, but its last message is older: claude --resume lists a first.
+    put(dir, uuid(1), j(user('first a'), at('2026-12-09T10:00:00.000Z'), { type: 'last-prompt', lastPrompt: 'last a' }), 2_000_000_000); // 2033: after the timestamps, inside 32 bits (Windows truncates larger times)
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'b' }, at('2026-12-09T09:00:00.000Z')), 2_000_100_000);
+    const rows = await listClaudeSessions(dir);
+    expect(rows.map((r) => [r.id, r.title, r.mtime])).toEqual([
+      [uuid(1), 'last a', Date.parse('2026-12-09T10:00:00.000Z')],
+      [uuid(2), 'b', Date.parse('2026-12-09T09:00:00.000Z')],
     ]);
   });
 

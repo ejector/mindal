@@ -44,6 +44,10 @@ export async function claudeProjectDir(configDir: string, cwd: string): Promise<
 export interface ParsedClaudeSession {
   title: string | null;
   firstPrompt: string | null;
+  /** The last `last-prompt` entry: what `claude --resume` shows for a session without a title. */
+  lastPrompt: string | null;
+  /** Time of the last entry that carries a `timestamp` (what `claude --resume` sorts by), ms; null if none. */
+  activity: number | null;
 }
 
 function clean(text: string): string {
@@ -74,12 +78,20 @@ class SessionScanner {
   private agent: string | null = null;
   private ai: string | null = null;
   private firstPrompt: string | null = null;
+  private lastPrompt: string | null = null;
+  private activity: number | null = null;
 
   feed(line: string): void {
+    // The last timestamp in the file is the session's activity time. Read it without parsing the line.
+    const at = line.lastIndexOf('"timestamp":"');
+    if (at >= 0) {
+      const ms = Date.parse(line.slice(at + 13, line.indexOf('"', at + 13)));
+      if (!Number.isNaN(ms)) this.activity = ms;
+    }
     // Skip lines that cannot matter before parsing (tool results can be megabytes).
     // This relies on Claude Code writing compact JSON (`"type":"user"`, no space after the colon);
     // a spaced line is ignored (pinned by a test).
-    const wantsTitle = line.includes('"custom-title"') || line.includes('"agent-name"') || line.includes('"ai-title"');
+    const wantsTitle = line.includes('"custom-title"') || line.includes('"agent-name"') || line.includes('"ai-title"') || line.includes('"last-prompt"');
     // Tool results are `"type":"user"` lines too: skip them (they are never the first prompt).
     const wantsPrompt = this.firstPrompt === null && line.includes('"type":"user"') && !line.includes('"tool_result"');
     if (!wantsTitle && !wantsPrompt) return;
@@ -101,6 +113,9 @@ class SessionScanner {
       case 'ai-title':
         this.ai = keep(entry.aiTitle) ?? this.ai;
         break;
+      case 'last-prompt':
+        this.lastPrompt = keep(entry.lastPrompt) ?? this.lastPrompt;
+        break;
       case 'user': {
         if (this.firstPrompt !== null || entry.isMeta === true || entry.isSidechain === true) break;
         const message = entry.message as { content?: unknown } | undefined;
@@ -113,11 +128,16 @@ class SessionScanner {
   }
 
   result(): ParsedClaudeSession {
-    return { title: this.custom ?? this.agent ?? this.ai, firstPrompt: this.firstPrompt };
+    return {
+      title: this.custom ?? this.agent ?? this.ai,
+      firstPrompt: this.firstPrompt,
+      lastPrompt: this.lastPrompt,
+      activity: this.activity,
+    };
   }
 }
 
-/** Title (custom-title, agent-name, ai-title, in that order; last one wins) and the first real user message. */
+/** Title (custom-title, agent-name, ai-title, in that order; last one wins), the last and the first real user message, the activity time. */
 export function parseClaudeSession(text: string): ParsedClaudeSession {
   const scanner = new SessionScanner();
   for (const line of text.split('\n')) scanner.feed(line);
@@ -142,6 +162,8 @@ interface CacheEntry {
   mtimeMs: number;
   size: number;
   title: string | null;
+  /** The session's activity time: the last timestamp in the file, else the file's mtime. */
+  time: number;
 }
 /** Per project folder: file path -> entry. A failed read is cached as no title, so it is not retried. */
 const cache = new Map<string, Map<string, CacheEntry>>();
@@ -186,30 +208,38 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
     if (e) fresh.set(f.path, e);
   }
   cache.set(dir, fresh);
+  // Files are read newest-mtime first. A session's activity time is never after its file's mtime, so
+  // once LIMIT rows are found, a file with an mtime at or before the LIMITth row's time cannot enter.
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const rows: ClaudeSessionRow[] = [];
   let examined = 0;
   for (const file of files) {
-    // Reading stops at CLAUDE_SESSION_LIMIT rows or CLAUDE_FILE_LIMIT files, whichever comes first.
-    if (rows.length >= CLAUDE_SESSION_LIMIT || examined >= CLAUDE_FILE_LIMIT) break;
+    // Reading stops at CLAUDE_FILE_LIMIT files, or when no later file can beat the LIMIT rows found.
+    if (examined >= CLAUDE_FILE_LIMIT) break;
+    const worst = rows[CLAUDE_SESSION_LIMIT - 1];
+    if (worst && file.mtimeMs <= worst.mtime) break;
     examined++;
     if (file.size === 0) continue;
-    let title: string | null;
-    const hit = fresh.get(file.path);
-    if (hit && hit.mtimeMs === file.mtimeMs && hit.size === file.size) {
-      title = hit.title;
-    } else {
+    let entry = fresh.get(file.path);
+    if (!entry || entry.mtimeMs !== file.mtimeMs || entry.size !== file.size) {
       try {
         const parsed = await parseClaudeSessionFile(file.path);
-        title = parsed.title ?? parsed.firstPrompt;
+        entry = {
+          mtimeMs: file.mtimeMs,
+          size: file.size,
+          title: parsed.title ?? parsed.lastPrompt ?? parsed.firstPrompt,
+          time: Math.min(parsed.activity ?? file.mtimeMs, file.mtimeMs),
+        };
       } catch {
-        title = null;
+        entry = { mtimeMs: file.mtimeMs, size: file.size, title: null, time: file.mtimeMs };
       }
-      fresh.set(file.path, { mtimeMs: file.mtimeMs, size: file.size, title });
+      fresh.set(file.path, entry);
     }
-    if (title) rows.push({ id: file.id, title, mtime: file.mtimeMs });
+    if (!entry.title) continue;
+    rows.push({ id: file.id, title: entry.title, mtime: entry.time });
+    rows.sort((a, b) => b.mtime - a.mtime);
   }
-  return rows;
+  return rows.slice(0, CLAUDE_SESSION_LIMIT);
 }
 
 /** Test hook: forget the cached titles. */

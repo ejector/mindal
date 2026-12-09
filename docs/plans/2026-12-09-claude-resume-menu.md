@@ -56,6 +56,7 @@ Three parts that meet in the sidebar's context menu:
   (command wrappers, `<local-command-caveat>`, tool results are arrays of `tool_result`).
   The title is trimmed, whitespace collapsed, cut to 60 characters with `…`. Broken JSON lines
   are skipped; a file without a title and without a first message gives no row.
+- Update (matches `claude --resume`): the title falls back to the last `last-prompt` entry before the first user message, and rows are sorted and aged by the file's last in-file `timestamp` (capped at the file's mtime), not by the mtime. Files are still read by mtime, newest first; reading stops once 30 rows are found and the next file's mtime is not after the 30th row's time. `parseClaudeSession` returns `{ title, firstPrompt, lastPrompt, activity }`.
 - Rows: `{ id, title, mtime }` (`ClaudeSessionRow` in `src/core/types.ts`).
 - `Core.claudeSessions(cwd)` wraps it with the core's `claudeConfigDir`.
 
@@ -158,7 +159,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 ## Decisions
 
 - The Claude sessions go into a submenu `Recent Claude sessions ▸`, not inline in the menu: other agents will get their own submenus beside it later. Proposed by: user. Why: keeps the menu short and leaves room for other agents.
-- Row titles: custom-title, then agent-name, then ai-title, then the first user message (the spec said custom title, else first message). Proposed by: main session, confirmed by the user. Why: real session files nearly always carry an `ai-title`, which is what Claude's own `--resume` list shows.
+- Row titles: custom-title, then agent-name, then ai-title, then the last prompt, then the first user message (the spec said custom title, else first message; the last prompt was added because `claude --resume` shows it for untitled sessions, and rows are ordered by the last in-file timestamp, as `--resume` does). Proposed by: main session, confirmed by the user. Why: real session files nearly always carry an `ai-title`, which is what Claude's own `--resume` list shows.
 - The id of a Claude session is kept in its own Model map and passed by `bar report` as an internal optional `session.setBar` param (`claudeSession`, UUID-validated, undocumented in the CLI help and `skill.md`). Proposed by: architect. Why: `memo` is wiped by `bar clear` / empty renders; the agent API stays as documented.
 - A Claude session counts as open only while a program runs in the Mindal session that reported it. Proposed by: architect. Why: no stale matches after the user quits Claude, with no hook changes.
 - Work happens in the worktree `.claude/worktrees/claude-resume-menu` on branch `worktree-claude-resume-menu`, based on `mindal-v1`. Proposed by: user. Why: keeps the main checkout untouched.

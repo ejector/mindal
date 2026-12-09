@@ -837,11 +837,13 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     `claudeConfigDir` is the `startCore` option, default `CLAUDE_CONFIG_DIR` of the login-shell
     environment or `<home>/.claude`; the cwd is `realpath`-ed first (a name over 200 characters is
     found by its 200-character prefix, which is unverified against Claude Code). Only UUID-named
-    files; newest by mtime first, read until 30 rows with a title, at most 100 files, each
+    files; newest first by the file's last in-file `timestamp` (what `claude --resume` sorts by; the
+    file's mtime if none; the row's `mtime` is that time), files read by mtime until 30 rows are
+    found and no later file can beat them, at most 100 files, each
     streamed line by line and cached by path, mtime and size; a missing or unreadable folder or
     file gives no rows. Title: the last `custom-title`, else the last `agent-name`, else the last
-    `ai-title`, else the first real user message (not meta, not a sidechain, not starting with
-    `<`); whitespace collapsed, cut to 60 characters with `…`. The documented agent API and CLI (options, output, help, `skill.md`) do not change;
+    `ai-title`, else the last `last-prompt` entry (what `claude --resume` shows), else the first
+    real user message (not meta, not a sidechain, not starting with `<`); whitespace collapsed, cut to 60 characters with `…`. The documented agent API and CLI (options, output, help, `skill.md`) do not change;
     `session.setBar` only gains the internal `claudeSession` param.
   `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`, `cols(session)`,
   `terminalSize(session)`, `bar()`) exposes what the window shows,
