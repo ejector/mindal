@@ -2,9 +2,13 @@
 // right-click menu, and `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`). The
 // popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),
 // Home and End pick the active item, Enter runs it and Escape closes, as in the page menu
-// (`menu-model.ts`).
+// (`menu-model.ts`). A submenu row opens a second list beside it (Enter, Right or a click opens it
+// with the first row active; the view opens it on hover after a delay, with no row active): while
+// it is open the arrow keys, Home, End and Enter work on it, Left and Escape close it (Escape
+// first, then the menu). Left and Right live here and not in `menu-model.ts`, where they switch
+// the title bar's top-level menus.
 import type { PageMenuItem } from '../preload/messages';
-import { runnable, stepItem, type MenuAction } from './menu-model';
+import { navigable, runnable, stepItem, type MenuAction } from './menu-model';
 
 /** The ids of the context menus' items: the sidebar runs them. */
 export const CONTEXT_ITEM = {
@@ -32,27 +36,82 @@ export const WORKSPACE_MENU: readonly PageMenuItem[] = [
 
 const NONE: MenuAction = { kind: 'none' };
 
+type SubmenuItem = Extract<PageMenuItem, { kind: 'submenu' }>;
+
 export class PopupModel {
-  /** The active item (keyboard or pointer), or null. */
+  /** The active item (keyboard or pointer), or null. While a submenu is open: its parent row. */
   activeItem: number | null = null;
+  /** The open submenu: its parent row's index and its active item, or null. */
+  submenu: { parent: number; active: number | null } | null = null;
 
   constructor(readonly items: readonly PageMenuItem[]) {}
 
-  /** The pointer over an item: it becomes active when it can run (null: none). */
-  point(index: number | null): void {
-    this.activeItem = index !== null && runnable(this.items[index]) ? index : null;
+  /** The items of the open submenu (none when closed). */
+  get submenuItems(): readonly PageMenuItem[] {
+    return this.submenu ? ((this.items[this.submenu.parent] as SubmenuItem).items) : [];
   }
 
-  /** A click on an item: runs it when it can run (a disabled item or a separator does nothing). */
+  /**
+   * The pointer over an item: it becomes active when it can run or open a submenu (null: none).
+   * With a submenu open, null changes nothing: the pointer may be on its way into the submenu.
+   */
+  point(index: number | null): void {
+    if (index === null && this.submenu) return;
+    this.activeItem = index !== null && navigable(this.items[index]) ? index : null;
+  }
+
+  /**
+   * A click on an item: runs it when it can run, opens it when it is an enabled submenu (with the
+   * first row active); a disabled item or a separator does nothing.
+   */
   activate(index: number): MenuAction {
     const item = this.items[index];
+    if (item?.kind === 'submenu' && item.enabled) {
+      this.openSubmenu(index, true);
+      return { kind: 'submenu', index };
+    }
     if (!runnable(item)) return NONE;
     this.activeItem = null;
+    this.submenu = null;
+    return { kind: 'run', id: item.id };
+  }
+
+  /** Opens the submenu of the row `index` (an enabled submenu), with its first row active or none. */
+  openSubmenu(index: number, first: boolean): void {
+    const item = this.items[index];
+    if (item?.kind !== 'submenu' || !item.enabled) return;
+    this.activeItem = index;
+    this.submenu = { parent: index, active: first ? stepItem(item.items, null, 1) : null };
+  }
+
+  /** Closes the submenu; its parent row stays the active one. */
+  closeSubmenu(): void {
+    if (this.submenu) this.activeItem = this.submenu.parent;
+    this.submenu = null;
+  }
+
+  /** The pointer over a row of the open submenu (null: none): it and its parent row are active. */
+  pointSubmenu(index: number | null): void {
+    if (!this.submenu) return;
+    this.activeItem = this.submenu.parent;
+    this.submenu.active = index !== null && runnable(this.submenuItems[index]) ? index : null;
+  }
+
+  /** A click on a row of the open submenu: runs it when it can run. */
+  activateSubmenu(index: number): MenuAction {
+    const item = this.submenuItems[index];
+    if (!this.submenu || !runnable(item)) return NONE;
+    this.activeItem = null;
+    this.submenu = null;
     return { kind: 'run', id: item.id };
   }
 
   /** A key pressed while the popup is open (`KeyboardEvent.key`). */
   key(key: string): MenuAction {
+    return this.submenu ? this.submenuKey(key, this.submenu) : this.listKey(key);
+  }
+
+  private listKey(key: string): MenuAction {
     switch (key) {
       case 'ArrowDown':
         this.activeItem = stepItem(this.items, this.activeItem, 1);
@@ -66,11 +125,42 @@ export class PopupModel {
       case 'End':
         this.activeItem = stepItem(this.items, null, -1);
         return NONE;
+      case 'ArrowRight': {
+        const item = this.activeItem === null ? undefined : this.items[this.activeItem];
+        if (item?.kind === 'submenu') this.openSubmenu(this.activeItem!, true);
+        return NONE;
+      }
       case 'Enter':
         return this.activeItem === null ? NONE : this.activate(this.activeItem);
       case 'Escape':
         this.activeItem = null;
         return { kind: 'close' };
+      default:
+        return NONE;
+    }
+  }
+
+  private submenuKey(key: string, sub: { parent: number; active: number | null }): MenuAction {
+    const items = this.submenuItems;
+    switch (key) {
+      case 'ArrowDown':
+        sub.active = stepItem(items, sub.active, 1);
+        return NONE;
+      case 'ArrowUp':
+        sub.active = stepItem(items, sub.active, -1);
+        return NONE;
+      case 'Home':
+        sub.active = stepItem(items, null, 1);
+        return NONE;
+      case 'End':
+        sub.active = stepItem(items, null, -1);
+        return NONE;
+      case 'Enter':
+        return sub.active === null ? NONE : this.activateSubmenu(sub.active);
+      case 'ArrowLeft':
+      case 'Escape':
+        this.closeSubmenu();
+        return NONE;
       default:
         return NONE;
     }

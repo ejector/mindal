@@ -195,6 +195,16 @@ body {
   max-height: calc(100vh - 8px);
 }
 
+/* A context menu's submenu, beside its row: about ten rows tall, then it scrolls. */
+.context-submenu {
+  min-width: 180px;
+  max-height: 250px;
+}
+
+.menu-submenu .menu-accelerator {
+  color: inherit;
+}
+
 .menu-entry {
   display: flex;
   align-items: center;

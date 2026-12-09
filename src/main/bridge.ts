@@ -147,13 +147,20 @@ const MAX_MENU_ITEMS = 64;
 const ESC_PAUSE_MS = 50;
 
 /** The items of a context menu (`app.contextMenu`), checked: separators and items with an id and a label. */
-function menuItems(value: unknown): PageMenuItem[] {
+function menuItems(value: unknown, nested = false): PageMenuItem[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
     throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
   }
   return value.map((raw: unknown): PageMenuItem => {
     const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     if (item.kind === 'separator') return { kind: 'separator' };
+    if (item.kind === 'submenu') {
+      // One level: a submenu holds items and separators only.
+      if (nested || typeof item.label !== 'string' || item.label === '' || !(item.enabled === undefined || typeof item.enabled === 'boolean')) {
+        throw new MindalError('invalid_params', 'a submenu must have a label, and cannot be inside a submenu');
+      }
+      return { kind: 'submenu', label: item.label, enabled: item.enabled ?? true, items: menuItems(item.items, true) };
+    }
     const { id, label, accelerator, enabled } = item;
     if (
       item.kind !== 'item' ||

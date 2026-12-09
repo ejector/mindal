@@ -9,6 +9,13 @@
 // no element had it (a press that closed the page menu's list opened the popup), `focusFallback`
 // takes it (the terminal). A press outside leaves the focus to what it lands on (back to the old
 // element when that is nothing focusable).
+//
+// A submenu row opens a second list beside it (`PopupModel` holds the state; the main list keeps
+// the keyboard focus). It overlaps the parent's edge by a few pixels, so the pointer goes from the
+// row into it without leaving both; hovering opens it, and leaving both or moving to another
+// enabled row closes it, each after a short delay that a return to the parent or the submenu
+// cancels. It opens on the parent's right, or on its left when it does not fit, and is as tall as
+// ten rows at most (it scrolls).
 import type { PageMenuItem } from '../preload/messages';
 import { PopupModel } from './context-menu';
 import { createMenuList, drawMenuRows, showActiveRow } from './menu-list';
@@ -24,10 +31,14 @@ export interface PopupHandlers {
 }
 
 /** The keys an open popup handles (`PopupModel.key`); the others go on as usual. */
-const POPUP_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape']);
+const POPUP_KEYS = new Set(['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', 'Escape']);
 
 /** Space kept between the popup and the window's edges. */
 const EDGE = 4;
+/** How far a submenu overlaps its parent list's edge. */
+const OVERLAP = 3;
+/** The pause before hovering opens or closes a submenu. */
+const HOVER_DELAY_MS = 250;
 
 /** The open popup's way to close without running an item. */
 let openPopup: { dismiss(): void } | null = null;
@@ -79,7 +90,9 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     window.removeEventListener('pointerdown', pressed, true);
     window.removeEventListener('blur', dismiss);
     window.removeEventListener('resize', dismiss);
+    cancelHover();
     list.remove();
+    subList?.remove();
     if (focus === 'now') restoreFocus(before, handlers.focusFallback);
     else if (focus === 'press') {
       // Checked after the press's own focus change (its mousedown runs in the same task).
@@ -99,12 +112,12 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
   const popup = { dismiss };
   const pressed = (event: PointerEvent): void => {
     const target = event.target instanceof Node ? event.target : null;
-    if (target && list.contains(target)) return;
+    if (target && (list.contains(target) || subList?.contains(target))) return;
     close('press');
     handlers.closed();
   };
   const apply = (action: MenuAction): void => {
-    if (action.kind === 'none') {
+    if (action.kind === 'none' || action.kind === 'submenu') {
       render();
       return;
     }
@@ -113,9 +126,118 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     else handlers.closed();
   };
 
-  const render = (): void => showActiveRow(list, rows, model.activeItem);
+  // The open submenu's list and rows (null while none is shown) and the pending hover action.
+  let subList: HTMLElement | null = null;
+  let subRows: HTMLElement[] = [];
+  let shownParent: number | null = null;
+  let hover: ReturnType<typeof setTimeout> | null = null;
+  const cancelHover = (): void => {
+    if (hover !== null) clearTimeout(hover);
+    hover = null;
+  };
+  const later = (action: () => void): void => {
+    cancelHover();
+    hover = setTimeout(() => {
+      hover = null;
+      if (open) action();
+    }, HOVER_DELAY_MS);
+  };
+
+  const render = (): void => {
+    showActiveRow(list, rows, model.activeItem);
+    renderSubmenu();
+  };
   const rows = drawMenuRows(items, 'context-menu', 'context-menu', model, { render, apply });
   list.replaceChildren(...rows);
+
+  /** Brings the submenu's list in line with the model: drawn, placed, its active row marked. */
+  const renderSubmenu = (): void => {
+    const sub = model.submenu;
+    if (!sub) {
+      subList?.remove();
+      subList = null;
+      subRows = [];
+      shownParent = null;
+      return;
+    }
+    if (!subList || shownParent !== sub.parent) {
+      subList?.remove();
+      const parentItem = items[sub.parent];
+      const created = createMenuList('context-submenu', new Set(), () => {}, () => {});
+      created.addEventListener('contextmenu', (event) => event.preventDefault());
+      created.setAttribute('aria-label', parentItem?.kind === 'submenu' ? parentItem.label : '');
+      // The pointer inside the submenu counts as inside the parent row.
+      created.addEventListener('pointerenter', () => {
+        cancelHover();
+        model.pointSubmenu(model.submenu?.active ?? null);
+        render();
+      });
+      created.addEventListener('pointerleave', () => later(() => closeHovered()));
+      const subModel = {
+        get activeItem() {
+          return model.submenu?.active ?? null;
+        },
+        point: (index: number | null) => model.pointSubmenu(index),
+        activate: (index: number) => model.activateSubmenu(index),
+      };
+      subRows = drawMenuRows(model.submenuItems, 'context-menu', 'context-submenu', subModel, { render, apply });
+      created.replaceChildren(...subRows);
+      document.body.appendChild(created);
+      subList = created;
+      shownParent = sub.parent;
+      placeSubmenu(created, rows[sub.parent]);
+    }
+    showActiveRow(subList, subRows, sub.active);
+    // The keyboard focus stays on the main list: assistive technology follows the submenu's row.
+    const activeRow = sub.active === null ? undefined : subRows[sub.active];
+    if (activeRow) {
+      list.setAttribute('aria-activedescendant', activeRow.id);
+      activeRow.scrollIntoView({ block: 'nearest' });
+    }
+  };
+
+  /** Beside `parentRow`: on its right, on its left when it does not fit, inside the window. */
+  const placeSubmenu = (sub: HTMLElement, parentRow: HTMLElement | undefined): void => {
+    const parentList = list.getBoundingClientRect();
+    const rowTop = parentRow?.getBoundingClientRect().top ?? parentList.top;
+    let left = parentList.right - OVERLAP;
+    if (left + sub.offsetWidth > window.innerWidth - EDGE) left = parentList.left - sub.offsetWidth + OVERLAP;
+    sub.style.left = `${Math.max(0, left)}px`;
+    // Level with its row (the list's padding above it), kept inside the window.
+    sub.style.top = `${Math.max(0, Math.min(rowTop - 5, window.innerHeight - sub.offsetHeight - EDGE))}px`;
+  };
+
+  /** The pointer is on neither list: the submenu closes and no row stays active. */
+  const closeHovered = (): void => {
+    model.closeSubmenu();
+    model.point(null);
+    render();
+  };
+
+  // Hovering: a submenu row opens its list after a pause, another enabled row closes it, leaving
+  // both lists closes it; coming back to the parent or the submenu cancels the pause.
+  list.addEventListener('pointerenter', cancelHover);
+  list.addEventListener('pointerleave', () => {
+    if (model.submenu) later(closeHovered);
+  });
+  rows.forEach((row, index) => {
+    const item = items[index];
+    row.addEventListener('pointerenter', () => {
+      cancelHover();
+      if (!item || item.kind === 'separator' || !item.enabled || model.submenu?.parent === index) return;
+      if (item.kind === 'submenu') {
+        later(() => {
+          model.openSubmenu(index, false);
+          render();
+        });
+      } else if (model.submenu) {
+        later(() => {
+          model.closeSubmenu();
+          render();
+        });
+      }
+    });
+  });
 
   window.addEventListener('pointerdown', pressed, true);
   window.addEventListener('blur', dismiss);

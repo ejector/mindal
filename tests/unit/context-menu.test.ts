@@ -108,3 +108,137 @@ describe('PopupModel', () => {
     expect(model.key('Enter')).toEqual({ kind: 'none' });
   });
 });
+
+describe('PopupModel submenus', () => {
+  const sub = (id: string, items: PageMenuItem[], enabled = true): PageMenuItem => ({ kind: 'submenu', label: id, enabled, items });
+  // 0 a, 1 sub(x, -, y(disabled), z), 2 off(disabled submenu), 3 b
+  const MENU: PageMenuItem[] = [
+    item('a'),
+    sub('more', [item('x'), separator, item('y', false), item('z')]),
+    sub('off', [item('q')], false),
+    item('b'),
+  ];
+
+  it('the pointer activates an enabled submenu row, not a disabled one', () => {
+    const model = new PopupModel(MENU);
+    model.point(1);
+    expect(model.activeItem).toBe(1);
+    model.point(2);
+    expect(model.activeItem).toBeNull();
+  });
+
+  it('Down lands on the enabled submenu and skips the disabled one', () => {
+    const model = new PopupModel(MENU);
+    expect([0, 1, 2, 3].map(() => (model.key('ArrowDown'), model.activeItem))).toEqual([0, 1, 3, 0]);
+  });
+
+  it('Enter on a submenu row opens it with the first row active and never runs', () => {
+    const model = new PopupModel(MENU);
+    model.point(1);
+    expect(model.key('Enter')).toEqual({ kind: 'submenu', index: 1 });
+    expect(model.submenu).toEqual({ parent: 1, active: 0 });
+  });
+
+  it('a click on a submenu row opens it; a disabled submenu does nothing', () => {
+    const model = new PopupModel(MENU);
+    expect(model.activate(2)).toEqual({ kind: 'none' });
+    expect(model.submenu).toBeNull();
+    expect(model.activate(1)).toEqual({ kind: 'submenu', index: 1 });
+    expect(model.submenu).toEqual({ parent: 1, active: 0 });
+  });
+
+  it('Right opens the active submenu row and does nothing on other rows', () => {
+    const model = new PopupModel(MENU);
+    model.point(0);
+    expect(model.key('ArrowRight')).toEqual({ kind: 'none' });
+    expect(model.submenu).toBeNull();
+    model.point(1);
+    model.key('ArrowRight');
+    expect(model.submenu).toEqual({ parent: 1, active: 0 });
+  });
+
+  it('hover opens a submenu with no row active; disabled and plain rows do not open', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    expect(model.submenu).toEqual({ parent: 1, active: null });
+    expect(model.activeItem).toBe(1);
+    model.openSubmenu(2, false);
+    expect(model.submenu?.parent).toBe(1);
+    model.openSubmenu(0, false);
+    expect(model.submenu?.parent).toBe(1);
+  });
+
+  it('while open, the arrows move inside the submenu, skipping separators and disabled rows', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    expect([0, 1, 2].map(() => (model.key('ArrowDown'), model.submenu?.active))).toEqual([0, 3, 0]);
+    expect([0, 1].map(() => (model.key('ArrowUp'), model.submenu?.active))).toEqual([3, 0]);
+    model.key('End');
+    expect(model.submenu?.active).toBe(3);
+    model.key('Home');
+    expect(model.submenu?.active).toBe(0);
+    expect(model.activeItem).toBe(1);
+  });
+
+  it('Enter in the submenu runs its active row; with none active it does nothing', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    expect(model.key('Enter')).toEqual({ kind: 'none' });
+    model.key('End');
+    expect(model.key('Enter')).toEqual({ kind: 'run', id: 'z' });
+    expect(model.submenu).toBeNull();
+  });
+
+  it('a click on a submenu row runs it; a disabled row or a separator does nothing', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, true);
+    expect(model.activateSubmenu(2)).toEqual({ kind: 'none' });
+    expect(model.activateSubmenu(1)).toEqual({ kind: 'none' });
+    expect(model.submenu).not.toBeNull();
+    expect(model.activateSubmenu(3)).toEqual({ kind: 'run', id: 'z' });
+    expect(model.submenu).toBeNull();
+  });
+
+  it('Left returns to the parent row; Escape closes the submenu first, then the menu', () => {
+    const model = new PopupModel(MENU);
+    model.activate(1);
+    expect(model.key('ArrowLeft')).toEqual({ kind: 'none' });
+    expect(model.submenu).toBeNull();
+    expect(model.activeItem).toBe(1);
+    model.activate(1);
+    expect(model.key('Escape')).toEqual({ kind: 'none' });
+    expect(model.submenu).toBeNull();
+    expect(model.key('Escape')).toEqual({ kind: 'close' });
+  });
+
+  it('the pointer in the submenu keeps its parent row active, and leaving the parent row keeps it too', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    model.point(null);
+    expect(model.activeItem).toBe(1);
+    model.pointSubmenu(3);
+    expect(model.submenu?.active).toBe(3);
+    expect(model.activeItem).toBe(1);
+    model.pointSubmenu(2);
+    expect(model.submenu?.active).toBeNull();
+    model.pointSubmenu(1);
+    expect(model.submenu?.active).toBeNull();
+  });
+
+  it('closing the submenu keeps its parent row active, and the pointer can then clear it', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, true);
+    model.closeSubmenu();
+    expect(model.activeItem).toBe(1);
+    model.point(null);
+    expect(model.activeItem).toBeNull();
+  });
+
+  it('plain lists behave as before: Left and Right do nothing', () => {
+    const model = new PopupModel(ITEMS);
+    model.key('ArrowDown');
+    expect(model.key('ArrowRight')).toEqual({ kind: 'none' });
+    expect(model.key('ArrowLeft')).toEqual({ kind: 'none' });
+    expect(model.activeItem).toBe(0);
+  });
+});

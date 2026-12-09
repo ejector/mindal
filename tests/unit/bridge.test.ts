@@ -396,6 +396,31 @@ describe('WindowBridge', () => {
     expect(calls[2]).toEqual([[{ kind: 'item', id: 'a', label: 'A', accelerator: null, enabled: true }], 1, 2]);
   });
 
+  it('passes a submenu on, checked and with defaults filled in', async () => {
+    const calls: unknown[][] = [];
+    const { bridge } = await setup({
+      appMenu: () => null,
+      popupMenu: async (...args) => (calls.push(args), null),
+    });
+    await bridge.invoke('app.contextMenu', {
+      items: [
+        { kind: 'item', id: 'a', label: 'A' },
+        { kind: 'submenu', label: 'More', items: [{ kind: 'item', id: 'claude:1', label: 'One' }, { kind: 'separator' }] },
+      ],
+      x: 1,
+      y: 2,
+    });
+    expect(calls[0]![0]).toEqual([
+      { kind: 'item', id: 'a', label: 'A', accelerator: null, enabled: true },
+      {
+        kind: 'submenu',
+        label: 'More',
+        enabled: true,
+        items: [{ kind: 'item', id: 'claude:1', label: 'One', accelerator: null, enabled: true }, { kind: 'separator' }],
+      },
+    ]);
+  });
+
   it('refuses a native context menu where the page draws its menus, and bad params', async () => {
     const menu: PageMenu = [{ label: 'File', items: [] }];
     const popped: unknown[] = [];
@@ -420,6 +445,12 @@ describe('WindowBridge', () => {
       { items: [{ kind: 'item', id: 'a', label: 'A', enabled: 'yes' }], x: 1, y: 1 },
       { items: [{ kind: 'item', id: 'a', label: 'A', accelerator: 3 }], x: 1, y: 1 },
       { items: [{ kind: 'submenu', id: 'a', label: 'A' }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: 'A', items: [] }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: '', items: [item] }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: 'A', enabled: 'no', items: [item] }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: 'A', items: Array.from({ length: 65 }, () => item) }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: 'A', items: [{ kind: 'submenu', label: 'B', items: [item] }] }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: 'A', items: [{ kind: 'item', id: '', label: 'B' }] }], x: 1, y: 1 },
     ];
     for (const params of bad) {
       await expect(bridge.invoke('app.contextMenu', params as Record<string, unknown>)).rejects.toMatchObject({ code: 'invalid_params' });
