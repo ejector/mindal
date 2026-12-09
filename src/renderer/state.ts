@@ -75,6 +75,13 @@ export class AppState {
       case 'session.closed':
         this.removeSession(message.data.id);
         break;
+      case 'workspaces.reordered': {
+        // The full list: known workspaces in its order, any it does not name stay at the end.
+        const known = new Set(this.workspaces.keys());
+        const order = message.data.order;
+        this.workspaceOrder = [...order.filter((id) => known.has(id)), ...this.workspaceOrder.filter((id) => !order.includes(id))];
+        break;
+      }
       case 'settings.changed':
         // Not part of the sidebar's state: the window applies the settings itself (`main.ts`).
         break;
