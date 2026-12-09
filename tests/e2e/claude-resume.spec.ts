@@ -1,7 +1,7 @@
-// The sidebar's "Recent Claude sessions" submenu: the page draws the context menu
+// The sidebar's "Claude Sessions" submenu: the page draws the context menu
 // (`MINDAL_TEST_PAGE_MENU=1`), Claude Code's session files are prepared in a temp config folder
 // (`CLAUDE_CONFIG_DIR`, never the real `~/.claude`) and `claude` is a fake script on PATH that
-// prints a marker. A click on a workspace's menu opens a new session that runs the command; a click
+// prints a marker (`New` runs it without arguments). A click on a workspace's menu opens a new session that runs the command; a click
 // on a session's menu types into an idle shell, and opens a new session when a program runs; an
 // already open Claude session (its id reported through `mindal bar report`) is switched to.
 import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -102,7 +102,7 @@ async function prepare({ history = true, more }: { history?: boolean; more?: (co
   mkdirSync(bin, { recursive: true });
   mkdirSync(configDir, { recursive: true });
   const fake = join(bin, 'claude');
-  writeFileSync(fake, '#!/bin/sh\necho "FAKE-CLAUDE resumed $2"\n');
+  writeFileSync(fake, '#!/bin/sh\nif [ "$1" = "--resume" ]; then echo "FAKE-CLAUDE resumed $2"; else echo "FAKE-CLAUDE new"; fi\n');
   chmodSync(fake, 0o755);
   if (history) {
     // Ages well inside their buckets (minutes, hours, days), so the labels do not depend on timing.
@@ -207,7 +207,8 @@ test('the submenu opens by keys and by hover, a diagonal move keeps it, and it s
   await rightClickWorkspace(window, 'proj');
   await submenuRow(window).hover();
   await expect(submenu(window)).toBeVisible();
-  expect(await submenuLabels(window)).toEqual(['Write the docs · 30m ago', 'Fix the login bug · 2h ago', 'Refactor the parser · 3d ago']);
+  expect(await submenuLabels(window)).toEqual(['New', 'Write the docs · 30m ago', 'Fix the login bug · 2h ago', 'Refactor the parser · 3d ago']);
+  await expect(contextMenu(window).locator('.menu-entry.menu-submenu .menu-label')).toHaveText('Claude Sessions');
   await screenshot(window, 'claude-resume-submenu');
 
   const sibling = contextMenu(window).locator('.menu-entry', { hasText: 'Close Workspace' });
@@ -280,7 +281,7 @@ test("a session's menu types into an idle shell, and opens a new session while a
   const before = await sessionIds(dataDir);
   await rightClickSession(window, 'idle');
   await openByHover(window);
-  expect(await submenuLabels(window)).toEqual(['Sub folder work · 10m ago']);
+  expect(await submenuLabels(window)).toEqual(['New', 'Sub folder work · 10m ago']);
   await clickClaude(window, 'Sub folder work');
   const fresh = await addedSession(dataDir, before);
   expect(fresh.workspace).toBe(idle.workspace);
@@ -345,8 +346,8 @@ test('titles: a long first message is cut to 60 characters, a custom title beats
   await rightClickWorkspace(window, 'proj');
   await openByHover(window);
   const labels = await submenuLabels(window);
-  expect(labels).toEqual([`${long.slice(0, 59)}… · 20m ago`, 'The chosen title · 40m ago']);
-  expect(labels[0]!.split(' · ')[0]).toHaveLength(60);
+  expect(labels).toEqual(['New', `${long.slice(0, 59)}… · 20m ago`, 'The chosen title · 40m ago']);
+  expect(labels[1]!.split(' · ')[0]).toHaveLength(60);
 });
 
 test('a long list is as tall as ten rows, scrolls by the wheel, and keys bring the active row into view', async () => {
@@ -362,7 +363,7 @@ test('a long list is as tall as ten rows, scrolls by the wheel, and keys bring t
   });
   await rightClickWorkspace(window, 'proj');
   await openByHover(window);
-  await expect(submenu(window).locator('.menu-entry')).toHaveCount(total);
+  await expect(submenu(window).locator('.menu-entry')).toHaveCount(total + 1); // New and the rows
 
   const metrics = () =>
     submenu(window).evaluate((el) => ({ height: el.getBoundingClientRect().height, scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
@@ -417,11 +418,19 @@ test('a long list is as tall as ten rows, scrolls by the wheel, and keys bring t
   await window.keyboard.press('Escape');
 });
 
-test('without Claude history the menu has no submenu', async () => {
-  const { window } = await prepare({ history: false });
-  await workspaceGroup(window, 'proj').locator('.workspace-name').click({ button: 'right' });
-  await expect(contextMenu(window)).toBeVisible();
-  await expect(contextMenu(window).locator('.menu-entry').first()).toBeVisible();
-  await expect(submenuRow(window)).toHaveCount(0);
-  await expect(contextMenu(window).locator('.menu-separator')).toHaveCount(0);
+test('without Claude history the submenu holds only New, and New opens a session running claude', async () => {
+  test.skip(windows, FAKE_CLAUDE_NEEDS_POSIX);
+  const { window, dataDir, workspace } = await prepare({ history: false });
+  const before = await sessionIds(dataDir);
+  await rightClickWorkspace(window, 'proj');
+  await openByHover(window);
+  expect(await submenuLabels(window)).toEqual(['New']);
+  await expect(submenu(window).locator('.menu-separator')).toHaveCount(0);
+  await screenshot(window, 'claude-new-only');
+  await clickClaude(window, 'New');
+  const added = await addedSession(dataDir, before);
+  expect(added.workspace).toBe(workspace.id);
+  await expect.poll(() => selectedSession(window)).toBe(added.id);
+  await expectTerminalText(window, added.id, /^FAKE-CLAUDE new$/m);
+  expect(await terminalText(window, added.id)).not.toContain('resumed');
 });

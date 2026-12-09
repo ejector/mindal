@@ -6,7 +6,7 @@
 Right-clicking a workspace or a session in the sidebar shows the recent Claude Code sessions of that folder in a submenu, and clicking one opens it.
 
 ### Requirements
-- In the workspace's and the session's context menu, after a separator: a submenu `Recent Claude sessions ▸` with up to 30 rows `Name · 2h ago`, newest first. Name = the Claude session's custom title (`/rename`), then Claude's own `agent-name`, then `ai-title`, else the first user message, truncated. No sessions: no submenu.
+- In the workspace's and the session's context menu, after a separator: a submenu `Claude Sessions ▸` (later: up to 200 rows, a first item `New`, always shown; see `2026-12-09-claude-menu-new.md`) with up to 30 rows `Name · 2h ago`, newest first. Name = the Claude session's custom title (`/rename`), then Claude's own `agent-name`, then `ai-title`, else the first user message, truncated. No sessions: no submenu.
 - Sessions are read from `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<encoded folder>/*.jsonl`, where the folder is the workspace's cwd (the session's cwd for a session's menu).
 - Long list: the native menu (macOS) scrolls by itself; the page-drawn menu limits the submenu's height (about 10 rows) and scrolls by wheel and arrow keys.
 - Click from a workspace's menu: a new session opens in the workspace and `claude --resume <id>` is typed into it and run.
@@ -101,7 +101,7 @@ Three parts that meet in the sidebar's context menu:
   skips disabled items and separators in both lists. Item ids stay flat strings, so
   `PopupModel.activate` and the native click return `claude:<uuid>` as before.
 - Renderer (`context-menu.ts`): `claudeSubmenu(rows, now)` → a separator and one submenu item
-  `Recent Claude sessions` whose items are one per row (`id: "claude:<uuid>"`, label
+  `Claude Sessions` whose items are one per row (`id: "claude:<uuid>"`, label
   `title · 2h ago` with a pure `ago(now, mtime)`). Empty rows → no submenu. Other agents will get
   their own submenu beside it later (their own reader and item prefix); nothing generic is built
   for that now. `sidebar.ts` asks `app.claudeSessions` before it shows the menu (an error or no
@@ -145,7 +145,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - [x] `menu-list.ts` / `popup-menu.ts` / `context-menu.ts` / `styles.css`: the page-drawn menu draws a submenu row (`▸`); Enter or Right on it opens the submenu (`PopupModel.activate` returns "open submenu", never `run`) with the first row active; hovering the row opens it after a short delay with no row active; the pointer inside the submenu counts as inside the parent row; it closes on Left arrow or Escape (submenu first), or after the short delay when the pointer is on another enabled parent row or outside both; while it is open the arrow keys move within it and Left returns to the parent row. The submenu flips to the parent's left side when it does not fit, its top is clamped to stay inside the window (so is the parent's), and it has a max height of about 10 rows with wheel scroll and the active item scrolled into view. `PopupModel` holds the open submenu and its active item, skipping disabled items and separators (unit tests of its keys and state, including these rules)
 
 ### Task 5: The Claude sessions submenu (user-facing)
-- [x] `context-menu.ts`: pure `ago(now, mtime)` (`just now`, `5m ago`, `2h ago`, `3d ago`, then a date) and `claudeSubmenu(rows, now)` (separator, then a submenu `Recent Claude sessions` with items `claude:<uuid>` labelled `title · 2h ago`; no rows: nothing); unit tests
+- [x] `context-menu.ts`: pure `ago(now, mtime)` (`just now`, `5m ago`, `2h ago`, `3d ago`, then a date) and `claudeSubmenu(rows, now)` (separator, then a submenu `Claude Sessions` with items `claude:<uuid>` labelled `title · 2h ago`; no rows: nothing); unit tests
 - [x] `sidebar.ts` / `main.ts`: ask `app.claudeSessions` before showing the menu (a failure or no answer within about 1.5 s: menu without the submenu), run `claude:` items through `app.resumeClaude`, select the returned session and focus the terminal
 
 ### Task 6: E2E and screenshot
@@ -158,7 +158,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 
 ## Decisions
 
-- The Claude sessions go into a submenu `Recent Claude sessions ▸`, not inline in the menu: other agents will get their own submenus beside it later. Proposed by: user. Why: keeps the menu short and leaves room for other agents.
+- The Claude sessions go into a submenu `Claude Sessions ▸`, not inline in the menu: other agents will get their own submenus beside it later. Proposed by: user. Why: keeps the menu short and leaves room for other agents.
 - Row titles: custom-title, then agent-name, then ai-title, then the last prompt, then the first user message (the spec said custom title, else first message; the last prompt was added because `claude --resume` shows it for untitled sessions, and rows are ordered by the last in-file timestamp, as `--resume` does). Proposed by: main session, confirmed by the user. Why: real session files nearly always carry an `ai-title`, which is what Claude's own `--resume` list shows.
 - The id of a Claude session is kept in its own Model map and passed by `bar report` as an internal optional `session.setBar` param (`claudeSession`, UUID-validated, undocumented in the CLI help and `skill.md`). Proposed by: architect. Why: `memo` is wiped by `bar clear` / empty renders; the agent API stays as documented.
 - A Claude session counts as open only while a program runs in the Mindal session that reported it. Proposed by: architect. Why: no stale matches after the user quits Claude, with no hook changes.
