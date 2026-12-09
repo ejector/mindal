@@ -344,3 +344,57 @@ describe('app.resumeClaude', () => {
     expect(backend.spawned).toHaveLength(count);
   });
 });
+
+describe('app.newClaude', () => {
+  it('from a workspace: a new session types plain claude', async () => {
+    const { core, backend, bridge, workspace } = await setup();
+    const before = backend.spawned.length;
+    await bridge.invoke('app.newClaude', { workspace: workspace.id });
+    expect(core.model.listSessions({ workspace: workspace.id })).toHaveLength(2);
+    expect(backend.spawned).toHaveLength(before + 1);
+    await typedAll(backend.spawned.at(-1)!, 'claude\r');
+  });
+
+  it('from an idle session: clears the line and types into the same shell', async () => {
+    const { core, backend, bridge, session } = await setup();
+    await core.dispatch('session.write', { session: session.id, text: '' });
+    const count = backend.spawned.length;
+    expect(await bridge.invoke('app.newClaude', { session: session.id })).toEqual({ session: session.id });
+    await typedAll(backend.spawned.at(-1)!, '\x05\x15claude\r');
+    expect(backend.spawned).toHaveLength(count);
+  });
+
+  it('from a session where a program runs or that is locked: a new session with its folder', async () => {
+    const { core, backend, bridge, workspace, session } = await setup();
+    const first = backend.spawned.at(-1)!;
+    first.foregroundName = 'sleep';
+    const result = (await bridge.invoke('app.newClaude', { session: session.id })) as { session: string };
+    expect(result.session).not.toBe(session.id);
+    expect(typed(first)).toBe('');
+    const created = backend.spawned.at(-1)!;
+    expect(created.options.cwd).toBe(workspace.cwd);
+    await typedAll(created, 'claude\r');
+
+    const locked = core.model.createSession({ workspace: workspace.id, owner: session.id });
+    const lockedPty = backend.spawned.at(-1)!;
+    await core.dispatch('session.write', { session: locked.id, text: '' });
+    lockedPty.written.length = 0;
+    const again = (await bridge.invoke('app.newClaude', { session: locked.id })) as { session: string };
+    expect(again.session).not.toBe(locked.id);
+    expect(typed(lockedPty)).toBe('');
+    await typedAll(backend.spawned.at(-1)!, 'claude\r');
+  });
+
+  it('a target that is gone is rejected; an open Claude does not switch', async () => {
+    const { core, backend, bridge, workspace, session } = await setup();
+    core.model.setBar({ session: session.id, items: [], claudeSession: A });
+    backend.spawned.at(-1)!.foregroundName = 'claude';
+    const count = backend.spawned.length;
+    const { session: created } = (await bridge.invoke('app.newClaude', { workspace: workspace.id })) as { session: string };
+    expect(created).not.toBe(session.id);
+    expect(backend.spawned).toHaveLength(count + 1);
+    await core.dispatch('session.close', { session: session.id });
+    await expect(bridge.invoke('app.newClaude', { session: session.id })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(bridge.invoke('app.newClaude', { workspace: 'w_gone' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});

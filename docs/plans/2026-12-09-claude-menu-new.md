@@ -49,8 +49,8 @@ A person using the Mindal desktop app (the sidebar's context menu). USER_FACING:
 - [x] `tests/unit/claude-sessions.test.ts`: 250 files give the 200 most recently active; file times stay below 2^31 seconds (Windows truncates larger ones)
 
 ### Task 2: `app.newClaude` in main
-- [ ] `bridge.ts`: extract the target logic shared with `resumeClaude`, generalize `typeResume` to a command, add `app.newClaude` (workspace → new session; idle unlocked shell → cleared and reused; running program or locked → new session with the session's folder); register the channel wherever `app.resumeClaude` is registered (preload/api.d.ts, ipc whitelist)
-- [ ] `tests/unit/bridge-claude.test.ts` over a fake PTY: the three placements type `claude`, a closed target is rejected, no "already open" switch
+- [x] `bridge.ts`: extract the target logic shared with `resumeClaude`, generalize `typeResume` to a command, add `app.newClaude` (workspace → new session; idle unlocked shell → cleared and reused; running program or locked → new session with the session's folder); register the channel wherever `app.resumeClaude` is registered (preload/api.d.ts, ipc whitelist)
+- [x] `tests/unit/bridge-claude.test.ts` over a fake PTY: the three placements type `claude`, a closed target is rejected, no "already open" switch
 
 ### Task 3: The menu (user-facing)
 - [ ] `context-menu.ts`: `claudeNew` item id, `claudeSubmenu` always returns the submenu with `New` first, a separator after it only with rows, label `Claude Sessions`; update the file's comments
