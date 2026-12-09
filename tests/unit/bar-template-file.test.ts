@@ -33,7 +33,8 @@ describe('readBarTemplate', () => {
     expect(DEFAULT_BAR_TEMPLATE).toContain('default, dim, green, yellow, red, blue');
     expect(DEFAULT_BAR_TEMPLATE).toContain('#rgb or #rrggbb');
     // The settings with their defaults, before the plan lines.
-    expect(DEFAULT_BAR_TEMPLATE).toMatch(/^meters: used\nmeter width: 10\n\nsubscription: /m);
+    // A Windows checkout may give the file CRLF line ends.
+    expect(DEFAULT_BAR_TEMPLATE.replace(/\r\n/g, '\n')).toMatch(/^meters: used\nmeter width: 10\n\nsubscription: /m);
   });
 
   it("uses the user's file", () => {
@@ -89,8 +90,9 @@ describe('readBarTemplate', () => {
   });
 
   it('shortens a long error message by characters', () => {
-    const dir = join(root, `${'é'.repeat(150)}`);
-    mkdirSync(dir);
+    // A path of over 200 characters; each folder name stays under Linux's 255 bytes (`é` is 2 in UTF-8).
+    const dir = join(root, 'é'.repeat(100), 'é'.repeat(100));
+    mkdirSync(dir, { recursive: true });
     mkdirSync(join(dir, 'bar.txt'));
     const [error] = readBarTemplate(dir).errors;
     if (error?.type !== 'text') throw new Error('no error item');

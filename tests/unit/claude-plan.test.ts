@@ -199,13 +199,14 @@ describe('readClaudePlan', () => {
 
   it('reads ~/.claude.json and ~/.claude/settings.json without CLAUDE_CONFIG_DIR', () => {
     const home = fresh();
+    // The home is USERPROFILE on Windows, HOME elsewhere.
     writeJson(join(home, '.claude.json'), account({ organizationType: 'claude_pro' }));
-    expect(readClaudePlan({ HOME: home }, {}).name).toBe('Pro');
+    expect(readClaudePlan({ HOME: home, USERPROFILE: home }, {}).name).toBe('Pro');
     // A .claude.json inside ~/.claude is not the one Claude Code reads then.
     writeJson(join(home, '.claude', '.claude.json'), account({ organizationType: 'claude_max' }));
-    expect(readClaudePlan({ HOME: home }, {}).name).toBe('Pro');
+    expect(readClaudePlan({ HOME: home, USERPROFILE: home }, {}).name).toBe('Pro');
     writeJson(join(home, '.claude', 'settings.json'), { apiKeyHelper: 'key.sh' });
-    expect(readClaudePlan({ HOME: home }, {}).kind).toBe('api');
+    expect(readClaudePlan({ HOME: home, USERPROFILE: home }, {}).kind).toBe('api');
   });
 
   it('takes the home as os.homedir() does: USERPROFILE on Windows, HOME elsewhere', () => {
