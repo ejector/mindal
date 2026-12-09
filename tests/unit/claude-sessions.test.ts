@@ -6,7 +6,7 @@ import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, list
 import { startCore } from '../../src/core/core';
 import type { PtyBackend } from '../../src/core/pty-backend';
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-cs-')));
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-cs-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 beforeEach(() => clearClaudeSessionCache());
 

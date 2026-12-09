@@ -161,8 +161,18 @@ test('screenshot of the drop indicator mid-drag', async () => {
   const end = await at(workspaceGroup(window, 'C').locator('.workspace-row'), 0.8);
   await pressAndDragTo(window, start, end);
   await expect(workspaceGroup(window, 'A')).toHaveClass(/dragging/);
-  await expect(workspaceGroup(window, 'C')).toHaveClass(/drop-after/);
+  // On Windows (CI) the rows can move under a still pointer during the drag (C showed drop-before
+  // at 0.8 of its height), so point at C's lower part again, measured each time, until the line
+  // is after C: before the screenshot and before the drop.
+  const pointAfterC = () =>
+    expect(async () => {
+      const point = await at(workspaceGroup(window, 'C').locator('.workspace-row'), 0.8);
+      await window.mouse.move(point.x + 1, point.y, { steps: 2 });
+      await expect(workspaceGroup(window, 'C')).toHaveClass(/drop-after/, { timeout: 500 });
+    }).toPass({ timeout: 10_000 });
+  await pointAfterC();
   await screenshot(window, 'reorder-drag');
+  await pointAfterC();
   await window.mouse.up();
   await expect.poll(() => workspaceNames(dataDir)).toEqual(['B', 'C', 'A']);
 });
