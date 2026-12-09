@@ -152,8 +152,8 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - [x] A screenshot of the open submenu in `test-results/screenshots/`
 
 ### Task 7: Documentation
-- [ ] `README.md` (the context-menu line; it says plainly that switching to an open session works for the id Claude is running under now, and that a resumed conversation may get a new id) and `src/cli/skill.md` (a line only if it describes the sidebar menu), `ARCHITECTURE.md` (module, data flow, wire methods, the id memory) and `AGENTS.md` (source layout, tests) updated
-- [ ] Run `npm run typecheck`, `npm test`, `npm run test:e2e` and look at the screenshots
+- [x] `README.md` (the context-menu line; it says plainly that switching to an open session works for the id Claude is running under now, and that a resumed conversation may get a new id) and `src/cli/skill.md` (a line only if it describes the sidebar menu), `ARCHITECTURE.md` (module, data flow, wire methods, the id memory) and `AGENTS.md` (source layout, tests) updated
+- [x] Run `npm run typecheck`, `npm test`, `npm run test:e2e` and look at the screenshots
 
 ## Decisions
 
