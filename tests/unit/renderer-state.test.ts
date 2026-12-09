@@ -43,6 +43,33 @@ describe('AppState', () => {
     expect(state.flat().map((s) => s.id)).toEqual(['s_1', 's_2', 's_3']);
   });
 
+  it('applies workspaces.reordered: known IDs in the event order, unknown ignored, missing kept at the end', () => {
+    const state = loaded();
+    state.apply({ event: 'workspace.created', data: ws('ws_c', []) });
+    state.apply({ event: 'workspaces.reordered', data: { order: ['ws_b', 'ws_a', 'ws_c'] } });
+    expect(state.workspaceList().map((w) => w.id)).toEqual(['ws_b', 'ws_a', 'ws_c']);
+    expect(state.flat().map((s) => s.id)).toEqual(['s_3', 's_1', 's_2']);
+    state.apply({ event: 'workspaces.reordered', data: { order: ['ws_x', 'ws_c'] } });
+    expect(state.workspaceList().map((w) => w.id)).toEqual(['ws_c', 'ws_b', 'ws_a']);
+  });
+
+  it('applies a workspaces.reordered that arrives before load after the load', () => {
+    const state = new AppState();
+    state.apply({ event: 'workspaces.reordered', data: { order: ['ws_b', 'ws_a'] } });
+    state.load({
+      workspaces: [ws('ws_a', ['s_1']), ws('ws_b', ['s_3'])],
+      sessions: [session('s_1', 'ws_a'), session('s_3', 'ws_b')],
+    });
+    expect(state.workspaceList().map((w) => w.id)).toEqual(['ws_b', 'ws_a']);
+  });
+
+  it('follows a reordered sessions list of workspace.updated', () => {
+    const state = loaded();
+    state.apply({ event: 'workspace.updated', data: ws('ws_a', ['s_2', 's_1']) });
+    expect(state.sessionsOf('ws_a').map((s) => s.id)).toEqual(['s_2', 's_1']);
+    expect(state.flat().map((s) => s.id)).toEqual(['s_2', 's_1', 's_3']);
+  });
+
   it('applies events: created sessions appear once their workspace lists them, updates replace', () => {
     const state = loaded();
     const changed = vi.fn();
