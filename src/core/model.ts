@@ -554,11 +554,16 @@ export class Model {
     return this.claudeSessions.get(id);
   }
 
+  /** Every Mindal session that holds this Claude session id, the most recently reported last. */
+  findClaudeSessions(claudeId: string): SessionId[] {
+    const found: SessionId[] = [];
+    for (const [sid, cid] of this.claudeSessions) if (cid.toLowerCase() === claudeId.toLowerCase()) found.push(sid);
+    return found;
+  }
+
   /** The Mindal session that holds this Claude session id (the most recently reported one). */
   findClaudeSession(claudeId: string): SessionId | undefined {
-    let found: SessionId | undefined;
-    for (const [sid, cid] of this.claudeSessions) if (cid.toLowerCase() === claudeId.toLowerCase()) found = sid;
-    return found;
+    return this.findClaudeSessions(claudeId).at(-1);
   }
 
   /** `{session, workspace?}`: the session's bar items and the `memo` of its last `setBar` (null when none). */

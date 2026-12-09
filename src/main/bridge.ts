@@ -72,6 +72,8 @@ export interface BridgeOptions {
   sendOutput: (message: OutputMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
   pickFolder: () => Promise<string | null>;
+  /** The OS the shells run on (default: this process's); decides how a PowerShell line is cleared. */
+  platform?: NodeJS.Platform;
   /** Opens a link with the system's handler (Electron's `shell.openExternal`); checked before. */
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
@@ -444,19 +446,20 @@ export class WindowBridge {
     return { workspace, session: null, cwd: workspace.cwd };
   }
 
-  /** The Mindal session a Claude session runs in now: remembered, and a program still runs there. */
-  private async openClaude(claude: string): Promise<SessionId | null> {
-    const id = this.core.model.findClaudeSession(claude);
-    if (id === undefined) return null;
-    return (await this.core.runningPrograms([id])).has(id) ? id : null;
+  /** For each Claude session id: the most recent Mindal session that holds it and still runs a program, else null. */
+  private async openClaudes(claudeIds: string[]): Promise<Map<string, SessionId | null>> {
+    const holders = new Map(claudeIds.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
+    const all = [...new Set([...holders.values()].flat())];
+    const running = all.length === 0 ? new Map<SessionId, string>() : await this.core.runningPrograms(all);
+    return new Map(claudeIds.map((id) => [id, holders.get(id)!.findLast((sid) => running.has(sid)) ?? null]));
   }
 
   /** `app.claudeSessions {workspace?|session?}`: the folder's recent Claude sessions, each with where it is open. */
   private async claudeSessions(params: Params): Promise<{ rows: ClaudeSessionOffer[] }> {
     const { cwd } = this.claudeTarget(params);
     const rows = await this.core.claudeSessions(cwd);
-    const offers = await Promise.all(rows.map(async (row): Promise<ClaudeSessionOffer> => ({ ...row, open: await this.openClaude(row.id) })));
-    return { rows: offers };
+    const open = await this.openClaudes(rows.map((row) => row.id));
+    return { rows: rows.map((row) => ({ ...row, open: open.get(row.id) ?? null })) };
   }
 
   /**
@@ -468,7 +471,7 @@ export class WindowBridge {
     const claude = params?.claude;
     if (!isClaudeSessionId(claude)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
     const { workspace, session, cwd } = this.claudeTarget(params);
-    const open = await this.openClaude(claude);
+    const open = (await this.openClaudes([claude])).get(claude) ?? null;
     if (open !== null) return { session: open };
     let target: SessionId;
     if (session === null) {
@@ -478,22 +481,28 @@ export class WindowBridge {
       // Checked again: the session may have closed while the programs were looked up.
       const current = this.core.model.getSession(session.id);
       if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
-      if (running.has(session.id) || current.state !== 'running') {
+      // A locked session belongs to an agent: never typed into, a new session opens beside it.
+      if (running.has(session.id) || current.state !== 'running' || current.userInput === 'locked') {
         target = this.core.model.createSession({ workspace: workspace.id, cwd }).id;
       } else {
         target = session.id;
         await this.clearLine(target);
       }
     }
-    await this.core.dispatch('session.write', { session: target, text: `claude --resume ${claude}` });
-    await this.core.dispatch('session.press', { session: target, key: 'enter' });
+    try {
+      await this.core.dispatch('session.write', { session: target, text: `claude --resume ${claude}` });
+      await this.core.dispatch('session.press', { session: target, key: 'enter' });
+    } catch {
+      // The session exists: the window still selects it, whatever stopped the typing.
+    }
     return { session: target };
   }
 
-  /** Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish), Esc (PowerShell), nothing for an unknown shell. */
+  /** Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish, PowerShell off Windows), Esc (PowerShell on Windows: its edit mode), nothing for an unknown shell. */
   private async clearLine(session: SessionId): Promise<void> {
     const kind = this.core.host.get(session)?.shellKind ?? null;
-    const keys = kind === 'pwsh' ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
+    const windowsPwsh = kind === 'pwsh' && (this.options.platform ?? process.platform) === 'win32';
+    const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
     for (const key of keys) await this.core.dispatch('session.press', { session, key });
   }
 
