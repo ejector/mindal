@@ -65,7 +65,7 @@ export interface CoreOptions {
   /** Delay of re-reading `settings.yaml` after it changed; default 100 ms. */
   settingsDebounceMs?: number;
   /** Further SessionHost settings (readiness and kill timings in tests). */
-  host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs'>>;
+  host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs' | 'platform'>>;
 }
 
 export type Dispatch = (method: string, params?: Params) => Promise<unknown>;

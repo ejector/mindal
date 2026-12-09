@@ -66,8 +66,8 @@ Three parts that meet in the sidebar's context menu:
 - `session.setBar` gets one more optional, internal param, `claudeSession` (a UUID string: sets;
   absent: leaves as is; anything else is ignored; it is not in `skill.md` or the CLI help). `mindal bar report` sends `statusLine.session_id` with it on every report, also when
   the template renders no items. CLI options and `--json` output do not change.
-- `Model.claudeSessionOf(id)` and `Model.findClaudeSessions(claudeId)`: the Mindal session that
-  holds this Claude id (the most recently reported when two do).
+- `Model.claudeSessionOf(id)` and `Model.findClaudeSessions(claudeId)`: every Mindal session that
+  holds this Claude id, the most recently reported last; the bridge counts as open the most recent one that still runs a program.
 - Stale ids: a Claude session counts as open in a Mindal session only while something runs
   there (`core.runningPrograms` has the session). After the user quits Claude the shell is idle,
   so the click resumes it instead of switching to a plain shell. No hook changes. Known gap: after
@@ -172,3 +172,4 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - Not done: an incremental cache of a growing session file (byte offset and parse state); the running session is re-read on each menu open. Proposed by: review. Why: reading is bounded to 100 files and streamed, and the complexity is not worth it for v1.
 - Not done: choosing between several project folders that share the 200-character prefix by their `cwd` field. Proposed by: review. Why: needs paths over 200 characters, and the truncation rule itself is unverified.
 - A session whose input is locked (owned by an agent) counts as busy for the resume click: a new session opens beside it, the lock is never overridden. Proposed by: review, decided by the main session. Why: the user must be able to type into the Claude they resume, and the agent's lock is not ours to lift.
+- Not done: guarding against resuming the same Claude session twice in quick succession (the id is known to Mindal only after Claude's first status line report, so a second click before it can start a duplicate or type into the new Claude). Proposed by: review. Why: rare, and a short-lived map of typed ids is more state than the case is worth.

@@ -12,6 +12,10 @@ import { WindowBridge } from '../../src/main/bridge';
 class FakePty implements PtyProcess {
   readonly pid = 4242;
   readonly written: string[] = [];
+  /** When each write happened (ms). */
+  readonly writtenAt: number[] = [];
+  /** Held back: the prompt is not printed until `print()`. */
+  static holdPrompt = false;
   foregroundName: string | null = null;
   /** Runs inside `foreground()` before it answers. */
   onForeground: (() => void) | null = null;
@@ -19,10 +23,14 @@ class FakePty implements PtyProcess {
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(readonly options: PtySpawnOptions) {
     // The first output makes the session ready after the short quiet period.
-    setTimeout(() => this.dataListeners.forEach((l) => l('$ ')), 0);
+    if (!FakePty.holdPrompt) setTimeout(() => this.print(), 0);
+  }
+  print(): void {
+    this.dataListeners.forEach((l) => l('$ '));
   }
   write(data: string | Buffer): void {
     this.written.push(String(data));
+    this.writtenAt.push(Date.now());
   }
   resize(): void {}
   onData(listener: (data: string) => void): Disposable {
@@ -58,6 +66,7 @@ const cores: Core[] = [];
 const bridges: WindowBridge[] = [];
 
 afterEach(async () => {
+  FakePty.holdPrompt = false;
   for (const b of bridges.splice(0)) b.dispose();
   for (const c of cores.splice(0)) await c.shutdown();
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -88,10 +97,10 @@ async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
     shellEnv: {},
     loginEnv: {},
     snapshotIntervalMs: 60_000,
-    host: { killGraceMs: 10, readyQuietMs: 5, integratedReadyQuietMs: 5, promptSettleMs: 1 },
+    host: { platform, killGraceMs: 10, readyQuietMs: 5, integratedReadyQuietMs: 5, promptSettleMs: 1 },
   });
   cores.push(core);
-  const bridge = new WindowBridge({ core, sendEvent: () => {}, sendOutput: () => {}, pickFolder: async () => null, platform });
+  const bridge = new WindowBridge({ core, sendEvent: () => {}, sendOutput: () => {}, pickFolder: async () => null });
   bridges.push(bridge);
   const workspace = core.model.createWorkspace({ name: 'proj', cwd });
   const session = core.model.createSession({ workspace: workspace.id });
@@ -159,22 +168,25 @@ describe('app.resumeClaude', () => {
 
   it('returns at once for a new session whose shell is not ready yet; the typing follows', async () => {
     const { backend, bridge, workspace } = await setup();
-    const started = Date.now();
+    FakePty.holdPrompt = true;
     const { session } = (await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })) as { session: string };
     expect(session).toMatch(/^s_/);
-    expect(Date.now() - started).toBeLessThan(5000);
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    const pty = backend.spawned.at(-1)!;
+    // Resolved while the PTY has written nothing and the shell has printed nothing.
+    expect(pty.written).toEqual([]);
+    pty.print();
+    await typedAll(pty, `claude --resume ${A}\r`);
   });
 
   it('a typing error is logged, not thrown', async () => {
     const { core, bridge, workspace } = await setup();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const created = vi.spyOn(core, 'dispatch').mockRejectedValue(new Error('boom'));
+    const dispatch = vi.spyOn(core, 'dispatch').mockRejectedValue(new Error('boom'));
     try {
       await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
       await vi.waitFor(() => expect(log).toHaveBeenCalled());
     } finally {
-      created.mockRestore();
+      dispatch.mockRestore();
       log.mockRestore();
     }
   });
@@ -196,7 +208,10 @@ describe('app.resumeClaude', () => {
     const pty = backend.spawned.at(-1)!;
     await typedAll(pty, `\x1bclaude --resume ${A}\r`);
     // Esc alone in its write, the text in another, so ConPTY cannot read Alt+C.
-    expect(pty.written.filter(Boolean)).toEqual(['\x1b', `claude --resume ${A}`, '\r']);
+    const writes = pty.written.map((text, i) => ({ text, at: pty.writtenAt[i]! })).filter((w) => w.text);
+    expect(writes.map((w) => w.text)).toEqual(['\x1b', `claude --resume ${A}`, '\r']);
+    // A pause after Esc (about ESC_PAUSE_MS, 50 ms; timers may fire a little early).
+    expect(writes[1]!.at - writes[0]!.at).toBeGreaterThanOrEqual(40);
   });
 
   it('from an idle PowerShell off Windows (Emacs mode): Ctrl+E, Ctrl+U first, never Esc', async () => {
@@ -244,6 +259,12 @@ describe('app.resumeClaude', () => {
     pty.foregroundName = null;
     await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
     expect(backend.spawned).toHaveLength(count + 1);
+  });
+
+  it('an uppercase id is typed in lowercase', async () => {
+    const { backend, bridge, workspace } = await setup();
+    await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A.toUpperCase().replace(/-/g, '-') });
+    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
   });
 
   it('rejects an id that is not a UUID and a target that is gone', async () => {

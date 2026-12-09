@@ -3,7 +3,9 @@
 //
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
-//   `session.resize`, `session.input` and `workspace.new` (folder picker). `session.input`
+//   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions` (the folder's recent Claude
+//   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume`
+//   in the background after the session is chosen). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
@@ -72,8 +74,6 @@ export interface BridgeOptions {
   sendOutput: (message: OutputMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
   pickFolder: () => Promise<string | null>;
-  /** The OS the shells run on (default: this process's); decides how a PowerShell line is cleared. */
-  platform?: NodeJS.Platform;
   /** Opens a link with the system's handler (Electron's `shell.openExternal`); checked before. */
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
@@ -470,8 +470,10 @@ export class WindowBridge {
    * target session when it is an idle shell, or in a new session with its folder when a program runs there.
    */
   private async resumeClaude(params: Params): Promise<{ session: SessionId }> {
-    const claude = params?.claude;
-    if (!isClaudeSessionId(claude)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
+    const given = params?.claude;
+    if (!isClaudeSessionId(given)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
+    // Claude's session files are lowercase; a case-sensitive file system needs the same spelling.
+    const claude = given.toLowerCase();
     const { workspace, session, cwd } = this.claudeTarget(params);
     const open = (await this.openClaudes([claude])).get(claude) ?? null;
     if (open !== null) return { session: open };
@@ -513,7 +515,7 @@ export class WindowBridge {
    */
   private async clearLine(session: SessionId): Promise<void> {
     const kind = this.core.host.get(session)?.shellKind ?? null;
-    const windowsPwsh = kind === 'pwsh' && (this.options.platform ?? process.platform) === 'win32';
+    const windowsPwsh = kind === 'pwsh' && this.core.host.platform === 'win32';
     const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
     for (const key of keys) await this.core.dispatch('session.press', { session, key });
     if (windowsPwsh) await new Promise((resolve) => setTimeout(resolve, ESC_PAUSE_MS));
