@@ -124,7 +124,8 @@ src/
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), menu.ts (app menu template, the page menu's description,
-                        item lookup and role actions, no Electron values), title-bar.ts
+                        item lookup, role actions, nativeTemplate(): page items as Electron's
+                        template, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
                         resources.ts (paths of the icons in `resources/`)
@@ -142,7 +143,8 @@ src/
                         menu-model.ts (the page menu's state, no DOM),
                         app-settings.ts (the app settings' CSS variables and message, no DOM),
                         context-menu.ts (the sidebar's context menu items, the Claude sessions
-                        submenu and the popup's state, no DOM), popup-menu.ts (the page-drawn context menu's DOM),
+                        submenu and the popup's state, no DOM),
+                        popup-menu.ts (the page-drawn context menu's DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
                         title-bar.ts and popup-menu.ts),
                         sidebar-width.ts (the sidebar's width limits and saved value,

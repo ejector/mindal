@@ -82,7 +82,7 @@ window draws under the selected session's terminal; plan in
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (closes that ask while a program runs, native context menus), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
-| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
+| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`), `nativeTemplate(items, pick)` (the page items, submenus included, as Electron's menu template; no Electron values) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close question's texts, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
 | Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`) |
@@ -151,7 +151,8 @@ window draws under the selected session's terminal; plan in
   between two of them as two spaces and a run at the start or the end as nothing; `nextBarChange` the
   next time the line's text changes without new items (a countdown's minute or target, a
   repeating time's target, the next local midnight under an `auto` time, a `from`/`until`).
-  `session.setBar {session, workspace?, items, memo?}` checks and normalizes the items
+  `session.setBar {session, workspace?, items, memo?, claudeSession?}` (`claudeSession` is internal,
+  see "Claude session id") checks and normalizes the items
   (`parseBarItems` in `src/core/bar.ts`: at most 64; C0/C1 control characters removed from
   strings; text and `done` at most 200 characters, `title` 500; `value` clamped to 0–1, `width`
   rounded and clamped to 1–20; `repeat` rounded and clamped to 60–31 536 000; `day` one of the
@@ -430,7 +431,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   neighbouring text items merge only with the same colour, tooltip, `from` and `until`), checks
   the result with `parseBarItems` (a
   failure becomes one red item) and sends
-  `session.setBar {session: $MINDAL_SESSION_ID, items, memo: {limits}}` → Model (the memo kept
+  `session.setBar {session: $MINDAL_SESSION_ID, items, memo: {limits}, claudeSession: session_id}` (internal, see "Claude session id") → Model (the memo kept
   for the next report) → `session.bar` event → the
   window (`AppState` stores the session, `SessionBar` draws the selected one's items). Claude's
   SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []` unless the hook's
@@ -775,7 +776,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     a press outside the focus stays where the press put it, or goes back when the press landed on
     nothing focusable (a right-click on another row hands that focus to its new popup). Its list
     and rows come from `menu-list.ts`, shared with the page menu's open list (`title-bar.ts`).
-    A submenu row is drawn with a `▸` (`aria-haspopup`, `aria-expanded`, `aria-owns`). The
+    A submenu row is drawn with a `▸` (`aria-haspopup`, `aria-expanded`); the main list gets
+    `aria-owns` of the submenu's list and keeps focus, with `aria-activedescendant` following the
+    submenu's active row. The
     submenu (`#context-submenu-list`) opens beside it on pointer hover after a short delay
     (`HOVER_DELAY_MS`, 250 ms; no row active), or by Enter or Right (first row active); it closes
     on Left, Esc (the submenu first, then the menu), or after the same delay when the pointer is
@@ -790,7 +793,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     `Menu.buildFromTemplate()` of the items and `popup({window, x, y, callback})`: an item's
     `click` resolves with its id, the close `callback` resolves null a turn later (a pick wins
     whichever of the two Electron calls first). A `submenu` item becomes an Electron `submenu`;
-    the OS positions and scrolls it. (`MINDAL_TEST_PAGE_MENU=1` is the only way to test the
+    the OS positions and scrolls it. `nativeTemplate(items, pick)` in `src/main/menu.ts` builds the
+    template (tested in `tests/unit/menu.test.ts`); `popupMenu` in `index.ts` uses it. (`MINDAL_TEST_PAGE_MENU=1` is the only way to test the
     page-drawn one on macOS; the native submenu is checked over plain data and with
     `Menu.prototype.popup` replaced, not with real Electron menus.)
   - Submenus: `PageMenuItem` (`src/preload/messages.ts`) is an item, a separator or
@@ -813,7 +817,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     shell is ready, clear the line of an idle shell (Ctrl+E then Ctrl+U for bash, zsh, fish and
     PowerShell outside Windows; Esc alone, then the text after 50 ms, for PowerShell on Windows;
     nothing for an unknown shell; text typed there and not sent is lost), then `claude --resume
-    <uuid>` and Enter through the core's `session.write`.
+    <uuid>` through the core's `session.write`, then Enter through `session.press` (the clearing
+    keys go through `session.press` too).
   - Reading Claude's files (`src/core/claude-sessions.ts`, `Core.claudeSessions(cwd)`):
     `<claudeConfigDir>/projects/<cwd with every non-alphanumeric character replaced by "-">/*.jsonl`;
     `claudeConfigDir` is the `startCore` option, default `CLAUDE_CONFIG_DIR` of the login-shell
@@ -823,8 +828,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     streamed line by line and cached by path, mtime and size; a missing or unreadable folder or
     file gives no rows. Title: the last `custom-title`, else the last `agent-name`, else the last
     `ai-title`, else the first real user message (not meta, not a sidechain, not starting with
-    `<`); whitespace collapsed, cut to 60 characters with `…`. Nothing is written, and the agent
-    API and CLI do not change.
+    `<`); whitespace collapsed, cut to 60 characters with `…`. The documented agent API and CLI (options, output, help, `skill.md`) do not change;
+    `session.setBar` only gains the internal `claudeSession` param.
   `window.mindalDebug` (`terminalText(session)`, `selected()`, `attaches(session)`, `cols(session)`,
   `terminalSize(session)`, `bar()`) exposes what the window shows,
   for diagnostics and E2E tests.
