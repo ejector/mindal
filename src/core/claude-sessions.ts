@@ -73,18 +73,24 @@ function firstText(content: unknown): string | null {
   return null;
 }
 
-/** Collects the title and the first real user message from a session file's lines, one at a time. */
-const OWN_TIME = /"uuid":"[^"]{36}","timestamp":"/g;
-
+/**
+ * The time of a line's entry: the `timestamp` right after the entry's own `"uuid"` (the last keys
+ * of the line). Found from the end, so a multi-MB line is not scanned by a regex.
+ */
 function entryTime(line: string): number | null {
-  if (!line.includes('"timestamp":"')) return null;
+  const KEY = '"timestamp":"';
+  if (!line.includes(KEY)) return null;
+  const pair = line.lastIndexOf('","' + KEY.slice(1));
   let at = -1;
-  for (const m of line.matchAll(OWN_TIME)) at = m.index + m[0].length;
-  if (at < 0) at = line.indexOf('"timestamp":"') + 13;
+  if (pair >= 44 && line.startsWith('"uuid":"', pair - 44) && !line.slice(pair - 36, pair).includes('"')) {
+    at = pair + 3 + KEY.length - 1;
+  }
+  if (at < 0) at = line.indexOf(KEY) + KEY.length;
   const ms = Date.parse(line.slice(at, line.indexOf('"', at)));
   return Number.isNaN(ms) ? null : ms;
 }
 
+/** Collects the title, the first and last prompt and the activity time from a session file's lines, one at a time. */
 class SessionScanner {
   private custom: string | null = null;
   private agent: string | null = null;
