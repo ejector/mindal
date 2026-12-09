@@ -74,6 +74,8 @@ let settingsKnown = false;
 function applySettings(settings: SettingsState): void {
   settingsKnown = true;
   for (const [name, value] of settingsProperties(settings.values)) document.documentElement.style.setProperty(name, value);
+  // The text size changes the items' widths without resizing the line: the spacers follow.
+  sessionBar.layout();
   const message = settingsMessage(settings);
   if (message !== null) {
     showError(message);

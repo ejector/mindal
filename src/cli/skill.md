@@ -109,13 +109,14 @@ mindal status set <s> error --msg "build failed"
 ## Session bar
 
 Under the terminal of the selected session the window draws one line, the session bar: for a
-Claude Code session, its plan and either the subscription limits or the money spent, e.g.
-`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter, percentage used and
-reset time of each limit) or `API │ $1.84`. A session with an empty bar
-has no line. Claude Code fills it in through its status line command `mindal bar report`
-(`mindal setup claude` installs it), which runs after every Claude message. The bar is cleared
-when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's program
-exits; bars are not kept across a restart of Mindal.
+Claude Code session, at the right edge, its plan, the model and its reasoning effort, and either
+the subscription limits or the money spent, e.g.
+`Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter,
+percentage used and reset time of each limit) or `API │ Opus ◕ high │ $1.84`. A session with an
+empty bar has no line. Claude Code fills it in through its status line command `mindal bar
+report` (`mindal setup claude` installs it), which runs after every Claude message. The bar is
+cleared when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's
+program exits; bars are not kept across a restart of Mindal.
 
 ```sh
 mindal bar show <s>                 # the bar as text, or (empty); --json: all the items
@@ -140,21 +141,26 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
 - `{"type": "time", "at": 1798761600, "day": "auto"}`: `at` (Unix seconds) as the window's local
   time, 24-hour: `18:40` when it is today, `Fri 18:40` on another day; `"day": "never"` always
   shows `18:40` alone;
-- `{"type": "separator"}`: `│`, dim.
+- `{"type": "separator"}`: `│`, dim;
+- `{"type": "spacer"}`: empty space taking the line's free width, e.g. text, spacer, text puts
+  the second text at the right edge; several spacers share the free width equally; when the
+  line is too narrow they shrink to nothing first, then the line is cut at the right.
 
 A countdown or a time may have `"repeat"` (seconds, 60 to one year): once its time is reached it
 moves on to the next `to + k·repeat` (`at + k·repeat`), so a countdown starts again from the full
 `repeat` and never shows `done`.
 
-Every item but a separator may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
+Every item but a separator or a spacer may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
 `blue`, or a hex colour `#rgb` / `#rrggbb` such as `"#ff8800"`), `"title"` (a tooltip) and
 `"from"` / `"until"` (Unix seconds): the item is shown while `from ≤ now < until` (either may be
 left out), so a line can switch at a given time without a new `bar set`, e.g. a meter `"until":
-T` followed by another `"from": T`. When no item but separators is shown, the line goes, as for
-an empty bar, and `bar show` prints `(empty)`. At most 64 items; a text or `done` at most 200 characters, a
+T` followed by another `"from": T`. A separator or a spacer takes no other keys. When no item but
+separators and spacers is shown, the line goes, as for an empty bar, and `bar show` prints
+`(empty)`. At most 64 items; a text or `done` at most 200 characters, a
 title at most 500; control characters are removed and unknown keys dropped. `bar set` with a bad
 item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar. `bar show`
-prints the line as the window shows it at that moment (in this computer's local time); `bar show
+prints the line as the window shows it at that moment (in this computer's local time; a spacer
+as two spaces between items, nothing at the line's start or end); `bar show
 --json` prints all the items, those outside their `from`/`until` too.
 
 ### The bar template
@@ -163,8 +169,9 @@ prints the line as the window shows it at that moment (in this computer's local 
 folder once `mindal bar customize` has copied the default there (it prints the path; it keeps a
 file that is already there). Edit that file to change the line; Claude Code shows the edit after
 its next message, when it runs the status line again. Deleting `bar.txt` brings back the
-default. The template holds no code: only text and the blocks below, so a block that needs a new
-kind of data needs a Mindal update.
+default; a `bar.txt` copied before a Mindal update keeps its own lines, so delete it (or copy
+the new default's lines into it) to get a newer default. The template holds no code: only text
+and the blocks below, so a block that needs a new kind of data needs a Mindal update.
 
 One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
 starting with `#` and blank lines are ignored. The default:
@@ -172,12 +179,14 @@ starting with `#` and blank lines are ignored. The default:
 ```text
 meters: used
 meter width: 10
-subscription: {plan} │ 5h {5h} │ Week {week}
-extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
-api: {plan} │ {cost}
-cloud: {plan} │ {cost}
-free: {plan} │ 5h {5h} │ Week {week}
+subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
+extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}
+api: {spacer}{plan} │ {model} {effort} │ {cost}
+cloud: {spacer}{plan} │ {model} {effort} │ {cost}
+free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
 ```
+
+The leading `{spacer}` puts the line at the right edge of the window.
 
 | Kind | Used for |
 | --- | --- |
@@ -194,7 +203,7 @@ The spaces right after `kind:` are not part of the line.
 In a line, text is shown as written (spaces kept), `│` (U+2502, not `|`) is a separator, and
 `{blocks}` are filled in from Claude Code's status line. With 42% of the 5-hour limit used and
 its reset at 18:40 (in 2h 15m), 75% of the weekly limit used and its reset on Friday at 18:40
-(in 3d 2h), a cost of $1.84, the model Opus and 63% of the context left, on a Tuesday at 16:25,
+(in 3d 2h), a cost of $1.84, the model Opus at high effort and 63% of the context left, on a Tuesday at 16:25,
 with the default settings:
 
 | Block | Shows | Example |
@@ -210,8 +219,10 @@ with the default settings:
 | `{week}` | the same for the weekly limit, whose reset time has the weekday when it is not today; also `{week.meter}`, `{week.percent}`, `{week.left}`, `{week.used}`, `{week.at}`, `{week.reset}` | `▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40` |
 | `{cost}` | this Claude session's estimated cost at API prices (not the bill) | `$1.84` |
 | `{model}` | the model's name | `Opus` |
+| `{effort}` | the model's reasoning effort: `◔ low`, `◑ medium`, `◕ high`, `● xhigh`, `● max` (an unknown level alone); nothing for a model without effort | `◕ high` |
 | `{context}` | the part of the context window used (left with `meters: left`), `meter width` cells | `▰▰▰▰▱▱▱▱▱▱` |
 | `{context.left}` | the part of the context window left | `63%` |
+| `{spacer}` | empty space taking the line's free width (see below) | no text |
 
 - Settings, one line each anywhere in the file: `meters: used` or `meters: left` says what the
   meters (also `{context}`) and `{5h.percent}` / `{week.percent}` show: the part used, growing,
@@ -233,16 +244,30 @@ with the default settings:
   reported one `until` the reset and the estimate `from` it (`bar show --json` lists both).
 - A report without a limit window (5h or week) that the session's previous report had keeps
   that window: as it was until its reset time, the estimate after it. The plan, and so the line,
-  comes from the current report alone (a session switched to an API key shows `API │ $…`).
+  comes from the current report alone (a session switched to an API key shows
+  `API │ Opus ◕ high │ $…`).
 - Colours: `{model|blue}` colours a block (and replaces a meter's level colour);
   `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`;
   or a hex colour `#rgb` / `#rrggbb`: `{plan|#ff8800}`, `{"extra"|#888}`.
 - Escapes: in text, `{{` and `}}` are a literal `{` and `}`; inside `{"…"}`, `\"` is `"` and `\\` is `\`.
-- Empty blocks vanish: the line is split at `│` into parts, and a part whose blocks all have no
-  data goes with its text and one separator (`│ 5h {5h}` goes when Claude reports no 5-hour
-  limit; the free plan without limits shows `Free`). A part without blocks always stays.
-- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a wrong
-  setting, a `{` without its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
+- Empty blocks vanish: the line is split at `│` and `{spacer}` into parts, and a part whose
+  blocks all have no data goes with its text and one separator (`│ 5h {5h}` goes when Claude
+  reports no 5-hour limit; the free plan without limits shows `Free`). A part without blocks
+  stays, unless it is only spaces at a spacer or at an edge left by a dropped part (in
+  `{spacer} │ {model}` the ` ` between `{spacer}` and `│` goes with the `│`). A block without
+  data in a part that stays takes one of the spaces around it, so no doubled space is left:
+  `{model} {effort}` for a model without effort shows `Opus`, not `Opus ` with a doubled gap,
+  and `x{cost} y` shows `x y`.
+- Spacers: `{spacer}` takes the line's free width in the window, so `{spacer}{plan} │ …` puts
+  the line at the right and `{plan} {spacer} {model} {spacer} 5h {5h}` puts the model between
+  the plan and the limit. Several spacers share the free width equally, so a group between two
+  of them is centred only when the groups on both sides are equally wide. A spacer bounds parts
+  like `│`, but no `│` and no spaces are drawn next to it: text next to a spacer loses its
+  spaces, so `{spacer}` may be written with or without spaces around it, and in
+  `Week {week} {spacer} {model}` no weekly data leaves the model. When the line is too narrow
+  the spacers shrink to nothing first. A spacer takes no colour: `{spacer|blue}` is a mistake.
+- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a colour on
+  `{spacer}`, a wrong setting, a `{` without its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
   --json` prints it as `title`); the rest of the line is still drawn. A `bar.txt` that cannot be
   read, is over 64 KB or is not a regular file gives the default with a red item.
 
@@ -253,7 +278,7 @@ tool result, and the real one then replaces yours. This JSON has limits that res
 `{week}` show nothing; a `resets_at` in the past shows the estimate after a reset):
 
 ```sh
-printf '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+printf '{"model": {"display_name": "Opus"}, "effort": {"level": "high"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
 ```
 
 Reported limits mean a subscription, so this JSON never draws the `api` line, and the `cloud`
@@ -262,25 +287,32 @@ out; `ANTHROPIC_API_KEY=x` picks that line in a session without an API key (it o
 plan), and `CLAUDE_CODE_USE_BEDROCK=1` in its place picks the `cloud` line:
 
 ```sh
-printf '%s' '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}}' | ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+printf '%s' '{"model": {"display_name": "Opus"}, "effort": {"level": "high"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}}' | ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
 ```
 
 Examples of edits to `bar.txt` (change the line of each kind the user wants, usually
 `subscription`, and `extra` too, which a subscription with extra usage uses instead):
 
-- Add the model's name: `subscription: {plan} │ {model|blue} │ 5h {5h} │ Week {week}` →
-  `Max 5x │ Opus │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40`.
-- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context.left}`
-  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ Context 63%`.
+- Plan at the left, model and effort between the plan and the limits, limits at the right:
+  `subscription: {plan} {spacer} {model|blue} {effort} {spacer} 5h {5h} │ Week {week}` →
+  `Max 5x  Opus ◕ high  5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40` (`bar show`
+  prints each spacer as two spaces; the model is centred only if the plan and the limits are
+  equally wide).
+- The whole line at the left, as before Mindal had spacers: drop the leading `{spacer}`:
+  `subscription: {plan} │ {model} {effort} │ 5h {5h} │ Week {week}` →
+  `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40`.
+- Add the context left:
+  `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ Context {context.left}`
+  → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ Context 63%`.
 - Show the time to each reset instead of its clock time:
-  `subscription: {plan} │ 5h {5h.meter} {5h.percent} {5h.reset} │ Week {week.meter} {week.percent} {week.reset}`
-  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 2h 15m │ Week ▰▰▰▰▰▰▰▰▱▱ 75% 3d 2h`.
+  `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h.meter} {5h.percent} {5h.reset} │ Week {week.meter} {week.percent} {week.reset}`
+  → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 2h 15m │ Week ▰▰▰▰▰▰▰▰▱▱ 75% 3d 2h`.
 - Always show the cost (the `extra`, `api` and `cloud` lines already do):
-  `subscription: {plan} │ 5h {5h} │ Week {week} │ {cost}` and
-  `free: {plan} │ 5h {5h} │ Week {week} │ {cost}` →
-  `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
+  `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ {cost}` and
+  `free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ {cost}` →
+  `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
 - Meters of the part left, 6 cells: change the setting lines to `meters: left` and
-  `meter width: 6` → `Max 5x │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
+  `meter width: 6` → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
 
 ### A status line of the user's own
 

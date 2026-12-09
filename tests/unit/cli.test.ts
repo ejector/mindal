@@ -446,9 +446,14 @@ describe('reportedBarItems', () => {
   });
 
   it('fills the default template with the plan from the config', () => {
-    const statusLine = { rate_limits: { five_hour: { used_percentage: 50, resets_at: now + 3600 }, seven_day: { used_percentage: 80, resets_at: now + 86400 } } };
+    const statusLine = {
+      model: { display_name: 'Opus' },
+      effort: { level: 'high' },
+      rate_limits: { five_hour: { used_percentage: 50, resets_at: now + 3600 }, seven_day: { used_percentage: 80, resets_at: now + 86400 } },
+    };
     const items = reportedBarItems(env, root, statusLine, now);
-    expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% 09:00 │ Week ▰▰▰▰▰▰▰▰▱▱ 80% Sat 08:00');
+    expect(items[0]).toEqual({ type: 'spacer' });
+    expect(barText(items, now)).toBe('Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▰▱▱▱▱▱ 50% 09:00 │ Week ▰▰▰▰▰▰▰▰▱▱ 80% Sat 08:00');
     expect(items.some((item) => item.type === 'meter' && item.color === 'yellow')).toBe(true);
     expect(barText(reportedBarItems({ ...env, ANTHROPIC_API_KEY: 'sk-test' }, root, { cost: { total_cost_usd: 1.5 } }, now), now)).toBe('API │ $1.50');
   });
