@@ -16,7 +16,7 @@ import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
 import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
-import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
+import { applyRoleAction, findMenuItem, menuTemplate, nativeTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
@@ -128,13 +128,7 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
  */
 function popupMenu(items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null): Promise<string | null> {
   return new Promise((resolve) => {
-    const menu = Menu.buildFromTemplate(
-      items.map((item): Electron.MenuItemConstructorOptions =>
-        item.kind === 'separator'
-          ? { type: 'separator' }
-          : { label: item.label, enabled: item.enabled, click: () => resolve(item.id) },
-      ),
-    );
+    const menu = Menu.buildFromTemplate(nativeTemplate(items, resolve));
     const target = window && !window.isDestroyed() ? window : undefined;
     menu.popup({ window: target, x, y, callback: () => setImmediate(() => resolve(null)) });
   });

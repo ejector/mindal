@@ -5,7 +5,7 @@
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { realpathSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
@@ -17,6 +17,8 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
+import { claudeProjectDir, listClaudeSessions } from './claude-sessions';
+import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -51,6 +53,8 @@ export interface CoreOptions {
   shellEnv?: Record<string, string | undefined>;
   /** Base environment of exec sessions; default: the login-shell environment, captured once. */
   loginEnv?: Env | Promise<Env>;
+  /** Claude Code's config folder (its session files); default `CLAUDE_CONFIG_DIR` of the login-shell environment, or `<home>/.claude`. */
+  claudeConfigDir?: string;
   backend?: PtyBackend;
   /** Period of history snapshots for sessions with new output; default 30 s. */
   snapshotIntervalMs?: number;
@@ -61,7 +65,7 @@ export interface CoreOptions {
   /** Delay of re-reading `settings.yaml` after it changed; default 100 ms. */
   settingsDebounceMs?: number;
   /** Further SessionHost settings (readiness and kill timings in tests). */
-  host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs'>>;
+  host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs' | 'platform'>>;
 }
 
 export type Dispatch = (method: string, params?: Params) => Promise<unknown>;
@@ -89,6 +93,8 @@ export interface Core {
    * ones are left out. The sessions are checked in parallel.
    */
   runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
+  /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
+  claudeSessions(cwd: string): Promise<ClaudeSessionRow[]>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -133,6 +139,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const dataDir = options.dataDir;
   const home = options.home ?? homedir();
   const now = options.now ?? (() => new Date());
+  // Claude in a session runs with the login shell's environment, so its CLAUDE_CONFIG_DIR is read from there.
+  const loginEnv = options.loginEnv ?? captureLoginEnv();
+  const resolveClaudeConfigDir = async (): Promise<string> => {
+    if (options.claudeConfigDir) return options.claudeConfigDir;
+    const fromEnv = (await loginEnv).CLAUDE_CONFIG_DIR;
+    return fromEnv ? resolve(fromEnv) : join(home, '.claude');
+  };
   const binDir = join(dataDir, 'bin');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
   options.beforeStart?.();
@@ -157,7 +170,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     backend: options.backend ?? new NodePtyBackend(),
     shell: resolveShell(options.shellOverride),
     shellEnv: options.shellEnv,
-    loginEnv: options.loginEnv ?? captureLoginEnv(),
+    loginEnv,
     socket: socketPath,
     binDir,
     home,
@@ -337,6 +350,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     settings: () => model.getSettings(),
     dispatch,
     runningPrograms,
+    claudeSessions: async (cwd) => {
+      const dir = await claudeProjectDir(await resolveClaudeConfigDir(), cwd);
+      return listClaudeSessions(dir);
+    },
     saveSnapshots: () => runRound(),
     shutdown,
   };

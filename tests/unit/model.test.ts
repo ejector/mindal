@@ -564,6 +564,35 @@ describe('bars', () => {
     expect(model.getSession(s.id)!.bar).toEqual([]);
   });
 
+  it('setBar remembers the Claude session id: UUID only, kept over bar clears, dropped on exit and close', () => {
+    const { model, names } = setup();
+    model.createWorkspace({ name: 'w' });
+    const a = model.createSession({ workspace: 'w' });
+    const b = model.createSession({ workspace: 'w' });
+    const id1 = '11111111-2222-4333-8444-555555555555';
+    const id2 = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    model.setBar({ session: a.id, items, claudeSession: id1 });
+    expect(model.findClaudeSessions(id1)).toEqual([a.id]);
+    expect(model.findClaudeSessions(id1).at(-1)).toBe(a.id);
+    // Absent or invalid: left as is. Clearing the bar and the memo never drops it.
+    model.setBar({ session: a.id, items });
+    model.setBar({ session: a.id, items, claudeSession: 'nope' });
+    model.setBar({ session: a.id, items: [], memo: null });
+    expect(model.findClaudeSessions(id1)).toEqual([a.id]);
+    // Two Mindal sessions with the same id: the last reported wins.
+    model.setBar({ session: b.id, items: [], claudeSession: id1 });
+    expect(model.findClaudeSessions(id1).at(-1)).toBe(b.id);
+    model.setBar({ session: b.id, items: [], claudeSession: id2 });
+    expect(model.findClaudeSessions(id1).at(-1)).toBe(a.id);
+    // Not in events or the wire shape.
+    expect(JSON.stringify(model.getSession(a.id))).not.toContain(id1);
+    expect(names()).not.toContain('claude');
+    model.setExited(a.id, 0);
+    expect(model.findClaudeSessions(id1)).toEqual([]);
+    model.closeSession({ session: b.id });
+    expect(model.findClaudeSessions(id2).at(-1)).toBeUndefined();
+  });
+
   it('setBar rejects invalid items without changing the bar', () => {
     const { model, events } = setup();
     model.createWorkspace({ name: 'w' });

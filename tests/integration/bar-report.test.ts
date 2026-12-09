@@ -10,9 +10,10 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { feedingStatusLineCommand, hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
 import { writeCliShim } from '../../src/core/cli-shim';
+import { startCore } from '../../src/core/core';
 import type { BarItem, Session } from '../../src/core/protocol';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
-import { claudeEnv } from '../test-env';
+import { claudeEnv, sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-br-')));
@@ -194,6 +195,61 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     expect(await barShow(id)).toMatch(/^Subscription │ Opus │ 5h /);
     await statusLine(env(id, { somethingElse: true }), { cost: { total_cost_usd: 0.5 } });
     expect(await barShow(id)).toBe('API │ $0.50');
+  });
+
+  it("sends the status line's session_id (a valid one, a wrong one, none) without changing the bar or the CLI's surface", async () => {
+    const id = await newSession('claude-id');
+    const environment = env(id, MAX_5X);
+    const first = await statusLine(environment, { ...withLimits(), session_id: '11111111-2222-4333-8444-555555555555' });
+    expect(first).toEqual(SILENT);
+    const barText = await barShow(id);
+    expect(barText).not.toBe('(empty)');
+    expect(await statusLine(environment, { ...withLimits(), session_id: 'not-a-uuid' })).toEqual(SILENT);
+    expect(await statusLine(environment, { ...withLimits(), session_id: 7 })).toEqual(SILENT);
+    expect(await barShow(id)).toBe(barText);
+    // The id is internal: no CLI help and no skill text mention it.
+    const help = await core.cli(['bar', 'report', '--help']);
+    expect(help.stdout + help.stderr).not.toMatch(/claudeSession|session_id/);
+    expect(readFileSync(join(import.meta.dirname, '../../src/cli/skill.md'), 'utf8')).not.toMatch(/claudeSession|session_id/);
+  });
+
+  it("remembers the status line's session_id in the Model (a valid one, a wrong one, a bar with no items)", async () => {
+    const dataDir = join(root, 'inproc');
+    const home = join(root, 'inproc-home');
+    mkdirSync(dataDir);
+    mkdirSync(home);
+    const inProcess = await startCore({
+      dataDir,
+      home,
+      shellOverride: '/bin/bash --noprofile --norc',
+      shellEnv: { ...sanitizedEnv(), PS1: '$ ' },
+      loginEnv: sanitizedEnv(),
+      host: { killGraceMs: 300 },
+      api: true,
+    });
+    try {
+      const workspace = inProcess.model.listWorkspaces()[0]!;
+      const session = inProcess.model.createSession({ workspace: workspace.id, name: 'claude-id' });
+      const report = (json: unknown) => {
+        const environment = claudeEnv(join(root, `c${++counter}`), { MINDAL_SOCKET: inProcess.socketPath, MINDAL_SESSION_ID: session.id, MINDAL_DATA_DIR: dataDir }, MAX_5X);
+        return runProcess(process.execPath, [CLI, 'bar', 'report'], environment, root, JSON.stringify(json));
+      };
+      const valid = '11111111-2222-4333-8444-555555555555';
+      expect(await report({ ...withLimits(), session_id: valid })).toEqual(SILENT);
+      expect(inProcess.model.findClaudeSessions(valid)).toEqual([session.id]);
+      // A wrong or non-string id leaves the remembered one as it is.
+      expect(await report({ ...withLimits(), session_id: 'not-a-uuid' })).toEqual(SILENT);
+      expect(await report({ ...withLimits(), session_id: 7 })).toEqual(SILENT);
+      expect(inProcess.model.findClaudeSessions(valid)).toEqual([session.id]);
+      // A template that renders no items still sends the id.
+      writeFileSync(join(dataDir, 'bar.txt'), 'subscription:\n');
+      const other = '99999999-8888-4777-8666-555555555555';
+      expect(await report({ session_id: other })).toEqual(SILENT);
+      expect(inProcess.model.getBar({ session: session.id }).items).toEqual([]);
+      expect(inProcess.model.findClaudeSessions(other)).toEqual([session.id]);
+    } finally {
+      await inProcess.shutdown();
+    }
   });
 
   it('does nothing without MINDAL_SESSION_ID', async () => {

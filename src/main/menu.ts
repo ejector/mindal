@@ -148,6 +148,27 @@ const shownOnPage = (top: MenuLike): boolean => top.visible !== false && !isAppM
 /** A page item's id: its own, or the path id `"<top>/<index>"`. */
 const pageId = (item: MenuLike, topIndex: number, index: number): string => (item.id ? item.id : `${topIndex}/${index}`);
 
+/** A native menu's template entry, as `Menu.buildFromTemplate` takes it (plain data, unit-tested). */
+export interface NativeEntry {
+  type?: 'separator';
+  label?: string;
+  enabled?: boolean;
+  click?: () => void;
+  submenu?: NativeEntry[];
+}
+
+/**
+ * The native template of a context menu: separators, items that call `pick(id)` and submenus
+ * (their entries built the same way).
+ */
+export function nativeTemplate(items: readonly PageMenuItem[], pick: (id: string) => void): NativeEntry[] {
+  return items.map((item): NativeEntry => {
+    if (item.kind === 'separator') return { type: 'separator' };
+    if (item.kind === 'submenu') return { label: item.label, enabled: item.enabled, submenu: nativeTemplate(item.items, pick) };
+    return { label: item.label, enabled: item.enabled, click: () => pick(item.id) };
+  });
+}
+
 /**
  * The page's description of an installed menu (`Menu.getApplicationMenu().items`): its top-level
  * menus without the macOS `appMenu` one, their visible items and separators in order. An item

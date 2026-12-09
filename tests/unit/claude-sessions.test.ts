@@ -1,0 +1,264 @@
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, listClaudeSessions, parseClaudeSession } from '../../src/core/claude-sessions';
+import { startCore } from '../../src/core/core';
+import type { PtyBackend } from '../../src/core/pty-backend';
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-cs-')));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+beforeEach(() => clearClaudeSessionCache());
+
+const j = (...lines: unknown[]) => lines.map((l) => JSON.stringify(l)).join('\n');
+const user = (content: unknown, extra: object = {}) => ({ type: 'user', message: { role: 'user', content }, ...extra });
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+describe('parseClaudeSession', () => {
+  it('prefers custom-title, then agent-name, then ai-title, then the first message', () => {
+    const all = j(user('hello'), { type: 'ai-title', aiTitle: 'AI' }, { type: 'agent-name', agentName: 'Agent' }, { type: 'custom-title', customTitle: 'Custom' });
+    expect(parseClaudeSession(all)).toEqual({ title: 'Custom', firstPrompt: 'hello' });
+    expect(parseClaudeSession(j({ type: 'ai-title', aiTitle: 'AI' }, { type: 'agent-name', agentName: 'Agent' })).title).toBe('Agent');
+    expect(parseClaudeSession(j({ type: 'ai-title', aiTitle: 'AI' })).title).toBe('AI');
+  });
+
+  it('the last custom-title wins', () => {
+    const text = j({ type: 'custom-title', customTitle: 'one' }, { type: 'custom-title', customTitle: 'two' });
+    expect(parseClaudeSession(text).title).toBe('two');
+  });
+
+  it('first real user message: skips meta, sidechain, wrappers and tool results', () => {
+    const text = j(
+      user('meta', { isMeta: true }),
+      user('side', { isSidechain: true }),
+      user('<local-command-caveat>x</local-command-caveat>'),
+      user([{ type: 'tool_result', content: 'x' }]),
+      user([{ type: 'text', text: '  real\n question  ' }]),
+      user('later'),
+    );
+    expect(parseClaudeSession(text).firstPrompt).toBe('real question');
+  });
+
+  it('uses the first text block of array content, not a tool result array', () => {
+    expect(parseClaudeSession(j(user([{ type: 'image' }, { type: 'text', text: 'q' }]))).firstPrompt).toBe('q');
+    expect(parseClaudeSession(j(user([{ type: 'text', text: 'x' }, { type: 'tool_result' }]))).firstPrompt).toBeNull();
+  });
+
+  it('does not parse tool-result lines', () => {
+    const spy = vi.spyOn(JSON, 'parse');
+    try {
+      const big = j(user([{ type: 'tool_result', content: 'x'.repeat(1000) }]));
+      expect(parseClaudeSession(`${big}\n${j(user('real'))}`).firstPrompt).toBe('real');
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('collapses whitespace and cuts to 60 characters with an ellipsis', () => {
+    const p = parseClaudeSession(j(user('a'.repeat(100)))).firstPrompt!;
+    expect(Array.from(p)).toHaveLength(60);
+    expect(p.endsWith('…')).toBe(true);
+    expect(parseClaudeSession(j(user('a'.repeat(60)))).firstPrompt).toBe('a'.repeat(60));
+  });
+
+  it('skips broken lines; empty and titleless files give nothing', () => {
+    expect(parseClaudeSession('not json\n{"type":"ai-title","aiTitle":"T"}\n{broken')).toEqual({ title: 'T', firstPrompt: null });
+    expect(parseClaudeSession('')).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession(j({ type: 'summary' }))).toEqual({ title: null, firstPrompt: null });
+  });
+
+  it('relies on compact JSON: a line with spaces after the colon is not read as a user message', () => {
+    // Claude Code writes compact JSON; if that changes, this test fails and the prefilter needs a rethink.
+    expect(parseClaudeSession('{"type": "user", "message": {"role": "user", "content": "hi"}}')).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession('{"type":"user","message":{"role":"user","content":"hi"}}').firstPrompt).toBe('hi');
+  });
+});
+
+describe('claudeProjectDir', () => {
+  it('replaces every non-alphanumeric character, resolving the real path', async () => {
+    const cwd = join(root, 'my.proj_x y');
+    mkdirSync(cwd, { recursive: true });
+    const dir = await claudeProjectDir('/cfg', cwd);
+    expect(dir).toBe(join('/cfg', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-')));
+    expect(dir).toContain('my-proj-x-y');
+  });
+
+  it('resolves a symlink to the real folder', async () => {
+    const real = join(root, 'realdir');
+    mkdirSync(real, { recursive: true });
+    const link = join(root, 'linkdir');
+    symlinkSync(real, link);
+    expect(await claudeProjectDir('/cfg', link)).toBe(join('/cfg', 'projects', real.replace(/[^a-zA-Z0-9]/g, '-')));
+  });
+
+  it('finds the folder of a long name by its first 200 characters', async () => {
+    const cfg = join(root, 'cfg-long');
+    const cwd = join(root, 'x'.repeat(220));
+    const prefix = cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200);
+    mkdirSync(join(cfg, 'projects', `${prefix}-abc123`), { recursive: true });
+    expect(await claudeProjectDir(cfg, cwd)).toBe(join(cfg, 'projects', `${prefix}-abc123`));
+  });
+
+  it('uses the plain cwd when it does not exist', async () => {
+    expect(await claudeProjectDir('/cfg', '/no/such_dir')).toBe(join('/cfg', 'projects', '-no-such-dir'));
+  });
+});
+
+describe('listClaudeSessions', () => {
+  const folder = (name: string) => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const put = (dir: string, id: string, text: string, mtimeSec: number) => {
+    const path = join(dir, `${id}.jsonl`);
+    writeFileSync(path, text);
+    utimesSync(path, mtimeSec, mtimeSec);
+  };
+
+  it('lists newest first and ignores non-UUID names and untitled files', async () => {
+    const dir = folder('a');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'old' }), 1000);
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'new' }), 3000);
+    put(dir, uuid(3), j({ type: 'summary' }), 4000);
+    put(dir, uuid(4), '', 5000);
+    put(dir, 'notes', j({ type: 'ai-title', aiTitle: 'x' }), 6000);
+    writeFileSync(join(dir, 'other.txt'), 'x');
+    const rows = await listClaudeSessions(dir);
+    expect(rows.map((r) => [r.id, r.title, r.mtime])).toEqual([
+      [uuid(2), 'new', 3_000_000],
+      [uuid(1), 'old', 1_000_000],
+    ]);
+  });
+
+  it('skips a folder named like a session file', async () => {
+    const dir = folder('dirnamed');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'ok' }), 1000);
+    mkdirSync(join(dir, `${uuid(2)}.jsonl`));
+    const rows = await listClaudeSessions(dir);
+    expect(rows.map((r) => r.title)).toEqual(['ok']);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('skips an unreadable file without failing', async () => {
+    const dir = folder('unreadable');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'ok' }), 1000);
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'secret' }), 2000);
+    chmodSync(join(dir, `${uuid(2)}.jsonl`), 0o000);
+    try {
+      const rows = await listClaudeSessions(dir);
+      expect(rows.map((r) => r.title)).toEqual(['ok']);
+    } finally {
+      chmodSync(join(dir, `${uuid(2)}.jsonl`), 0o600);
+    }
+  });
+
+  it('limits to 30 rows; untitled files are skipped and do not count as rows', async () => {
+    const dir = folder('b');
+    for (let i = 1; i <= 20; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
+    for (let i = 200; i < 240; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    const rows = await listClaudeSessions(dir);
+    expect(rows).toHaveLength(30);
+    expect(rows[0]?.title).toBe('t239');
+  });
+
+  it('examines at most 100 files', async () => {
+    const dir = folder('cap');
+    for (let i = 1; i <= 100; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
+    for (let i = 200; i < 205; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    expect(await listClaudeSessions(dir)).toEqual([]);
+  });
+
+  it('forgets cached titles of removed files', async () => {
+    const dir = folder('gone');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'b' }), 2000);
+    await listClaudeSessions(dir);
+    const before = claudeSessionCacheSize();
+    rmSync(join(dir, `${uuid(1)}.jsonl`));
+    await listClaudeSessions(dir);
+    expect(claudeSessionCacheSize()).toBe(before - 1);
+  });
+
+  it('listing one folder keeps the cache of a sibling folder with the same name prefix', async () => {
+    const a = folder('proj');
+    const b = folder('proj--wt');
+    put(a, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
+    put(b, uuid(2), j({ type: 'ai-title', aiTitle: 'b' }), 1000);
+    await listClaudeSessions(b);
+    await listClaudeSessions(a);
+    expect(claudeSessionCacheSize()).toBe(2);
+  });
+
+  it('concurrent calls share one listing', async () => {
+    const dir = folder('conc');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
+    const p1 = listClaudeSessions(dir);
+    expect(listClaudeSessions(dir)).toBe(p1);
+    await p1;
+  });
+
+  it('a missing folder gives no rows', async () => {
+    expect(await listClaudeSessions(join(root, 'nope'))).toEqual([]);
+  });
+
+  it('caches by path, mtime and size', async () => {
+    const dir = folder('c');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'first' }), 1000);
+    expect((await listClaudeSessions(dir))[0]?.title).toBe('first');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'other' }), 1000); // same size and mtime
+    expect((await listClaudeSessions(dir))[0]?.title).toBe('first');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'changed' }), 2000);
+    expect((await listClaudeSessions(dir))[0]?.title).toBe('changed');
+  });
+});
+
+describe('Core.claudeSessions', () => {
+  it('reads the project folder of a cwd under claudeConfigDir', async () => {
+    const config = join(root, 'cfg');
+    const cwd = join(root, 'work.dir');
+    mkdirSync(cwd, { recursive: true });
+    const dir = await claudeProjectDir(config, cwd);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${uuid(7)}.jsonl`), j({ type: 'ai-title', aiTitle: 'Hi' }));
+    const backend: PtyBackend = {
+      spawn: () => {
+        throw new Error('no spawn');
+      },
+    };
+    const core = await startCore({ dataDir: join(root, 'data'), home: join(root, 'home'), claudeConfigDir: config, backend, shellOverride: '/bin/bash', loginEnv: {} });
+    try {
+      const rows = await core.claudeSessions(cwd);
+      expect(rows.map((r) => r.title)).toEqual(['Hi']);
+      expect(await core.claudeSessions(join(root, 'other'))).toEqual([]);
+    } finally {
+      await core.shutdown();
+    }
+  });
+
+  it('without claudeConfigDir uses <home>/.claude, or CLAUDE_CONFIG_DIR of the login environment', async () => {
+    const home = join(root, 'home2');
+    const cwd = join(root, 'proj2');
+    mkdirSync(cwd, { recursive: true });
+    const backend: PtyBackend = {
+      spawn: () => {
+        throw new Error('no spawn');
+      },
+    };
+    const seed = async (config: string, title: string) => {
+      const dir = await claudeProjectDir(config, cwd);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${uuid(9)}.jsonl`), j({ type: 'ai-title', aiTitle: title }));
+    };
+    await seed(join(home, '.claude'), 'Home');
+    await seed(join(root, 'cfg-login'), 'Login');
+    for (const [loginEnv, title] of [[{}, 'Home'], [{ CLAUDE_CONFIG_DIR: join(root, 'cfg-login') }, 'Login']] as const) {
+      const core = await startCore({ dataDir: join(root, `data-${title}`), home, backend, shellOverride: '/bin/bash', loginEnv });
+      try {
+        expect((await core.claudeSessions(cwd)).map((r) => r.title)).toEqual([title]);
+      } finally {
+        await core.shutdown();
+      }
+    }
+  });
+});
