@@ -259,6 +259,11 @@ const sidebar = new Sidebar(
       await whenKnown(session);
       actions.selectSession(session);
     },
+    async newClaude(target) {
+      const { session } = await api.invoke<{ session: SessionId }>('app.newClaude', target);
+      await whenKnown(session);
+      actions.selectSession(session);
+    },
   },
   api.platform,
 );

@@ -298,16 +298,32 @@ describe('Claude sessions submenu', () => {
       expect(ago(now, now - days * 86400_000)).toBe(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
     }
   });
-  it('builds a separator and a submenu, or nothing', () => {
-    expect(claudeSubmenu([], now)).toEqual([]);
+  it('builds a separator and the Claude Sessions submenu: New, a separator, the rows', () => {
+    const newItem = { kind: 'item', id: CONTEXT_ITEM.claudeNew, label: 'New', accelerator: null, enabled: true };
     const [sep, sub] = claudeSubmenu([{ id: 'abc', title: 'Fix bug', mtime: now - 2 * 3600_000 }], now);
     expect(sep).toEqual({ kind: 'separator' });
     expect(sub).toEqual({
       kind: 'submenu',
-      label: 'Recent Claude sessions',
+      label: 'Claude Sessions',
       enabled: true,
-      items: [{ kind: 'item', id: 'claude:abc', label: 'Fix bug · 2h ago', accelerator: null, enabled: true }],
+      items: [
+        newItem,
+        { kind: 'separator' },
+        { kind: 'item', id: 'claude:abc', label: 'Fix bug · 2h ago', accelerator: null, enabled: true },
+      ],
     });
+  });
+  it('without rows the submenu holds only New, and its id is not a Claude pick', () => {
+    expect(claudeSubmenu([], now)).toEqual([
+      { kind: 'separator' },
+      {
+        kind: 'submenu',
+        label: 'Claude Sessions',
+        enabled: true,
+        items: [{ kind: 'item', id: 'claude.new', label: 'New', accelerator: null, enabled: true }],
+      },
+    ]);
+    expect(claudePick(CONTEXT_ITEM.claudeNew)).toBeNull();
   });
 });
 
