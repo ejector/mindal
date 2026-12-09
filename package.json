@@ -4,6 +4,7 @@
   "private": true,
   "description": "A cross-platform terminal for working with agents",
   "author": "ejector <ejector@users.noreply.github.com>",
+  "license": "MIT",
   "homepage": "https://github.com/ejector/mindal",
   "repository": {
     "type": "git",
