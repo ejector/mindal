@@ -17,8 +17,9 @@ system warns on the first start:
 
 - **macOS** (Apple Silicon only): `Mindal-<version>-arm64.dmg`. Open it and drag Mindal to
   Applications. macOS refuses to open an app from an unknown developer (or says it is damaged):
-  right-click Mindal in Applications → Open → Open, or run
-  `xattr -cr /Applications/Mindal.app` once.
+  run `xattr -cr /Applications/Mindal.app` once, or try to open Mindal, then go to System
+  Settings → Privacy & Security and click Open Anyway (since macOS 15, right-click → Open no
+  longer skips this check).
 - **Windows** (x64): `Mindal-Setup-<version>.exe`. SmartScreen says "Windows protected your PC":
   click More info → Run anyway.
 - **Ubuntu / Debian** (x64): `mindal_<version>_amd64.deb`, installed with
