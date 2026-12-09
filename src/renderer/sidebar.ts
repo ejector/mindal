@@ -4,8 +4,8 @@
 // a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
 // without selecting the row or moving the focus; the row is outlined while the menu is open. The
 // menu first asks main for the folder's recent Claude sessions (it opens without them after about
-// 1.5 s or on a failure); picking one from the `Recent Claude sessions` submenu resumes it and
-// selects it.
+// 1.5 s or on a failure); picking one from the `Claude Sessions` submenu resumes it and
+// selects it; its `New` item starts a new Claude session.
 //
 // Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
 // Up/Down then move through workspaces and sessions (a session is selected as it is reached),
@@ -48,6 +48,8 @@ export interface SidebarActions {
   claudeSessions(target: ClaudeTarget): Promise<ClaudeSessionOffer[]>;
   /** Resumes a Claude session from the menu: selects the session it runs in and focuses its terminal. */
   resumeClaude(target: ClaudeTarget, claude: string): Promise<void>;
+  /** Starts a new Claude session from the menu: selects the session it runs in and focuses its terminal. */
+  newClaude(target: ClaudeTarget): Promise<void>;
 }
 
 /** What a Claude sessions menu belongs to. */
@@ -473,6 +475,9 @@ export class Sidebar {
       return;
     }
     switch (picked) {
+      case CONTEXT_ITEM.claudeNew:
+        void this.actions.newClaude(target).catch(() => {});
+        break;
       case CONTEXT_ITEM.sessionRename:
         this.startRename('session', id);
         break;

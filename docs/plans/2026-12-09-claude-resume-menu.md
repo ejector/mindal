@@ -6,7 +6,7 @@
 Right-clicking a workspace or a session in the sidebar shows the recent Claude Code sessions of that folder in a submenu, and clicking one opens it.
 
 ### Requirements
-- In the workspace's and the session's context menu, after a separator: a submenu `Recent Claude sessions ▸` with up to 30 rows `Name · 2h ago`, newest first. Name = the Claude session's custom title (`/rename`), then Claude's own `agent-name`, then `ai-title`, else the first user message, truncated. No sessions: no submenu.
+- In the workspace's and the session's context menu, after a separator: a submenu `Claude Sessions ▸` (later: up to 200 rows, a first item `New`, always shown; see `2026-12-09-claude-menu-new.md`) with up to 30 rows `Name · 2h ago`, newest first. Name = the Claude session's custom title (`/rename`), then Claude's own `agent-name`, then `ai-title`, else the first user message, truncated. No sessions: no submenu (superseded by `2026-12-09-claude-menu-new.md`: the submenu is always shown, holding at least `New`).
 - Sessions are read from `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<encoded folder>/*.jsonl`, where the folder is the workspace's cwd (the session's cwd for a session's menu).
 - Long list: the native menu (macOS) scrolls by itself; the page-drawn menu limits the submenu's height (about 10 rows) and scrolls by wheel and arrow keys.
 - Click from a workspace's menu: a new session opens in the workspace and `claude --resume <id>` is typed into it and run.
@@ -56,6 +56,7 @@ Three parts that meet in the sidebar's context menu:
   (command wrappers, `<local-command-caveat>`, tool results are arrays of `tool_result`).
   The title is trimmed, whitespace collapsed, cut to 60 characters with `…`. Broken JSON lines
   are skipped; a file without a title and without a first message gives no row.
+- Update (matches `claude --resume`): the title falls back to the last `last-prompt` entry before the first user message, and rows are sorted and aged by the file's last in-file `timestamp` (capped at the file's mtime), not by the mtime. Files are still read by mtime, newest first; reading stops once 200 rows are found and the next file's mtime is not after the 200th row's time (limits: see `2026-12-09-claude-menu-new.md`). `parseClaudeSession` returns `{ title, firstPrompt, lastPrompt, activity }`.
 - Rows: `{ id, title, mtime }` (`ClaudeSessionRow` in `src/core/types.ts`).
 - `Core.claudeSessions(cwd)` wraps it with the core's `claudeConfigDir`.
 
@@ -100,7 +101,7 @@ Three parts that meet in the sidebar's context menu:
   skips disabled items and separators in both lists. Item ids stay flat strings, so
   `PopupModel.activate` and the native click return `claude:<uuid>` as before.
 - Renderer (`context-menu.ts`): `claudeSubmenu(rows, now)` → a separator and one submenu item
-  `Recent Claude sessions` whose items are one per row (`id: "claude:<uuid>"`, label
+  `Claude Sessions` whose items are one per row (`id: "claude:<uuid>"`, label
   `title · 2h ago` with a pure `ago(now, mtime)`). Empty rows → no submenu. Other agents will get
   their own submenu beside it later (their own reader and item prefix); nothing generic is built
   for that now. `sidebar.ts` asks `app.claudeSessions` before it shows the menu (an error or no
@@ -144,7 +145,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - [x] `menu-list.ts` / `popup-menu.ts` / `context-menu.ts` / `styles.css`: the page-drawn menu draws a submenu row (`▸`); Enter or Right on it opens the submenu (`PopupModel.activate` returns "open submenu", never `run`) with the first row active; hovering the row opens it after a short delay with no row active; the pointer inside the submenu counts as inside the parent row; it closes on Left arrow or Escape (submenu first), or after the short delay when the pointer is on another enabled parent row or outside both; while it is open the arrow keys move within it and Left returns to the parent row. The submenu flips to the parent's left side when it does not fit, its top is clamped to stay inside the window (so is the parent's), and it has a max height of about 10 rows with wheel scroll and the active item scrolled into view. `PopupModel` holds the open submenu and its active item, skipping disabled items and separators (unit tests of its keys and state, including these rules)
 
 ### Task 5: The Claude sessions submenu (user-facing)
-- [x] `context-menu.ts`: pure `ago(now, mtime)` (`just now`, `5m ago`, `2h ago`, `3d ago`, then a date) and `claudeSubmenu(rows, now)` (separator, then a submenu `Recent Claude sessions` with items `claude:<uuid>` labelled `title · 2h ago`; no rows: nothing); unit tests
+- [x] `context-menu.ts`: pure `ago(now, mtime)` (`just now`, `5m ago`, `2h ago`, `3d ago`, then a date) and `claudeSubmenu(rows, now)` (separator, then a submenu `Claude Sessions` with items `claude:<uuid>` labelled `title · 2h ago`; no rows: nothing; superseded by `2026-12-09-claude-menu-new.md`: the submenu always exists with `New`); unit tests
 - [x] `sidebar.ts` / `main.ts`: ask `app.claudeSessions` before showing the menu (a failure or no answer within about 1.5 s: menu without the submenu), run `claude:` items through `app.resumeClaude`, select the returned session and focus the terminal
 
 ### Task 6: E2E and screenshot
@@ -157,8 +158,8 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 
 ## Decisions
 
-- The Claude sessions go into a submenu `Recent Claude sessions ▸`, not inline in the menu: other agents will get their own submenus beside it later. Proposed by: user. Why: keeps the menu short and leaves room for other agents.
-- Row titles: custom-title, then agent-name, then ai-title, then the first user message (the spec said custom title, else first message). Proposed by: main session, confirmed by the user. Why: real session files nearly always carry an `ai-title`, which is what Claude's own `--resume` list shows.
+- The Claude sessions go into a submenu `Claude Sessions ▸`, not inline in the menu: other agents will get their own submenus beside it later. Proposed by: user. Why: keeps the menu short and leaves room for other agents.
+- Row titles: custom-title, then agent-name, then ai-title, then the last prompt, then the first user message (the spec said custom title, else first message; the last prompt was added because `claude --resume` shows it for untitled sessions, and rows are ordered by the last in-file timestamp, as `--resume` does). Proposed by: main session, confirmed by the user. Why: real session files nearly always carry an `ai-title`, which is what Claude's own `--resume` list shows.
 - The id of a Claude session is kept in its own Model map and passed by `bar report` as an internal optional `session.setBar` param (`claudeSession`, UUID-validated, undocumented in the CLI help and `skill.md`). Proposed by: architect. Why: `memo` is wiped by `bar clear` / empty renders; the agent API stays as documented.
 - A Claude session counts as open only while a program runs in the Mindal session that reported it. Proposed by: architect. Why: no stale matches after the user quits Claude, with no hook changes.
 - Work happens in the worktree `.claude/worktrees/claude-resume-menu` on branch `worktree-claude-resume-menu`, based on `mindal-v1`. Proposed by: user. Why: keeps the main checkout untouched.
@@ -169,7 +170,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - Not done: an automated test of the native macOS submenu with real Electron menus. Proposed by: architect. Why: cannot be automated on macOS; checked on plain data and with `Menu.prototype.popup` replaced.
 - `AGENTS.md` and `ARCHITECTURE.md` are updated once, in Task 7, not per task. Proposed by: main session (declining a review finding). Why: the plan keeps all documentation in one task; the branch is merged as a whole.
 - Long project folder names: Claude Code is assumed to cut an encoded name over 200 characters to 200 plus a hash suffix (unverified); the folder is found by that 200-character prefix (the first match in sorted order).
-- Not done: an incremental cache of a growing session file (byte offset and parse state); the running session is re-read on each menu open. Proposed by: review. Why: reading is bounded to 100 files and streamed, and the complexity is not worth it for v1.
+- Not done: an incremental cache of a growing session file (byte offset and parse state); the running session is re-read on each menu open. Proposed by: review. Why: reading is bounded to 500 files (raised from 100 in `2026-12-09-claude-menu-new.md`) and streamed, and the complexity is still not worth it for v1.
 - Not done: choosing between several project folders that share the 200-character prefix by their `cwd` field. Proposed by: review. Why: needs paths over 200 characters, and the truncation rule itself is unverified.
 - A session whose input is locked (owned by an agent) counts as busy for the resume click: a new session opens beside it, the lock is never overridden. Proposed by: review, decided by the main session. Why: the user must be able to type into the Claude they resume, and the agent's lock is not ours to lift.
 - Not done: guarding against resuming the same Claude session twice in quick succession (the id is known to Mindal only after Claude's first status line report, so a second click before it can start a duplicate or type into the new Claude). Proposed by: review. Why: rare, and a short-lived map of typed ids is more state than the case is worth.
