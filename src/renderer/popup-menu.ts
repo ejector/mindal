@@ -257,7 +257,8 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
       } else if (model.submenu) {
         later('close', () => {
           model.closeSubmenu();
-          model.point(index); // the pointer rests on this row, not on the parent
+          // The pointer may have moved on to a separator or a disabled row meanwhile.
+          model.point(row.matches(':hover') ? index : null);
           render();
         });
       }
