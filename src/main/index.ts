@@ -269,13 +269,15 @@ function shutdownAndExit(): Promise<void> {
   exiting ??= (async () => {
     quitting = true;
     await coreStarted;
-    stopIpc?.();
-    stopIpc = null;
     try {
       await core?.shutdown();
     } catch (error) {
       console.error('Mindal: shutting down failed:', error);
     }
+    // Last: the window is still alive while the core shuts down, and its requests must still be
+    // answered (an error reply), not fail with "No handler registered".
+    stopIpc?.();
+    stopIpc = null;
     shutDown = true;
     tray?.destroy();
     tray = null;
