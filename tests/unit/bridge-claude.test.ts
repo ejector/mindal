@@ -75,7 +75,7 @@ afterEach(async () => {
 
 /** A core with a workspace `proj` (one idle shell session) and two Claude sessions for its folder. */
 async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-bc-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-bc-')));
   roots.push(root);
   const home = join(root, 'home');
   const cwd = join(root, 'proj');
