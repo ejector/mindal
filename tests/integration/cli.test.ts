@@ -223,6 +223,106 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await jsonError(['bar', 'clear', 'ghost', '--workspace', 'bar-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
   });
 
+  it('moves workspaces and sessions, with positions in the lists and clear errors', async () => {
+    const names = async () => (await json<Workspace[]>(['workspace', 'list'])).filter((w) => w.name.startsWith('mv-')).map((w) => w.name);
+    const a = await json<Workspace>(['workspace', 'new', 'mv-a', '--cwd', home]);
+    await ok(['workspace', 'new', 'mv-b', '--cwd', home]);
+    await ok(['workspace', 'new', 'mv-c', '--cwd', home]);
+    expect(await ok(['workspace', 'move', 'mv-a', '--to', 'last'])).toBe('');
+    expect(await names()).toEqual(['mv-b', 'mv-c', 'mv-a']);
+    const moved = await json<Workspace & { position: number }>(['workspace', 'move', 'mv-a', '--before', 'mv-b']);
+    expect(moved).toMatchObject({ id: a.id });
+    const listedWs = await json<Array<Workspace & { position: number }>>(['workspace', 'list']);
+    expect(moved.position).toBe(listedWs.findIndex((w) => w.name === 'mv-a') + 1);
+    expect(await names()).toEqual(['mv-a', 'mv-b', 'mv-c']);
+    await ok(['workspace', 'move', 'mv-a', '--after', 'mv-b']);
+    expect(await names()).toEqual(['mv-b', 'mv-a', 'mv-c']);
+    await ok(['workspace', 'move', 'mv-b', '--to', 'last']);
+    expect(await names()).toEqual(['mv-a', 'mv-c', 'mv-b']);
+    // A move to the same place still prints the object and its position.
+    const same = await json<{ position: number }>(['workspace', 'move', 'mv-a', '--before', 'mv-c']);
+    expect(await names()).toEqual(['mv-a', 'mv-c', 'mv-b']);
+    const all = await json<Array<Workspace & { position: number }>>(['workspace', 'list']);
+    expect(same.position).toBe(all.findIndex((w) => w.name === 'mv-a') + 1);
+    expect(all.map((w) => w.position)).toEqual(all.map((_, i) => i + 1));
+    // The text list is unchanged: no position column.
+    expect(await ok(['workspace', 'list'])).toMatch(/^ID\s+NAME\s+SESSIONS\s+CWD$/m);
+
+    const s1 = await ok(['session', 'new', '--workspace', 'mv-a', '--name', 'one']);
+    const s2 = await ok(['session', 'new', '--workspace', 'mv-a', '--name', 'two']);
+    await ok(['session', 'new', '--workspace', 'mv-a', '--name', 'three']);
+    const order = async () => (await json<Session[]>(['session', 'list', '--workspace', 'mv-a'])).map((s) => s.name);
+    expect(await ok(['session', 'move', s1, '--to', 'last'])).toBe('');
+    expect(await order()).toEqual(['two', 'three', 'one']);
+    expect(await json<Session & { position: number }>(['session', 'move', 'three', '--workspace', 'mv-a', '--before', s2])).toMatchObject({ name: 'three', position: 1 });
+    expect(await order()).toEqual(['three', 'two', 'one']);
+    await ok(['session', 'move', s2, '--after', 'one', '--workspace', 'mv-a']);
+    expect(await order()).toEqual(['three', 'one', 'two']);
+    const listed = await json<Array<Session & { position: number }>>(['session', 'list', '--workspace', 'mv-a']);
+    expect(listed.map((s) => s.position)).toEqual([1, 2, 3]);
+
+    // Errors: unknown names 3, bad positions and other workspaces' sessions 2.
+    expect((await jsonError(['workspace', 'move', 'mv-none', '--to', '1'])).exit).toBe(3);
+    expect((await jsonError(['workspace', 'move', 'mv-a', '--before', 'mv-none'])).exit).toBe(3);
+    expect(await jsonError(['workspace', 'move', 'mv-a', '--to', '99'])).toMatchObject({ exit: 2, code: 'invalid_params', message: expect.stringContaining('out of range') });
+    expect((await jsonError(['workspace', 'move', 'mv-a', '--before', 'mv-a'])).exit).toBe(2);
+    expect((await jsonError(['workspace', 'move', 'mv-a'])).exit).toBe(2);
+    expect((await jsonError(['workspace', 'move', 'mv-a', '--to', '0'])).exit).toBe(2);
+    expect((await jsonError(['session', 'move', 'nope', '--workspace', 'mv-a', '--to', '1'])).exit).toBe(3);
+    const other = await ok(['session', 'new', '--workspace', 'mv-b']);
+    expect((await jsonError(['session', 'move', s1, '--after', other])).exit).toBe(2);
+    await ok(['workspace', 'close', 'mv-a']);
+    await ok(['workspace', 'close', 'mv-b']);
+    await ok(['workspace', 'close', 'mv-c']);
+  });
+
+  it('shows workspaces.reordered in events, also with --workspace, and keeps the order after a restart', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'ev-a', '--cwd', home]);
+    await ok(['workspace', 'new', 'ev-b', '--cwd', home]);
+    const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
+    const children = [[], ['--workspace', 'ev-b']].map((extra) => {
+      const child = spawn(process.execPath, [CLI, 'events', ...extra], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const lines: string[] = [];
+      createInterface({ input: child.stdout }).on('line', (line) => lines.push(line));
+      return { child, lines };
+    });
+    try {
+      let to = 'last';
+      await vi.waitFor(
+        async () => {
+          await ok(['workspace', 'move', ws.id, '--to', to]);
+          to = to === 'last' ? '1' : 'last';
+          for (const { lines } of children) if (!lines.some((l) => l.includes('"workspaces.reordered"'))) throw new Error('no event yet');
+        },
+        { timeout: 10_000, interval: 200 },
+      );
+      const event = JSON.parse(children[1]!.lines.find((l) => l.includes('"workspaces.reordered"'))!) as EventMessage;
+      expect((event.data as { order: string[] }).order).toContain(ws.id);
+    } finally {
+      for (const { child } of children) child.kill('SIGTERM');
+    }
+
+    // A restart keeps the order.
+    const restartRoot = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-mv-')));
+    let first: RunCore | undefined = await startRunCore(restartRoot);
+    let second: RunCore | undefined;
+    try {
+      const names = async (c: RunCore) => JSON.parse((await c.cli(['workspace', 'list', '--json'])).stdout).map((w: Workspace) => w.name) as string[];
+      for (const name of ['r-a', 'r-b', 'r-c']) expect((await first.cli(['workspace', 'new', name, '--cwd', restartRoot])).code).toBe(0);
+      expect((await first.cli(['workspace', 'move', 'r-a', '--to', 'last'])).code).toBe(0);
+      const before = await names(first);
+      expect(before.slice(-3)).toEqual(['r-b', 'r-c', 'r-a']);
+      await first.stop();
+      first = undefined;
+      second = await startRunCore(restartRoot);
+      expect(await names(second)).toEqual(before);
+    } finally {
+      await first?.stop();
+      await second?.stop();
+      rmSync(restartRoot, { recursive: true, force: true });
+    }
+  });
+
   it('streams events as JSON lines', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'events-ws', '--cwd', home]);
     const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
