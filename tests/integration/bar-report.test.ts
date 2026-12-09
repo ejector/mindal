@@ -196,6 +196,22 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     expect(await barShow(id)).toBe('API │ $0.50');
   });
 
+  it("sends the status line's session_id (a valid one, a wrong one, none) without changing the bar or the CLI's surface", async () => {
+    const id = await newSession('claude-id');
+    const environment = env(id, MAX_5X);
+    const first = await statusLine(environment, { ...withLimits(), session_id: '11111111-2222-4333-8444-555555555555' });
+    expect(first).toEqual(SILENT);
+    const barText = await barShow(id);
+    expect(barText).not.toBe('(empty)');
+    expect(await statusLine(environment, { ...withLimits(), session_id: 'not-a-uuid' })).toEqual(SILENT);
+    expect(await statusLine(environment, { ...withLimits(), session_id: 7 })).toEqual(SILENT);
+    expect(await barShow(id)).toBe(barText);
+    // The id is internal: no CLI help and no skill text mention it.
+    const help = await core.cli(['bar', 'report', '--help']);
+    expect(help.stdout + help.stderr).not.toMatch(/claudeSession|session_id/);
+    expect(readFileSync(join(import.meta.dirname, '../../src/cli/skill.md'), 'utf8')).not.toMatch(/claudeSession|session_id/);
+  });
+
   it('does nothing without MINDAL_SESSION_ID', async () => {
     const id = await newSession('outside');
     expect(await statusLine(env(null, MAX_5X, { MINDAL_SOCKET: core.socket }), withLimits())).toEqual(SILENT);

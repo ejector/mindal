@@ -128,9 +128,9 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - [x] Unit tests (temp `CLAUDE_CONFIG_DIR`, folders with `.`/`_`, a realpath-resolved temp folder): title priority, first-message rules (meta, wrappers, tool results, array content), truncation, order, limit 30, skipping untitled files before the cap, broken/empty files, non-UUID names, missing folder, cache
 
 ### Task 2: Remember the Claude session id
-- [ ] `Model`: `claudeSessions` map (not saved, not in events); `session.setBar` takes optional `claudeSession` (UUID only, else ignored); kept when `memo` or items are cleared; removed on close and exit; `findClaudeSession(claudeId)`
-- [ ] `mindal bar report` sends `statusLine.session_id` with every report (also when the template renders no items)
-- [ ] Unit and integration tests (`bar report` through the bundled CLI with `claudeEnv()`): id stored, survives `bar clear`/`bar set`, dropped on close/exit, invalid id ignored; the CLI help and `skill.md` do not mention the param
+- [x] `Model`: `claudeSessions` map (not saved, not in events); `session.setBar` takes optional `claudeSession` (UUID only, else ignored); kept when `memo` or items are cleared; removed on close and exit; `findClaudeSession(claudeId)`
+- [x] `mindal bar report` sends `statusLine.session_id` with every report (also when the template renders no items)
+- [x] Unit and integration tests (`bar report` through the bundled CLI with `claudeEnv()`): id stored, survives `bar clear`/`bar set`, dropped on close/exit, invalid id ignored; the CLI help and `skill.md` do not mention the param
 
 ### Task 3: Resume in main
 - [ ] `bridge.ts`: `app.claudeSessions {workspace?|session?}` → rows with `open` (Mindal session that runs it now: id remembered and `runningPrograms` has it); cwd from the session, else its workspace
