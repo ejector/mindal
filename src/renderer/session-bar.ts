@@ -8,7 +8,7 @@
 // now. A spacer is an empty inline-block whose width `layout()` sets from the line's free width
 // (the line keeps its inline layout, so a too-long line is still cut at the right with `…`). See
 // `src/core/bar.ts`.
-import { barItemText, barShown, itemVisible, nextBarChange } from '../core/bar';
+import { barItemText, barShown, itemVisible, joinBarParts, nextBarChange } from '../core/bar';
 import type { BarItem } from '../core/types';
 
 /** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
@@ -43,43 +43,34 @@ export class SessionBar {
   show(items: readonly BarItem[]): void {
     this.items = items;
     const json = JSON.stringify(items);
-    if (json !== this.drawn) {
+    const rebuilt = json !== this.drawn;
+    if (rebuilt) {
       this.drawn = json;
       this.build();
     }
-    this.refresh();
+    this.refresh(rebuilt);
   }
 
   /**
-   * The line's text as drawn, read from the shown spans: their text, a run of spacers between two
-   * of them as two spaces, as `barText` writes it ('' when hidden). E2E tests and diagnostics
-   * (`mindalDebug.bar()`): it changes only when the line is redrawn.
+   * The line's text as drawn, read from the shown spans and joined with `barText`'s spacer rule
+   * (`joinBarParts`: a run of spacers between two of them as two spaces; '' when hidden). E2E tests
+   * and diagnostics (`mindalDebug.bar()`): it changes only when the line is redrawn.
    */
   text(): string {
     if (this.element.hidden) return '';
-    let text = '';
-    let drawn = false;
-    let spaced = false;
-    for (const { span, item } of this.spans) {
-      if (span.hidden) continue;
-      if (item.type === 'spacer') {
-        spaced = drawn;
-        continue;
-      }
-      if (spaced) text += '  ';
-      spaced = false;
-      drawn = true;
-      text += span.textContent ?? '';
-    }
-    return text;
+    return joinBarParts(
+      this.spans
+        .filter(({ span }) => !span.hidden)
+        .map(({ span, item }) => ({ spacer: item.type === 'spacer', text: span.textContent ?? '' })),
+    );
   }
 
   /**
    * Gives the spacers the line's free width: the content width minus the drawn items' width (both
    * fractional, from `getBoundingClientRect()`; `clientWidth` is rounded and may be wider than the
    * box), shared equally and floored (never negative), so the spacers never make the line overflow and
-   * shrink to nothing first when it is too narrow. Runs after the texts change, on a resize of the
-   * line, once the fonts load and when the app settings change (the text size). Nothing is
+   * shrink to nothing first when it is too narrow. Runs after a rebuild or a redraw that changed a
+   * span's text or visibility (not on every `show`: it forces a layout), on a resize of the line, once the fonts load and when the app settings change (the text size). Nothing is
    * measured while the line is hidden.
    */
   layout(): void {
@@ -125,21 +116,34 @@ export class SessionBar {
     this.element.replaceChildren(...this.spans.map(({ span }) => span));
   }
 
-  /** Writes the texts and visibility that changed as of now, and arms the timer for the next change. */
-  private refresh(): void {
+  /**
+   * Writes the texts and visibility that changed as of now, lays the spacers out again when
+   * something changed (or `rebuilt`: new spans), and arms the timer for the next change.
+   */
+  private refresh(rebuilt = false): void {
     const now = nowSeconds();
+    let changed = rebuilt;
     for (const { span, item } of this.spans) {
       const visible = itemVisible(item, now);
-      if (span.hidden === visible) span.hidden = !visible;
+      if (span.hidden === visible) {
+        span.hidden = !visible;
+        changed = true;
+      }
       const text = barItemText(item, now);
-      if (span.textContent !== text) span.textContent = text;
+      if (span.textContent !== text) {
+        span.textContent = text;
+        changed = true;
+      }
     }
     // The line goes while no item but separators and spacers is shown, as for an empty bar.
     const shown = barShown(this.items, now);
-    if (this.element.hidden === shown) this.element.hidden = !shown;
+    if (this.element.hidden === shown) {
+      this.element.hidden = !shown;
+      changed = true;
+    }
     // The error message keeps clear of the line only while it is shown.
     document.body.classList.toggle('has-session-bar', shown);
-    this.layout();
+    if (changed) this.layout();
     clearTimeout(this.timer);
     this.timer = 0;
     const next = nextBarChange(this.items, now);

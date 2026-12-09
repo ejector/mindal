@@ -93,7 +93,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session close <s>` | close a session (its processes are stopped) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
-| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width) (`mindal bar set --help` lists their fields) |
+| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; `mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
 | `mindal bar clear <s>` | clear a session's bar |
 | `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |

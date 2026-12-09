@@ -283,27 +283,45 @@ export function barShown(items: readonly BarItem[], now: number): boolean {
   return items.some((item) => !isLayoutItem(item) && itemVisible(item, now));
 }
 
+/** One shown item of the line for `joinBarParts`: whether it is a spacer, and its text. */
+export interface BarPart {
+  spacer: boolean;
+  text: string;
+}
+
 /**
- * The bar as plain text at `now` (Unix seconds): the texts of the items shown then, back to back;
- * each run of spacers between two drawn items is two spaces, a run at the start or the end
- * nothing.
+ * The shown items' texts back to back; each run of spacers between two drawn items is two spaces,
+ * a run at the start or the end nothing. `barText` and the window's `SessionBar.text()` (which
+ * reads its drawn spans) both join with it.
  */
-export function barText(items: readonly BarItem[], now: number): string {
+export function joinBarParts(parts: Iterable<BarPart>): string {
   let text = '';
   let drawn = false;
   let spaced = false;
-  for (const item of items) {
-    if (!itemVisible(item, now)) continue;
-    if (item.type === 'spacer') {
+  for (const part of parts) {
+    if (part.spacer) {
       spaced = drawn;
       continue;
     }
     if (spaced) text += '  ';
     spaced = false;
     drawn = true;
-    text += barItemText(item, now);
+    text += part.text;
   }
   return text;
+}
+
+/**
+ * The bar as plain text at `now` (Unix seconds): the texts of the items shown then, joined by
+ * `joinBarParts` (each run of spacers between two drawn items is two spaces, a run at the start
+ * or the end nothing).
+ */
+export function barText(items: readonly BarItem[], now: number): string {
+  return joinBarParts(
+    items
+      .filter((item) => itemVisible(item, now))
+      .map((item) => ({ spacer: item.type === 'spacer', text: barItemText(item, now) })),
+  );
 }
 
 /**

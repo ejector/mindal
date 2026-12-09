@@ -69,7 +69,7 @@ window draws under the selected session's terminal; plan in
 | --- | --- | --- | --- |
 | IDs | `src/core/ids.ts` | short prefixed IDs (`ws_…`, `s_…`), never reused within a state | **implemented** |
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules, session bars | **implemented** (state only; processes follow its events) |
-| Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown, a time and the line (`meterText`, `formatRemaining`, `timeText`, `barItemText`, `barText`), which items are shown when (`itemVisible`, `countdownTarget`, `timeTarget`) and the line's next change (`nextBarChange`); no Node APIs: the renderer and the CLI import it | **implemented** |
+| Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown, a time and the line (`meterText`, `formatRemaining`, `timeText`, `barItemText`, `barText`, `joinBarParts`), which items are shown when (`itemVisible`, `countdownTarget`, `timeTarget`) and the line's next change (`nextBarChange`); no Node APIs: the renderer and the CLI import it | **implemented** |
 | Settings | `src/core/settings-table.ts`, `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment) and their defaults (`defaultSettings`) in `settings-table.ts` (no Node APIs, no YAML: the Model's defaults come from there), parsing with errors (`parseSettings`), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettings`, `ensureSettingsFile`), the file a write goes to through a symbolic link (`linkTarget`) and editing one value in place (`setSettingInText`); the window's CSS variables and message from them (`app-settings.ts`, no DOM) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
@@ -681,10 +681,12 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the free width (the content width minus the drawn items' width, from the first and the last
   shown span's rectangles) shared equally and floored, never negative, so a too-long line is
   still cut at the right with `…` (`nowrap`, `text-overflow: ellipsis`; a flex line would lose
-  it) and the spacers shrink to nothing first. It runs after each redraw, from a
+  it) and the spacers shrink to nothing first. It runs after a rebuild and after a redraw that
+  changed a span's text or visibility (not on every `show`: it forces a layout), from a
   `ResizeObserver` on the line (window and sidebar resizes), once `document.fonts.ready`, and
   from `applySettings` (the text size changes the widths without resizing the line); nothing is
-  measured while the line is hidden. `text()` (`mindalDebug.bar()`) is `barText`. It is rebuilt only when
+  measured while the line is hidden. `text()` (`mindalDebug.bar()`) reads the shown spans and
+  joins them with `barText`'s spacer rule (`joinBarParts` in `src/core/bar.ts`). It is rebuilt only when
   the items change; spans outside their `from`/`until` are `hidden`, and one timer, armed for
   `nextBarChange` (+10 ms, at most an hour ahead), rewrites the countdowns' and times' text and
   the spans' visibility, then arms the next. An empty bar hides the line (no height), and so
