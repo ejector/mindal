@@ -825,23 +825,25 @@ Mindal is not running.
 
 | Command | Request | Plain output |
 | --- | --- | --- |
-| `workspace list` | `workspace.list` | table `ID NAME SESSIONS CWD` (nothing when empty) |
+| `workspace list` | `workspace.list` | table `ID NAME SESSIONS CWD` (nothing when empty); `--json` adds a 1-based `position` to each workspace |
 | `workspace new <name> [--cwd dir]` | `workspace.create` (cwd resolved against the CLI's folder, default the CLI's folder) | the ID |
 | `workspace rename <W> <name>` / `close <W>` | `workspace.rename` / `workspace.close` | nothing |
-| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty) |
+| `workspace move <W> (--to N\|last \| --before X \| --after X)` | `workspace.move` (exactly one of the three, checked before connecting: none, several, `--to` 0, negative or not a number exit 2; `to` is the final 1-based position) | nothing; `--json` the moved workspace with its `position`, also when nothing moved |
+| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty); `--json` adds a 1-based `position` to each session (within its workspace) |
 | `session new --workspace W [--name] [--cwd] [--exec]` | `session.create` with `owner = MINDAL_SESSION_ID` (cwd resolved against the CLI's folder) | the ID |
 | `session read <s> [--lines N]` | `session.read` | the text (nothing when empty) |
 | `session write <s> <text> [--timeout sec]` | `session.write` (never presses Enter) | nothing |
 | `session press <s> <key>` | `session.press` | nothing |
 | `session wait <s> (--status a,b \| --exit) [--timeout sec]` | `session.wait` | the status reached, or the exit code (`unknown` when there is none) |
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
+| `session move <s> [--workspace W] (--to N\|last \| --before X \| --after X)` | `session.move` (as `workspace move`; `X` is a session of the same workspace) | nothing; `--json` the moved session with its `position` |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: none for a nested `claude`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
 | `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; a run of spacers between items as two spaces; or `(empty)` when no item but separators and spacers is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
 | `bar report` | — without `MINDAL_SESSION_ID` or for a nested `claude`; else `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` for `$MINDAL_SESSION_ID` with `memo: {limits}` and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
-| `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted |
+| `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
 | `settings set <key> <value>` | — (edits `<dataDir>/settings.yaml`, or the default text when it is missing, with `setSettingInText` and `atomicWrite`, keeping the file's mode; a symbolic link stays and its file is written (`linkTarget`); a running Mindal picks the change up through its watcher) | `<key> set in <path>`, then the file's other problems; an unknown key, a wrong value, or a file that does not parse (named with its YAML problem and line, left as it is) is a usage error (exit 2) |
 | `skill show` | — | `src/cli/skill.md` |

@@ -26,12 +26,19 @@ mindal session list --workspace demo
 mindal session new --workspace demo --name worker   # prints the session ID; runs a shell
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
 mindal session rename <s> new-name
+mindal workspace move demo --before other   # reorder; also --after X or --to N|last
+mindal session move <s> --after <other-s>   # only inside its own workspace
 mindal session close <s>            # kills its processes
 mindal workspace close demo         # closes all its sessions
 ```
 
 A `--name` already used in the workspace is an error (as for `rename`): pick another name or
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
+
+Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
+`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; `--to` is the final
+position after the move. Prefer `--before`/`--after` to `list` + `--to N`: the user or another
+agent can reorder between your calls. `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. Close the sessions you no longer need.
@@ -375,5 +382,8 @@ and `--help`.
 | 4 | Mindal is not running |
 
 Other commands: `mindal events` prints events as JSON lines until interrupted
-(`settings.changed` carries the settings in use and the file's problems);
+(`settings.changed` carries the settings in use and the file's problems;
+`workspaces.reordered` carries `{order}`, the workspace IDs in their new order; a workspace's
+session order is `sessions` of `workspace.updated`: compare it with the previous array, because
+that event has other causes too);
 `mindal <command> --help` describes each command.

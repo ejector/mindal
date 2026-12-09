@@ -146,6 +146,43 @@ function silent(json: unknown): Output {
   return { json, text: null };
 }
 
+/** The `--to` / `--before` / `--after` options of a move command (exactly one, checked here). */
+const MOVE_OPTIONS: OptionSpec[] = [
+  { name: 'to', value: 'N|last', help: 'the final 1-based position (a whole number from 1, or `last`)' },
+  { name: 'before', value: 'X', help: 'place it just before this one (the same kind, ID or name)' },
+  { name: 'after', value: 'X', help: 'place it just after this one (the same kind, ID or name)' },
+];
+const MOVE_DETAILS = [
+  'Give exactly one of --to, --before and --after. --to is the position the item has after the',
+  'move (1 is the first). Prefer --before/--after to `list` + --to: the order can change between calls.',
+];
+
+/** The position part of a move request: `{to}`, `{before}` or `{after}`; a usage error for none, several or a bad `--to`. */
+function moveTarget(ctx: Context, help: string): Record<string, unknown> {
+  const given = (['to', 'before', 'after'] as const).filter((name) => ctx.options[name] !== undefined);
+  if (given.length !== 1) throw new UsageError('Give exactly one of --to, --before and --after', help);
+  const name = given[0]!;
+  const value = stringOption(ctx, name);
+  if (value === undefined || value === '') throw new UsageError(`--${name} needs a value`, help);
+  if (name !== 'to') return { [name]: value };
+  if (value === 'last') return { to: 'last' };
+  if (!/^\d+$/.test(value) || Number(value) < 1 || !Number.isSafeInteger(Number(value))) {
+    throw new UsageError(`--to must be a whole number from 1, or last: ${value}`, help);
+  }
+  return { to: Number(value) };
+}
+
+/** Each object with its 1-based `position` in its group (`group` says which one). */
+function withPositions<T>(items: T[], group: (item: T) => string): Array<T & { position: number }> {
+  const counts = new Map<string, number>();
+  return items.map((item) => {
+    const key = group(item);
+    const position = (counts.get(key) ?? 0) + 1;
+    counts.set(key, position);
+    return { ...item, position };
+  });
+}
+
 /**
  * Rows as columns separated by two spaces (the last column is not padded); control characters
  * in cells (line breaks, tabs, escapes: C0, DEL and C1) become spaces, so an agent's status
@@ -274,7 +311,7 @@ export const COMMANDS: Command[] = [
     options: [],
     run: async (ctx) => {
       const workspaces = (await ctx.call('workspace.list')) as Workspace[];
-      return { json: workspaces, text: formatWorkspaces(workspaces) };
+      return { json: withPositions(workspaces, () => ''), text: formatWorkspaces(workspaces) };
     },
   },
   {
@@ -299,6 +336,19 @@ export const COMMANDS: Command[] = [
   },
   {
     noun: 'workspace',
+    verb: 'move',
+    summary: 'Move a workspace to another place in the list',
+    details: MOVE_DETAILS,
+    args: [WORKSPACE_ARG],
+    options: MOVE_OPTIONS,
+    run: async (ctx) => {
+      const target = moveTarget(ctx, 'mindal workspace move');
+      const ws = (await ctx.call('workspace.move', { workspace: ctx.args.W, ...target })) as Workspace & { position: number };
+      return { json: ws, text: null };
+    },
+  },
+  {
+    noun: 'workspace',
     verb: 'close',
     summary: 'Close a workspace and all its sessions',
     args: [WORKSPACE_ARG],
@@ -314,7 +364,7 @@ export const COMMANDS: Command[] = [
     run: async (ctx) => {
       const workspace = stringOption(ctx, 'workspace');
       const sessions = (await ctx.call('session.list', workspace === undefined ? {} : { workspace })) as Session[];
-      if (ctx.json) return { json: sessions, text: null };
+      if (ctx.json) return { json: withPositions(sessions, (s) => s.workspace), text: null };
       const workspaces = (await ctx.call('workspace.list')) as Workspace[];
       return { json: sessions, text: formatSessions(sessions, new Map(workspaces.map((ws) => [ws.id, ws.name]))) };
     },
@@ -444,6 +494,19 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG, { name: 'name', help: 'the new name (unique in the workspace)' }],
     options: [SESSION_WORKSPACE],
     run: async (ctx) => silent(await ctx.call('session.rename', { ...sessionRef(ctx), name: ctx.args.name })),
+  },
+  {
+    noun: 'session',
+    verb: 'move',
+    summary: "Move a session to another place in its workspace's list",
+    details: [...MOVE_DETAILS, 'A session moves only inside its own workspace.', ...SESSION_REF_DETAILS],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE, ...MOVE_OPTIONS],
+    run: async (ctx) => {
+      const target = moveTarget(ctx, 'mindal session move');
+      const session = (await ctx.call('session.move', { ...sessionRef(ctx), ...target })) as Session & { position: number };
+      return { json: session, text: null };
+    },
   },
   {
     noun: 'session',

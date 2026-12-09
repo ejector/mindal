@@ -45,6 +45,55 @@ function usage(argv: string[]): UsageError {
   throw new Error(`no usage error for ${argv.join(' ')}`);
 }
 
+describe('move commands', () => {
+  async function runMove(argv: string[]) {
+    const parsed = command(argv);
+    return parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: '/',
+      print: () => undefined,
+      readStdin: async () => '',
+      call: async () => {
+        throw new Error('connected');
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+  }
+
+  it('lists --to, --before and --after in the help', () => {
+    for (const noun of ['workspace', 'session']) {
+      const parsed = command([noun, 'move', 'x']);
+      expect(parsed.command.options.map((o) => o.name)).toEqual(expect.arrayContaining(['to', 'before', 'after']));
+    }
+  });
+
+  it('checks the position options before connecting', async () => {
+    const bad = [
+      ['workspace', 'move', 'a'],
+      ['workspace', 'move', 'a', '--to', '1', '--before', 'b'],
+      ['workspace', 'move', 'a', '--before', 'b', '--after', 'c'],
+      ['workspace', 'move', 'a', '--to', '0'],
+      ['workspace', 'move', 'a', '--to', '-1'],
+      ['workspace', 'move', 'a', '--to', 'x'],
+      ['workspace', 'move', 'a', '--to', '1.5'],
+      ['session', 'move', 's_ab12'],
+      ['session', 'move', 's_ab12', '--to', 'first'],
+    ];
+    for (const argv of bad) {
+      await expect(runMove(argv), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
+    }
+    // A good one gets as far as connecting.
+    for (const argv of [['workspace', 'move', 'a', '--to', 'last'], ['session', 'move', 's_ab12', '--after', 'b']]) {
+      await expect(runMove(argv)).rejects.toThrow('connected');
+    }
+  });
+});
+
 describe('parseArgs', () => {
   it('finds the command, its arguments and options', () => {
     const parsed = command(['session', 'write', 'worker', '--workspace', 'demo', 'echo hi']);
@@ -126,6 +175,7 @@ describe('parseArgs', () => {
       'workspace list',
       'workspace new',
       'workspace rename',
+      'workspace move',
       'workspace close',
       'session list',
       'session new',
@@ -134,6 +184,7 @@ describe('parseArgs', () => {
       'session press',
       'session wait',
       'session rename',
+      'session move',
       'session close',
       'status set',
       'bar set',
