@@ -8,9 +8,9 @@
 // Up/Down then move through workspaces and sessions (a session is selected as it is reached),
 // Enter on macOS / F2 on Windows and Linux renames the item, Esc goes back to the terminal (as
 // does Enter on Windows and Linux). Clicking a session puts the focus into its terminal.
-import type { Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
-import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU } from './context-menu';
+import { CLAUDE_ITEM_PREFIX, CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudeSubmenu } from './context-menu';
 import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
 
@@ -29,7 +29,17 @@ export interface SidebarActions {
   renameWorkspace(id: WorkspaceId, name: string): Promise<void>;
   /** Shows a context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
   contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null>;
+  /** The recent Claude sessions of a workspace's or a session's folder (rejects on failure). */
+  claudeSessions(target: ClaudeTarget): Promise<ClaudeSessionOffer[]>;
+  /** Resumes a Claude session from the menu: selects the session it runs in and focuses its terminal. */
+  resumeClaude(target: ClaudeTarget, claude: string): Promise<void>;
 }
+
+/** What a Claude sessions menu belongs to. */
+export type ClaudeTarget = { workspace: WorkspaceId } | { session: SessionId };
+
+/** How long the menu waits for the Claude sessions before it shows without them. */
+const CLAUDE_ROWS_TIMEOUT_MS = 1500;
 
 type Editing = { kind: 'workspace' | 'session'; id: string };
 /** A sidebar item: a workspace row or a session row. */
@@ -287,16 +297,36 @@ export class Sidebar {
     });
   }
 
+  /** The Claude sessions to offer; none on a failure or when main takes too long. */
+  private async claudeRows(target: ClaudeTarget): Promise<ClaudeSessionOffer[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<ClaudeSessionOffer[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), CLAUDE_ROWS_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([this.actions.claudeSessions(target).catch(() => []), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
     row.classList.add('context-target');
     let picked: string | null;
     try {
-      picked = await this.actions.contextMenu(kind === 'session' ? SESSION_MENU : WORKSPACE_MENU, x, y);
+      const target: ClaudeTarget = kind === 'session' ? { session: id } : { workspace: id };
+      const extra = claudeSubmenu(await this.claudeRows(target), Date.now());
+      picked = await this.actions.contextMenu([...(kind === 'session' ? SESSION_MENU : WORKSPACE_MENU), ...extra], x, y);
     } finally {
       row.classList.remove('context-target');
     }
     // An agent may have closed the item while the menu was open: its items have nothing to act on.
     if (kind === 'session' ? !this.state.session(id) : !this.state.workspace(id)) return;
+    if (picked?.startsWith(CLAUDE_ITEM_PREFIX)) {
+      const target: ClaudeTarget = kind === 'session' ? { session: id } : { workspace: id };
+      void this.actions.resumeClaude(target, picked.slice(CLAUDE_ITEM_PREFIX.length)).catch(() => {});
+      return;
+    }
     switch (picked) {
       case CONTEXT_ITEM.sessionRename:
         this.startRename('session', id);

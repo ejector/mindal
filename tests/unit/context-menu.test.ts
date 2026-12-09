@@ -1,7 +1,7 @@
 // The sidebar's context menus (`src/renderer/context-menu.ts`): the item lists and the popup's state.
 import { describe, expect, it } from 'vitest';
 import type { PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
-import { CONTEXT_ITEM, PopupModel, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
+import { CONTEXT_ITEM, PopupModel, ago, claudeSubmenu, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
 
 const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
 const separator: PageMenuLeaf = { kind: 'separator' };
@@ -280,5 +280,28 @@ describe('PopupModel submenus', () => {
     model.point(3);
     expect(model.submenu).toBeNull();
     expect(model.activeItem).toBe(3);
+  });
+});
+
+describe('Claude sessions submenu', () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  it('ago gives short relative times, then a date', () => {
+    expect(ago(now, now - 10_000)).toBe('just now');
+    expect(ago(now, now + 5_000)).toBe('just now');
+    expect(ago(now, now - 5 * 60_000)).toBe('5m ago');
+    expect(ago(now, now - 2 * 3600_000)).toBe('2h ago');
+    expect(ago(now, now - 3 * 86400_000)).toBe('3d ago');
+    expect(ago(now, now - 10 * 86400_000)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+  it('builds a separator and a submenu, or nothing', () => {
+    expect(claudeSubmenu([], now)).toEqual([]);
+    const [sep, sub] = claudeSubmenu([{ id: 'abc', title: 'Fix bug', mtime: now - 2 * 3600_000 }], now);
+    expect(sep).toEqual({ kind: 'separator' });
+    expect(sub).toEqual({
+      kind: 'submenu',
+      label: 'Recent Claude sessions',
+      enabled: true,
+      items: [{ kind: 'item', id: 'claude:abc', label: 'Fix bug · 2h ago', accelerator: null, enabled: true }],
+    });
   });
 });

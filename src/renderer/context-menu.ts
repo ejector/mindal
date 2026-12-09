@@ -7,7 +7,7 @@
 // it is open the arrow keys, Home, End and Enter work on it, Left and Escape close it (Escape
 // first, then the menu). Left and Right live here and not in `menu-model.ts`, where they switch
 // the title bar's top-level menus.
-import type { PageMenuItem } from '../preload/messages';
+import type { PageMenuItem, PageMenuLeaf } from '../preload/messages';
 import { navigable, runnable, stepItem, type MenuAction } from './menu-model';
 
 /** The ids of the context menus' items: the sidebar runs them. */
@@ -19,7 +19,7 @@ export const CONTEXT_ITEM = {
   workspaceClose: 'workspace.close',
 } as const;
 
-const item = (id: string, label: string): PageMenuItem => ({ kind: 'item', id, label, accelerator: null, enabled: true });
+const item = (id: string, label: string): PageMenuLeaf => ({ kind: 'item', id, label, accelerator: null, enabled: true });
 
 /** A session row's menu. */
 export const SESSION_MENU: readonly PageMenuItem[] = [
@@ -33,6 +33,38 @@ export const WORKSPACE_MENU: readonly PageMenuItem[] = [
   item(CONTEXT_ITEM.workspaceRename, 'Rename…'),
   item(CONTEXT_ITEM.workspaceClose, 'Close Workspace'),
 ];
+
+/** The prefix of the ids of the Claude sessions submenu's items: `claude:<uuid>`. */
+export const CLAUDE_ITEM_PREFIX = 'claude:';
+
+/** How long ago `mtime` was, for a menu label: `just now`, `5m ago`, `2h ago`, `3d ago`, then a date. */
+export function ago(now: number, mtime: number): string {
+  const seconds = Math.max(0, Math.floor((now - mtime) / 1000));
+  if (seconds < 60) return 'just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const date = new Date(mtime);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** A separator and the `Recent Claude sessions` submenu for the rows; nothing when there are none. */
+export function claudeSubmenu(rows: readonly { id: string; title: string; mtime: number }[], now: number): PageMenuItem[] {
+  if (rows.length === 0) return [];
+  return [
+    { kind: 'separator' },
+    {
+      kind: 'submenu',
+      label: 'Recent Claude sessions',
+      enabled: true,
+      items: rows.map((row) => item(CLAUDE_ITEM_PREFIX + row.id, `${row.title} · ${ago(now, row.mtime)}`)),
+    },
+  ];
+}
 
 const NONE: MenuAction = { kind: 'none' };
 

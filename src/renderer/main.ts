@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { Session, SessionId, SettingsState, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, Session, SessionId, SettingsState, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -222,6 +222,20 @@ const actions = {
   },
 };
 
+/** Settles once the window's state has the session (its event may come after the answer), or after 2 s. */
+function whenKnown(id: SessionId): Promise<void> {
+  if (state.session(id)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = (): void => {
+      off();
+      clearTimeout(timer);
+      resolve();
+    };
+    const off = state.onChange(() => state.session(id) && done());
+    const timer = setTimeout(done, 2000);
+  });
+}
+
 const sidebar = new Sidebar(
   sidebarElement,
   state,
@@ -230,6 +244,14 @@ const sidebar = new Sidebar(
     newSession: (workspace) => void actions.newSession(workspace),
     newWorkspace: () => void actions.newWorkspace(),
     contextMenu,
+    async claudeSessions(target) {
+      return (await api.invoke<{ rows: ClaudeSessionOffer[] }>('app.claudeSessions', target)).rows;
+    },
+    async resumeClaude(target, claude) {
+      const { session } = await api.invoke<{ session: SessionId }>('app.resumeClaude', { ...target, claude });
+      await whenKnown(session);
+      actions.selectSession(session);
+    },
   },
   api.platform,
 );
