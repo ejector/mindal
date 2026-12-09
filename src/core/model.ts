@@ -144,6 +144,42 @@ function optionalCwd(params: Params): string | undefined {
 }
 
 /**
+ * Where `id` goes in `order` for the move parameters `to` / `before` / `after` (exactly one):
+ * the new order, its final 1-based position and whether it differs from the old order.
+ * `resolve` turns a `before` / `after` reference into an ID.
+ */
+function moveTarget(
+  order: string[],
+  id: string,
+  params: Record<string, unknown>,
+  kind: 'workspace' | 'session',
+  resolve: (ref: string) => string,
+): { order: string[]; position: number; moved: boolean } {
+  const given = (['to', 'before', 'after'] as const).filter((k) => params[k] !== undefined && params[k] !== null);
+  if (given.length !== 1) throw new MindalError('invalid_params', 'Give exactly one of to, before, after');
+  const rest = order.filter((x) => x !== id);
+  let index: number;
+  if (given[0] === 'to') {
+    const to = params.to;
+    if (to !== 'last' && !(typeof to === 'number' && Number.isInteger(to) && to >= 1)) {
+      throw new MindalError('invalid_params', 'to must be a whole number from 1, or "last"');
+    }
+    const position = to === 'last' ? order.length : (to as number);
+    if (position > order.length) throw new MindalError('invalid_params', `position ${position} out of range 1..${order.length}`);
+    index = position - 1;
+  } else {
+    const key: 'before' | 'after' = given[0] === 'before' ? 'before' : 'after';
+    const ref = params[key];
+    if (typeof ref !== 'string' || ref === '') throw new MindalError('invalid_params', `${key} must be a ${kind}`);
+    const anchor = resolve(ref);
+    if (anchor === id) throw new MindalError('invalid_params', `Cannot move a ${kind} ${key} itself`);
+    index = rest.indexOf(anchor) + (key === 'after' ? 1 : 0);
+  }
+  const next = [...rest.slice(0, index), id, ...rest.slice(index)];
+  return { order: next, position: index + 1, moved: next.some((x, i) => x !== order[i]) };
+}
+
+/**
  * The program name of an exec command line: the basename of its first word, skipping leading
  * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`). The words
  * are split as `execPlan` splits them for the same platform, so the name matches the program it checks.
@@ -334,6 +370,25 @@ export class Model {
     return clone(ws);
   }
 
+  /**
+   * `{workspace, to? | before? | after?}`: exactly one of the three. `to` is the final 1-based
+   * position (an integer, or `'last'`); `before` / `after` name another workspace. Emits
+   * `workspaces.reordered` unless the workspace stays where it is. Returns it with its `position`.
+   */
+  moveWorkspace(params: Params): Workspace & { position: number } {
+    const ws = this.findWorkspace(params?.workspace);
+    const order = [...this.workspaces.keys()];
+    const target = moveTarget(order, ws.id, params ?? {}, 'workspace', (ref) => this.findWorkspace(ref).id);
+    if (target.moved) {
+      const next = new Map<WorkspaceId, Workspace>();
+      for (const id of target.order) next.set(id, this.workspaces.get(id)!);
+      this.workspaces.clear();
+      for (const [id, w] of next) this.workspaces.set(id, w);
+      this.emitEvent('workspaces.reordered', { order: target.order });
+    }
+    return { ...clone(ws), position: target.position };
+  }
+
   /** `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. */
   closeWorkspace(params: Params): Workspace {
     const ws = this.findWorkspace(params?.workspace);
@@ -426,6 +481,28 @@ export class Model {
     s.name = name;
     this.emitEvent('session.updated', s);
     return clone(s);
+  }
+
+  /**
+   * `{session, workspace?, to? | before? | after?}`: as `moveWorkspace`, within the session's
+   * workspace; `before` / `after` must be sessions of that workspace. Emits `workspace.updated`
+   * (its `sessions` in the new order) unless the session stays where it is.
+   */
+  moveSession(params: Params): Session & { position: number } {
+    const s = this.findSession(params);
+    const ws = this.workspaces.get(s.workspace)!;
+    const target = moveTarget(ws.sessions, s.id, params ?? {}, 'session', (ref) => {
+      const byId = this.sessions.get(ref);
+      if (byId && byId.workspace !== s.workspace) {
+        throw new MindalError('invalid_params', `Session ${byId.id} is not in workspace ${ws.name}`);
+      }
+      return this.findSession({ session: ref, workspace: s.workspace }).id;
+    });
+    if (target.moved) {
+      ws.sessions = target.order;
+      this.emitEvent('workspace.updated', ws);
+    }
+    return { ...clone(s), position: target.position };
   }
 
   /** `{session, workspace?}`: removes the session (`session.closed`, then `workspace.updated`). */

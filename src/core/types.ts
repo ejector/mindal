@@ -132,6 +132,7 @@ export const EVENTS = [
   'workspace.created',
   'workspace.updated',
   'workspace.closed',
+  'workspaces.reordered',
   'session.created',
   'session.updated',
   'session.exited',
@@ -143,10 +144,17 @@ export const EVENTS = [
 export type EventName = (typeof EVENTS)[number];
 
 /**
- * Events about a workspace carry the workspace, `settings.changed` the settings in use, all others
- * the session (full object after the change).
+ * Events about a workspace carry the workspace, `workspaces.reordered` the full list of workspace
+ * IDs in their new order, `settings.changed` the settings in use, all others the session (full
+ * object after the change). (`workspaces.` does not match `workspace.`.)
  */
-export type EventData<E extends EventName> = E extends `workspace.${string}` ? Workspace : E extends 'settings.changed' ? SettingsState : Session;
+export type EventData<E extends EventName> = E extends `workspace.${string}`
+  ? Workspace
+  : E extends 'workspaces.reordered'
+    ? { order: WorkspaceId[] }
+    : E extends 'settings.changed'
+      ? SettingsState
+      : Session;
 
 /** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
