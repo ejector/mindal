@@ -4,7 +4,6 @@
 // keeping its clicks over the handle, the width kept across a relaunch, a drag over the title bar
 // that sends no mouse event to the program in the terminal, and the sidebar shrinking with the
 // window and growing back to the chosen width.
-import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import {
@@ -18,6 +17,7 @@ import {
   terminalText,
   typeCommand,
   windows,
+  removeTempDir,
 } from './helpers';
 
 /** `#sidebar`'s computed CSS `width`, in pixels (its 1 px border comes on top). */
@@ -122,7 +122,7 @@ test('dragging the sidebar edge resizes it, refits the terminal and is kept acro
   } finally {
     // Closed before the folder goes, also when an assertion failed (it may be closed already).
     await launched?.app.close().catch(() => {});
-    rmSync(dataDir, { recursive: true, force: true });
+    removeTempDir(dataDir);
   }
 });
 
