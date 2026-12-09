@@ -23,19 +23,21 @@ describe('parseBarItems', () => {
       { type: 'meter', value: 0.25, width: 10, color: 'yellow', title: '5-hour limit' },
       { type: 'countdown', to: 1_800_000_000, done: 'reset', color: 'dim' },
       { type: 'text', text: '' },
+      { type: 'spacer' },
     ];
     expect(parseBarItems(items)).toEqual(items);
     expect(parseBarItems([])).toEqual([]);
   });
 
-  it('drops unknown keys and absent optional fields, also on separators', () => {
+  it('drops unknown keys and absent optional fields, also on separators and spacers', () => {
     expect(
       parseBarItems([
         { type: 'text', text: 'a', font: 'bold', color: null, title: undefined },
         { type: 'separator', color: 'red', title: 'x', text: 'y' },
         { type: 'meter', value: 1, width: null, glyphs: '#-' },
+        { type: 'spacer', color: 'blue', title: 'x', from: 1, until: 2, width: 40 },
       ]),
-    ).toEqual([{ type: 'text', text: 'a' }, { type: 'separator' }, { type: 'meter', value: 1 }]);
+    ).toEqual([{ type: 'text', text: 'a' }, { type: 'separator' }, { type: 'meter', value: 1 }, { type: 'spacer' }]);
   });
 
   it('clamps a meter value to 0–1 and its width to 1–20, rounded', () => {
@@ -61,7 +63,7 @@ describe('parseBarItems', () => {
     expect(problem(Array.from({ length: 65 }, () => ({ type: 'separator' })))).toBe('items: at most 64 (got 65)');
     expect(parseBarItems(Array.from({ length: 64 }, () => ({ type: 'separator' })))).toHaveLength(64);
     expect(problem([{ type: 'separator' }, 'text'])).toBe('items[1]: must be an object');
-    expect(problem([{ type: 'image' }])).toBe('items[0]: type must be one of: text, meter, countdown, time, separator');
+    expect(problem([{ type: 'image' }])).toBe('items[0]: type must be one of: text, meter, countdown, time, separator, spacer');
     expect(problem([{ text: 'a' }])).toMatch(/^items\[0\]: type must be/);
     expect(problem([{ type: 'text' }])).toBe('items[0]: text is required');
     expect(problem([{ type: 'text', text: 5 }])).toBe('items[0]: text must be a string');
@@ -192,6 +194,7 @@ describe('barItemText and barText', () => {
   it('gives each item its text at a time', () => {
     expect(barItemText({ type: 'text', text: ' a  b ' }, now)).toBe(' a  b ');
     expect(barItemText({ type: 'separator' }, now)).toBe('│');
+    expect(barItemText({ type: 'spacer' }, now)).toBe('');
     expect(barItemText({ type: 'meter', value: 0.5 }, now)).toBe('▰▰▰▱▱▱');
     expect(barItemText({ type: 'meter', value: 0.5, width: 2 }, now)).toBe('▰▱');
     expect(barItemText({ type: 'countdown', to: now + 2 * 3600 + 15 * 60 }, now)).toBe('2h 15m');
@@ -217,7 +220,7 @@ describe('barItemText and barText', () => {
 describe('itemVisible', () => {
   const now = 1_800_000_000;
 
-  it('shows an item from `from` until just before `until`; a separator always', () => {
+  it('shows an item from `from` until just before `until`; a separator and a spacer always', () => {
     expect(itemVisible({ type: 'text', text: 'a' }, now)).toBe(true);
     expect(itemVisible({ type: 'text', text: 'a', from: now }, now)).toBe(true);
     expect(itemVisible({ type: 'text', text: 'a', from: now + 1 }, now)).toBe(false);
@@ -226,15 +229,20 @@ describe('itemVisible', () => {
     expect(itemVisible({ type: 'countdown', to: now, from: now - 10, until: now + 10 }, now)).toBe(true);
     expect(itemVisible({ type: 'text', text: 'a', from: now + 10, until: now - 10 }, now)).toBe(false);
     expect(itemVisible({ type: 'separator' }, now)).toBe(true);
+    expect(itemVisible({ type: 'spacer' }, now)).toBe(true);
   });
 });
 
 describe('barShown', () => {
   const now = 1_800_000_000;
 
-  it('is true while some item other than a separator is shown', () => {
+  it('is true while some item other than a separator or a spacer is shown', () => {
     expect(barShown([], now)).toBe(false);
     expect(barShown([{ type: 'separator' }], now)).toBe(false);
+    expect(barShown([{ type: 'spacer' }], now)).toBe(false);
+    expect(barShown([{ type: 'spacer' }, { type: 'separator' }, { type: 'spacer' }], now)).toBe(false);
+    expect(barShown([{ type: 'spacer' }, { type: 'text', text: 'a', until: now }, { type: 'spacer' }], now)).toBe(false);
+    expect(barShown([{ type: 'spacer' }, { type: 'text', text: 'a' }], now)).toBe(true);
     expect(barShown([{ type: 'meter', value: 0.5, until: now }, { type: 'separator' }], now)).toBe(false);
     expect(barShown([{ type: 'text', text: 'a', from: now + 1 }], now)).toBe(false);
     expect(barShown([{ type: 'text', text: 'a', from: now }, { type: 'separator' }], now)).toBe(true);
@@ -331,6 +339,37 @@ describe('barText', () => {
     expect(barText(items, now + 60)).toBe('5h ▱▱▱▱│5h 0m');
     expect(barText(items, now + 660)).toBe('5h ▱▱▱▱│4h 50m');
   });
+
+  it('prints a run of spacers between two drawn items as two spaces, and nothing at the ends', () => {
+    const a: BarItem = { type: 'text', text: 'a' };
+    const b: BarItem = { type: 'text', text: 'b' };
+    const spacer: BarItem = { type: 'spacer' };
+    expect(barText([a, spacer, b], now)).toBe('a  b');
+    expect(barText([a, spacer, spacer, spacer, b], now)).toBe('a  b');
+    expect(barText([a, spacer, b, spacer, { type: 'separator' }], now)).toBe('a  b  │');
+    expect(barText([spacer, a, spacer], now)).toBe('a');
+    expect(barText([spacer, spacer, a, b, spacer, spacer], now)).toBe('ab');
+    expect(barText([spacer], now)).toBe('');
+    expect(barText([spacer, spacer], now)).toBe('');
+  });
+
+  it('counts only the shown items around a spacer', () => {
+    const spacer: BarItem = { type: 'spacer' };
+    const items: BarItem[] = [
+      { type: 'text', text: 'early', until: now },
+      spacer,
+      { type: 'text', text: 'mid' },
+      spacer,
+      { type: 'text', text: 'late', from: now + 60 },
+    ];
+    expect(barText(items, now)).toBe('mid');
+    expect(barText(items, now - 1)).toBe('early  mid');
+    expect(barText(items, now + 60)).toBe('mid  late');
+    // A hidden item between two spacers leaves one run.
+    expect(barText([{ type: 'text', text: 'a' }, spacer, { type: 'text', text: 'x', until: now }, spacer, { type: 'text', text: 'b' }], now)).toBe(
+      'a  b',
+    );
+  });
 });
 
 describe('nextBarChange', () => {
@@ -339,6 +378,7 @@ describe('nextBarChange', () => {
   it('is undefined when nothing will change', () => {
     expect(nextBarChange([], now)).toBeUndefined();
     expect(nextBarChange([{ type: 'text', text: 'a' }, { type: 'separator' }, { type: 'meter', value: 1 }], now)).toBeUndefined();
+    expect(nextBarChange([{ type: 'spacer' }, { type: 'text', text: 'a' }, { type: 'spacer' }], now)).toBeUndefined();
     // A countdown that is done, a passed time without repeat, bounds already passed.
     expect(nextBarChange([{ type: 'countdown', to: now }], now)).toBeUndefined();
     expect(nextBarChange([{ type: 'time', at: now - 10, day: 'never' }], now)).toBeUndefined();
@@ -371,6 +411,7 @@ describe('nextBarChange', () => {
       { type: 'countdown', to: now + 3 * 86_400 + 30 },
       { type: 'text', text: 'a', from: now + 20 },
       { type: 'separator' },
+      { type: 'spacer' },
       { type: 'time', at: now + 10, day: 'never', repeat: 60 },
     ];
     expect(nextBarChange(items, now)).toBe(now + 10);

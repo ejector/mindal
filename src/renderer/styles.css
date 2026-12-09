@@ -603,6 +603,12 @@ body.sidebar-resizing * {
   white-space: pre;
 }
 
+/* A spacer: empty space whose width SessionBar.layout() sets from the line's free width. */
+#session-bar .bar-spacer {
+  display: inline-block;
+  width: 0;
+}
+
 /* Items outside their from/until. */
 #session-bar span[hidden] {
   display: none;

@@ -92,13 +92,17 @@ export interface BarItemStyle {
  *   weekday (`Fri 18:40`) when `day` is `auto` (the default) and `at` is not today; `repeat` as
  *   for a countdown (past `at`, the next `at + k·repeat`).
  * - `separator`: `│` (dim).
+ * - `spacer`: empty space that takes the line's free width; several spacers share it equally,
+ *   and they shrink to nothing first when the line is too narrow. No other fields (like a
+ *   separator). `mindal bar show` prints it as two spaces between items.
  */
 export type BarItem =
   | ({ type: 'text'; text: string } & BarItemStyle)
   | ({ type: 'meter'; value: number; width?: number } & BarItemStyle)
   | ({ type: 'countdown'; to: number; done?: string; repeat?: number } & BarItemStyle)
   | ({ type: 'time'; at: number; day?: BarTimeDay; repeat?: number } & BarItemStyle)
-  | { type: 'separator' };
+  | { type: 'separator' }
+  | { type: 'spacer' };
 
 // ---------------------------------------------------------------------------------------------
 // App settings (`<data folder>/settings.yaml`, see `src/core/settings.ts`)
