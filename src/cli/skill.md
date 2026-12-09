@@ -248,8 +248,11 @@ with the default settings:
 - Empty blocks vanish: the line is split at `│` and `{spacer}` into parts, and a part whose
   blocks all have no data goes with its text and one separator (`│ 5h {5h}` goes when Claude
   reports no 5-hour limit; the free plan without limits shows `Free`). A part without blocks
-  always stays. A block without data in a part that stays takes one space next to it:
-  `{model} {effort}` for a model without effort shows `Opus`, not `Opus ` with a doubled gap.
+  stays, unless it is only spaces at a spacer or at an edge left by a dropped part (in
+  `{spacer} │ {model}` the ` ` between `{spacer}` and `│` goes with the `│`). A block without
+  data in a part that stays takes one of the spaces around it, so no doubled space is left:
+  `{model} {effort}` for a model without effort shows `Opus`, not `Opus ` with a doubled gap,
+  and `x{cost} y` shows `x y`.
 - Spacers: `{spacer}` takes the line's free width in the window, so `{spacer}{plan} │ …` puts
   the line at the right and `{plan} {spacer} {model} {spacer} 5h {5h}` puts the model between
   the plan and the limit. Several spacers share the free width equally, so a group between two

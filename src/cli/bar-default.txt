@@ -39,7 +39,8 @@
 #                   two is centred only when the groups on both sides are equally wide; when the
 #                   line is too narrow they shrink to nothing first; no colour
 # A part of the line (up to the next │ or {spacer}) whose blocks all have no data is left out,
-# and a block without data takes one space next to it. Text next to a spacer loses its spaces.
+# and a block without data takes one of the spaces around it, so no doubled space is left.
+# Text next to a spacer loses its spaces.
 # When a limit's reset time passes, the line shows an estimate until Claude's next answer:
 # nothing used and the next reset (5 hours or 7 days later).
 #

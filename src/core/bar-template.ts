@@ -11,7 +11,8 @@
 // (or the limits given) and the plan (`{plan}`, `{5h}`, `{cost}`, …); `{name|colour}` and
 // `{"text"|colour}` give a colour (a name or `#rgb` / `#rrggbb`). A part of the line (between
 // separators) whose blocks all have no data is dropped with one neighbouring separator; a block
-// without data in a part that stays takes one space next to it. `{spacer}` takes the line's free
+// without data in a part that stays takes one of the spaces around it, so no doubled space is
+// left. `{spacer}` takes the line's free
 // width in the window and bounds parts like `│`: the line is split at spacers into segments, each
 // drawn as a whole line, the text next to a spacer without its spaces. A limit
 // window with a reset time is drawn twice: as reported until the reset, estimated after it (the
@@ -380,10 +381,17 @@ function contextBlock(part: string | undefined, color: BarColor | undefined, ctx
   return [styled(meter, color ?? levelColor(100 - shownLeft), title)];
 }
 
+/** A block's name before its `.part`: `5h` of `5h.meter`. */
+type BlockBase = (typeof BAR_TEMPLATE_BLOCKS)[number] extends infer Name
+  ? Name extends `${infer Base}.${string}`
+    ? Base
+    : Name
+  : never;
+
 /** A block's items (empty: no data), or undefined for an unknown block. */
 function blockItems(name: string, color: BarColor | undefined, ctx: LineContext): BarItem[] | undefined {
   if (!(BAR_TEMPLATE_BLOCKS as readonly string[]).includes(name)) return undefined;
-  const [base, part] = name.split('.') as [string, string | undefined];
+  const [base, part] = name.split('.') as [BlockBase, string | undefined];
   switch (base) {
     case 'plan':
       return ctx.data.plan.name.trim() === '' ? [] : [textItem(ctx.data.plan.name, color)];
@@ -399,9 +407,13 @@ function blockItems(name: string, color: BarColor | undefined, ctx: LineContext)
       return effortBlock(ctx.data.statusLine, color);
     case 'context':
       return contextBlock(part, color, ctx);
-    default:
-      // `{spacer}` is a layout token (`readBlock`), never a block with items.
+    case 'spacer':
+      // A layout token (`readBlock`), never a block with items.
       return [];
+    default: {
+      const unhandled: never = base;
+      throw new Error(`Block without items: ${String(unhandled)}`);
+    }
   }
 }
 
@@ -591,8 +603,8 @@ function trimEdge(part: Token[], edge: 'start' | 'end'): Token[] {
  * Each block without data takes one space next to it, where that space would otherwise double
  * another or stand at the part's edge: the one just before it (when a space or the part's edge
  * follows it), else the one just after it (when the part's edge precedes it). ` {model} {effort} `
- * without an effort draws ` Opus `, not ` Opus  `; `x{cost} y` keeps its space. Other blocks
- * without data are looked past.
+ * without an effort draws ` Opus `, not ` Opus  `; `x{cost} y` keeps its space. Any whitespace
+ * counts as a space (a tab too). Other blocks without data are looked past.
  */
 function withoutEmptyBlockSpaces(part: Token[]): Token[] {
   const tokens = [...part];
@@ -608,8 +620,8 @@ function withoutEmptyBlockSpaces(part: Token[]): Token[] {
     const afterIndex = neighbour(i, 1);
     const before = tokens[beforeIndex];
     const after = tokens[afterIndex];
-    const spaceBefore = before?.type === 'text' && before.text.endsWith(' ');
-    const spaceAfter = after?.type === 'text' && after.text.startsWith(' ');
+    const spaceBefore = before?.type === 'text' && /\s$/u.test(before.text);
+    const spaceAfter = after?.type === 'text' && /^\s/u.test(after.text);
     if (before?.type === 'text' && spaceBefore && (spaceAfter || after === undefined)) {
       tokens[beforeIndex] = { type: 'text', text: before.text.slice(0, -1) };
     } else if (after?.type === 'text' && spaceAfter && before === undefined) {
@@ -820,7 +832,8 @@ function spacedSeparator(): BarItem[] {
 }
 
 /**
- * `errors` in front of `items`, each followed by a separator with a space on each side; at most
+ * `errors` in front of `items`, each followed by a separator with a space on each side (none
+ * before a leading spacer: it separates them already, and no `│` stands next to it); at most
  * `MAX_BAR_ITEMS` items in all (the Model takes no more): past that the rest is cut and a red `…`
  * item says so. An item shown until a reset whose estimate (shown from it) was cut goes too, so
  * the line never loses a part at the reset.
@@ -831,7 +844,7 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
     if (result.length > 0) result.push(...spacedSeparator());
     result.push(error);
   }
-  if (result.length > 0 && items.length > 0) result.push(...spacedSeparator());
+  if (result.length > 0 && items.length > 0 && items[0]?.type !== 'spacer') result.push(...spacedSeparator());
   result.push(...items);
   if (result.length <= MAX_BAR_ITEMS) return result;
   const ending = [...spacedSeparator(), barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`)];

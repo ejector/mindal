@@ -578,7 +578,8 @@ describe('spacers', () => {
   it('keeps every spacer: leading, trailing and around an empty segment', () => {
     expect(render(sub('A {spacer} {cost} {spacer} C'), {})).toEqual([{ type: 'text', text: 'A' }, SPACER, SPACER, { type: 'text', text: 'C' }]);
     expect(render(sub('{spacer}{plan}'), {})).toEqual([SPACER, { type: 'text', text: 'Max 5x' }]);
-    expect(render(sub('  {spacer} {plan}'), {})).toEqual([SPACER, { type: 'text', text: 'Max 5x' }]);
+    expect(render(sub('A  {spacer} {plan}'), {})).toEqual([{ type: 'text', text: 'A' }, SPACER, { type: 'text', text: 'Max 5x' }]);
+    expect(render(sub('{cost} │  {spacer} {plan}'), {})).toEqual([SPACER, { type: 'text', text: 'Max 5x' }]);
     expect(render(sub('{plan} {spacer}'), {})).toEqual([{ type: 'text', text: 'Max 5x' }, SPACER]);
     expect(render(sub('{spacer} │ {spacer}'), {})).toEqual([SPACER, SPACER]);
     // The window shows no line of spacers alone.
@@ -618,6 +619,9 @@ describe('blocks without data inside a part that stays', () => {
     expect(line(sub('A │ {cost}{model} │ B'), { model: { display_name: 'M' } })).toBe('A │ M │ B');
     // Several blocks without data in a row take one space between them.
     expect(line(sub('a {cost}{effort} b {model}'), { model: { display_name: 'M' } })).toBe('a b M');
+    // Any whitespace counts as a space (the Model then drops the tabs from the text).
+    const tabs = renderBarTemplate(sub('A │\t{model}\t{effort}\t│ B'), { statusLine: noEffort, plan: MAX }, NOW);
+    expect(tabs[2]).toEqual({ type: 'text', text: '\tOpus\t' });
   });
 });
 
@@ -710,6 +714,12 @@ describe('withBarErrors', () => {
     expect(withBarErrors([error], [])).toEqual([error]);
     expect(withBarErrors([error, error], [item])).toEqual([error, ...gap, error, ...gap, item]);
     expect(barText(withBarErrors([error, error], [item]), 0)).toBe('E │ E │ I');
+  });
+
+  it('puts no separator and no spaces before a leading spacer: the spacer separates them', () => {
+    const spacer: BarItem = { type: 'spacer' };
+    expect(withBarErrors([error], [spacer, item])).toEqual([error, spacer, item]);
+    expect(barText(withBarErrors([error], [spacer, item]), 0)).toBe('E  I');
   });
 
   it('keeps at most 64 items', () => {
