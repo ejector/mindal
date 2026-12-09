@@ -76,6 +76,7 @@ export function drawMenuRows(
       // Opens a second list beside it (the view's model decides: `PopupModel`).
       row.classList.add('menu-submenu');
       row.setAttribute('aria-haspopup', 'menu');
+      row.setAttribute('aria-expanded', 'false');
     } else {
       row.dataset.id = item.id;
     }

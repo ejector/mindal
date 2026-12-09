@@ -157,6 +157,26 @@ describe('PopupModel submenus', () => {
     expect(model.submenu).toEqual({ parent: 1, active: 0 });
   });
 
+  it('a key with the pointer on another row acts on the open submenu', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    model.point(3);
+    expect(model.key('ArrowDown')).toEqual({ kind: 'none' });
+    expect(model.activeItem).toBe(1);
+    expect(model.submenu).toEqual({ parent: 1, active: 0 });
+    expect(model.key('Enter')).toEqual({ kind: 'run', id: 'x' });
+  });
+
+  it('the pointer leaving another row clears it while a submenu is open', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    model.point(null);
+    expect(model.activeItem).toBe(1);
+    model.point(3);
+    model.point(null);
+    expect(model.activeItem).toBeNull();
+  });
+
   it('hover opens a submenu with no row active; disabled and plain rows do not open', () => {
     const model = new PopupModel(MENU);
     model.openSubmenu(1, false);

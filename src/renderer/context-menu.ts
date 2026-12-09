@@ -56,7 +56,7 @@ export class PopupModel {
    * With a submenu open, null changes nothing: the pointer may be on its way into the submenu.
    */
   point(index: number | null): void {
-    if (index === null && this.submenu) return;
+    if (index === null && this.submenu && this.activeItem === this.submenu.parent) return;
     this.activeItem = index !== null && navigable(this.items[index]) ? index : null;
   }
 
@@ -142,6 +142,7 @@ export class PopupModel {
 
   private submenuKey(key: string, sub: { parent: number; active: number | null }): MenuAction {
     const items = this.submenuItems;
+    this.activeItem = sub.parent; // keys act on what is shown, whatever the pointer rested on
     switch (key) {
       case 'ArrowDown':
         sub.active = stepItem(items, sub.active, 1);

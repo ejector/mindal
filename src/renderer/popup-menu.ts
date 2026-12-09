@@ -132,14 +132,22 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
   let subRows: HTMLElement[] = [];
   let shownParent: number | null = null;
   let hover: ReturnType<typeof setTimeout> | null = null;
+  let hoverKind: 'open' | 'close' | null = null;
   const cancelHover = (): void => {
     if (hover !== null) clearTimeout(hover);
     hover = null;
+    hoverKind = null;
   };
-  const later = (action: () => void): void => {
+  /** Cancels a pending open only: a pending close goes on. */
+  const cancelPendingOpen = (): void => {
+    if (hoverKind === 'open') cancelHover();
+  };
+  const later = (kind: 'open' | 'close', action: () => void): void => {
     cancelHover();
+    hoverKind = kind;
     hover = setTimeout(() => {
       hover = null;
+      hoverKind = null;
       if (open) action();
     }, HOVER_DELAY_MS);
   };
@@ -160,7 +168,9 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
       subRows = [];
       shownParent = null;
       list.removeAttribute('aria-owns');
-      rows.forEach((row) => row.removeAttribute('aria-expanded'));
+      rows.forEach((row) => {
+        if (row.classList.contains('menu-submenu')) row.setAttribute('aria-expanded', 'false');
+      });
       return;
     }
     if (!subList || shownParent !== sub.parent) {
@@ -175,7 +185,7 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
         model.pointSubmenu(model.submenu?.active ?? null);
         render();
       });
-      created.addEventListener('pointerleave', () => later(() => closeHovered()));
+      created.addEventListener('pointerleave', () => later('close', closeHovered));
       const subModel = {
         get activeItem() {
           return model.submenu?.active ?? null;
@@ -226,27 +236,33 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
   // both lists closes it; coming back to the parent or the submenu cancels the pause.
   list.addEventListener('pointerenter', cancelHover);
   list.addEventListener('pointerleave', () => {
-    if (model.submenu) later(closeHovered);
+    cancelHover(); // a pending open must not open a submenu with the pointer outside
+    if (model.submenu) later('close', closeHovered);
   });
   rows.forEach((row, index) => {
     const item = items[index];
     row.addEventListener('pointerenter', () => {
+      if (!item || item.kind === 'separator' || !item.enabled) {
+        cancelPendingOpen(); // these rows leave a pending close alone
+        return;
+      }
       cancelHover();
-      if (!item || item.kind === 'separator' || !item.enabled || model.submenu?.parent === index) return;
+      if (model.submenu?.parent === index) return;
       if (item.kind === 'submenu') {
-        later(() => {
+        later('open', () => {
           if (model.submenu?.parent === index) return;
           model.openSubmenu(index, false);
           render();
         });
       } else if (model.submenu) {
-        later(() => {
+        later('close', () => {
           model.closeSubmenu();
           model.point(index); // the pointer rests on this row, not on the parent
           render();
         });
       }
     });
+    if (item?.kind === 'submenu') row.addEventListener('pointerleave', cancelPendingOpen);
   });
 
   window.addEventListener('pointerdown', pressed, true);
