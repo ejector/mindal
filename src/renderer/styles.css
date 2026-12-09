@@ -277,6 +277,37 @@ body {
   padding-bottom: 8px;
 }
 
+/* Dragging a row: the dragged item is dimmed, a line shows where it lands. */
+.workspace,
+.session {
+  position: relative;
+}
+
+.workspace.dragging,
+.session.dragging {
+  opacity: 0.4;
+}
+
+.drop-before::after,
+.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.drop-before::after {
+  top: -1px;
+}
+
+.drop-after::after {
+  bottom: -1px;
+}
+
 .workspace + .workspace {
   margin-top: 6px;
 }

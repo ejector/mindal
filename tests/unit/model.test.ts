@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Model, programName } from '../../src/core/model';
+import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type EventMessage, type ErrorCode } from '../../src/core/protocol';
 
 const HOME = '/home/u';
@@ -703,5 +704,155 @@ describe('bars', () => {
     const { model } = setup();
     model.load(state);
     expect(model.getSession(s.id)!.bar).toEqual([]);
+  });
+});
+
+describe('moving workspaces and sessions', () => {
+  function threeWorkspaces() {
+    const ctx = setup();
+    const [a, b, c] = ['A', 'B', 'C'].map((name) => ctx.model.createWorkspace({ name }));
+    ctx.events.length = 0;
+    return { ...ctx, a: a!, b: b!, c: c!, order: () => ctx.model.listWorkspaces().map((w) => w.name).join('') };
+  }
+
+  it('moves a workspace with to (the final position), last, before and after', () => {
+    const { model, events, order } = threeWorkspaces();
+    expect(model.moveWorkspace({ workspace: 'A', to: 3 }).position).toBe(3);
+    expect(order()).toBe('BCA');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ event: 'workspaces.reordered' });
+    expect((events[0] as { data: { order: string[] } }).data.order).toEqual(model.listWorkspaces().map((w) => w.id));
+    model.moveWorkspace({ workspace: 'A', to: 1 });
+    expect(order()).toBe('ABC');
+    model.moveWorkspace({ workspace: 'A', to: 'last' });
+    expect(order()).toBe('BCA');
+    model.moveWorkspace({ workspace: 'A', before: 'B' });
+    expect(order()).toBe('ABC');
+    model.moveWorkspace({ workspace: 'A', after: 'C' });
+    expect(order()).toBe('BCA');
+    model.moveWorkspace({ workspace: 'C', after: 'A' }); // moving down: after the one below
+    expect(order()).toBe('BAC');
+    model.moveWorkspace({ workspace: 'C', before: 'B' }); // moving up
+    expect(order()).toBe('CBA');
+    expect(model.moveWorkspace({ workspace: 'A', to: 2 })).toMatchObject({ name: 'A', position: 2 });
+    expect(order()).toBe('CAB');
+  });
+
+  it('a move to the same place changes nothing, emits nothing and still gives the position', () => {
+    const { model, events, order } = threeWorkspaces();
+    expect(model.moveWorkspace({ workspace: 'B', to: 2 }).position).toBe(2);
+    expect(model.moveWorkspace({ workspace: 'C', to: 'last' }).position).toBe(3);
+    expect(model.moveWorkspace({ workspace: 'B', after: 'A' }).position).toBe(2);
+    expect(model.moveWorkspace({ workspace: 'B', before: 'C' }).position).toBe(2);
+    expect(order()).toBe('ABC');
+    expect(events).toEqual([]);
+  });
+
+  it('rejects wrong workspace move parameters', () => {
+    const { model, order } = threeWorkspaces();
+    expectError(() => model.moveWorkspace({ workspace: 'A' }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', to: 1, before: 'B' }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', before: 'B', after: 'C' }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', to: 0 }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', to: -1 }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', to: 1.5 }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', to: '2' }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', to: 4 }), 'invalid_params');
+    expect(() => model.moveWorkspace({ workspace: 'A', to: 9 })).toThrow('position 9 out of range 1..3');
+    expectError(() => model.moveWorkspace({ workspace: 'A', before: 'A' }), 'invalid_params');
+    expectError(() => model.moveWorkspace({ workspace: 'A', after: 'nope' }), 'not_found');
+    expectError(() => model.moveWorkspace({ workspace: 'nope', to: 1 }), 'not_found');
+    expectError(() => model.moveWorkspace({ to: 1 }), 'invalid_params');
+    expect(order()).toBe('ABC');
+  });
+
+  function threeSessions() {
+    const ctx = setup();
+    const ws = ctx.model.createWorkspace({ name: 'w' });
+    const other = ctx.model.createWorkspace({ name: 'o' });
+    const mk = (name: string) => ctx.model.createSession({ workspace: ws.id, name });
+    const [x, y, z] = [mk('x'), mk('y'), mk('z')];
+    const foreign = ctx.model.createSession({ workspace: other.id, name: 'f' });
+    ctx.events.length = 0;
+    const order = () =>
+      ctx.model
+        .listSessions({ workspace: 'w' })
+        .map((s) => s.name)
+        .join('');
+    return { ...ctx, ws, x: x!, y: y!, z: z!, foreign, order };
+  }
+
+  it('moves a session within its workspace and emits workspace.updated', () => {
+    const { model, events, order, x, z } = threeSessions();
+    expect(model.moveSession({ session: 'x', workspace: 'w', to: 3 })).toMatchObject({ name: 'x', position: 3 });
+    expect(order()).toBe('yzx');
+    expect(events.map((e) => e.event)).toEqual(['workspace.updated']);
+    expect((events[0]!.data as { sessions: string[] }).sessions).toEqual(model.getWorkspace(x.workspace)!.sessions);
+    model.moveSession({ session: x.id, to: 1 });
+    expect(order()).toBe('xyz');
+    model.moveSession({ session: x.id, to: 'last' });
+    expect(order()).toBe('yzx');
+    model.moveSession({ session: x.id, before: 'y' }); // anchors by name resolve in the session's workspace
+    expect(order()).toBe('xyz');
+    model.moveSession({ session: x.id, after: z.id });
+    expect(order()).toBe('yzx');
+    model.moveSession({ session: z.id, before: x.id });
+    expect(order()).toBe('yzx');
+    expect(events).toHaveLength(5);
+  });
+
+  it('a session move to the same place emits nothing', () => {
+    const { model, events, y } = threeSessions();
+    expect(model.moveSession({ session: y.id, to: 2 }).position).toBe(2);
+    expect(model.moveSession({ session: y.id, after: 'x' }).position).toBe(2);
+    expect(events).toEqual([]);
+  });
+
+  it('rejects wrong session move parameters', () => {
+    const { model, order, x, foreign } = threeSessions();
+    expectError(() => model.moveSession({ session: x.id }), 'invalid_params');
+    expectError(() => model.moveSession({ session: x.id, to: 1, after: 'y' }), 'invalid_params');
+    expectError(() => model.moveSession({ session: x.id, to: 0 }), 'invalid_params');
+    expectError(() => model.moveSession({ session: x.id, to: 4 }), 'invalid_params');
+    expectError(() => model.moveSession({ session: x.id, before: x.id }), 'invalid_params');
+    expectError(() => model.moveSession({ session: x.id, before: foreign.id }), 'invalid_params');
+    expectError(() => model.moveSession({ session: x.id, after: 'nope' }), 'not_found');
+    expectError(() => model.moveSession({ session: x.id, after: 's_zzzz' }), 'not_found');
+    expectError(() => model.moveSession({ session: 'x', to: 1 }), 'invalid_params');
+    expectError(() => model.moveSession({ session: 's_zzzz', to: 1 }), 'not_found');
+    expect(order()).toBe('xyz');
+  });
+
+  it('keeps the order through export and load, and loads a state file in its stored order', () => {
+    const { model, order } = threeWorkspaces();
+    model.createSession({ workspace: 'A', name: 'one' });
+    model.createSession({ workspace: 'A', name: 'two' });
+    model.moveWorkspace({ workspace: 'A', to: 'last' });
+    model.moveSession({ session: 'two', workspace: 'A', to: 1 });
+    expect(order()).toBe('BCA');
+    const state = JSON.parse(JSON.stringify(model.exportState()));
+    const { model: loaded } = setup();
+    loaded.load(state);
+    expect(loaded.listWorkspaces().map((w) => w.name)).toEqual(['B', 'C', 'A']);
+    expect(loaded.listSessions().map((s) => s.name)).toEqual(['two', 'one']);
+    // The format is the same ordered arrays: no new field.
+    expect(Object.keys(state).sort()).toEqual(['retiredIds', 'sessions', 'workspaces']);
+
+    // A hand-written file in the saved format, in a non-alphabetical order, loads as it stands.
+    const saved = (id: string, workspace: string, name: string) => ({
+      id, workspace, name, cwd: HOME, mode: 'shell', exec: null, owner: 'user', userInput: 'unlocked', state: 'running', exitCode: null,
+    });
+    const old = parseSavedState({
+      version: 1,
+      workspaces: [
+        { id: 'ws_zzzz', name: 'zulu', cwd: HOME, sessions: ['s_bbbb', 's_aaaa'] },
+        { id: 'ws_aaaa', name: 'alpha', cwd: HOME, sessions: [] },
+      ],
+      sessions: [saved('s_aaaa', 'ws_zzzz', 'first'), saved('s_bbbb', 'ws_zzzz', 'second')],
+    });
+    const { model: fromOld } = setup();
+    fromOld.load(old);
+    expect(fromOld.listWorkspaces().map((w) => w.name)).toEqual(['zulu', 'alpha']);
+    expect(fromOld.listSessions().map((s) => s.name)).toEqual(['second', 'first']);
   });
 });

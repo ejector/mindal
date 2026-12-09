@@ -220,6 +220,13 @@ const actions = {
   async renameWorkspace(id: WorkspaceId, name: string): Promise<void> {
     await run('workspace.rename', { workspace: id, name });
   },
+  /** Drag and drop: `to` is the final 1-based position; the Model orders and tells every window. */
+  moveWorkspace(id: WorkspaceId, to: number): void {
+    void run('workspace.move', { workspace: id, to });
+  },
+  moveSession(id: SessionId, to: number): void {
+    void run('session.move', { session: id, to });
+  },
 };
 
 /** Settles once the window's state has the session (its event may come after the answer), or after 2 s. */

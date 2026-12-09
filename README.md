@@ -91,6 +91,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace list` | list workspaces |
 | `mindal workspace new <name> [--cwd dir]` | create a workspace (default folder: the current one); prints its ID |
 | `mindal workspace rename <W> <name>` | rename a workspace |
+| `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
 | `mindal session list [--workspace W]` | list sessions with their state and status |
 | `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it and starts locked for the user |
@@ -100,6 +101,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session wait <s> --status done[,blocked] [--timeout sec]` | wait until the session's agent reports one of the statuses; prints the one reached |
 | `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
 | `mindal session rename <s> <name>` | rename a session |
+| `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session inside its workspace |
 | `mindal session close <s>` | close a session (its processes are stopped) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; `mindal bar set --help` lists their fields) |
