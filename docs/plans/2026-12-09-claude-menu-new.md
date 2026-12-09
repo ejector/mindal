@@ -60,7 +60,7 @@ A person using the Mindal desktop app (the sidebar's context menu). USER_FACING:
 ### Task 4: E2E, documentation, verification
 - [x] `tests/e2e/claude-resume.spec.ts`: new label; an empty folder shows only `New`; clicking `New` opens a session running the fake `claude` (marker `FAKE-CLAUDE` without `resumed`); a screenshot
 - [x] README, ARCHITECTURE, AGENTS.md (if it names the label) and the resume-menu plan's Decisions say `Claude Sessions`, `New`, limits 200/500
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` and the screenshots are done and fine; NOT done: the comparison with a live `claude --resume` (needs the real Claude and the user's history; to be compared by hand)
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e` and the screenshots are done and fine; the first 12 rows of the real project's list were compared by hand with a live `claude --resume` (the main session ran both read-only): same titles and order
 
 ## Decisions
 
