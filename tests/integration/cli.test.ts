@@ -230,9 +230,10 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'new', 'mv-c', '--cwd', home]);
     expect(await ok(['workspace', 'move', 'mv-a', '--to', 'last'])).toBe('');
     expect(await names()).toEqual(['mv-b', 'mv-c', 'mv-a']);
-    expect(await json<Workspace & { position: number }>(['workspace', 'move', 'mv-a', '--before', 'mv-b'])).toMatchObject({ id: a.id });
-    const firstOfThem = (await json<Array<Workspace & { position: number }>>(['workspace', 'list'])).find((w) => w.name === 'mv-a');
-    expect(firstOfThem?.position).toBeGreaterThan(0);
+    const moved = await json<Workspace & { position: number }>(['workspace', 'move', 'mv-a', '--before', 'mv-b']);
+    expect(moved).toMatchObject({ id: a.id });
+    const listedWs = await json<Array<Workspace & { position: number }>>(['workspace', 'list']);
+    expect(moved.position).toBe(listedWs.findIndex((w) => w.name === 'mv-a') + 1);
     expect(await names()).toEqual(['mv-a', 'mv-b', 'mv-c']);
     await ok(['workspace', 'move', 'mv-a', '--after', 'mv-b']);
     expect(await names()).toEqual(['mv-b', 'mv-a', 'mv-c']);
@@ -241,8 +242,8 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     // A move to the same place still prints the object and its position.
     const same = await json<{ position: number }>(['workspace', 'move', 'mv-a', '--before', 'mv-c']);
     expect(await names()).toEqual(['mv-a', 'mv-c', 'mv-b']);
-    expect(same.position).toBeGreaterThan(0);
     const all = await json<Array<Workspace & { position: number }>>(['workspace', 'list']);
+    expect(same.position).toBe(all.findIndex((w) => w.name === 'mv-a') + 1);
     expect(all.map((w) => w.position)).toEqual(all.map((_, i) => i + 1));
     // The text list is unchanged: no position column.
     expect(await ok(['workspace', 'list'])).toMatch(/^ID\s+NAME\s+SESSIONS\s+CWD$/m);

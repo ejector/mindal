@@ -311,7 +311,7 @@ export const COMMANDS: Command[] = [
     options: [],
     run: async (ctx) => {
       const workspaces = (await ctx.call('workspace.list')) as Workspace[];
-      return { json: withPositions(workspaces, () => ''), text: formatWorkspaces(workspaces) };
+      return { json: workspaces.map((ws, i) => ({ ...ws, position: i + 1 })), text: formatWorkspaces(workspaces) };
     },
   },
   {
@@ -341,11 +341,8 @@ export const COMMANDS: Command[] = [
     details: MOVE_DETAILS,
     args: [WORKSPACE_ARG],
     options: MOVE_OPTIONS,
-    run: async (ctx) => {
-      const target = moveTarget(ctx, 'mindal workspace move');
-      const ws = (await ctx.call('workspace.move', { workspace: ctx.args.W, ...target })) as Workspace & { position: number };
-      return { json: ws, text: null };
-    },
+    run: async (ctx) =>
+      silent(await ctx.call('workspace.move', { workspace: ctx.args.W, ...moveTarget(ctx, 'mindal workspace move') })),
   },
   {
     noun: 'workspace',
@@ -502,11 +499,7 @@ export const COMMANDS: Command[] = [
     details: [...MOVE_DETAILS, 'A session moves only inside its own workspace.', ...SESSION_REF_DETAILS],
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE, ...MOVE_OPTIONS],
-    run: async (ctx) => {
-      const target = moveTarget(ctx, 'mindal session move');
-      const session = (await ctx.call('session.move', { ...sessionRef(ctx), ...target })) as Session & { position: number };
-      return { json: session, text: null };
-    },
+    run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...moveTarget(ctx, 'mindal session move') })),
   },
   {
     noun: 'session',

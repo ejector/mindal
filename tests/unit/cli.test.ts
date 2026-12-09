@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dataDirFrom, defaultDataDir, discoverSocket, NotRunningError } from '../../src/cli/client';
 import {
   COMMANDS,
+  commandHelp,
   EXIT,
   exitCodeFor,
   formatSessions,
@@ -67,8 +68,10 @@ describe('move commands', () => {
 
   it('lists --to, --before and --after in the help', () => {
     for (const noun of ['workspace', 'session']) {
-      const parsed = command([noun, 'move', 'x']);
-      expect(parsed.command.options.map((o) => o.name)).toEqual(expect.arrayContaining(['to', 'before', 'after']));
+      const help = commandHelp(command([noun, 'move', 'x']).command);
+      expect(help).toContain('--to <N|last>');
+      expect(help).toContain('--before <X>');
+      expect(help).toContain('--after <X>');
     }
   });
 
