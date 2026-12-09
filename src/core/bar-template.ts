@@ -16,7 +16,7 @@
 // problem; the rest is drawn.
 // The template has no code: nothing in it can run.
 // No Node APIs: the renderer and the CLI may import this module.
-import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isRecord, weekdayClock } from './bar';
+import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isLayoutItem, isRecord, weekdayClock } from './bar';
 import { BAR_COLORS, isBarColor, type BarColor, type BarItem, type BarTimeDay } from './types';
 
 /** The plan kinds a template line may be for. */
@@ -728,11 +728,12 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
   if (result.length <= MAX_BAR_ITEMS) return result;
   const ending = [...spacedSeparator(), barErrorItem('…', `Too many items: ${result.length}; the bar shows at most ${MAX_BAR_ITEMS}`)];
   const shown = result.slice(0, MAX_BAR_ITEMS - ending.length);
-  const isGap = (item: BarItem | undefined): boolean => item?.type === 'separator' || (item?.type === 'text' && item.text.trim() === '');
+  const isGap = (item: BarItem | undefined): boolean =>
+    item?.type === 'separator' || item?.type === 'spacer' || (item?.type === 'text' && item.text.trim() === '');
   // A limit part is a pair: the real item `until` the reset, the estimate `from` it.
   const partnerCut = (item: BarItem | undefined): boolean => {
-    if (item === undefined || item.type === 'separator' || item.until === undefined) return false;
-    return result.slice(shown.length).some((cut) => cut.type !== 'separator' && cut.from === item.until);
+    if (item === undefined || isLayoutItem(item) || item.until === undefined) return false;
+    return result.slice(shown.length).some((cut) => !isLayoutItem(cut) && cut.from === item.until);
   };
   while (isGap(shown[shown.length - 1]) || partnerCut(shown[shown.length - 1])) shown.pop();
   shown.push(...ending);

@@ -231,7 +231,7 @@ describe('blocks', () => {
   it('gives tooltips: limits with what the meter shows and the local reset time, cost, context', () => {
     const title = (template: string): string | undefined => {
       const item = render(template, FULL)[0];
-      return item && item.type !== 'separator' ? item.title : undefined;
+      return item && item.type !== 'separator' && item.type !== 'spacer' ? item.title : undefined;
     };
     expect(title(sub('{5h.meter}'))).toBe('5-hour limit: 42% used, resets Tue 18:40');
     expect(title(sub('{week.left}'))).toBe('Weekly limit: 67% used, resets Fri 18:40');
@@ -638,5 +638,18 @@ describe('withBarErrors', () => {
     // Both kept: nothing more goes.
     const both = withBarErrors([], [...plain(58), real, estimate, ...plain(10)]);
     expect(both.slice(-6)).toEqual([real, estimate, ...gap, expect.objectContaining({ text: '…' })]);
+  });
+
+  it('does not end a cut line with a spacer before the …, and looks past spacers for a cut estimate', () => {
+    const spacer: BarItem = { type: 'spacer' };
+    const plain = (count: number): BarItem[] => Array.from({ length: count }, () => item);
+    // The 60th item is a spacer: it goes with the cut.
+    const items = withBarErrors([], [...plain(59), spacer, ...plain(10)]);
+    expect(items.slice(-5)).toEqual([item, ...gap, expect.objectContaining({ text: '…' })]);
+    // A spacer between a real item and its estimate does not hide the pair.
+    const real: BarItem = { type: 'text', text: 'R', until: 100 };
+    const estimate: BarItem = { type: 'text', text: 'S', from: 100 };
+    const pair = withBarErrors([], [...plain(59), real, spacer, estimate, ...plain(10)]);
+    expect(pair).not.toContainEqual(real);
   });
 });

@@ -5,7 +5,8 @@
 // used; items drawn with `bar set` switch at their from/until and take hex colours; the
 // SessionEnd hook (`status set idle --hook`) takes the line away. A `bar.txt` line takes hex
 // colours and countdowns in minutes, and shows the estimate once a reset passes while shown;
-// `settings.yaml` (`mindal settings set`, a hand edit) changes the open window's bar. Every
+// `settings.yaml` (`mindal settings set`, a hand edit) changes the open window's bar; spacers
+// take the line's free width (a text pushed right, a middle text centred). Every
 // `bar report` and hook run gets `claudeEnv()`: a temp Claude config and home, no API key unless
 // the test sets one.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -284,4 +285,77 @@ test("settings.yaml changes the open window's bar; a wrong value shows a message
   await expect(message).toBeHidden({ timeout: 3_000 });
   expect(Date.now() - wrongAt, 'the message went with its timer, not with the fix').toBeLessThan(5000);
   await expect.poll(async () => (await bar.boundingBox())?.height).toBe(40);
+});
+
+/** The bar's content box (inside its padding) and the boxes of its shown spans, in page pixels. */
+async function barGeometry(window: LaunchedApp['window']): Promise<{ left: number; right: number; spans: { text: string; spacer: boolean; left: number; right: number }[] }> {
+  return window.evaluate(() => {
+    const bar = document.getElementById('session-bar')!;
+    const box = bar.getBoundingClientRect();
+    const style = getComputedStyle(bar);
+    const left = box.left + bar.clientLeft + parseFloat(style.paddingLeft);
+    const right = box.left + bar.clientLeft + bar.clientWidth - parseFloat(style.paddingRight);
+    const spans = [...bar.querySelectorAll('span')]
+      .filter((span) => !span.hidden)
+      .map((span) => {
+        const rect = span.getBoundingClientRect();
+        return { text: span.textContent ?? '', spacer: span.classList.contains('bar-spacer'), left: rect.left, right: rect.right };
+      });
+    return { left, right, spans };
+  });
+}
+
+test('spacers take the free width: a text pushed to the right end, a middle text centred, following a resize', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('#session-bar');
+
+  // text, spacer, text: the second text ends at the bar's right content edge.
+  const pushed = [{ type: 'text', text: 'build' }, { type: 'spacer' }, { type: 'text', text: 'ok', color: 'green' }];
+  expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(pushed)])).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toBe('build  ok');
+  await expect(bar.locator('.bar-spacer')).toHaveCount(1);
+  const endsAtRight = async (): Promise<number> => {
+    const geometry = await barGeometry(window);
+    return Math.abs(geometry.spans[geometry.spans.length - 1]!.right - geometry.right);
+  };
+  await expect.poll(endsAtRight).toBeLessThanOrEqual(2);
+  const first = (await barGeometry(window)).spans[0]!;
+  expect(Math.abs(first.left - (await barGeometry(window)).left)).toBeLessThanOrEqual(2);
+  await screenshot(window, 'session-bar-spacer-right');
+
+  // The layout follows a window resize.
+  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
+  const wide = (await barGeometry(window)).right;
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w! - 300, h!), size);
+  await expect.poll(async () => (await barGeometry(window)).right).toBeLessThan(wide - 200);
+  await expect.poll(endsAtRight).toBeLessThanOrEqual(2);
+  await screenshot(window, 'session-bar-spacer-resized');
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w!, h!), size);
+  await expect.poll(async () => (await barGeometry(window)).right).toBeGreaterThan(wide - 2);
+  await expect.poll(endsAtRight).toBeLessThanOrEqual(2);
+
+  // Two spacers around a middle text, with equally wide outer texts: the middle text is centred.
+  const centred = [
+    { type: 'text', text: 'left' },
+    { type: 'spacer' },
+    { type: 'text', text: 'middle', color: 'blue' },
+    { type: 'spacer' },
+    { type: 'text', text: 'left' },
+  ];
+  expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(centred)])).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toBe('left  middle  left');
+  const offCentre = async (): Promise<number> => {
+    const geometry = await barGeometry(window);
+    const middle = geometry.spans.find((span) => span.text === 'middle')!;
+    return Math.abs((middle.left + middle.right) / 2 - (geometry.left + geometry.right) / 2);
+  };
+  await expect.poll(offCentre).toBeLessThanOrEqual(2);
+  await expect.poll(endsAtRight).toBeLessThanOrEqual(2);
+  await screenshot(window, 'session-bar-spacer-centred');
+
+  // A bar of spacers and separators alone draws no line.
+  await mindal(dataDir, ['bar', 'set', shell, '--items', '[{"type": "spacer"}, {"type": "separator"}]']);
+  await expect(bar).toBeHidden();
 });

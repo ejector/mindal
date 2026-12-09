@@ -25,7 +25,7 @@ export const DEFAULT_COUNTDOWN_DONE = '—';
 export const MIN_BAR_REPEAT = 60;
 export const MAX_BAR_REPEAT = 31_536_000;
 
-const BAR_ITEM_TYPES = ['text', 'meter', 'countdown', 'time', 'separator'] as const;
+const BAR_ITEM_TYPES = ['text', 'meter', 'countdown', 'time', 'separator', 'spacer'] as const;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 // C0 and C1 control characters: `mindal bar show` prints the text raw (the rule names follow).
@@ -112,6 +112,7 @@ function parseItem(value: unknown, index: number): BarItem {
     fail(what, `type must be one of: ${BAR_ITEM_TYPES.join(', ')}`);
   }
   if (type === 'separator') return { type: 'separator' };
+  if (type === 'spacer') return { type: 'spacer' };
   const style: BarItemStyle = {
     color: optionalColor(value, what),
     title: optionalText(value, 'title', MAX_BAR_TITLE, what),
@@ -192,9 +193,14 @@ export function formatRemaining(seconds: number): string {
   return `${minutes % 60}m`;
 }
 
-/** Whether an item is shown at `now` (Unix seconds): `from ≤ now < until`; a separator always is. */
+/** A separator or a spacer: an item that lays the line out and shows no data of its own. */
+export function isLayoutItem(item: BarItem): item is BarItem & { type: 'separator' | 'spacer' } {
+  return item.type === 'separator' || item.type === 'spacer';
+}
+
+/** Whether an item is shown at `now` (Unix seconds): `from ≤ now < until`; a separator or a spacer always is. */
 export function itemVisible(item: BarItem, now: number): boolean {
-  if (item.type === 'separator') return true;
+  if (isLayoutItem(item)) return true;
   return (item.from === undefined || item.from <= now) && (item.until === undefined || now < item.until);
 }
 
@@ -246,7 +252,10 @@ export function timeText(at: number, day: BarTimeDay, now: number): string {
   return weekdayClock(at);
 }
 
-/** The text an item shows at `now` (Unix seconds), whether it is shown or not; a separator is `│`. */
+/**
+ * The text an item shows at `now` (Unix seconds), whether it is shown or not; a separator is `│`,
+ * a spacer `''` (the window draws it as width, `barText` as spaces between items).
+ */
 export function barItemText(item: BarItem, now: number): string {
   switch (item.type) {
     case 'text':
@@ -261,23 +270,40 @@ export function barItemText(item: BarItem, now: number): string {
       return timeText(timeTarget(item, now), item.day ?? 'auto', now);
     case 'separator':
       return '│';
+    case 'spacer':
+      return '';
   }
 }
 
 /**
- * Whether the line is drawn at `now` (Unix seconds): some item other than a separator is shown
- * then. Otherwise the line goes, as for an empty bar, and comes back when an item is shown.
+ * Whether the line is drawn at `now` (Unix seconds): some item other than a separator or a spacer
+ * is shown then. Otherwise the line goes, as for an empty bar, and comes back when an item is shown.
  */
 export function barShown(items: readonly BarItem[], now: number): boolean {
-  return items.some((item) => item.type !== 'separator' && itemVisible(item, now));
+  return items.some((item) => !isLayoutItem(item) && itemVisible(item, now));
 }
 
-/** The bar as plain text at `now` (Unix seconds): the texts of the items shown then, back to back. */
+/**
+ * The bar as plain text at `now` (Unix seconds): the texts of the items shown then, back to back;
+ * each run of spacers between two drawn items is two spaces, a run at the start or the end
+ * nothing.
+ */
 export function barText(items: readonly BarItem[], now: number): string {
-  return items
-    .filter((item) => itemVisible(item, now))
-    .map((item) => barItemText(item, now))
-    .join('');
+  let text = '';
+  let drawn = false;
+  let spaced = false;
+  for (const item of items) {
+    if (!itemVisible(item, now)) continue;
+    if (item.type === 'spacer') {
+      spaced = drawn;
+      continue;
+    }
+    if (spaced) text += '  ';
+    spaced = false;
+    drawn = true;
+    text += barItemText(item, now);
+  }
+  return text;
 }
 
 /**
@@ -292,7 +318,7 @@ export function nextBarChange(items: readonly BarItem[], now: number): number | 
     if (time >= now && (next === undefined || time < next)) next = time;
   };
   for (const item of items) {
-    if (item.type === 'separator') continue;
+    if (isLayoutItem(item)) continue;
     if (item.from !== undefined && item.from > now) consider(item.from);
     if (item.until !== undefined && item.until > now) consider(item.until);
     if (!itemVisible(item, now)) continue;

@@ -4,9 +4,11 @@
 // `▰▱` for a meter, the time left for a countdown (in whole minutes), a clock time for a time
 // item. Items outside their `from`/`until` are hidden; one timer redraws the line at its next
 // change (a countdown's minute, a time item's rollover or midnight, an item's `from`/`until`).
-// The line has no height when the session has no items, or none but separators shown now. See
+// The line has no height when the session has no items, or none but separators and spacers shown
+// now. A spacer is an empty inline-block whose width `layout()` sets from the line's free width
+// (the line keeps its inline layout, so a too-long line is still cut at the right with `…`). See
 // `src/core/bar.ts`.
-import { barItemText, barShown, itemVisible, nextBarChange } from '../core/bar';
+import { barItemText, barShown, barText, itemVisible, nextBarChange } from '../core/bar';
 import type { BarItem } from '../core/types';
 
 /** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
@@ -32,6 +34,9 @@ export class SessionBar {
     element.setAttribute('aria-label', 'Session bar');
     // A click on the line does not take the keyboard focus.
     element.addEventListener('mousedown', (event) => event.preventDefault());
+    // The free width changes with the window, the sidebar and the fonts once they load.
+    new ResizeObserver(() => this.layout()).observe(element);
+    void document.fonts.ready.then(() => this.layout());
   }
 
   /** Draws `items` (the selected session's bar); an empty list hides the line. */
@@ -45,20 +50,43 @@ export class SessionBar {
     this.refresh();
   }
 
-  /** The line's text as drawn: the shown spans' text ('' when hidden). E2E tests and diagnostics (`mindalDebug.bar()`). */
+  /**
+   * The line's text as drawn: the shown items' text, a run of spacers between two of them as two
+   * spaces ('' when hidden). E2E tests and diagnostics (`mindalDebug.bar()`).
+   */
   text(): string {
     if (this.element.hidden) return '';
-    return this.spans
-      .filter(({ span }) => !span.hidden)
-      .map(({ span }) => span.textContent ?? '')
-      .join('');
+    return barText(this.items, nowSeconds());
+  }
+
+  /**
+   * Gives the spacers the line's free width: the content width minus the drawn items' width,
+   * shared equally and floored (never negative), so the spacers never make the line overflow and
+   * shrink to nothing first when it is too narrow. Runs after the texts change, on a resize of the
+   * line, once the fonts load and when the app settings change (the text size). Nothing is
+   * measured while the line is hidden.
+   */
+  layout(): void {
+    if (this.element.hidden) return;
+    const spacers = this.spans.filter(({ span, item }) => item.type === 'spacer' && !span.hidden).map(({ span }) => span);
+    if (spacers.length === 0) return;
+    for (const spacer of spacers) spacer.style.width = '0px';
+    const shown = this.spans.filter(({ span }) => !span.hidden).map(({ span }) => span);
+    const first = shown[0];
+    const last = shown[shown.length - 1];
+    if (first === undefined || last === undefined) return;
+    const style = getComputedStyle(this.element);
+    const content = this.element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const drawn = last.getBoundingClientRect().right - first.getBoundingClientRect().left;
+    const width = Math.floor(Math.max(0, content - drawn) / spacers.length);
+    for (const spacer of spacers) spacer.style.width = `${width}px`;
   }
 
   private build(): void {
     this.spans = this.items.map((item) => {
       const span = document.createElement('span');
       span.className = `bar-${item.type}`;
-      if (item.type === 'separator') return { span, item };
+      if (item.type === 'separator' || item.type === 'spacer') return { span, item };
       if (item.color !== undefined) {
         if (item.color.startsWith('#')) span.style.color = item.color;
         else span.dataset.color = item.color;
@@ -90,6 +118,7 @@ export class SessionBar {
     if (this.element.hidden === shown) this.element.hidden = !shown;
     // The error message keeps clear of the line only while it is shown.
     document.body.classList.toggle('has-session-bar', shown);
+    this.layout();
     clearTimeout(this.timer);
     this.timer = 0;
     const next = nextBarChange(this.items, now);

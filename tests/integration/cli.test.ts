@@ -206,6 +206,14 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await json<unknown[]>(['bar', 'show', id])).toHaveLength(2);
     expect(await jsonError(['bar', 'set', id, '--items', '[{"type": "time", "at": 1e13}]'])).toMatchObject({ exit: 2, code: 'invalid_params', message: 'items[0]: at must be a Unix time in seconds' });
 
+    // A spacer: two spaces between items in `bar show`; a bar of spacers alone is not shown.
+    const spaced = [{ type: 'text', text: 'build' }, { type: 'spacer', color: 'red' }, { type: 'text', text: 'ok' }];
+    expect(await ok(['bar', 'set', id, '--items', JSON.stringify(spaced)])).toBe('');
+    expect(await ok(['bar', 'show', id])).toBe('build  ok');
+    expect((await json<unknown[]>(['bar', 'show', id]))[1]).toEqual({ type: 'spacer' });
+    await ok(['bar', 'set', id, '--items', '[{"type": "spacer"}, {"type": "separator"}, {"type": "spacer"}]']);
+    expect(await ok(['bar', 'show', id])).toBe('(empty)');
+
     expect(await ok(['bar', 'clear', id])).toBe('');
     expect(await ok(['bar', 'show', id])).toBe('(empty)');
     await ok(['bar', 'set', id, '--items', '[{"type": "separator"}]']);
