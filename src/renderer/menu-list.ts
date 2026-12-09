@@ -51,7 +51,8 @@ export function createMenuList(
 
 /**
  * The rows of `items`, by item index (separators included), with the shared `menu-*` classes and
- * the view's own (`<classPrefix>-entry`, `-separator`, `-label`, `-accelerator`); an entry's id is
+ * the view's own (`<classPrefix>-entry`, `-separator`, `-label`, `-accelerator`; a submenu row also
+ * `menu-submenu` and a `\u25B8` in place of the accelerator); an entry's id is
  * `<idPrefix>-<index>`. The pointer makes an entry active, a click activates it.
  */
 export function drawMenuRows(
@@ -71,7 +72,14 @@ export function drawMenuRows(
     row.className = `${classPrefix}-entry menu-entry`;
     row.id = `${idPrefix}-${index}`;
     row.setAttribute('role', 'menuitem');
-    row.dataset.id = item.id;
+    if (item.kind === 'submenu') {
+      // Opens a second list beside it (the view's model decides: `PopupModel`).
+      row.classList.add('menu-submenu');
+      row.setAttribute('aria-haspopup', 'menu');
+      row.setAttribute('aria-expanded', 'false');
+    } else {
+      row.dataset.id = item.id;
+    }
     if (!item.enabled) {
       row.classList.add('disabled');
       row.setAttribute('aria-disabled', 'true');
@@ -81,7 +89,7 @@ export function drawMenuRows(
     label.textContent = item.label;
     const accelerator = document.createElement('span');
     accelerator.className = `${classPrefix}-accelerator menu-accelerator`;
-    accelerator.textContent = item.accelerator ?? '';
+    accelerator.textContent = item.kind === 'submenu' ? '\u25B8' : (item.accelerator ?? '');
     row.append(label, accelerator);
     row.addEventListener('pointerenter', () => {
       model.point(index);

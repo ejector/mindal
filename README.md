@@ -59,6 +59,15 @@ running.`; an idle shell or an exited session closes at once. `mindal session cl
 Right-click a session in the sidebar to rename or close it, or a workspace to add a session to
 it, rename or close it.
 
+The same menus list the recent Claude Code conversations of that folder (a workspace's folder, or
+the session's own) in a `Recent Claude sessions` submenu, newest first, up to 30, each with its
+title and age. Click one to run `claude --resume <id>`: from a workspace's menu in a new session;
+from a session's menu in that session when its shell is idle (in bash, zsh, fish and PowerShell the
+line you had typed there is cleared first), else in a new session beside it. If that conversation already runs in another
+Mindal session, the click switches to that session instead. This works for the conversation id
+Claude is running under now, and only where the status line reports of `mindal setup claude` are
+installed, since Mindal learns the id from them; a conversation resumed this way may get a new id.
+
 ## The `mindal` CLI
 
 Every session gets the `mindal` command on its `PATH`: Mindal writes a small shim to

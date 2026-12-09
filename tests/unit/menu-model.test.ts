@@ -1,9 +1,9 @@
 // The page menu's state (`src/renderer/menu-model.ts`): clicks, hovers and keys.
 import { describe, expect, it } from 'vitest';
-import type { PageMenu, PageMenuItem } from '../../src/preload/messages';
-import { MenuModel } from '../../src/renderer/menu-model';
+import type { PageMenu, PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
+import { MenuModel, navigable, runnable, stepItem } from '../../src/renderer/menu-model';
 
-const item = (id: string, enabled = true): PageMenuItem => ({ kind: 'item', id, label: id, accelerator: null, enabled });
+const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
 const separator: PageMenuItem = { kind: 'separator' };
 
 // File: new, (sep), close, (sep), quit · Edit: copy, paste(disabled) · View: reload, (sep), off(disabled), full
@@ -173,5 +173,42 @@ describe('MenuModel', () => {
     model.close();
     expect(model.isOpen).toBe(false);
     expect(model.activeItem).toBeNull();
+  });
+});
+
+describe('submenu rows in a list', () => {
+  const sub = (enabled: boolean): PageMenuItem => ({ kind: 'submenu', label: 's', enabled, items: [item('x')] });
+
+  it('an enabled submenu is navigable but not runnable; a disabled one is neither', () => {
+    expect(navigable(sub(true))).toBe(true);
+    expect(runnable(sub(true))).toBe(false);
+    expect(navigable(sub(false))).toBe(false);
+    expect(navigable(item('a'))).toBe(true);
+    expect(navigable(item('a', false))).toBe(false);
+    expect(navigable(separator)).toBe(false);
+    expect(navigable(undefined)).toBe(false);
+  });
+
+  it('stepItem lands on enabled submenus and skips disabled ones', () => {
+    const items = [item('a'), sub(false), sub(true), separator];
+    expect(stepItem(items, null, 1)).toBe(0);
+    expect(stepItem(items, 0, 1)).toBe(2);
+    expect(stepItem(items, 2, 1)).toBe(0);
+    expect(stepItem(items, null, -1)).toBe(2);
+  });
+
+  it('the title bar model never runs or opens a submenu, and Left/Right still switch menus', () => {
+    const model = new MenuModel([{ label: 'A', items: [sub(true), item('b')] }, { label: 'B', items: [item('c')] }]);
+    model.click(0);
+    model.key('ArrowDown');
+    expect(model.activeItem).toBe(0);
+    expect(model.key('Enter')).toEqual({ kind: 'none' });
+    expect(model.activate(0)).toEqual({ kind: 'none' });
+    model.point(0);
+    expect(model.activeItem).toBeNull();
+    model.key('ArrowRight');
+    expect(model.openIndex).toBe(1);
+    model.key('ArrowLeft');
+    expect(model.openIndex).toBe(0);
   });
 });

@@ -2,8 +2,8 @@
 // page runs, and the role actions (`src/main/menu.ts`).
 import type { MenuItem, MenuItemConstructorOptions } from 'electron';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
-import type { PageMenu } from '../../src/preload/messages';
+import { applyRoleAction, findMenuItem, menuTemplate, nativeTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
+import type { PageMenu, PageMenuLeaf } from '../../src/preload/messages';
 
 const template = (platform: string): MenuItemConstructorOptions[] => menuTemplate({ platform, send: () => {} });
 
@@ -425,5 +425,39 @@ describe('applyRoleAction', () => {
     t = targets();
     applyRoleAction(roleAction('front')!, t.targets);
     expect(t.calls).toEqual(['focus({"steal":true})']);
+  });
+});
+
+describe('nativeTemplate', () => {
+  const entry = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id.toUpperCase(), accelerator: null, enabled });
+
+  it('maps items, separators and submenus, and an item click picks its id', () => {
+    const picked: string[] = [];
+    const out = nativeTemplate(
+      [
+        entry('a'),
+        { kind: 'separator' },
+        { kind: 'submenu', label: 'More', enabled: true, items: [entry('x'), { kind: 'separator' }, entry('y', false)] },
+        { kind: 'submenu', label: 'Off', enabled: false, items: [entry('z')] },
+      ],
+      (id) => picked.push(id),
+    );
+    expect(out.map((e) => [e.type, e.label, e.enabled])).toEqual([
+      [undefined, 'A', true],
+      ['separator', undefined, undefined],
+      [undefined, 'More', true],
+      [undefined, 'Off', false],
+    ]);
+    out[0]!.click!();
+    const inner = out[2]!.submenu!;
+    expect(inner.map((e) => [e.type, e.label, e.enabled])).toEqual([
+      [undefined, 'X', true],
+      ['separator', undefined, undefined],
+      [undefined, 'Y', false],
+    ]);
+    inner[0]!.click!();
+    inner[2]!.click!();
+    expect(picked).toEqual(['a', 'x', 'y']);
+    expect(out[2]!.click).toBeUndefined();
   });
 });

@@ -3,7 +3,9 @@
 //
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
-//   `session.resize`, `session.input` and `workspace.new` (folder picker). `session.input`
+//   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions` (the folder's recent Claude
+//   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume`
+//   in the background after the session is chosen). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
@@ -27,10 +29,12 @@
 //   throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
+import { isClaudeSessionId } from '../core/claude-sessions';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
   MindalError,
+  type ClaudeSessionOffer,
   type EventMessage,
   type Session,
   type SessionId,
@@ -45,6 +49,7 @@ import {
   type OutputMessage,
   type PageMenu,
   type PageMenuItem,
+  type PageMenuLeaf,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -63,7 +68,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -139,15 +144,26 @@ function coordinate(params: Params, key: string): number {
 
 /** The most items a context menu takes. */
 const MAX_MENU_ITEMS = 64;
+/** The pause between Esc and the text when a Windows PowerShell line is cleared. */
+const ESC_PAUSE_MS = 50;
 
-/** The items of a context menu (`app.contextMenu`), checked: separators and items with an id and a label. */
-function menuItems(value: unknown): PageMenuItem[] {
+/** The items of a context menu (`app.contextMenu`), checked: separators, items with an id and a label, and submenus. */
+function menuItems(value: unknown, nested: true): PageMenuLeaf[];
+function menuItems(value: unknown, nested?: false): PageMenuItem[];
+function menuItems(value: unknown, nested = false): PageMenuItem[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
     throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
   }
   return value.map((raw: unknown): PageMenuItem => {
     const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     if (item.kind === 'separator') return { kind: 'separator' };
+    if (item.kind === 'submenu') {
+      // One level: a submenu holds items and separators only.
+      if (nested || typeof item.label !== 'string' || item.label === '' || !(item.enabled === undefined || typeof item.enabled === 'boolean')) {
+        throw new MindalError('invalid_params', 'a submenu must have a label, and cannot be inside a submenu');
+      }
+      return { kind: 'submenu', label: item.label, enabled: item.enabled ?? true, items: menuItems(item.items, true) };
+    }
     const { id, label, accelerator, enabled } = item;
     if (
       item.kind !== 'item' ||
@@ -158,7 +174,7 @@ function menuItems(value: unknown): PageMenuItem[] {
       !(accelerator === null || accelerator === undefined || typeof accelerator === 'string') ||
       !(enabled === undefined || typeof enabled === 'boolean')
     ) {
-      throw new MindalError('invalid_params', 'each item must be a separator or an item with an id and a label');
+      throw new MindalError('invalid_params', 'each item must be a separator, an item with an id and a label, or a submenu');
     }
     return { kind: 'item', id, label, accelerator: accelerator ?? null, enabled: enabled ?? true };
   });
@@ -253,6 +269,10 @@ export class WindowBridge {
         return this.options.windowState?.() ?? { fullScreen: false };
       case 'app.contextMenu':
         return this.contextMenu(params);
+      case 'app.claudeSessions':
+        return this.claudeSessions(params);
+      case 'app.resumeClaude':
+        return this.resumeClaude(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -424,6 +444,91 @@ export class WindowBridge {
     const y = coordinate(params, 'y');
     if (!this.options.popupMenu) throw new MindalError('internal', 'Menus cannot be shown here');
     return this.options.popupMenu(items, x, y);
+  }
+
+  /** The folder and workspace a Claude menu is about: a session's (its workspace's when empty) or a workspace's. */
+  private claudeTarget(params: Params): { workspace: Workspace; session: Session | null; cwd: string } {
+    if (params?.session !== undefined && params.session !== null && params.session !== '') {
+      const session = this.core.model.resolveSession(params);
+      const workspace = this.core.model.getWorkspace(session.workspace);
+      if (!workspace) throw new MindalError('not_found', `Workspace not found: ${session.workspace}`);
+      return { workspace, session, cwd: session.cwd || workspace.cwd };
+    }
+    const workspace = this.core.model.resolveWorkspace(params?.workspace);
+    return { workspace, session: null, cwd: workspace.cwd };
+  }
+
+  /** For each Claude session id: the most recent Mindal session that holds it and still runs a program, else null. */
+  private async openClaudes(claudeIds: string[]): Promise<Map<string, SessionId | null>> {
+    const holders = new Map(claudeIds.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
+    const all = [...new Set([...holders.values()].flat())];
+    const running = all.length === 0 ? new Map<SessionId, string>() : await this.core.runningPrograms(all);
+    return new Map(claudeIds.map((id) => [id, holders.get(id)!.findLast((sid) => running.has(sid)) ?? null]));
+  }
+
+  /** `app.claudeSessions {workspace?|session?}`: the folder's recent Claude sessions, each with where it is open. */
+  private async claudeSessions(params: Params): Promise<{ rows: ClaudeSessionOffer[] }> {
+    const { cwd } = this.claudeTarget(params);
+    const rows = await this.core.claudeSessions(cwd);
+    const open = await this.openClaudes(rows.map((row) => row.id));
+    return { rows: rows.map((row) => ({ ...row, open: open.get(row.id) ?? null })) };
+  }
+
+  /**
+   * `app.resumeClaude {claude, workspace?|session?}`: switches to the Mindal session that runs that
+   * Claude session; else runs `claude --resume <id>` in a new session of the workspace, in the
+   * target session when it is an idle shell, or in a new session with its folder when a program runs there.
+   */
+  private async resumeClaude(params: Params): Promise<{ session: SessionId }> {
+    const given = params?.claude;
+    if (!isClaudeSessionId(given)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
+    // Claude's session files are lowercase; a case-sensitive file system needs the same spelling.
+    const claude = given.toLowerCase();
+    const { workspace, session, cwd } = this.claudeTarget(params);
+    const open = (await this.openClaudes([claude])).get(claude) ?? null;
+    if (open !== null) return { session: open };
+    let target: SessionId;
+    let clear = false;
+    if (session === null) {
+      target = this.core.model.createSession({ workspace: workspace.id }).id;
+    } else {
+      const running = await this.core.runningPrograms([session.id]);
+      // Checked again: the session may have closed while the programs were looked up.
+      const current = this.core.model.getSession(session.id);
+      if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
+      // A locked session belongs to an agent: never typed into, a new session opens beside it.
+      if (running.has(session.id) || current.state !== 'running' || current.userInput === 'locked') {
+        target = this.core.model.createSession({ workspace: workspace.id, cwd }).id;
+      } else {
+        target = session.id;
+        clear = true;
+      }
+    }
+    // The window selects the session at once; the typing follows in the background (a new
+    // shell may take a while to be ready).
+    void this.typeResume(target, claude, clear).catch((error) => console.error('Mindal: typing claude --resume failed:', error));
+    return { session: target };
+  }
+
+  /** Once the shell is ready: clears the input line (an existing session only), types `claude --resume <id>` and presses Enter. */
+  private async typeResume(session: SessionId, claude: string, clear: boolean): Promise<void> {
+    await this.core.host.get(session)?.whenReady();
+    if (clear) await this.clearLine(session);
+    await this.core.dispatch('session.write', { session, text: `claude --resume ${claude}` });
+    await this.core.dispatch('session.press', { session, key: 'enter' });
+  }
+
+  /**
+   * Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish, PowerShell off Windows),
+   * Esc (PowerShell on Windows: its edit mode), nothing for an unknown shell. Esc goes alone and the
+   * text follows after a pause, so ConPTY cannot read Esc and the next letter as Alt+letter.
+   */
+  private async clearLine(session: SessionId): Promise<void> {
+    const kind = this.core.host.get(session)?.shellKind ?? null;
+    const windowsPwsh = kind === 'pwsh' && this.core.host.platform === 'win32';
+    const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
+    for (const key of keys) await this.core.dispatch('session.press', { session, key });
+    if (windowsPwsh) await new Promise((resolve) => setTimeout(resolve, ESC_PAUSE_MS));
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
