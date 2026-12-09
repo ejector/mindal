@@ -301,8 +301,8 @@ the owner decides the CLI is stable.
 Pushing a tag and publishing a release are the owner's decisions: an agent does them only when
 the owner asks for that release.
 
-1. Everything for the release is merged into the branch pull requests go to (now `mindal-v1`),
-   and its CI is green.
+1. Everything for the release is merged into `main` (pull requests go there), and its CI is
+   green.
 2. Set the version on that branch: `npm version <x.y.z> --no-git-tag-version`, commit
    `Release v<x.y.z>` and push.
 3. Tag that commit and push the tag: `git tag v<x.y.z> && git push origin v<x.y.z>`.
@@ -318,9 +318,8 @@ the owner asks for that release.
 6. Edit the draft's notes (generated from the merged pull requests) and publish it.
 
 First release: `package.json` already says `0.1.0`, so step 2 is skipped and the tag is
-`v0.1.0`. The repository's default branch is `main`, which still holds only the first commit:
-visitors see its README, without the download section, until `mindal-v1` is merged into `main`
-or made the default branch.
+`v0.1.0`, put on `main` once `mindal-v1` (the branch the first version was built on) is merged
+into it.
 
 ## How to verify a change
 
