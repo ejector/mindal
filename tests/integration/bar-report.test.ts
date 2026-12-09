@@ -128,7 +128,6 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     const json = withLimits(now);
     expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), json)).toEqual(SILENT);
     expect(await barShow(id)).toBe(`Max 5x │ Opus │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% ${utcClock(json.rate_limits.five_hour.resets_at, false)} │ Week ▰▱▱▱▱▱▱▱▱▱ 10% ${utcClock(json.rate_limits.seven_day.resets_at, true)}`);
-    expect((await barShow(id)).includes('◕')).toBe(false);
   });
 
   it('shows a window whose reset has passed as reset: nothing used, the next reset 5 hours after the old one', async () => {

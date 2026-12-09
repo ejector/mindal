@@ -390,9 +390,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (`readBarTemplate`: `<dataDir>/bar.txt` or the built-in default, whose lines start with a
   `{spacer}` (the line at the right edge) and show `{plan} │ {model} {effort}` before the limits
   or the cost, e.g. `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}`;
-  `renderBarTemplate`, template
-  mistakes as red items, each followed by ` │ `; the template's settings `meters: used | left`
-  and `meter width: <1–20>` (defaults `used`, 10) shape its meters and `{….percent}` blocks, a
+  `renderBarTemplate`, template mistakes as red items, each followed by ` │ `; the template's
+  settings `meters: used | left` and `meter width: <1–20>` (defaults `used`, 10) shape its
+  meters and `{….percent}` blocks, a
   meter's level colour follows the rounded part used, yellow at 75 %, red at 90 %; the limit
   windows come from `statusLineLimits(statusLine)` unless `BarTemplateData.limits` gives them
   (`bar report` gives them: `reportedLimits`, the status line's windows and, for a window it

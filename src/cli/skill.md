@@ -112,11 +112,11 @@ Under the terminal of the selected session the window draws one line, the sessio
 Claude Code session, at the right edge, its plan, the model and its reasoning effort, and either
 the subscription limits or the money spent, e.g.
 `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter,
-percentage used and reset time of each limit) or `API │ Opus ◕ high │ $1.84`. A session with an empty bar
-has no line. Claude Code fills it in through its status line command `mindal bar report`
-(`mindal setup claude` installs it), which runs after every Claude message. The bar is cleared
-when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's program
-exits; bars are not kept across a restart of Mindal.
+percentage used and reset time of each limit) or `API │ Opus ◕ high │ $1.84`. A session with an
+empty bar has no line. Claude Code fills it in through its status line command `mindal bar
+report` (`mindal setup claude` installs it), which runs after every Claude message. The bar is
+cleared when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's
+program exits; bars are not kept across a restart of Mindal.
 
 ```sh
 mindal bar show <s>                 # the bar as text, or (empty); --json: all the items
@@ -170,8 +170,8 @@ folder once `mindal bar customize` has copied the default there (it prints the p
 file that is already there). Edit that file to change the line; Claude Code shows the edit after
 its next message, when it runs the status line again. Deleting `bar.txt` brings back the
 default; a `bar.txt` copied before a Mindal update keeps its own lines, so delete it (or copy
-the new default's lines into it) to get a newer default. The template holds no code: only text and the blocks below, so a block that needs a new
-kind of data needs a Mindal update.
+the new default's lines into it) to get a newer default. The template holds no code: only text
+and the blocks below, so a block that needs a new kind of data needs a Mindal update.
 
 One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
 starting with `#` and blank lines are ignored. The default:

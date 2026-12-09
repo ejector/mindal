@@ -153,12 +153,13 @@ The line comes from a template. `mindal bar customize` copies the default to `ba
 data folder and prints its path; edit it to move, remove or add blocks (`{model}`, the
 reasoning effort `{effort}` (`◔ low`, `◑ medium`, `◕ high`, `● xhigh`, `● max`), `{context}`,
 `{cost}`, the countdown to a reset `{5h.reset}` in whole minutes such as `2h 15m`, `{spacer}`,
-empty space taking the line's free width: drop the leading one to put the line at the left, or
-put one between groups to push them apart, …), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left` for meters of
-the part left (shrinking, with the same colours: yellow at 25 % left, red at 10 %) and
-`meter width: 6` for shorter meters. Claude Code shows the edit after its next message.
-Deleting `bar.txt` brings back the default (a `bar.txt` copied before an update keeps its own
-lines). `mindal skill show` describes the format, and
+empty space taking the line's free width: the default lines start with one, which puts the
+line at the right edge; drop it to put the line at the left, or put one between groups to push
+them apart, …), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left`
+for meters of the part left (shrinking, with the same colours: yellow at 25 % left, red at
+10 %) and `meter width: 6` for shorter meters. Claude Code shows the edit after its next
+message. Deleting `bar.txt` brings back the default (a `bar.txt` copied before an update keeps
+its own lines). `mindal skill show` describes the format, and
 Claude Code in a Mindal session can change the line when you ask it to.
 
 Where each bar setting lives: the bar's height, text size and text colour are app settings in
