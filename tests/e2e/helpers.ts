@@ -89,10 +89,18 @@ export function tempDir(prefix: string): string {
   return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
+/**
+ * Removes a temp folder. Retries for a while: on Windows a shell that is still exiting can keep
+ * the folder busy (EBUSY) just after the app has closed.
+ */
+export function removeTempDir(path: string): void {
+  rmSync(path, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+}
+
 export async function launchApp(options: { dataDir?: string; env?: Record<string, string> } = {}): Promise<LaunchedApp> {
   const dataDir = options.dataDir ?? tempDir('mindal-e2e-');
   const removeDataDir = () => {
-    if (!options.dataDir) rmSync(dataDir, { recursive: true, force: true });
+    if (!options.dataDir) removeTempDir(dataDir);
   };
   let app: ElectronApplication;
   try {

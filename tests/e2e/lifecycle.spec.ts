@@ -1,7 +1,7 @@
 // The app's lifecycle: closing the window keeps Mindal and its sessions running; quitting and
 // starting again restores workspaces, sessions, their output and locks; a crashed window reloads
 // with its sessions intact; a corrupted state file is reset with a message.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
@@ -22,6 +22,7 @@ import {
   workspaceGroup,
   type LaunchedApp,
   windows,
+  removeTempDir,
 } from './helpers';
 
 /** An exec session's command that runs for ten minutes (exec sessions run in cmd.exe on Windows). */
@@ -33,7 +34,7 @@ const extraDirs: string[] = [];
 test.afterEach(async () => {
   await launched?.close();
   launched = null;
-  for (const dir of extraDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of extraDirs.splice(0)) removeTempDir(dir);
 });
 
 const SEPARATOR = /── restarted · \d{4}-\d{2}-\d{2} \d{2}:\d{2} ──/;
