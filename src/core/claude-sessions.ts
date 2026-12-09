@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ClaudeSessionRow } from './types';
 
-export const CLAUDE_SESSION_LIMIT = 30;
+/** At most this many rows are returned (the 200 most recently active sessions). */
+export const CLAUDE_SESSION_LIMIT = 200;
 export const TITLE_MAX = 60;
 /** At most this many files are examined per listing (cache hits and untitled files count). */
-export const CLAUDE_FILE_LIMIT = 100;
+export const CLAUDE_FILE_LIMIT = 500;
 /** Claude Code cuts longer encoded folder names and adds a hash suffix (an assumed rule, see the plan's Decisions). */
 const ENCODED_MAX = 200;
 

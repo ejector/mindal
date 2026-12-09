@@ -179,19 +179,20 @@ describe('listClaudeSessions', () => {
     }
   });
 
-  it('limits to 30 rows; untitled files are skipped and do not count as rows', async () => {
+  it('limits to 200 rows; untitled files are skipped and do not count as rows', async () => {
     const dir = folder('b');
     for (let i = 1; i <= 20; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
-    for (let i = 200; i < 240; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    for (let i = 1000; i < 1250; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
     const rows = await listClaudeSessions(dir);
-    expect(rows).toHaveLength(30);
-    expect(rows[0]?.title).toBe('t239');
+    expect(rows).toHaveLength(200);
+    expect(rows[0]?.title).toBe('t1249');
+    expect(rows[199]?.title).toBe('t1050');
   });
 
-  it('examines at most 100 files', async () => {
+  it('examines at most 500 files', async () => {
     const dir = folder('cap');
-    for (let i = 1; i <= 100; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
-    for (let i = 200; i < 205; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    for (let i = 1; i <= 500; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
+    for (let i = 1000; i < 1005; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
     expect(await listClaudeSessions(dir)).toEqual([]);
   });
 
