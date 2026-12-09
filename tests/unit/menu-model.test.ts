@@ -1,9 +1,9 @@
 // The page menu's state (`src/renderer/menu-model.ts`): clicks, hovers and keys.
 import { describe, expect, it } from 'vitest';
-import type { PageMenu, PageMenuItem } from '../../src/preload/messages';
+import type { PageMenu, PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
 import { MenuModel, navigable, runnable, stepItem } from '../../src/renderer/menu-model';
 
-const item = (id: string, enabled = true): PageMenuItem => ({ kind: 'item', id, label: id, accelerator: null, enabled });
+const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
 const separator: PageMenuItem = { kind: 'separator' };
 
 // File: new, (sep), close, (sep), quit · Edit: copy, paste(disabled) · View: reload, (sep), off(disabled), full

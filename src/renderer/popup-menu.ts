@@ -117,6 +117,7 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     handlers.closed();
   };
   const apply = (action: MenuAction): void => {
+    cancelHover(); // a key or click settles what a pending hover would do
     if (action.kind === 'none' || action.kind === 'submenu') {
       render();
       return;
@@ -158,6 +159,8 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
       subList = null;
       subRows = [];
       shownParent = null;
+      list.removeAttribute('aria-owns');
+      rows.forEach((row) => row.removeAttribute('aria-expanded'));
       return;
     }
     if (!subList || shownParent !== sub.parent) {
@@ -185,6 +188,11 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
       document.body.appendChild(created);
       subList = created;
       shownParent = sub.parent;
+      created.id = 'context-submenu-list';
+      list.setAttribute('aria-owns', created.id);
+      rows.forEach((row, index) => {
+        if (row.classList.contains('menu-submenu')) row.setAttribute('aria-expanded', String(index === sub.parent));
+      });
       placeSubmenu(created, rows[sub.parent]);
     }
     showActiveRow(subList, subRows, sub.active);
@@ -227,12 +235,14 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
       if (!item || item.kind === 'separator' || !item.enabled || model.submenu?.parent === index) return;
       if (item.kind === 'submenu') {
         later(() => {
+          if (model.submenu?.parent === index) return;
           model.openSubmenu(index, false);
           render();
         });
       } else if (model.submenu) {
         later(() => {
           model.closeSubmenu();
+          model.point(index); // the pointer rests on this row, not on the parent
           render();
         });
       }

@@ -1,10 +1,10 @@
 // The sidebar's context menus (`src/renderer/context-menu.ts`): the item lists and the popup's state.
 import { describe, expect, it } from 'vitest';
-import type { PageMenuItem } from '../../src/preload/messages';
+import type { PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
 import { CONTEXT_ITEM, PopupModel, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
 
-const item = (id: string, enabled = true): PageMenuItem => ({ kind: 'item', id, label: id, accelerator: null, enabled });
-const separator: PageMenuItem = { kind: 'separator' };
+const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
+const separator: PageMenuLeaf = { kind: 'separator' };
 
 // a, (sep), b(disabled), c, (sep), d
 const ITEMS: PageMenuItem[] = [item('a'), separator, item('b', false), item('c'), separator, item('d')];
@@ -110,7 +110,7 @@ describe('PopupModel', () => {
 });
 
 describe('PopupModel submenus', () => {
-  const sub = (id: string, items: PageMenuItem[], enabled = true): PageMenuItem => ({ kind: 'submenu', label: id, enabled, items });
+  const sub = (id: string, items: PageMenuLeaf[], enabled = true): PageMenuItem => ({ kind: 'submenu', label: id, enabled, items });
   // 0 a, 1 sub(x, -, y(disabled), z), 2 off(disabled submenu), 3 b
   const MENU: PageMenuItem[] = [
     item('a'),
@@ -240,5 +240,25 @@ describe('PopupModel submenus', () => {
     expect(model.key('ArrowRight')).toEqual({ kind: 'none' });
     expect(model.key('ArrowLeft')).toEqual({ kind: 'none' });
     expect(model.activeItem).toBe(0);
+  });
+
+  it('Right and Enter in a hover-opened submenu with no row active take the first row', () => {
+    for (const key of ['ArrowRight', 'Enter']) {
+      const model = new PopupModel(MENU);
+      model.openSubmenu(1, false);
+      expect(model.submenu).toEqual({ parent: 1, active: null });
+      expect(model.key(key)).toEqual({ kind: 'none' });
+      expect(model.submenu).toEqual({ parent: 1, active: 0 });
+    }
+  });
+
+  it('the pointer closing the submenu for another row leaves that row active', () => {
+    const model = new PopupModel(MENU);
+    model.openSubmenu(1, false);
+    model.point(3);
+    model.closeSubmenu();
+    model.point(3);
+    expect(model.submenu).toBeNull();
+    expect(model.activeItem).toBe(3);
   });
 });

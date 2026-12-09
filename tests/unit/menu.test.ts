@@ -3,7 +3,7 @@
 import type { MenuItem, MenuItemConstructorOptions } from 'electron';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { applyRoleAction, findMenuItem, menuTemplate, nativeTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
-import type { PageMenu, PageMenuItem } from '../../src/preload/messages';
+import type { PageMenu, PageMenuLeaf } from '../../src/preload/messages';
 
 const template = (platform: string): MenuItemConstructorOptions[] => menuTemplate({ platform, send: () => {} });
 
@@ -429,7 +429,7 @@ describe('applyRoleAction', () => {
 });
 
 describe('nativeTemplate', () => {
-  const entry = (id: string, enabled = true): PageMenuItem => ({ kind: 'item', id, label: id.toUpperCase(), accelerator: null, enabled });
+  const entry = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id.toUpperCase(), accelerator: null, enabled });
 
   it('maps items, separators and submenus, and an item click picks its id', () => {
     const picked: string[] = [];

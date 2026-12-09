@@ -155,8 +155,14 @@ export class PopupModel {
       case 'End':
         sub.active = stepItem(items, null, -1);
         return NONE;
+      case 'ArrowRight':
       case 'Enter':
-        return sub.active === null ? NONE : this.activateSubmenu(sub.active);
+        // Hover opened it with no row active: the first key takes the first row.
+        if (sub.active === null) {
+          sub.active = stepItem(items, null, 1);
+          return NONE;
+        }
+        return key === 'Enter' ? this.activateSubmenu(sub.active) : NONE;
       case 'ArrowLeft':
       case 'Escape':
         this.closeSubmenu();

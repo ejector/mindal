@@ -49,6 +49,7 @@ import {
   type OutputMessage,
   type PageMenu,
   type PageMenuItem,
+  type PageMenuLeaf,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -146,7 +147,9 @@ const MAX_MENU_ITEMS = 64;
 /** The pause between Esc and the text when a Windows PowerShell line is cleared. */
 const ESC_PAUSE_MS = 50;
 
-/** The items of a context menu (`app.contextMenu`), checked: separators and items with an id and a label. */
+/** The items of a context menu (`app.contextMenu`), checked: separators, items with an id and a label, and submenus. */
+function menuItems(value: unknown, nested: true): PageMenuLeaf[];
+function menuItems(value: unknown, nested?: false): PageMenuItem[];
 function menuItems(value: unknown, nested = false): PageMenuItem[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
     throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
@@ -171,7 +174,7 @@ function menuItems(value: unknown, nested = false): PageMenuItem[] {
       !(accelerator === null || accelerator === undefined || typeof accelerator === 'string') ||
       !(enabled === undefined || typeof enabled === 'boolean')
     ) {
-      throw new MindalError('invalid_params', 'each item must be a separator or an item with an id and a label');
+      throw new MindalError('invalid_params', 'each item must be a separator, an item with an id and a label, or a submenu');
     }
     return { kind: 'item', id, label, accelerator: accelerator ?? null, enabled: enabled ?? true };
   });
