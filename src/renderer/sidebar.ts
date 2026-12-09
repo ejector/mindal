@@ -8,8 +8,16 @@
 // Up/Down then move through workspaces and sessions (a session is selected as it is reached),
 // Enter on macOS / F2 on Windows and Linux renames the item, Esc goes back to the terminal (as
 // does Enter on Windows and Linux). Clicking a session puts the focus into its terminal.
+//
+// Dragging: rows are draggable (not while renamed). A workspace row drags its whole group within
+// the workspace list, a session row within its own workspace only. HTML5 drag and drop with the
+// custom mime type `ROW_MIME` (no `text/plain`, so a drop on the terminal inserts nothing, and a
+// document-level guard refuses what is not a file drag from outside the list). The dragged item
+// is dimmed, a line shows where it lands (`drop-before` / `drop-after`), and the "not allowed"
+// cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
 import type { Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
+import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
 import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU } from './context-menu';
 import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
@@ -27,6 +35,9 @@ export interface SidebarActions {
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
   renameWorkspace(id: WorkspaceId, name: string): Promise<void>;
+  /** Moves a workspace / a session of its workspace to the final 1-based position `to`. */
+  moveWorkspace(id: WorkspaceId, to: number): void;
+  moveSession(id: SessionId, to: number): void;
   /** Shows a context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
   contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null>;
 }
@@ -94,6 +105,10 @@ export class Sidebar {
   private readonly sessionItems = new Map<SessionId, SessionItem>();
   /** The item the keyboard acts on while the sidebar has the focus (the selected session otherwise). */
   private cursor: Item | null = null;
+  /** The drag in progress (started in this sidebar) and where it would land now. */
+  private drag: { item: DragItem; element: HTMLElement } | null = null;
+  private plan: DropPlan | null = null;
+  private indicator: HTMLElement | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -120,6 +135,124 @@ export class Sidebar {
       if (event.target === this.list) this.focusList(null);
     });
     root.replaceChildren(header, this.list);
+    this.listenForDrag();
+  }
+
+  /** The element of an item for the drag: a workspace's whole group, a session's row. */
+  private elementOf(item: DragItem): HTMLElement | undefined {
+    return item.kind === 'workspace' ? this.workspaceItems.get(item.id)?.group : this.sessionItems.get(item.id)?.row;
+  }
+
+  private clearDrag(): void {
+    this.drag?.element.classList.remove('dragging');
+    this.clearIndicator();
+    this.drag = null;
+    this.plan = null;
+  }
+
+  private clearIndicator(): void {
+    this.indicator?.classList.remove('drop-before', 'drop-after');
+    this.indicator = null;
+  }
+
+  private listenForDrag(): void {
+    const list = this.list;
+    // The item under an event's target: a workspace's group (any row inside it counts for a
+    // workspace drag) or a session row.
+    const hovered = (target: EventTarget | null, dragged: DragItem): { item: DragItem; element: HTMLElement } | null => {
+      if (!(target instanceof Element)) return null;
+      const element = target.closest<HTMLElement>(dragged.kind === 'workspace' ? '.workspace' : '.session');
+      const id = element?.dataset.id;
+      return element && id ? { item: { kind: dragged.kind, id } as DragItem, element } : null;
+    };
+    list.addEventListener('dragstart', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const row = target?.closest<HTMLElement>('.workspace-row, .session');
+      const id = (row?.classList.contains('session') ? row : row?.parentElement)?.dataset.id;
+      if (!row || !id || this.editing || !event.dataTransfer) {
+        event.preventDefault();
+        return;
+      }
+      const item: DragItem = row.classList.contains('session') ? { kind: 'session', id } : { kind: 'workspace', id };
+      const element = this.elementOf(item);
+      if (!element) {
+        event.preventDefault();
+        return;
+      }
+      event.dataTransfer.setData(ROW_MIME, id);
+      event.dataTransfer.effectAllowed = 'move';
+      this.drag = { item, element };
+      // After the browser took the drag image, so the image itself is not dimmed.
+      setTimeout(() => this.drag?.element === element && element.classList.add('dragging'), 0);
+    });
+    list.addEventListener('dragover', (event) => {
+      const drag = this.drag;
+      if (!drag || !event.dataTransfer) return;
+      const over = hovered(event.target, drag.item);
+      let plan: DropPlan | null = null;
+      if (over) {
+        const rect = over.element.getBoundingClientRect();
+        const workspaces = this.state.workspaceList().map((w) => ({
+          id: w.id,
+          sessions: this.state.sessionsOf(w.id).map((s) => s.id),
+        }));
+        // A session drag hovering a workspace row's group finds no session row: no plan.
+        plan = planDrop(workspaces, drag.item, over.item, event.clientY >= rect.top + rect.height / 2);
+      }
+      this.plan = plan;
+      const anchor = plan ? this.elementOf(plan.anchor) : undefined;
+      if (this.indicator !== anchor) this.clearIndicator();
+      if (!plan || !anchor) {
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
+      event.preventDefault(); // a drop is allowed here
+      event.dataTransfer.dropEffect = 'move';
+      anchor.classList.toggle('drop-before', !plan.after);
+      anchor.classList.toggle('drop-after', plan.after);
+      this.indicator = anchor;
+    });
+    list.addEventListener('drop', (event) => {
+      const drag = this.drag;
+      const plan = this.plan;
+      if (!drag) return;
+      event.preventDefault();
+      this.clearDrag();
+      if (!plan) return;
+      if (drag.item.kind === 'workspace') this.actions.moveWorkspace(drag.item.id, plan.to);
+      else this.actions.moveSession(drag.item.id, plan.to);
+    });
+    // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
+    list.addEventListener('dragend', () => this.clearDrag());
+    list.addEventListener('dragleave', (event) => {
+      if (!(event.relatedTarget instanceof Node && list.contains(event.relatedTarget))) {
+        this.clearIndicator();
+        this.plan = null;
+      }
+    });
+
+    // The guard: apart from files (the terminal's own drop handling) and this sidebar's drags
+    // over its list, nothing may be dropped anywhere, so no text lands in a terminal.
+    const guard = (event: DragEvent): boolean => {
+      if (event.dataTransfer?.types.includes('Files')) return false;
+      return !(this.drag && event.target instanceof Node && list.contains(event.target));
+    };
+    document.addEventListener(
+      'dragover',
+      (event) => {
+        if (guard(event) && event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      },
+      true,
+    );
+    document.addEventListener(
+      'drop',
+      (event) => {
+        if (!guard(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      true,
+    );
   }
 
   /** Whether the keyboard focus is in the sidebar (its list or a rename field). */
@@ -208,6 +341,7 @@ export class Sidebar {
       row.className = 'workspace-row';
       const name = document.createElement('span');
       name.className = 'workspace-name';
+      row.draggable = true;
       row.append(
         name,
         button('add-session', '+', 'New session', () => this.actions.newSession(ws.id)),
@@ -234,6 +368,7 @@ export class Sidebar {
     if (!item) {
       const row = document.createElement('div');
       row.className = 'session';
+      row.draggable = true;
       row.dataset.id = session.id;
       const text = document.createElement('div');
       text.className = 'session-text';
@@ -338,6 +473,9 @@ export class Sidebar {
     if (current === undefined || !label || !label.isConnected) return;
 
     this.editing = { kind, id };
+    // A text field inside a draggable row would drag the row instead of selecting text.
+    const row = label.closest<HTMLElement>('.workspace-row, .session');
+    if (row) row.draggable = false;
     const input = document.createElement('input');
     input.className = 'rename-input';
     input.value = current;
@@ -358,6 +496,7 @@ export class Sidebar {
       const hadFocus = document.activeElement === input;
       input.replaceWith(label);
       this.editing = null;
+      if (row) row.draggable = true;
       // A rename started from the keyboard goes back to the list; from a double-click as well.
       if (hadFocus) this.list.focus();
       this.render();
