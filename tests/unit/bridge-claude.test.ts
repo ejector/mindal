@@ -385,6 +385,15 @@ describe('app.newClaude', () => {
     await typedAll(backend.spawned.at(-1)!, 'claude\r');
   });
 
+  it('from a session that runs claude: a new session, plain claude', async () => {
+    const { core, backend, bridge, session } = await setup();
+    core.model.setBar({ session: session.id, items: [], claudeSession: A });
+    backend.spawned.at(-1)!.foregroundName = 'claude';
+    const result = (await bridge.invoke('app.newClaude', { session: session.id })) as { session: string };
+    expect(result.session).not.toBe(session.id);
+    await typedAll(backend.spawned.at(-1)!, 'claude\r');
+  });
+
   it('a target that is gone is rejected; an open Claude does not switch', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
     core.model.setBar({ session: session.id, items: [], claudeSession: A });

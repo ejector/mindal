@@ -13,7 +13,7 @@ export interface ClaudeSessionRow {
   /** Claude's session id (a UUID, the name of its `.jsonl` file). */
   id: string;
   title: string;
-  /** File modification time, ms since the epoch. */
+  /** The session's activity time, ms since the epoch: the last in-file timestamp capped at the file's mtime (the mtime when there is none). Not the file's mtime. */
   mtime: number;
 }
 

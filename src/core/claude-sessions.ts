@@ -74,6 +74,17 @@ function firstText(content: unknown): string | null {
 }
 
 /** Collects the title and the first real user message from a session file's lines, one at a time. */
+const OWN_TIME = /"uuid":"[^"]{36}","timestamp":"/g;
+
+function entryTime(line: string): number | null {
+  if (!line.includes('"timestamp":"')) return null;
+  let at = -1;
+  for (const m of line.matchAll(OWN_TIME)) at = m.index + m[0].length;
+  if (at < 0) at = line.indexOf('"timestamp":"') + 13;
+  const ms = Date.parse(line.slice(at, line.indexOf('"', at)));
+  return Number.isNaN(ms) ? null : ms;
+}
+
 class SessionScanner {
   private custom: string | null = null;
   private agent: string | null = null;
@@ -83,14 +94,13 @@ class SessionScanner {
   private activity: number | null = null;
 
   feed(line: string): void {
-    // The last entry's timestamp is the session's activity time. Read it without parsing the line:
-    // the entry's own key is written before nested payloads (a tool result can carry another
-    // `timestamp`), so the first occurrence in the line is the entry's.
-    const at = line.indexOf('"timestamp":"');
-    if (at >= 0) {
-      const ms = Date.parse(line.slice(at + 13, line.indexOf('"', at + 13)));
-      if (!Number.isNaN(ms)) this.activity = ms;
-    }
+    // The last entry's timestamp is the session's activity time. Read it without parsing the line.
+    // Claude Code writes `message` before the entry's own `uuid` and `timestamp` (the last keys),
+    // so a nested payload (a tool input, a tool result) can carry another `timestamp` earlier or
+    // later. The entry's own is the one right after a `"uuid":"<36 chars>",`: take the last such
+    // pair. Lines without that pair (other entry types) fall back to the first `timestamp`.
+    const ms = entryTime(line);
+    if (ms !== null) this.activity = ms;
     // Skip lines that cannot matter before parsing (tool results can be megabytes).
     // This relies on Claude Code writing compact JSON (`"type":"user"`, no space after the colon);
     // a spaced line is ignored (pinned by a test).

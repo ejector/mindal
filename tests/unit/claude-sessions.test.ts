@@ -28,6 +28,14 @@ describe('parseClaudeSession', () => {
     expect(parseClaudeSession(line).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
   });
 
+  it('takes the entry\'s own timestamp when a payload before it carries one', () => {
+    const uuid = '11111111-2222-3333-4444-555555555555';
+    const line = `{"parentUuid":null,"message":{"role":"assistant","content":[{"type":"tool_use","input":{"timestamp":"2021-01-01T00:00:00.000Z","uuid":"${uuid}","timestamp2":1}}]},"type":"assistant","uuid":"${uuid}","timestamp":"2026-12-09T10:00:00.000Z"}`;
+    expect(parseClaudeSession(line).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
+    const nestedAfter = `{"type":"user","uuid":"${uuid}","timestamp":"2026-12-09T10:00:00.000Z","toolUseResult":{"timestamp":"2021-01-01T00:00:00.000Z"}}`;
+    expect(parseClaudeSession(nestedAfter).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
+  });
+
   it('ignores a wrapped last prompt (falls back to the first message)', () => {
     const p = parseClaudeSession(j(user('hello'), { type: 'last-prompt', lastPrompt: 'real' }, { type: 'last-prompt', lastPrompt: '<command-name>/clear</command-name>' }));
     expect(p.lastPrompt).toBe('real');
