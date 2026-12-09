@@ -382,7 +382,12 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     // focus), and Escape still gives the focus to the terminal.
     await window.locator('.titlebar-menu-top', { hasText: /^File$/ }).click();
     await expect(window.locator('.titlebar-dropdown')).toBeFocused();
-    await rightClickSession(window, 'other');
+    // Off macOS the File list is long enough to cover the row's name: press the row left of it.
+    const otherRow = (await sessionRow(window, 'other').boundingBox())!;
+    const fileList = (await window.locator('.titlebar-dropdown').boundingBox())!;
+    expect(fileList.x).toBeGreaterThan(otherRow.x + 4);
+    await window.mouse.click(otherRow.x + Math.min(8, (fileList.x - otherRow.x) / 2), otherRow.y + otherRow.height / 2, { button: 'right' });
+    await expect(contextMenu(window)).toBeVisible();
     await expect(window.locator('.titlebar-dropdown')).toHaveCount(0);
     // The bar's check after the press (a timer the press queued) finds the popup focused and does
     // nothing: the popup still has the focus after a timer queued behind it.

@@ -30,9 +30,17 @@
 #                   today: Fri 18:40
 #   {cost}          this Claude session's estimated cost at API prices: $1.84
 #   {model}         the model: Opus
+#   {effort}        the model's reasoning effort: ◔ low, ◑ medium, ◕ high, ● xhigh, ● max;
+#                   absent for a model without effort
 #   {context}       the context window as a meter
 #   {context.left}  the context window left: 63%
-# A part of the line (up to the next │) whose blocks all have no data is left out.
+#   {spacer}        empty space taking the line's free width: {spacer}{plan} puts the line at
+#                   the right; several spacers share the free width equally, so a group between
+#                   two is centred only when the groups on both sides are equally wide; when the
+#                   line is too narrow they shrink to nothing first; no colour
+# A part of the line (up to the next │ or {spacer}) whose blocks all have no data is left out,
+# and a block without data takes one of the spaces around it, so no doubled space is left.
+# Text next to a spacer loses its spaces.
 # When a limit's reset time passes, the line shows an estimate until Claude's next answer:
 # nothing used and the next reset (5 hours or 7 days later).
 #
@@ -43,8 +51,8 @@
 meters: used
 meter width: 10
 
-subscription: {plan} │ 5h {5h} │ Week {week}
-extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
-api: {plan} │ {cost}
-cloud: {plan} │ {cost}
-free: {plan} │ 5h {5h} │ Week {week}
+subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
+extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}
+api: {spacer}{plan} │ {model} {effort} │ {cost}
+cloud: {spacer}{plan} │ {model} {effort} │ {cost}
+free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
