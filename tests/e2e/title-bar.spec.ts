@@ -3,7 +3,7 @@
 // selection, renames and closes, the drag regions, a narrow window, the notice bar below it; the
 // page menu (on macOS through `MINDAL_TEST_PAGE_MENU=1`) and, off macOS, the native menu's
 // accelerators with its menu bar hidden.
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
@@ -27,6 +27,7 @@ import {
   typeCommand,
   type LaunchedApp,
   windows,
+  removeTempDir,
 } from './helpers';
 
 let launched: LaunchedApp | null = null;
@@ -35,7 +36,7 @@ const extraDirs: string[] = [];
 test.afterEach(async () => {
   await launched?.close();
   launched = null;
-  for (const dir of extraDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of extraDirs.splice(0)) removeTempDir(dir);
 });
 
 const offMac = process.platform !== 'darwin';

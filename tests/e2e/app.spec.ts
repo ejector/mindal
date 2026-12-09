@@ -3,7 +3,7 @@
 // sessions and workspaces, one instance per data folder, a dropped file and navigation away from
 // the app.
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
@@ -27,6 +27,7 @@ import {
   workspaceGroup,
   type LaunchedApp,
   windows,
+  removeTempDir,
 } from './helpers';
 
 /** A command that prints the numbers 1 to `n`, one per line, then `end-of-output`. */
@@ -41,7 +42,7 @@ const extraDirs: string[] = [];
 test.afterEach(async () => {
   await launched?.close();
   launched = null;
-  for (const dir of extraDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of extraDirs.splice(0)) removeTempDir(dir);
 });
 
 /** Checks that the numbers the session's terminal shows are consecutive: nothing lost or doubled. */
