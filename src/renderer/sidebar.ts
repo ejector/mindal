@@ -12,7 +12,8 @@
 // Dragging: rows are draggable (not while renamed). A workspace row drags its whole group within
 // the workspace list, a session row within its own workspace only. HTML5 drag and drop with the
 // custom mime type `ROW_MIME` (no `text/plain`, so a drop on the terminal inserts nothing, and a
-// document-level guard refuses what is not a file drag from outside the list). The dragged item
+// document-level guard refuses every drag that is neither a file drag nor a sidebar drag over
+// the list; it stays here, next to the drag state it needs). The dragged item
 // is dimmed, a line shows where it lands (`drop-before` / `drop-after`), and the "not allowed"
 // cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
 import type { Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
@@ -155,16 +156,26 @@ export class Sidebar {
     this.indicator = null;
   }
 
+  /** Where the drag would land at the event's pointer, against the current state (null: nowhere). */
+  private planFor(event: DragEvent): DropPlan | null {
+    const drag = this.drag;
+    if (!drag || !(event.target instanceof Element)) return null;
+    // A workspace's group (any row inside it counts for a workspace drag) or a session row.
+    const element = event.target.closest<HTMLElement>(drag.item.kind === 'workspace' ? '.workspace' : '.session');
+    const id = element?.dataset.id;
+    if (!element || !id) return null;
+    const rect = element.getBoundingClientRect();
+    const workspaces = this.state.workspaceList().map((w) => ({
+      id: w.id,
+      sessions: this.state.sessionsOf(w.id).map((s) => s.id),
+    }));
+    // A session drag hovering a workspace row's group finds no session row: no plan.
+    const over = { kind: drag.item.kind, id } as DragItem;
+    return planDrop(workspaces, drag.item, over, event.clientY >= rect.top + rect.height / 2);
+  }
+
   private listenForDrag(): void {
     const list = this.list;
-    // The item under an event's target: a workspace's group (any row inside it counts for a
-    // workspace drag) or a session row.
-    const hovered = (target: EventTarget | null, dragged: DragItem): { item: DragItem; element: HTMLElement } | null => {
-      if (!(target instanceof Element)) return null;
-      const element = target.closest<HTMLElement>(dragged.kind === 'workspace' ? '.workspace' : '.session');
-      const id = element?.dataset.id;
-      return element && id ? { item: { kind: dragged.kind, id } as DragItem, element } : null;
-    };
     list.addEventListener('dragstart', (event) => {
       const target = event.target instanceof Element ? event.target : null;
       const row = target?.closest<HTMLElement>('.workspace-row, .session');
@@ -188,17 +199,7 @@ export class Sidebar {
     list.addEventListener('dragover', (event) => {
       const drag = this.drag;
       if (!drag || !event.dataTransfer) return;
-      const over = hovered(event.target, drag.item);
-      let plan: DropPlan | null = null;
-      if (over) {
-        const rect = over.element.getBoundingClientRect();
-        const workspaces = this.state.workspaceList().map((w) => ({
-          id: w.id,
-          sessions: this.state.sessionsOf(w.id).map((s) => s.id),
-        }));
-        // A session drag hovering a workspace row's group finds no session row: no plan.
-        plan = planDrop(workspaces, drag.item, over.item, event.clientY >= rect.top + rect.height / 2);
-      }
+      const plan = this.planFor(event);
       this.plan = plan;
       const anchor = plan ? this.elementOf(plan.anchor) : undefined;
       if (this.indicator !== anchor) this.clearIndicator();
@@ -214,8 +215,9 @@ export class Sidebar {
     });
     list.addEventListener('drop', (event) => {
       const drag = this.drag;
-      const plan = this.plan;
       if (!drag) return;
+      // Against the current order: it may have changed since the last dragover.
+      const plan = this.planFor(event);
       event.preventDefault();
       this.clearDrag();
       if (!plan) return;
@@ -223,7 +225,9 @@ export class Sidebar {
       else this.actions.moveSession(drag.item.id, plan.to);
     });
     // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
-    list.addEventListener('dragend', () => this.clearDrag());
+    // On the document: the source may have been removed during the drag, and a dragend then never
+    // reaches the list.
+    document.addEventListener('dragend', () => this.clearDrag(), true);
     list.addEventListener('dragleave', (event) => {
       if (!(event.relatedTarget instanceof Node && list.contains(event.relatedTarget))) {
         this.clearIndicator();
@@ -240,7 +244,9 @@ export class Sidebar {
     document.addEventListener(
       'dragover',
       (event) => {
-        if (guard(event) && event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+        if (!guard(event) || !event.dataTransfer) return;
+        event.preventDefault(); // an uncancelled dragover ignores dropEffect
+        event.dataTransfer.dropEffect = 'none';
       },
       true,
     );

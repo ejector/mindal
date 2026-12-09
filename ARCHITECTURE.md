@@ -740,7 +740,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   refuses every drag that is not a file drag or a sidebar drag over the list, so a drop on the
   terminal inserts nothing. `planDrop()` (DOM-free) turns the dragged item, the hovered row and
   the pointer's half into the final 1-based position `to` or null (itself, another workspace's
-  session, the same place); the dragged item is dimmed (`.dragging`), a line shows the landing
+  session, the same place); the dragged item is dimmed (`.workspace.dragging` / `.session.dragging`; the sash has its own `.dragging`), a line shows the landing
   (`.drop-before` / `.drop-after`) and the cursor is "not allowed" where it cannot land. A drop
   calls `workspace.move` / `session.move` with `to`; the window keeps no order of its own and
   re-renders on `workspaces.reordered` / `workspace.updated`. Esc or a drop outside the list
