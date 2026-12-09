@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { claudeProjectDir, clearClaudeSessionCache, listClaudeSessions, parseClaudeSession } from '../../src/core/claude-sessions';
+import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, listClaudeSessions, parseClaudeSession } from '../../src/core/claude-sessions';
 import { startCore } from '../../src/core/core';
 import type { PtyBackend } from '../../src/core/pty-backend';
 
@@ -39,6 +39,11 @@ describe('parseClaudeSession', () => {
     expect(parseClaudeSession(text).firstPrompt).toBe('real question');
   });
 
+  it('uses the first text block of array content, not a tool result array', () => {
+    expect(parseClaudeSession(j(user([{ type: 'image' }, { type: 'text', text: 'q' }]))).firstPrompt).toBe('q');
+    expect(parseClaudeSession(j(user([{ type: 'text', text: 'x' }, { type: 'tool_result' }]))).firstPrompt).toBeNull();
+  });
+
   it('collapses whitespace and cuts to 60 characters with an ellipsis', () => {
     const p = parseClaudeSession(j(user('a'.repeat(100)))).firstPrompt!;
     expect(Array.from(p)).toHaveLength(60);
@@ -60,6 +65,22 @@ describe('claudeProjectDir', () => {
     const dir = await claudeProjectDir('/cfg', cwd);
     expect(dir).toBe(join('/cfg', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-')));
     expect(dir).toContain('my-proj-x-y');
+  });
+
+  it('resolves a symlink to the real folder', async () => {
+    const real = join(root, 'realdir');
+    mkdirSync(real, { recursive: true });
+    const link = join(root, 'linkdir');
+    symlinkSync(real, link);
+    expect(await claudeProjectDir('/cfg', link)).toBe(join('/cfg', 'projects', real.replace(/[^a-zA-Z0-9]/g, '-')));
+  });
+
+  it('finds the folder of a long name by its first 200 characters', async () => {
+    const cfg = join(root, 'cfg-long');
+    const cwd = join(root, 'x'.repeat(220));
+    const prefix = cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200);
+    mkdirSync(join(cfg, 'projects', `${prefix}-abc123`), { recursive: true });
+    expect(await claudeProjectDir(cfg, cwd)).toBe(join(cfg, 'projects', `${prefix}-abc123`));
   });
 
   it('uses the plain cwd when it does not exist', async () => {
@@ -87,34 +108,60 @@ describe('listClaudeSessions', () => {
     put(dir, uuid(4), '', 5000);
     put(dir, 'notes', j({ type: 'ai-title', aiTitle: 'x' }), 6000);
     writeFileSync(join(dir, 'other.txt'), 'x');
-    const rows = await listClaudeSessions(dir, 0);
+    const rows = await listClaudeSessions(dir);
     expect(rows.map((r) => [r.id, r.title, r.mtime])).toEqual([
       [uuid(2), 'new', 3_000_000],
       [uuid(1), 'old', 1_000_000],
     ]);
   });
 
-  it('limits to 30 rows and reads past many untitled files', async () => {
+  it('limits to 30 rows; untitled files are skipped and do not count as rows', async () => {
     const dir = folder('b');
-    for (let i = 1; i <= 120; i++) put(dir, uuid(i), '', 10_000 + i);
+    for (let i = 1; i <= 20; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
     for (let i = 200; i < 240; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
-    const rows = await listClaudeSessions(dir, 0);
+    const rows = await listClaudeSessions(dir);
     expect(rows).toHaveLength(30);
     expect(rows[0]?.title).toBe('t239');
   });
 
+  it('examines at most 100 files', async () => {
+    const dir = folder('cap');
+    for (let i = 1; i <= 100; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
+    for (let i = 200; i < 205; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    expect(await listClaudeSessions(dir)).toEqual([]);
+  });
+
+  it('forgets cached titles of removed files', async () => {
+    const dir = folder('gone');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'b' }), 2000);
+    await listClaudeSessions(dir);
+    const before = claudeSessionCacheSize();
+    rmSync(join(dir, `${uuid(1)}.jsonl`));
+    await listClaudeSessions(dir);
+    expect(claudeSessionCacheSize()).toBe(before - 1);
+  });
+
+  it('concurrent calls share one listing', async () => {
+    const dir = folder('conc');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
+    const p1 = listClaudeSessions(dir);
+    expect(listClaudeSessions(dir)).toBe(p1);
+    await p1;
+  });
+
   it('a missing folder gives no rows', async () => {
-    expect(await listClaudeSessions(join(root, 'nope'), 0)).toEqual([]);
+    expect(await listClaudeSessions(join(root, 'nope'))).toEqual([]);
   });
 
   it('caches by path, mtime and size', async () => {
     const dir = folder('c');
     put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'first' }), 1000);
-    expect((await listClaudeSessions(dir, 0))[0]?.title).toBe('first');
+    expect((await listClaudeSessions(dir))[0]?.title).toBe('first');
     put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'other' }), 1000); // same size and mtime
-    expect((await listClaudeSessions(dir, 0))[0]?.title).toBe('first');
+    expect((await listClaudeSessions(dir))[0]?.title).toBe('first');
     put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'changed' }), 2000);
-    expect((await listClaudeSessions(dir, 0))[0]?.title).toBe('changed');
+    expect((await listClaudeSessions(dir))[0]?.title).toBe('changed');
   });
 });
 
@@ -138,6 +185,32 @@ describe('Core.claudeSessions', () => {
       expect(await core.claudeSessions(join(root, 'other'))).toEqual([]);
     } finally {
       await core.shutdown();
+    }
+  });
+
+  it('without claudeConfigDir uses <home>/.claude, or CLAUDE_CONFIG_DIR of the login environment', async () => {
+    const home = join(root, 'home2');
+    const cwd = join(root, 'proj2');
+    mkdirSync(cwd, { recursive: true });
+    const backend: PtyBackend = {
+      spawn: () => {
+        throw new Error('no spawn');
+      },
+    };
+    const seed = async (config: string, title: string) => {
+      const dir = await claudeProjectDir(config, cwd);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${uuid(9)}.jsonl`), j({ type: 'ai-title', aiTitle: title }));
+    };
+    await seed(join(home, '.claude'), 'Home');
+    await seed(join(root, 'cfg-login'), 'Login');
+    for (const [loginEnv, title] of [[{}, 'Home'], [{ CLAUDE_CONFIG_DIR: join(root, 'cfg-login') }, 'Login']] as const) {
+      const core = await startCore({ dataDir: join(root, `data-${title}`), home, backend, shellOverride: '/bin/bash', loginEnv });
+      try {
+        expect((await core.claudeSessions(cwd)).map((r) => r.title)).toEqual([title]);
+      } finally {
+        await core.shutdown();
+      }
     }
   });
 });

@@ -5,7 +5,7 @@
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { realpathSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ModelState, type Params } from './model';
 import { Persistence } from './persistence';
@@ -139,7 +139,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const dataDir = options.dataDir;
   const home = options.home ?? homedir();
   const now = options.now ?? (() => new Date());
-  const claudeConfigDir = options.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(home, '.claude');
+  // Claude in a session runs with the login shell's environment, so its CLAUDE_CONFIG_DIR is read from there.
+  const loginEnv = options.loginEnv ?? captureLoginEnv();
+  const resolveClaudeConfigDir = async (): Promise<string> => {
+    if (options.claudeConfigDir) return options.claudeConfigDir;
+    const fromEnv = (await loginEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR;
+    return fromEnv ? resolve(fromEnv) : join(home, '.claude');
+  };
   const binDir = join(dataDir, 'bin');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
   options.beforeStart?.();
@@ -164,7 +170,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     backend: options.backend ?? new NodePtyBackend(),
     shell: resolveShell(options.shellOverride),
     shellEnv: options.shellEnv,
-    loginEnv: options.loginEnv ?? captureLoginEnv(),
+    loginEnv,
     socket: socketPath,
     binDir,
     home,
@@ -345,8 +351,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     dispatch,
     runningPrograms,
     claudeSessions: async (cwd) => {
-      const dir = await claudeProjectDir(claudeConfigDir, cwd);
-      return listClaudeSessions(dir, now().getTime());
+      const dir = await claudeProjectDir(await resolveClaudeConfigDir(), cwd);
+      return listClaudeSessions(dir);
     },
     saveSnapshots: () => runRound(),
     shutdown,

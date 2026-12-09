@@ -134,7 +134,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 
 ### Task 3: Resume in main
 - [ ] `bridge.ts`: `app.claudeSessions {workspace?|session?}` → rows with `open` (Mindal session that runs it now: id remembered and `runningPrograms` has it); cwd from the session, else its workspace
-- [ ] `bridge.ts`: `app.resumeClaude {claude, workspace?|session?}` → `{ session }`; order: UUID check, already open (switch, type nothing), workspace target (new session, type), session target (idle: type into it; running: new session with that session's cwd, type); typing = `claude --resume <uuid>` + Enter through the core's `session.write`, which waits for the shell to be ready (check how the CLI's `session write` does it; a new session's first command must not be lost or mangled)
+- [ ] `bridge.ts`: `app.resumeClaude {claude, workspace?|session?}` → `{ session }`; order: UUID check, already open (switch, type nothing), workspace target (new session, type), session target (idle: clear its line first (see Decisions), then type into it; running: new session with that session's cwd, type); typing = `claude --resume <uuid>` + Enter through the core's `session.write`, which waits for the shell to be ready (check how the CLI's `session write` does it; a new session's first command must not be lost or mangled)
 - [ ] Unit tests over `startCore` with a fake `PtyBackend` (`tests/unit/bridge.test.ts` style): every branch of the order above, invalid id rejected, target closed meanwhile rejected
 
 ### Task 4: Submenus in the context menus
@@ -162,6 +162,8 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - A Claude session counts as open only while a program runs in the Mindal session that reported it. Proposed by: architect. Why: no stale matches after the user quits Claude, with no hook changes.
 - Work happens in the worktree `.claude/worktrees/claude-resume-menu` on branch `worktree-claude-resume-menu`, based on `mindal-v1`. Proposed by: user. Why: keeps the main checkout untouched.
 - Not done: clearing the remembered id when Claude quits and another program starts in that session (the click then switches to that session). Proposed by: architect. Why: rare.
-- Not done: detecting unsent text on the shell line before typing the resume command into an idle shell. Proposed by: user agent. Why: other terminals do not detect it either.
+- An idle shell gets its line cleared before `claude --resume <uuid>` is typed (End then Ctrl+U for bash, zsh and fish; Esc for PowerShell's PSReadLine; a shell where neither is known gets nothing sent first). Text already typed on that line is lost. Proposed by: user agent, chosen by the user. Why: unsent text cannot be detected, and appending to it would run garbage; recreating the session would lose its history and variables.
+- Not done: detecting unsent text on the shell line (it is cleared instead, see above). Proposed by: user agent. Why: not detectable.
 - Not done: remembering the id where `mindal setup claude` is not installed (a duplicate resume is possible there). Proposed by: spec. Why: out of scope; the README says so.
 - Not done: an automated test of the native macOS submenu with real Electron menus. Proposed by: architect. Why: cannot be automated on macOS; checked on plain data and with `Menu.prototype.popup` replaced.
+- `AGENTS.md` and `ARCHITECTURE.md` are updated once, in Task 7, not per task. Proposed by: main session (declining a review finding). Why: the plan keeps all documentation in one task; the branch is merged as a whole.
