@@ -18,6 +18,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Close confirmation and sidebar context menu plan and decisions: [`docs/plans/2026-12-08-close-confirm.md`](docs/plans/2026-12-08-close-confirm.md)
 - Session bar (per-session Claude plan, limits and cost under the terminal) plan and decisions: [`docs/plans/2026-12-08-session-bar.md`](docs/plans/2026-12-08-session-bar.md)
 - Session bar polish (clock times, minutes, reset estimates, meter settings) and app settings (`settings.yaml`) plan and decisions: [`docs/plans/2026-12-09-session-bar-polish.md`](docs/plans/2026-12-09-session-bar-polish.md)
+- Session bar effort and spacers (`{effort}`, `{spacer}`, the default line at the right) plan and decisions: [`docs/plans/2026-12-09-bar-effort-spacers.md`](docs/plans/2026-12-09-bar-effort-spacers.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions

@@ -205,12 +205,12 @@ Claude Code → status line JSON (with `effort.level`) → `mindal bar report` �
 - [x] `ARCHITECTURE.md`: the template's new blocks and the segment rule.
 
 ### Task 3: The new default line and the docs (user-facing)
-- [ ] `src/cli/bar-default.txt`: the lines `subscription|free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}`, `extra: … │ extra {cost}`, `api|cloud: {spacer}{plan} │ {model} {effort} │ {cost}`.
-- [ ] Tests that show the default line updated: `DEFAULT_LINE` and per-plan cases in `tests/unit/bar-template.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/skill-bar.test.ts`, `tests/integration/bar-report.test.ts` (one case with `effort.level: "high"` → `Opus ◕ high`, one without `effort` → the model alone), `tests/e2e/session-bar.spec.ts` (texts; the "left-aligned" check becomes "the line ends at the right edge"; in a narrow window the default line overflows, its first non-spacer span (`span:not(.bar-spacer)`, the plan) starts at the bar's left content edge (the spacer shrank to nothing) and the bar keeps `text-overflow: ellipsis`; screenshots).
-- [ ] `src/cli/skill.md`: the quoted default template; the sample status line JSONs gain `"effort": {"level": "high"}`; the examples of edits rebased on the new default ("Add the model's name" becomes plan left, model and effort between the plan and the limits, limits right); deleting `bar.txt` brings the new default back.
-- [ ] `README.md`: the `bar set` row lists `spacer` (and `time`), the example default line, the blocks list gains `{effort}` and `{spacer}`.
-- [ ] `ARCHITECTURE.md` (the default template, tests) and `AGENTS.md` (the plan link in the list of plans).
-- [ ] `npm run typecheck`, `npm test` and `npm run test:e2e` pass; look at the screenshots.
+- [x] `src/cli/bar-default.txt`: the lines `subscription|free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}`, `extra: … │ extra {cost}`, `api|cloud: {spacer}{plan} │ {model} {effort} │ {cost}`.
+- [x] Tests that show the default line updated: `DEFAULT_LINE` and per-plan cases in `tests/unit/bar-template.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/skill-bar.test.ts`, `tests/integration/bar-report.test.ts` (one case with `effort.level: "high"` → `Opus ◕ high`, one without `effort` → the model alone), `tests/e2e/session-bar.spec.ts` (texts; the "left-aligned" check becomes "the line ends at the right edge"; in a narrow window the default line overflows, its first non-spacer span (`span:not(.bar-spacer)`, the plan) starts at the bar's left content edge (the spacer shrank to nothing) and the bar keeps `text-overflow: ellipsis`; screenshots).
+- [x] `src/cli/skill.md`: the quoted default template; the sample status line JSONs gain `"effort": {"level": "high"}`; the examples of edits rebased on the new default ("Add the model's name" becomes plan left, model and effort between the plan and the limits, limits right); deleting `bar.txt` brings the new default back.
+- [x] `README.md`: the `bar set` row lists `spacer` (and `time`), the example default line, the blocks list gains `{effort}` and `{spacer}`.
+- [x] `ARCHITECTURE.md` (the default template, tests) and `AGENTS.md` (the plan link in the list of plans).
+- [x] `npm run typecheck`, `npm test` and `npm run test:e2e` pass; look at the screenshots.
 
 ## Decisions
 
@@ -220,7 +220,7 @@ Claude Code → status line JSON (with `effort.level`) → `mindal bar report` �
 - Spacers keep the line's inline layout and get their widths from JS measurement (not CSS flex). Proposed by: architect. Why: `text-overflow: ellipsis` does not apply to flex items; a flex line would lose the `…` at the right cut for every user of the default line.
 - The template line is split at `{spacer}` into segments, each drawn as a whole line is today; spacers are never dropped or merged. Proposed by: architect. Why: a leading spacer must survive its empty segment, and no `│` or stray spaces may stand next to a spacer.
 - Inside a kept part, a block with no data takes one adjacent space with it (in every template). Proposed by: architect. Why: ` {model} {effort} ` on a model without effort would otherwise draw a doubled gap in the default line.
-- Not done: with template mistakes, `withBarErrors` puts `err │ ` in front of a line that starts with a spacer, so a `│` stands right before a spacer. Proposed by: architect. Why: beyond the task.
+- With template mistakes in front of a line that starts with a spacer, `withBarErrors` puts the spacer right after the errors (no `│`, no spaces). Proposed by: review. Why: every default line now starts with a spacer, so the `err │` before it would be common; first recorded as beyond the task by the architect.
 - Text is trimmed only on a side that touches a spacer; a line's own start and end are treated as today. Proposed by: user agent. Why: a user's own `bar.txt` without spacers must draw as before.
 - The skill and the template comment say spacers split the free width equally (a middle group is centred only between equally wide groups). Proposed by: user agent. Why: Claude must not promise a centred model when the groups differ in width.
 - The rule "an empty block takes one adjacent space" also applies to users' own templates: an empty block inside a kept part leaves one space fewer than before. Proposed by: user agent (noted). Why: it only removes a doubled space; kept as part of the effort fix.

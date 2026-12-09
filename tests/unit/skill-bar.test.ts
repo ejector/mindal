@@ -124,7 +124,7 @@ describe("the skill's session bar section", () => {
 
   it("gives its examples' results", () => {
     const examples = [...section.matchAll(/`((?:subscription|free): [^`]+)`(?: and\s+`[^`]+`)?\s+→\s+`([^`]+)`/g)];
-    expect(examples).toHaveLength(4);
+    expect(examples).toHaveLength(5);
     for (const [, line, result] of examples) expect(barText(render(line ?? ''), NOW)).toBe(result);
     const settings = /`(meters: \w+)` and\s+`(meter width: \d+)` → `([^`]+)`/.exec(section);
     expect(settings).not.toBeNull();
@@ -138,7 +138,7 @@ describe("the skill's session bar section", () => {
     expect(barText(render(DEFAULT_BAR_TEMPLATE, {}, FREE), NOW)).toBe('Free');
     expect(section).toContain('the free plan without limits shows `Free`');
     const noFiveHour = { ...STATUS_LINE, rate_limits: { seven_day: STATUS_LINE.rate_limits.seven_day } };
-    expect(barText(render(DEFAULT_BAR_TEMPLATE, noFiveHour), NOW)).toBe('Max 5x │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40');
+    expect(barText(render(DEFAULT_BAR_TEMPLATE, noFiveHour), NOW)).toBe('Max 5x │ Opus ◕ high │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40');
   });
 
   it('gives a mistake example that the template really draws', () => {
@@ -166,7 +166,7 @@ describe("the skill's session bar section", () => {
     const statusLine: unknown = JSON.parse(json);
     const items = render(DEFAULT_BAR_TEMPLATE, statusLine);
     expect(reds(items)).toEqual([]);
-    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 20:25');
+    expect(barText(items, NOW)).toBe('Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 20:25');
     // Limits reported: an API key does not make it the api line.
     expect(planFrom({ env: { ANTHROPIC_API_KEY: 'x' }, statusLine }).kind).toBe('subscription');
   });
@@ -177,10 +177,10 @@ describe("the skill's session bar section", () => {
     const subscriber = { oauthAccount: { organizationType: 'claude_max' } };
     const api = planFrom({ env: { ANTHROPIC_API_KEY: 'x' }, claudeJson: subscriber, statusLine });
     expect(api.kind).toBe('api');
-    expect(barText(render(DEFAULT_BAR_TEMPLATE, statusLine, api), NOW)).toBe('API │ $1.84');
+    expect(barText(render(DEFAULT_BAR_TEMPLATE, statusLine, api), NOW)).toBe('API │ Opus ◕ high │ $1.84');
     const cloud = planFrom({ env: { CLAUDE_CODE_USE_BEDROCK: '1' }, claudeJson: subscriber, statusLine });
     expect(cloud.kind).toBe('cloud');
-    expect(barText(render(DEFAULT_BAR_TEMPLATE, statusLine, cloud), NOW)).toBe('Bedrock │ $1.84');
+    expect(barText(render(DEFAULT_BAR_TEMPLATE, statusLine, cloud), NOW)).toBe('Bedrock │ Opus ◕ high │ $1.84');
     expect(section).toContain('`CLAUDE_CODE_USE_BEDROCK=1` in its place picks the `cloud` line');
   });
 

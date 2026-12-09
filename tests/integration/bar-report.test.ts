@@ -104,11 +104,14 @@ describe.runIf(posix)('the status line command (bar report)', () => {
   it("draws a Max subscription's limits from .claude.json and the status line JSON", async () => {
     const id = await newSession('max');
     const now = Math.floor(Date.now() / 1000);
-    const json = withLimits(now);
+    const json = { ...withLimits(now), effort: { level: 'high' } };
     const { five_hour: fiveHour, seven_day: sevenDay } = json.rate_limits;
     expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), json)).toEqual(SILENT);
-    // The default line: meters of the part used, 10 cells, the percentage and the reset time.
-    expect(await barShow(id)).toBe(`Max 5x │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% ${utcClock(fiveHour.resets_at, false)} │ Week ▰▱▱▱▱▱▱▱▱▱ 10% ${utcClock(sevenDay.resets_at, true)}`);
+    // The default line, pushed right by a leading spacer (not printed at the line's start): the
+    // model and its effort, meters of the part used, 10 cells, the percentage and the reset time.
+    expect(await barShow(id)).toBe(`Max 5x │ Opus ◕ high │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% ${utcClock(fiveHour.resets_at, false)} │ Week ▰▱▱▱▱▱▱▱▱▱ 10% ${utcClock(sevenDay.resets_at, true)}`);
+    expect((await barItems(id))[0]).toEqual({ type: 'spacer' });
+    expect(await barItems(id)).toContainEqual({ type: 'text', text: '◕ high', title: 'Reasoning effort: high' });
     // Each meter twice: as reported until the reset, the estimate from it.
     const meters = (await barItems(id)).filter((item) => item.type === 'meter');
     expect(meters).toEqual([
@@ -117,6 +120,15 @@ describe.runIf(posix)('the status line command (bar report)', () => {
       expect.objectContaining({ value: 0.1, width: 10, until: sevenDay.resets_at, title: `Weekly limit: 10% used, resets ${utcClock(sevenDay.resets_at, true)}` }),
       expect.objectContaining({ value: 0, width: 10, from: sevenDay.resets_at }),
     ]);
+  });
+
+  it('shows the model alone for a model without effort', async () => {
+    const id = await newSession('no-effort');
+    const now = Math.floor(Date.now() / 1000);
+    const json = withLimits(now);
+    expect(await statusLine(env(id, MAX_5X, { TZ: 'UTC' }), json)).toEqual(SILENT);
+    expect(await barShow(id)).toBe(`Max 5x │ Opus │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% ${utcClock(json.rate_limits.five_hour.resets_at, false)} │ Week ▰▱▱▱▱▱▱▱▱▱ 10% ${utcClock(json.rate_limits.seven_day.resets_at, true)}`);
+    expect((await barShow(id)).includes('◕')).toBe(false);
   });
 
   it('shows a window whose reset has passed as reset: nothing used, the next reset 5 hours after the old one', async () => {
@@ -178,9 +190,9 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     const id = await newSession('changed');
     const changed = { oauthAccount: { organizationType: 'claude_ultra', userRateLimitTier: 'tier_ultra_20x' } };
     await statusLine(env(id, changed), withLimits());
-    expect(await barShow(id)).toMatch(/^Ultra 20x │ 5h /);
+    expect(await barShow(id)).toMatch(/^Ultra 20x │ Opus │ 5h /);
     await statusLine(env(id, { somethingElse: true }), withLimits());
-    expect(await barShow(id)).toMatch(/^Subscription │ 5h /);
+    expect(await barShow(id)).toMatch(/^Subscription │ Opus │ 5h /);
     await statusLine(env(id, { somethingElse: true }), { cost: { total_cost_usd: 0.5 } });
     expect(await barShow(id)).toBe('API │ $0.50');
   });

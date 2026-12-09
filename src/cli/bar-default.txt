@@ -51,8 +51,8 @@
 meters: used
 meter width: 10
 
-subscription: {plan} │ 5h {5h} │ Week {week}
-extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
-api: {plan} │ {cost}
-cloud: {plan} │ {cost}
-free: {plan} │ 5h {5h} │ Week {week}
+subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
+extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}
+api: {spacer}{plan} │ {model} {effort} │ {cost}
+cloud: {spacer}{plan} │ {model} {effort} │ {cost}
+free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}

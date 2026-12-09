@@ -60,7 +60,7 @@ const FULL = {
 };
 const API_LINE = { cost: { total_cost_usd: 1.8412 }, model: { display_name: 'Sonnet' } };
 
-const DEFAULT_LINE = 'Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40';
+const DEFAULT_LINE = 'Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40';
 
 function render(text: string, statusLine: unknown, plan: BarTemplatePlan = MAX, now = NOW): BarItem[] {
   const items = renderBarTemplate(text, { statusLine, plan }, now);
@@ -93,14 +93,19 @@ const ESTIMATE_5H = "5-hour limit: reset at Tue 18:40; next reset estimated at T
 const ESTIMATE_WEEK = "Weekly limit: reset at Fri 18:40; next reset estimated at Fri 18:40 until Claude's next answer";
 
 describe('the default template', () => {
-  it('shows a subscription plan with its limits: meter, percentage used and the reset time', () => {
+  it('shows a subscription plan, the model and effort, its limits: meter, percentage used and the reset time, at the right', () => {
     expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX)).toBe(DEFAULT_LINE);
     const real5h = { title: '5-hour limit: 42% used, resets Tue 18:40', until: FIVE_HOUR_RESET };
     const realWeek = { title: 'Weekly limit: 67% used, resets Fri 18:40', until: WEEK_RESET };
     const est5h = { title: ESTIMATE_5H, from: FIVE_HOUR_RESET };
     const estWeek = { title: ESTIMATE_WEEK, from: WEEK_RESET };
     expect(render(DEFAULT_BAR_TEMPLATE, FULL, MAX)).toEqual([
+      { type: 'spacer' },
       { type: 'text', text: 'Max 5x ' },
+      { type: 'separator' },
+      { type: 'text', text: ' Opus ' },
+      { type: 'text', text: '◕ high', title: 'Reasoning effort: high' },
+      { type: 'text', text: ' ' },
       { type: 'separator' },
       { type: 'text', text: ' 5h ' },
       { type: 'meter', value: 0.42, width: 10, ...real5h },
@@ -135,10 +140,10 @@ describe('the default template', () => {
 
   it('keeps the line through a reset: the estimate until the next answer', () => {
     // At the 5-hour reset: nothing used, the next reset 5 hours later; the week as reported.
-    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX, FIVE_HOUR_RESET)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 23:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40');
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX, FIVE_HOUR_RESET)).toBe('Max 5x │ Opus ◕ high │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 23:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40');
     // At the weekly reset: its next one a week later (another Friday: the day shows); the 5-hour
     // estimate has rolled over 15 times since (18:40 + 75 h).
-    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX, WEEK_RESET)).toBe('Max 5x │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 21:40 │ Week ▱▱▱▱▱▱▱▱▱▱ 0% Fri 18:40');
+    expect(line(DEFAULT_BAR_TEMPLATE, FULL, MAX, WEEK_RESET)).toBe('Max 5x │ Opus ◕ high │ 5h ▱▱▱▱▱▱▱▱▱▱ 0% 21:40 │ Week ▱▱▱▱▱▱▱▱▱▱ 0% Fri 18:40');
   });
 
   it('adds the cost with extra usage on', () => {
@@ -148,13 +153,14 @@ describe('the default template', () => {
   });
 
   it('shows the cost of an API key or a cloud provider', () => {
-    expect(line(DEFAULT_BAR_TEMPLATE, API_LINE, API)).toBe('API │ $1.84');
-    expect(line(DEFAULT_BAR_TEMPLATE, API_LINE, BEDROCK)).toBe('Bedrock │ $1.84');
+    expect(line(DEFAULT_BAR_TEMPLATE, API_LINE, API)).toBe('API │ Sonnet │ $1.84');
+    expect(line(DEFAULT_BAR_TEMPLATE, API_LINE, BEDROCK)).toBe('Bedrock │ Sonnet │ $1.84');
+    expect(line(DEFAULT_BAR_TEMPLATE, { ...API_LINE, effort: { level: 'medium' } }, API)).toBe('API │ Sonnet ◑ medium │ $1.84');
   });
 
   it('shows the free plan with its limits when reported, else its name alone', () => {
     expect(line(DEFAULT_BAR_TEMPLATE, FULL, FREE)).toBe(DEFAULT_LINE.replace('Max 5x', 'Free'));
-    expect(render(DEFAULT_BAR_TEMPLATE, {}, FREE)).toEqual([{ type: 'text', text: 'Free' }]);
+    expect(render(DEFAULT_BAR_TEMPLATE, {}, FREE)).toEqual([{ type: 'spacer' }, { type: 'text', text: 'Free' }]);
   });
 
   it('drops the parts without data', () => {
@@ -162,7 +168,22 @@ describe('the default template', () => {
     expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: { five_hour: LIMITS.five_hour } }, MAX)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40');
     expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: { seven_day: LIMITS.seven_day } }, MAX)).toBe('Max 5x │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40');
     expect(line(DEFAULT_BAR_TEMPLATE, {}, API)).toBe('API');
-    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: LIMITS }, MAX_EXTRA)).toBe(DEFAULT_LINE);
+    expect(line(DEFAULT_BAR_TEMPLATE, { rate_limits: LIMITS }, MAX_EXTRA)).toBe('Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40');
+  });
+
+  it('shows the model alone for a model without effort, nothing of either without a model', () => {
+    const noEffort = { ...FULL, effort: undefined };
+    expect(line(DEFAULT_BAR_TEMPLATE, noEffort, MAX)).toBe(DEFAULT_LINE.replace('Opus ◕ high', 'Opus'));
+    const items = render(DEFAULT_BAR_TEMPLATE, noEffort, MAX);
+    expect(items.slice(0, 5)).toEqual([{ type: 'spacer' }, { type: 'text', text: 'Max 5x ' }, { type: 'separator' }, { type: 'text', text: ' Opus ' }, { type: 'separator' }]);
+    expect(line(DEFAULT_BAR_TEMPLATE, { ...FULL, model: undefined }, MAX)).toBe(DEFAULT_LINE.replace('Opus ◕ high', '◕ high'));
+    expect(line(DEFAULT_BAR_TEMPLATE, { ...FULL, model: undefined, effort: undefined }, MAX)).toBe(DEFAULT_LINE.replace('Opus ◕ high │ ', ''));
+  });
+
+  it('puts every plan kind\'s line at the right with a leading spacer', () => {
+    for (const plan of [MAX, MAX_EXTRA, API, BEDROCK, FREE]) {
+      for (const statusLine of [FULL, {}]) expect(render(DEFAULT_BAR_TEMPLATE, statusLine, plan)[0], plan.kind).toEqual({ type: 'spacer' });
+    }
   });
 });
 
@@ -303,9 +324,9 @@ describe('statusLineLimits and the limits given', () => {
   it('draws the limits given instead of the status line\'s', () => {
     const limits: BarLimits = { fiveHour: { used: 10, resetsAt: FIVE_HOUR_RESET } };
     const items = renderBarTemplate(DEFAULT_BAR_TEMPLATE, { statusLine: FULL, plan: MAX, limits }, NOW);
-    expect(barText(items, NOW)).toBe('Max 5x │ 5h ▰▱▱▱▱▱▱▱▱▱ 10% 18:40');
+    expect(barText(items, NOW)).toBe('Max 5x │ Opus ◕ high │ 5h ▰▱▱▱▱▱▱▱▱▱ 10% 18:40');
     const none = renderBarTemplate(DEFAULT_BAR_TEMPLATE, { statusLine: FULL, plan: MAX, limits: {} }, NOW);
-    expect(barText(none, NOW)).toBe('Max 5x');
+    expect(barText(none, NOW)).toBe('Max 5x │ Opus ◕ high');
   });
 
   it('checks the limits given as it checks the status line\'s', () => {

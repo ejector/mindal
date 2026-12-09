@@ -93,7 +93,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session close <s>` | close a session (its processes are stopped) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
-| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown` and `separator` items (`mindal bar set --help` lists their fields) |
+| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width) (`mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
 | `mindal bar clear <s>` | clear a session's bar |
 | `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |
@@ -134,10 +134,12 @@ right shim. Then `claude` in any Mindal session shows its status in the sidebar.
 
 ### The session bar
 
-Under the terminal of the selected session, Mindal draws one line with what that session's
-Claude Code costs: the plan and the subscription limits used with the time of their reset
-(`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40`), or the session's
-estimated cost at API prices for an API key or a cloud provider (`API │ $1.84`). The plan comes from the session's
+Under the terminal of the selected session, Mindal draws one line at its right edge with what
+that session's Claude Code runs and costs: the plan, the model and its reasoning effort, and the
+subscription limits used with the time of their reset
+(`Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40`), or the
+session's estimated cost at API prices for an API key or a cloud provider
+(`API │ Opus ◕ high │ $1.84`). The plan comes from the session's
 Claude Code: `CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`/`_FOUNDRY`; `ANTHROPIC_API_KEY`,
 `ANTHROPIC_AUTH_TOKEN`, an `apiKeyHelper` in its settings or an Anthropic Console login
 (`primaryApiKey` in `.claude.json`), unless Claude Code reports subscription limits; or the
@@ -148,12 +150,15 @@ brings the real numbers. A session without Claude Code has no line; the line goe
 Code ends.
 
 The line comes from a template. `mindal bar customize` copies the default to `bar.txt` in the
-data folder and prints its path; edit it to move, remove or add blocks (`{model}`,
-`{context}`, `{cost}`, the countdown to a reset `{5h.reset}` in whole minutes such as `2h 15m`,
-…), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left` for meters of
+data folder and prints its path; edit it to move, remove or add blocks (`{model}`, the
+reasoning effort `{effort}` (`◔ low`, `◑ medium`, `◕ high`, `● xhigh`, `● max`), `{context}`,
+`{cost}`, the countdown to a reset `{5h.reset}` in whole minutes such as `2h 15m`, `{spacer}`,
+empty space taking the line's free width: drop the leading one to put the line at the left, or
+put one between groups to push them apart, …), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left` for meters of
 the part left (shrinking, with the same colours: yellow at 25 % left, red at 10 %) and
 `meter width: 6` for shorter meters. Claude Code shows the edit after its next message.
-Deleting `bar.txt` brings back the default. `mindal skill show` describes the format, and
+Deleting `bar.txt` brings back the default (a `bar.txt` copied before an update keeps its own
+lines). `mindal skill show` describes the format, and
 Claude Code in a Mindal session can change the line when you ask it to.
 
 Where each bar setting lives: the bar's height, text size and text colour are app settings in

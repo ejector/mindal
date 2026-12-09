@@ -51,7 +51,9 @@ describe('readBarTemplate', () => {
     expect(template.text).toBe(DEFAULT_BAR_TEMPLATE);
     expect(template.errors).toEqual([{ type: 'text', text: 'bar.txt: larger than 64 KB, the default is used', color: 'red', title: 'bar.txt: larger than 64 KB, the default is used' }]);
     const items = withBarErrors(template.errors, renderBarTemplate(template.text, { statusLine: {}, plan: PLAN }, 0));
-    expect(barText(items, 0)).toBe('bar.txt: larger than 64 KB, the default is used │ Pro');
+    // The default line starts with a spacer: it stands right after the error, without a `│`.
+    expect(items.map((item) => item.type)).toEqual(['text', 'spacer', 'text']);
+    expect(barText(items, 0)).toBe('bar.txt: larger than 64 KB, the default is used  Pro');
   });
 
   it('reads a file of exactly 64 KB', () => {

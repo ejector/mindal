@@ -6,7 +6,8 @@
 // SessionEnd hook (`status set idle --hook`) takes the line away. A `bar.txt` line takes hex
 // colours and countdowns in minutes, and shows the estimate once a reset passes while shown;
 // `settings.yaml` (`mindal settings set`, a hand edit) changes the open window's bar; spacers
-// take the line's free width (a text pushed right, a middle text centred). Every
+// take the line's free width (a text pushed right, a middle text centred; the default line at the
+// right edge, its spacer shrinking to nothing in a narrow window). Every
 // `bar report` and hook run gets `claudeEnv()`: a temp Claude config and home, no API key unless
 // the test sets one.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -53,6 +54,7 @@ test('each session shows its own Claude plan line; switching sessions switches i
   const now = Math.floor(Date.now() / 1000);
   const maxLine = {
     model: { display_name: 'Opus' },
+    effort: { level: 'high' },
     cost: { total_cost_usd: 4.2 },
     rate_limits: {
       five_hour: { used_percentage: 80, resets_at: now + 10 * 60 + 8 },
@@ -71,7 +73,8 @@ test('each session shows its own Claude plan line; switching sessions switches i
   await expect(bar).toBeVisible();
   const fiveHourAt = localClock(maxLine.rate_limits.five_hour.resets_at, false);
   const weekAt = localClock(maxLine.rate_limits.seven_day.resets_at, true);
-  await expect.poll(() => barText(window)).toBe(`Max 5x │ 5h ▰▰▰▰▰▰▰▰▱▱ 80% ${fiveHourAt} │ Week ▰▰▰▰▰▰▰▰▰▰ 95% ${weekAt}`);
+  await expect.poll(() => barText(window)).toBe(`Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▰▰▰▰▱▱ 80% ${fiveHourAt} │ Week ▰▰▰▰▰▰▰▰▰▰ 95% ${weekAt}`);
+  await expect(bar.locator('span', { hasText: '◕ high' })).toHaveAttribute('title', 'Reasoning effort: high');
   // Meters by the part used: 80 % of the 5-hour limit is yellow, 95 % of the week red. Each limit
   // has a second meter, hidden: the estimate after its reset.
   await expect(bar.locator('.bar-meter')).toHaveCount(4);
@@ -84,20 +87,22 @@ test('each session shows its own Claude plan line; switching sessions switches i
   await expect(meters.nth(1)).toHaveCSS('color', 'rgb(241, 76, 76)');
   await expect(meters.nth(1)).toHaveAttribute('title', /^Weekly limit: 95% used, resets /);
   await expect(bar.locator('.bar-time:not([hidden])')).toHaveText([fiveHourAt, weekAt]);
-  // One line, left-aligned, under the terminal; the terminal gives up the height.
+  // One line under the terminal, ending at its right edge (the default line starts with a
+  // spacer); the terminal gives up the height.
   const area = await window.locator('#terminal-area').boundingBox();
   const line = await bar.boundingBox();
-  const first = await bar.locator('span').first().boundingBox();
-  expect(area && line && first).toBeTruthy();
+  expect(area && line).toBeTruthy();
   expect(line!.y).toBeGreaterThanOrEqual(area!.y + area!.height - 1);
   expect(line!.height).toBeLessThan(30);
-  expect(first!.x - line!.x).toBeLessThan(20);
+  await expect.poll(() => endGap(window)).toBeLessThanOrEqual(2);
+  expect((await barGeometry(window)).spans[0]!.spacer).toBe(true);
   await expect.poll(() => terminalRows(window, max.id)).toBeLessThan(shellRows);
   await screenshot(window, 'session-bar-max');
 
   await sessionRow(window, 'api').click();
   await expect.poll(() => barText(window)).toBe('API │ $1.84');
   await expect(bar.locator('.bar-meter')).toHaveCount(0);
+  await expect.poll(() => endGap(window)).toBeLessThanOrEqual(2);
   await screenshot(window, 'session-bar-api');
 
   // Back to the session without a bar: no line.
@@ -305,6 +310,13 @@ async function barGeometry(window: LaunchedApp['window']): Promise<{ left: numbe
   });
 }
 
+/** How far the last shown span ends from the bar's right content edge, in px. */
+async function endGap(window: LaunchedApp['window']): Promise<number> {
+  const geometry = await barGeometry(window);
+  const last = geometry.spans[geometry.spans.length - 1];
+  return last ? Math.abs(last.right - geometry.right) : Infinity;
+}
+
 test('spacers take the free width: a text pushed to the right end, a middle text centred, following a resize', async () => {
   launched = await launchApp();
   const { app, window, dataDir } = launched;
@@ -316,10 +328,7 @@ test('spacers take the free width: a text pushed to the right end, a middle text
   expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(pushed)])).toEqual({ code: 0, stdout: '', stderr: '' });
   await expect.poll(() => barText(window)).toBe('build  ok');
   await expect(bar.locator('.bar-spacer')).toHaveCount(1);
-  const endsAtRight = async (): Promise<number> => {
-    const geometry = await barGeometry(window);
-    return Math.abs(geometry.spans[geometry.spans.length - 1]!.right - geometry.right);
-  };
+  const endsAtRight = (): Promise<number> => endGap(window);
   await expect.poll(endsAtRight).toBeLessThanOrEqual(2);
   const first = (await barGeometry(window)).spans[0]!;
   expect(Math.abs(first.left - (await barGeometry(window)).left)).toBeLessThanOrEqual(2);
@@ -358,4 +367,51 @@ test('spacers take the free width: a text pushed to the right end, a middle text
   // A bar of spacers and separators alone draws no line.
   await mindal(dataDir, ['bar', 'set', shell, '--items', '[{"type": "spacer"}, {"type": "separator"}]']);
   await expect(bar).toBeHidden();
+});
+
+test('the default line sits at the right edge; in a narrow window its spacer shrinks to nothing and the line is cut at the right', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('#session-bar');
+  const now = Math.floor(Date.now() / 1000);
+  const statusLine = {
+    model: { display_name: 'Opus' },
+    effort: { level: 'xhigh' },
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: now + 2 * 3600 },
+      seven_day: { used_percentage: 67, resets_at: now + 3 * 86400 },
+    },
+  };
+  const env = claudeEnv(join(dataDir, 'claude'), { MINDAL_SESSION_ID: shell }, MAX_5X);
+  expect(await mindal(dataDir, ['bar', 'report'], env, JSON.stringify(statusLine))).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toMatch(/^Max 5x │ Opus ● xhigh │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% \S+ │ Week ▰▰▰▰▰▰▰▱▱▱ 67% /);
+  await expect(bar.locator('.bar-spacer')).toHaveCount(1);
+  await expect.poll(() => endGap(window)).toBeLessThanOrEqual(2);
+  const wide = await barGeometry(window);
+  const plan = wide.spans.find((span) => !span.spacer)!;
+  expect(plan.left - wide.left, 'the line is pushed right').toBeGreaterThan(50);
+  await screenshot(window, 'session-bar-default-right');
+
+  // The narrowest window: the line no longer fits. The spacer shrinks to nothing, the plan starts
+  // at the bar's left content edge, and the line overflows at the right, where the bar cuts it.
+  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
+  await app.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows()[0]!.setSize(600, h), size[1]!);
+  const overflows = (): Promise<boolean> => bar.evaluate((element) => element.scrollWidth > element.clientWidth + 1);
+  await expect.poll(overflows).toBe(true);
+  const firstGap = async (): Promise<number> => {
+    const geometry = await barGeometry(window);
+    return Math.abs(geometry.spans.find((span) => !span.spacer)!.left - geometry.left);
+  };
+  await expect.poll(firstGap).toBeLessThanOrEqual(1);
+  await expect(bar.locator('.bar-spacer')).toHaveCSS('width', '0px');
+  await expect(bar).toHaveCSS('text-overflow', 'ellipsis');
+  await expect(bar).toHaveCSS('overflow-x', 'hidden');
+  await expect(bar).toHaveCSS('white-space', 'nowrap');
+  await screenshot(window, 'session-bar-default-narrow');
+
+  // Wide again: back at the right edge.
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w!, h!), size);
+  await expect.poll(overflows).toBe(false);
+  await expect.poll(() => endGap(window)).toBeLessThanOrEqual(2);
 });

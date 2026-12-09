@@ -4,8 +4,8 @@
 //   # a comment
 //   meters: used
 //   meter width: 10
-//   subscription: {plan} │ 5h {5h} │ Week {week}
-//   api: {plan} │ {cost}
+//   subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
+//   api: {spacer}{plan} │ {model} {effort} │ {cost}
 //
 // Text is drawn as written; `│` is a separator; `{blocks}` are filled in from the status line JSON
 // (or the limits given) and the plan (`{plan}`, `{5h}`, `{cost}`, …); `{name|colour}` and

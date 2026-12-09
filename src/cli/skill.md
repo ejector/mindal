@@ -109,9 +109,10 @@ mindal status set <s> error --msg "build failed"
 ## Session bar
 
 Under the terminal of the selected session the window draws one line, the session bar: for a
-Claude Code session, its plan and either the subscription limits or the money spent, e.g.
-`Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter, percentage used and
-reset time of each limit) or `API │ $1.84`. A session with an empty bar
+Claude Code session, at the right edge, its plan, the model and its reasoning effort, and either
+the subscription limits or the money spent, e.g.
+`Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▱▱▱ 67% Fri 18:40` (meter,
+percentage used and reset time of each limit) or `API │ Opus ◕ high │ $1.84`. A session with an empty bar
 has no line. Claude Code fills it in through its status line command `mindal bar report`
 (`mindal setup claude` installs it), which runs after every Claude message. The bar is cleared
 when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's program
@@ -168,7 +169,8 @@ as two spaces between items, nothing at the line's start or end); `bar show
 folder once `mindal bar customize` has copied the default there (it prints the path; it keeps a
 file that is already there). Edit that file to change the line; Claude Code shows the edit after
 its next message, when it runs the status line again. Deleting `bar.txt` brings back the
-default. The template holds no code: only text and the blocks below, so a block that needs a new
+default; a `bar.txt` copied before a Mindal update keeps its own lines, so delete it (or copy
+the new default's lines into it) to get a newer default. The template holds no code: only text and the blocks below, so a block that needs a new
 kind of data needs a Mindal update.
 
 One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
@@ -177,12 +179,14 @@ starting with `#` and blank lines are ignored. The default:
 ```text
 meters: used
 meter width: 10
-subscription: {plan} │ 5h {5h} │ Week {week}
-extra: {plan} │ 5h {5h} │ Week {week} │ extra {cost}
-api: {plan} │ {cost}
-cloud: {plan} │ {cost}
-free: {plan} │ 5h {5h} │ Week {week}
+subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
+extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}
+api: {spacer}{plan} │ {model} {effort} │ {cost}
+cloud: {spacer}{plan} │ {model} {effort} │ {cost}
+free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
 ```
+
+The leading `{spacer}` puts the line at the right edge of the window.
 
 | Kind | Used for |
 | --- | --- |
@@ -240,7 +244,8 @@ with the default settings:
   reported one `until` the reset and the estimate `from` it (`bar show --json` lists both).
 - A report without a limit window (5h or week) that the session's previous report had keeps
   that window: as it was until its reset time, the estimate after it. The plan, and so the line,
-  comes from the current report alone (a session switched to an API key shows `API │ $…`).
+  comes from the current report alone (a session switched to an API key shows
+  `API │ Opus ◕ high │ $…`).
 - Colours: `{model|blue}` colours a block (and replaces a meter's level colour);
   `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`;
   or a hex colour `#rgb` / `#rrggbb`: `{plan|#ff8800}`, `{"extra"|#888}`.
@@ -273,7 +278,7 @@ tool result, and the real one then replaces yours. This JSON has limits that res
 `{week}` show nothing; a `resets_at` in the past shows the estimate after a reset):
 
 ```sh
-printf '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+printf '{"model": {"display_name": "Opus"}, "effort": {"level": "high"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}, "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": %d}, "seven_day": {"used_percentage": 75, "resets_at": %d}}}' $(( $(date +%s) + 8100 )) $(( $(date +%s) + 273600 )) | mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
 ```
 
 Reported limits mean a subscription, so this JSON never draws the `api` line, and the `cloud`
@@ -282,25 +287,32 @@ out; `ANTHROPIC_API_KEY=x` picks that line in a session without an API key (it o
 plan), and `CLAUDE_CODE_USE_BEDROCK=1` in its place picks the `cloud` line:
 
 ```sh
-printf '%s' '{"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}}' | ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
+printf '%s' '{"model": {"display_name": "Opus"}, "effort": {"level": "high"}, "cost": {"total_cost_usd": 1.84}, "context_window": {"remaining_percentage": 63}}' | ANTHROPIC_API_KEY=x mindal bar report && mindal bar show "$MINDAL_SESSION_ID"
 ```
 
 Examples of edits to `bar.txt` (change the line of each kind the user wants, usually
 `subscription`, and `extra` too, which a subscription with extra usage uses instead):
 
-- Add the model's name: `subscription: {plan} │ {model|blue} │ 5h {5h} │ Week {week}` →
-  `Max 5x │ Opus │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40`.
-- Add the context left: `subscription: {plan} │ 5h {5h} │ Week {week} │ Context {context.left}`
-  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ Context 63%`.
+- Plan at the left, model and effort between the plan and the limits, limits at the right:
+  `subscription: {plan} {spacer} {model|blue} {effort} {spacer} 5h {5h} │ Week {week}` →
+  `Max 5x  Opus ◕ high  5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40` (`bar show`
+  prints each spacer as two spaces; the model is centred only if the plan and the limits are
+  equally wide).
+- The whole line at the left, as before Mindal had spacers: drop the leading `{spacer}`:
+  `subscription: {plan} │ {model} {effort} │ 5h {5h} │ Week {week}` →
+  `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40`.
+- Add the context left:
+  `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ Context {context.left}`
+  → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ Context 63%`.
 - Show the time to each reset instead of its clock time:
-  `subscription: {plan} │ 5h {5h.meter} {5h.percent} {5h.reset} │ Week {week.meter} {week.percent} {week.reset}`
-  → `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 2h 15m │ Week ▰▰▰▰▰▰▰▰▱▱ 75% 3d 2h`.
+  `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h.meter} {5h.percent} {5h.reset} │ Week {week.meter} {week.percent} {week.reset}`
+  → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 2h 15m │ Week ▰▰▰▰▰▰▰▰▱▱ 75% 3d 2h`.
 - Always show the cost (the `extra`, `api` and `cloud` lines already do):
-  `subscription: {plan} │ 5h {5h} │ Week {week} │ {cost}` and
-  `free: {plan} │ 5h {5h} │ Week {week} │ {cost}` →
-  `Max 5x │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
+  `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ {cost}` and
+  `free: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ {cost}` →
+  `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
 - Meters of the part left, 6 cells: change the setting lines to `meters: left` and
-  `meter width: 6` → `Max 5x │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
+  `meter width: 6` → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
 
 ### A status line of the user's own
 
