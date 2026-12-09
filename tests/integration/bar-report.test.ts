@@ -236,17 +236,17 @@ describe.runIf(posix)('the status line command (bar report)', () => {
       };
       const valid = '11111111-2222-4333-8444-555555555555';
       expect(await report({ ...withLimits(), session_id: valid })).toEqual(SILENT);
-      expect(inProcess.model.claudeSessionOf(session.id)).toBe(valid);
+      expect(inProcess.model.findClaudeSessions(valid)).toEqual([session.id]);
       // A wrong or non-string id leaves the remembered one as it is.
       expect(await report({ ...withLimits(), session_id: 'not-a-uuid' })).toEqual(SILENT);
       expect(await report({ ...withLimits(), session_id: 7 })).toEqual(SILENT);
-      expect(inProcess.model.claudeSessionOf(session.id)).toBe(valid);
+      expect(inProcess.model.findClaudeSessions(valid)).toEqual([session.id]);
       // A template that renders no items still sends the id.
       writeFileSync(join(dataDir, 'bar.txt'), 'subscription:\n');
       const other = '99999999-8888-4777-8666-555555555555';
       expect(await report({ session_id: other })).toEqual(SILENT);
       expect(inProcess.model.getBar({ session: session.id }).items).toEqual([]);
-      expect(inProcess.model.claudeSessionOf(session.id)).toBe(other);
+      expect(inProcess.model.findClaudeSessions(other)).toEqual([session.id]);
     } finally {
       await inProcess.shutdown();
     }

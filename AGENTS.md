@@ -231,7 +231,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
-- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `HOME` =
+- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `CLAUDE_CONFIG_DIR` = `<dataDir>/claude`, `HOME` =
   `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
   capture and the default workspace never use the user's home or startup files,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile'` with `PS1='$ '` set in the temp home's `.bashrc`

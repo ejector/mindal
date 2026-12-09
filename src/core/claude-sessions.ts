@@ -80,7 +80,9 @@ class SessionScanner {
     // This relies on Claude Code writing compact JSON (`"type":"user"`, no space after the colon);
     // a spaced line is ignored (pinned by a test).
     const wantsTitle = line.includes('"custom-title"') || line.includes('"agent-name"') || line.includes('"ai-title"');
-    if (!wantsTitle && !(this.firstPrompt === null && line.includes('"type":"user"'))) return;
+    // Tool results are `"type":"user"` lines too: skip them (they are never the first prompt).
+    const wantsPrompt = this.firstPrompt === null && line.includes('"type":"user"') && !line.includes('"tool_result"');
+    if (!wantsTitle && !wantsPrompt) return;
     let entry: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(line);

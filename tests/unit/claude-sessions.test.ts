@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, listClaudeSessions, parseClaudeSession } from '../../src/core/claude-sessions';
 import { startCore } from '../../src/core/core';
 import type { PtyBackend } from '../../src/core/pty-backend';
@@ -42,6 +42,17 @@ describe('parseClaudeSession', () => {
   it('uses the first text block of array content, not a tool result array', () => {
     expect(parseClaudeSession(j(user([{ type: 'image' }, { type: 'text', text: 'q' }]))).firstPrompt).toBe('q');
     expect(parseClaudeSession(j(user([{ type: 'text', text: 'x' }, { type: 'tool_result' }]))).firstPrompt).toBeNull();
+  });
+
+  it('does not parse tool-result lines', () => {
+    const spy = vi.spyOn(JSON, 'parse');
+    try {
+      const big = j(user([{ type: 'tool_result', content: 'x'.repeat(1000) }]));
+      expect(parseClaudeSession(`${big}\n${j(user('real'))}`).firstPrompt).toBe('real');
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('collapses whitespace and cuts to 60 characters with an ellipsis', () => {

@@ -173,8 +173,8 @@ window draws under the selected session's terminal; plan in
   it on every report, also when the template renders no items. It is separate from `memo`, so
   `bar clear`, `bar set` and an empty render never drop it; it is not saved, not in the wire
   shape or events, and goes when the session closes or its process exits.
-  `claudeSessionOf(id)` and `findClaudeSessions(claudeId)` (every Mindal session holding that
-  Claude id, the most recently reported last) are what the bridge asks. A Claude session counts
+  `findClaudeSessions(claudeId)` (every Mindal session holding that
+  Claude id, the most recently reported last) is what the bridge asks. A Claude session counts
   as open in a Mindal session only while a program runs there (`core.runningPrograms`), so a
   quit Claude leaves no stale match. Known gap: after Claude quits and another program starts in
   that session, a click switches to it.

@@ -549,11 +549,6 @@ export class Model {
     return clone(s);
   }
 
-  /** The Claude Code session id this Mindal session last reported (undefined when none). */
-  claudeSessionOf(id: SessionId): string | undefined {
-    return this.claudeSessions.get(id);
-  }
-
   /** Every Mindal session that holds this Claude session id, the most recently reported last. */
   findClaudeSessions(claudeId: string): SessionId[] {
     const found: SessionId[] = [];

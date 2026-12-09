@@ -263,7 +263,7 @@ describe('app.resumeClaude', () => {
 
   it('an uppercase id is typed in lowercase', async () => {
     const { backend, bridge, workspace } = await setup();
-    await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A.toUpperCase().replace(/-/g, '-') });
+    await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A.toUpperCase() });
     await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
   });
 

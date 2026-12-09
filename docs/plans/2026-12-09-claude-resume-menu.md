@@ -66,7 +66,7 @@ Three parts that meet in the sidebar's context menu:
 - `session.setBar` gets one more optional, internal param, `claudeSession` (a UUID string: sets;
   absent: leaves as is; anything else is ignored; it is not in `skill.md` or the CLI help). `mindal bar report` sends `statusLine.session_id` with it on every report, also when
   the template renders no items. CLI options and `--json` output do not change.
-- `Model.claudeSessionOf(id)` and `Model.findClaudeSessions(claudeId)`: every Mindal session that
+- `Model.findClaudeSessions(claudeId)`: every Mindal session that
   holds this Claude id, the most recently reported last; the bridge counts as open the most recent one that still runs a program.
 - Stale ids: a Claude session counts as open in a Mindal session only while something runs
   there (`core.runningPrograms` has the session). After the user quits Claude the shell is idle,
