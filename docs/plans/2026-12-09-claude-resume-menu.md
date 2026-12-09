@@ -66,7 +66,7 @@ Three parts that meet in the sidebar's context menu:
 - `session.setBar` gets one more optional, internal param, `claudeSession` (a UUID string: sets;
   absent: leaves as is; anything else is ignored; it is not in `skill.md` or the CLI help). `mindal bar report` sends `statusLine.session_id` with it on every report, also when
   the template renders no items. CLI options and `--json` output do not change.
-- `Model.claudeSessionOf(id)` and `Model.findClaudeSession(claudeId)`: the Mindal session that
+- `Model.claudeSessionOf(id)` and `Model.findClaudeSessions(claudeId)`: the Mindal session that
   holds this Claude id (the most recently reported when two do).
 - Stale ids: a Claude session counts as open in a Mindal session only while something runs
   there (`core.runningPrograms` has the session). After the user quits Claude the shell is idle,
@@ -78,11 +78,12 @@ Three parts that meet in the sidebar's context menu:
   (`open` = the Mindal session that runs it now). It reads the cwd from the workspace, or from the session (the workspace's when the session's is empty). Window-only (handled in `bridge.ts`, not in `core.dispatch`).
 - `app.resumeClaude {claude, workspace?|session?}` → `{ session: SessionId }`. Order of checks:
   1. the Claude id must be a UUID (it is typed into a shell);
-  2. already open (`findClaudeSession` and still running there) → `{ session }` of that one,
+  2. already open (`findClaudeSessions` and still running there) → `{ session }` of that one,
      nothing typed;
   3. target is a workspace → `createSession({workspace})`, then type;
   4. target is a session: `runningPrograms([session])`: nothing runs → type into it; something
      runs → `createSession({workspace, cwd: that session's cwd})`, then type.
+  The call returns `{ session }` as soon as the target is chosen or created (the window selects it); the typing runs in the background (errors are logged): wait until the session is ready, clear the line, then write and press Enter. On Windows PowerShell the clearing Esc goes alone and the text follows after 50 ms.
   Typing = `session.write` of `claude --resume <uuid>` + Enter through the core, with the same
   wait-for-prompt behaviour the CLI's `session write` has. A new session is created by the user
   (owner `user`, input unlocked).
@@ -128,7 +129,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - [x] Unit tests (temp `CLAUDE_CONFIG_DIR`, folders with `.`/`_`, a realpath-resolved temp folder): title priority, first-message rules (meta, wrappers, tool results, array content), truncation, order, limit 30, skipping untitled files before the cap, broken/empty files, non-UUID names, missing folder, cache
 
 ### Task 2: Remember the Claude session id
-- [x] `Model`: `claudeSessions` map (not saved, not in events); `session.setBar` takes optional `claudeSession` (UUID only, else ignored); kept when `memo` or items are cleared; removed on close and exit; `findClaudeSession(claudeId)`
+- [x] `Model`: `claudeSessions` map (not saved, not in events); `session.setBar` takes optional `claudeSession` (UUID only, else ignored); kept when `memo` or items are cleared; removed on close and exit; `findClaudeSessions(claudeId)`
 - [x] `mindal bar report` sends `statusLine.session_id` with every report (also when the template renders no items)
 - [x] Unit and integration tests (`bar report` through the bundled CLI with `claudeEnv()`): id stored, survives `bar clear`/`bar set`, dropped on close/exit, invalid id ignored; the CLI help and `skill.md` do not mention the param
 

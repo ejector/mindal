@@ -572,7 +572,7 @@ describe('bars', () => {
     const id2 = '66666666-7777-4888-8999-aaaaaaaaaaaa';
     model.setBar({ session: a.id, items, claudeSession: id1 });
     expect(model.claudeSessionOf(a.id)).toBe(id1);
-    expect(model.findClaudeSession(id1)).toBe(a.id);
+    expect(model.findClaudeSessions(id1).at(-1)).toBe(a.id);
     // Absent or invalid: left as is. Clearing the bar and the memo never drops it.
     model.setBar({ session: a.id, items });
     model.setBar({ session: a.id, items, claudeSession: 'nope' });
@@ -580,16 +580,16 @@ describe('bars', () => {
     expect(model.claudeSessionOf(a.id)).toBe(id1);
     // Two Mindal sessions with the same id: the last reported wins.
     model.setBar({ session: b.id, items: [], claudeSession: id1 });
-    expect(model.findClaudeSession(id1)).toBe(b.id);
+    expect(model.findClaudeSessions(id1).at(-1)).toBe(b.id);
     model.setBar({ session: b.id, items: [], claudeSession: id2 });
-    expect(model.findClaudeSession(id1)).toBe(a.id);
+    expect(model.findClaudeSessions(id1).at(-1)).toBe(a.id);
     // Not in events or the wire shape.
     expect(JSON.stringify(model.getSession(a.id))).not.toContain(id1);
     expect(names()).not.toContain('claude');
     model.setExited(a.id, 0);
     expect(model.claudeSessionOf(a.id)).toBeUndefined();
     model.closeSession({ session: b.id });
-    expect(model.findClaudeSession(id2)).toBeUndefined();
+    expect(model.findClaudeSessions(id2).at(-1)).toBeUndefined();
   });
 
   it('setBar rejects invalid items without changing the bar', () => {

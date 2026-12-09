@@ -143,6 +143,8 @@ function coordinate(params: Params, key: string): number {
 
 /** The most items a context menu takes. */
 const MAX_MENU_ITEMS = 64;
+/** The pause between Esc and the text when a Windows PowerShell line is cleared. */
+const ESC_PAUSE_MS = 50;
 
 /** The items of a context menu (`app.contextMenu`), checked: separators and items with an id and a label. */
 function menuItems(value: unknown): PageMenuItem[] {
@@ -474,6 +476,7 @@ export class WindowBridge {
     const open = (await this.openClaudes([claude])).get(claude) ?? null;
     if (open !== null) return { session: open };
     let target: SessionId;
+    let clear = false;
     if (session === null) {
       target = this.core.model.createSession({ workspace: workspace.id }).id;
     } else {
@@ -486,24 +489,34 @@ export class WindowBridge {
         target = this.core.model.createSession({ workspace: workspace.id, cwd }).id;
       } else {
         target = session.id;
-        await this.clearLine(target);
+        clear = true;
       }
     }
-    try {
-      await this.core.dispatch('session.write', { session: target, text: `claude --resume ${claude}` });
-      await this.core.dispatch('session.press', { session: target, key: 'enter' });
-    } catch {
-      // The session exists: the window still selects it, whatever stopped the typing.
-    }
+    // The window selects the session at once; the typing follows in the background (a new
+    // shell may take a while to be ready).
+    void this.typeResume(target, claude, clear).catch((error) => console.error('Mindal: typing claude --resume failed:', error));
     return { session: target };
   }
 
-  /** Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish, PowerShell off Windows), Esc (PowerShell on Windows: its edit mode), nothing for an unknown shell. */
+  /** Once the shell is ready: clears the input line (an existing session only), types `claude --resume <id>` and presses Enter. */
+  private async typeResume(session: SessionId, claude: string, clear: boolean): Promise<void> {
+    await this.core.host.get(session)?.whenReady();
+    if (clear) await this.clearLine(session);
+    await this.core.dispatch('session.write', { session, text: `claude --resume ${claude}` });
+    await this.core.dispatch('session.press', { session, key: 'enter' });
+  }
+
+  /**
+   * Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish, PowerShell off Windows),
+   * Esc (PowerShell on Windows: its edit mode), nothing for an unknown shell. Esc goes alone and the
+   * text follows after a pause, so ConPTY cannot read Esc and the next letter as Alt+letter.
+   */
   private async clearLine(session: SessionId): Promise<void> {
     const kind = this.core.host.get(session)?.shellKind ?? null;
     const windowsPwsh = kind === 'pwsh' && (this.options.platform ?? process.platform) === 'win32';
     const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
     for (const key of keys) await this.core.dispatch('session.press', { session, key });
+    if (windowsPwsh) await new Promise((resolve) => setTimeout(resolve, ESC_PAUSE_MS));
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */

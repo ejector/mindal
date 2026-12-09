@@ -561,11 +561,6 @@ export class Model {
     return found;
   }
 
-  /** The Mindal session that holds this Claude session id (the most recently reported one). */
-  findClaudeSession(claudeId: string): SessionId | undefined {
-    return this.findClaudeSessions(claudeId).at(-1);
-  }
-
   /** `{session, workspace?}`: the session's bar items and the `memo` of its last `setBar` (null when none). */
   getBar(params: Params): { items: BarItem[]; memo: unknown } {
     const s = this.findSession(params);
