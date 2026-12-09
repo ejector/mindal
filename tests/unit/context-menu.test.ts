@@ -1,7 +1,7 @@
 // The sidebar's context menus (`src/renderer/context-menu.ts`): the item lists and the popup's state.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
-import { CONTEXT_ITEM, PopupModel, ago, claudeSubmenu, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
+import { CONTEXT_ITEM, PopupModel, ago, claudePick, claudeSubmenu, withTimeout, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
 
 const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
 const separator: PageMenuLeaf = { kind: 'separator' };
@@ -291,7 +291,12 @@ describe('Claude sessions submenu', () => {
     expect(ago(now, now - 5 * 60_000)).toBe('5m ago');
     expect(ago(now, now - 2 * 3600_000)).toBe('2h ago');
     expect(ago(now, now - 3 * 86400_000)).toBe('3d ago');
-    expect(ago(now, now - 10 * 86400_000)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(ago(now, now - 6 * 86400_000)).toBe('6d ago');
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    for (const days of [7, 10]) {
+      const d = new Date(now - days * 86400_000);
+      expect(ago(now, now - days * 86400_000)).toBe(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+    }
   });
   it('builds a separator and a submenu, or nothing', () => {
     expect(claudeSubmenu([], now)).toEqual([]);
@@ -303,5 +308,31 @@ describe('Claude sessions submenu', () => {
       enabled: true,
       items: [{ kind: 'item', id: 'claude:abc', label: 'Fix bug · 2h ago', accelerator: null, enabled: true }],
     });
+  });
+});
+
+describe('withTimeout and claudePick', () => {
+  afterEach(() => vi.useRealTimers());
+  it('a fast answer wins and the timer is cleared', async () => {
+    vi.useFakeTimers();
+    expect(await withTimeout(Promise.resolve(['x']), 1500, [])).toEqual(['x']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('a rejection gives the fallback', async () => {
+    vi.useFakeTimers();
+    expect(await withTimeout(Promise.reject(new Error('no')), 1500, ['f'])).toEqual(['f']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('a slow answer gives the fallback', async () => {
+    vi.useFakeTimers();
+    const slow = new Promise<string[]>((resolve) => setTimeout(() => resolve(['late']), 5000));
+    const result = withTimeout(slow, 1500, []);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await result).toEqual([]);
+  });
+  it('claudePick extracts the id of a Claude pick only', () => {
+    expect(claudePick('claude:abc')).toBe('abc');
+    expect(claudePick(CONTEXT_ITEM.sessionRename)).toBeNull();
+    expect(claudePick(null)).toBeNull();
   });
 });

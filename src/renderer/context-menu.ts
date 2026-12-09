@@ -52,6 +52,24 @@ export function ago(now: number, mtime: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** The promise's value, or `fallback` on a rejection or when it takes longer than `ms`. */
+export async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  try {
+    return await Promise.race([promise.catch(() => fallback), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The Claude session id of a picked item (`claude:<id>`); null for any other pick. */
+export function claudePick(picked: string | null): string | null {
+  return picked?.startsWith(CLAUDE_ITEM_PREFIX) ? picked.slice(CLAUDE_ITEM_PREFIX.length) : null;
+}
+
 /** A separator and the `Recent Claude sessions` submenu for the rows; nothing when there are none. */
 export function claudeSubmenu(rows: readonly { id: string; title: string; mtime: number }[], now: number): PageMenuItem[] {
   if (rows.length === 0) return [];
