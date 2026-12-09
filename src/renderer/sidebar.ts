@@ -2,7 +2,10 @@
 // secondary text, status indicator, close button; exited sessions dimmed). Click selects;
 // double-click renames inline (Enter or leaving the field saves, Esc cancels). Right-click opens
 // a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
-// without selecting the row or moving the focus; the row is outlined while the menu is open.
+// without selecting the row or moving the focus; the row is outlined while the menu is open. The
+// menu first asks main for the folder's recent Claude sessions (it opens without them after about
+// 1.5 s or on a failure); picking one from the `Recent Claude sessions` submenu resumes it and
+// selects it.
 //
 // Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
 // Up/Down then move through workspaces and sessions (a session is selected as it is reached),
@@ -96,6 +99,8 @@ export class Sidebar {
   private editing: Editing | null = null;
   /** Counts the context menu opens: a menu waiting for its Claude sessions gives way to a newer one. */
   private contextOpens = 0;
+  /** The row outlined by the latest context menu open. */
+  private contextRow: HTMLElement | null = null;
   private readonly list: HTMLDivElement;
   /**
    * The elements of every item, kept across renders: a render only changes their text, classes
@@ -303,6 +308,8 @@ export class Sidebar {
     const open = ++this.contextOpens;
     const exists = (): boolean => (kind === 'session' ? !!this.state.session(id) : !!this.state.workspace(id));
     const target: ClaudeTarget = kind === 'session' ? { session: id } : { workspace: id };
+    this.contextRow?.classList.remove('context-target');
+    this.contextRow = row;
     row.classList.add('context-target');
     let picked: string | null;
     try {
@@ -312,7 +319,11 @@ export class Sidebar {
       const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;
       picked = await this.actions.contextMenu([...base, ...claudeSubmenu(rows, Date.now())], x, y);
     } finally {
-      row.classList.remove('context-target');
+      // Only the latest open owns the outline; a newer one has moved it to its own row.
+      if (open === this.contextOpens) {
+        row.classList.remove('context-target');
+        this.contextRow = null;
+      }
     }
     // An agent may have closed the item while the menu was open: its items have nothing to act on.
     if (!exists()) return;

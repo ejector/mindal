@@ -1,5 +1,7 @@
 // The sidebar's context menus (no DOM, unit-tested): the items of a session's and a workspace's
-// right-click menu, and `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`). The
+// right-click menu, the Claude sessions submenu built from main's rows (`claudeSubmenu`, `ago`,
+// `CLAUDE_ITEM_PREFIX`), the helpers the sidebar uses with it (`withTimeout`, `claudePick`), and
+// `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`). The
 // popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),
 // Home and End pick the active item, Enter runs it and Escape closes, as in the page menu
 // (`menu-model.ts`). A submenu row opens a second list beside it (Enter, Right or a click opens it
