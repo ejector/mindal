@@ -23,6 +23,19 @@ describe('parseClaudeSession', () => {
     expect(parseClaudeSession(j({ type: 'last-prompt', leafUuid: 'x' })).lastPrompt).toBeNull();
   });
 
+  it('takes the entry\'s own timestamp, not one nested in a payload', () => {
+    const line = '{"type":"user","message":{"role":"user","content":"x"},"timestamp":"2026-12-09T10:00:00.000Z","toolUseResult":{"timestamp":"2021-01-01T00:00:00.000Z"}}';
+    expect(parseClaudeSession(line).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
+  });
+
+  it('ignores a wrapped last prompt (falls back to the first message)', () => {
+    const p = parseClaudeSession(j(user('hello'), { type: 'last-prompt', lastPrompt: 'real' }, { type: 'last-prompt', lastPrompt: '<command-name>/clear</command-name>' }));
+    expect(p.lastPrompt).toBe('real');
+    const only = parseClaudeSession(j(user('hello'), { type: 'last-prompt', lastPrompt: '<command-name>/clear</command-name>' }));
+    expect(only.lastPrompt).toBeNull();
+    expect(only.firstPrompt).toBe('hello');
+  });
+
   it('takes the last timestamp in the file as the activity time', () => {
     const text = j({ type: 'user', timestamp: '2026-12-09T10:00:00.000Z' }, { type: 'last-prompt' }, { type: 'assistant', timestamp: '2026-12-09T11:00:00.000Z' }, { type: 'last-prompt' });
     expect(parseClaudeSession(text).activity).toBe(Date.parse('2026-12-09T11:00:00.000Z'));
@@ -187,6 +200,24 @@ describe('listClaudeSessions', () => {
     expect(rows).toHaveLength(200);
     expect(rows[0]?.title).toBe('t1249');
     expect(rows[199]?.title).toBe('t1050');
+  });
+
+  it('keeps files read later whose activity is newer than the early files', async () => {
+    const dir = folder('act');
+    const titled = (name: string, iso: string) => j({ type: 'ai-title', aiTitle: name, timestamp: iso });
+    const iso = (min: number) => new Date(Date.UTC(2026, 11, 9, 0, min)).toISOString();
+    // 205 files with the newest mtimes (2033) but activity 01:00..; they are read first.
+    for (let i = 0; i < 205; i++) put(dir, uuid(i + 1), titled(`a${i}`, iso(60 + i)), 2_000_100_000 + i);
+    // 10 files with older mtimes (still after every activity) whose activity is newer than all of the above.
+    for (let i = 0; i < 10; i++) put(dir, uuid(500 + i), titled(`b${i}`, iso(600 + i)), 2_000_000_000 + i);
+    // Older mtime than the 200th row's activity (2026): cannot enter, so reading stops before it.
+    put(dir, uuid(900), titled('c', iso(1000)), 1_700_000_000);
+    const rows = await listClaudeSessions(dir);
+    expect(rows).toHaveLength(200);
+    expect(rows.slice(0, 10).map((r) => r.title)).toEqual(['b9', 'b8', 'b7', 'b6', 'b5', 'b4', 'b3', 'b2', 'b1', 'b0']);
+    expect(rows[10]?.title).toBe('a204');
+    expect(rows[199]?.title).toBe('a15');
+    expect(rows.some((r) => r.title === 'c')).toBe(false);
   });
 
   it('examines at most 500 files', async () => {

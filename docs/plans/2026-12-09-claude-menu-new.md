@@ -70,3 +70,8 @@ A person using the Mindal desktop app (the sidebar's context menu). USER_FACING:
 - Row limit 200 and file limit 500. Proposed by: user (200), main session (500). Why: skipped empty and untitled files must not use up the rows.
 - Not done: comparing names and order with `claude --resume` in an automated test. Proposed by: architect. Why: needs the real Claude; compared by hand once.
 - Not done: measuring the cost of reading 500 files on a large history. Proposed by: architect. Why: beyond the task; the cache keeps later opens cheap.
+- Not done: a native-menu E2E case with more than 64 submenu rows through the stubbed `Menu.prototype.popup`. Proposed by: review. Why: the bridge's limit is pinned by unit tests (202 items accepted, 203 and a 65-item top level refused); an E2E would only repeat that.
+- The submenu cap is `CLAUDE_SESSION_LIMIT + 2` (New, separator, rows); the top level keeps 64. Proposed by: review. Why: the native menu path rejected the full Claude Sessions submenu.
+- The activity time is the first `"timestamp":"` in a line (checked on 11326 real timestamped lines in this project's session files: the entry's own key always comes before nested payloads' ones). Proposed by: review. Why: a nested payload's timestamp must not win.
+- A `last-prompt` starting with `<` is skipped like the first prompt; no real file here has one, but the rule is cheap. Proposed by: review. Why: a wrapped command must not become a title.
+- The rows are kept sorted and capped at 200 by binary-search insert. Proposed by: review. Why: no sorting 500 times.

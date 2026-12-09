@@ -83,8 +83,10 @@ class SessionScanner {
   private activity: number | null = null;
 
   feed(line: string): void {
-    // The last timestamp in the file is the session's activity time. Read it without parsing the line.
-    const at = line.lastIndexOf('"timestamp":"');
+    // The last entry's timestamp is the session's activity time. Read it without parsing the line:
+    // the entry's own key is written before nested payloads (a tool result can carry another
+    // `timestamp`), so the first occurrence in the line is the entry's.
+    const at = line.indexOf('"timestamp":"');
     if (at >= 0) {
       const ms = Date.parse(line.slice(at + 13, line.indexOf('"', at + 13)));
       if (!Number.isNaN(ms)) this.activity = ms;
@@ -115,6 +117,8 @@ class SessionScanner {
         this.ai = keep(entry.aiTitle) ?? this.ai;
         break;
       case 'last-prompt':
+        // Like the first prompt: wrapped text (`<command-name>…`) is no title.
+        if (typeof entry.lastPrompt === 'string' && entry.lastPrompt.trimStart().startsWith('<')) break;
         this.lastPrompt = keep(entry.lastPrompt) ?? this.lastPrompt;
         break;
       case 'user': {
@@ -212,12 +216,13 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
   // Files are read newest-mtime first. A session's activity time is never after its file's mtime, so
   // once LIMIT rows are found, a file with an mtime at or before the LIMITth row's time cannot enter.
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  // Kept sorted by time, newest first, and capped at the limit: the last row is the worst.
   const rows: ClaudeSessionRow[] = [];
   let examined = 0;
   for (const file of files) {
     // Reading stops at CLAUDE_FILE_LIMIT files, or when no later file can beat the LIMIT rows found.
     if (examined >= CLAUDE_FILE_LIMIT) break;
-    const worst = rows[CLAUDE_SESSION_LIMIT - 1];
+    const worst = rows.length >= CLAUDE_SESSION_LIMIT ? rows[rows.length - 1] : undefined;
     if (worst && file.mtimeMs <= worst.mtime) break;
     examined++;
     if (file.size === 0) continue;
@@ -237,10 +242,19 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
       fresh.set(file.path, entry);
     }
     if (!entry.title) continue;
-    rows.push({ id: file.id, title: entry.title, mtime: entry.time });
-    rows.sort((a, b) => b.mtime - a.mtime);
+    // Binary search for the first row older than this one (equal times keep the reading order).
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((rows[mid]?.mtime ?? 0) >= entry.time) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo >= CLAUDE_SESSION_LIMIT) continue;
+    rows.splice(lo, 0, { id: file.id, title: entry.title, mtime: entry.time });
+    if (rows.length > CLAUDE_SESSION_LIMIT) rows.pop();
   }
-  return rows.slice(0, CLAUDE_SESSION_LIMIT);
+  return rows;
 }
 
 /** Test hook: forget the cached titles. */

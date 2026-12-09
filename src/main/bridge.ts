@@ -29,7 +29,7 @@
 //   throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
-import { isClaudeSessionId } from '../core/claude-sessions';
+import { CLAUDE_SESSION_LIMIT, isClaudeSessionId } from '../core/claude-sessions';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
@@ -144,6 +144,8 @@ function coordinate(params: Params, key: string): number {
 
 /** The most items a context menu takes. */
 const MAX_MENU_ITEMS = 64;
+/** The most items a submenu takes: the Claude Sessions submenu holds "New", a separator and the session rows. */
+const MAX_SUBMENU_ITEMS = CLAUDE_SESSION_LIMIT + 2;
 /** The pause between Esc and the text when a Windows PowerShell line is cleared. */
 const ESC_PAUSE_MS = 50;
 
@@ -151,8 +153,9 @@ const ESC_PAUSE_MS = 50;
 function menuItems(value: unknown, nested: true): PageMenuLeaf[];
 function menuItems(value: unknown, nested?: false): PageMenuItem[];
 function menuItems(value: unknown, nested = false): PageMenuItem[] {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
-    throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
+  const max = nested ? MAX_SUBMENU_ITEMS : MAX_MENU_ITEMS;
+  if (!Array.isArray(value) || value.length === 0 || value.length > max) {
+    throw new MindalError('invalid_params', `items must be a list of 1 to ${max} menu items`);
   }
   return value.map((raw: unknown): PageMenuItem => {
     const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
