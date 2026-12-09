@@ -122,10 +122,10 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 ## Tasks
 
 ### Task 1: Read Claude's session files
-- [ ] `src/core/types.ts`: `ClaudeSessionRow { id, title, mtime }`, `ClaudeSessionOffer extends ClaudeSessionRow { open: SessionId | null }`
-- [ ] `src/core/claude-sessions.ts`: `claudeProjectDir`, `parseClaudeSession` (title priority custom-title, agent-name, ai-title, first real user message; 60-char cut), `listClaudeSessions` (UUID names only, newest first by mtime, until 30 rows with a title, at most 100 files, cache by path+mtime+size, errors give no rows)
-- [ ] `startCore` option `claudeConfigDir` (default `CLAUDE_CONFIG_DIR` or `<home>/.claude`) and `Core.claudeSessions(cwd)`
-- [ ] Unit tests (temp `CLAUDE_CONFIG_DIR`, folders with `.`/`_`, a realpath-resolved temp folder): title priority, first-message rules (meta, wrappers, tool results, array content), truncation, order, limit 30, skipping untitled files before the cap, broken/empty files, non-UUID names, missing folder, cache
+- [x] `src/core/types.ts`: `ClaudeSessionRow { id, title, mtime }`, `ClaudeSessionOffer extends ClaudeSessionRow { open: SessionId | null }`
+- [x] `src/core/claude-sessions.ts`: `claudeProjectDir`, `parseClaudeSession` (title priority custom-title, agent-name, ai-title, first real user message; 60-char cut), `listClaudeSessions` (UUID names only, newest first by mtime, until 30 rows with a title, at most 100 files, cache by path+mtime+size, errors give no rows)
+- [x] `startCore` option `claudeConfigDir` (default `CLAUDE_CONFIG_DIR` or `<home>/.claude`) and `Core.claudeSessions(cwd)`
+- [x] Unit tests (temp `CLAUDE_CONFIG_DIR`, folders with `.`/`_`, a realpath-resolved temp folder): title priority, first-message rules (meta, wrappers, tool results, array content), truncation, order, limit 30, skipping untitled files before the cap, broken/empty files, non-UUID names, missing folder, cache
 
 ### Task 2: Remember the Claude session id
 - [ ] `Model`: `claudeSessions` map (not saved, not in events); `session.setBar` takes optional `claudeSession` (UUID only, else ignored); kept when `memo` or items are cleared; removed on close and exit; `findClaudeSession(claudeId)`

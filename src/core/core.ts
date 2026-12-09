@@ -17,6 +17,8 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
+import { claudeProjectDir, listClaudeSessions } from './claude-sessions';
+import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -51,6 +53,8 @@ export interface CoreOptions {
   shellEnv?: Record<string, string | undefined>;
   /** Base environment of exec sessions; default: the login-shell environment, captured once. */
   loginEnv?: Env | Promise<Env>;
+  /** Claude Code's config folder (its session files); default `CLAUDE_CONFIG_DIR` or `<home>/.claude`. */
+  claudeConfigDir?: string;
   backend?: PtyBackend;
   /** Period of history snapshots for sessions with new output; default 30 s. */
   snapshotIntervalMs?: number;
@@ -89,6 +93,8 @@ export interface Core {
    * ones are left out. The sessions are checked in parallel.
    */
   runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
+  /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
+  claudeSessions(cwd: string): Promise<ClaudeSessionRow[]>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -133,6 +139,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const dataDir = options.dataDir;
   const home = options.home ?? homedir();
   const now = options.now ?? (() => new Date());
+  const claudeConfigDir = options.claudeConfigDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(home, '.claude');
   const binDir = join(dataDir, 'bin');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
   options.beforeStart?.();
@@ -337,6 +344,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     settings: () => model.getSettings(),
     dispatch,
     runningPrograms,
+    claudeSessions: async (cwd) => {
+      const dir = await claudeProjectDir(claudeConfigDir, cwd);
+      return listClaudeSessions(dir, now().getTime());
+    },
     saveSnapshots: () => runRound(),
     shutdown,
   };
