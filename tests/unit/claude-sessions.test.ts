@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
@@ -55,6 +55,12 @@ describe('parseClaudeSession', () => {
     expect(parseClaudeSession('not json\n{"type":"ai-title","aiTitle":"T"}\n{broken')).toEqual({ title: 'T', firstPrompt: null });
     expect(parseClaudeSession('')).toEqual({ title: null, firstPrompt: null });
     expect(parseClaudeSession(j({ type: 'summary' }))).toEqual({ title: null, firstPrompt: null });
+  });
+
+  it('relies on compact JSON: a line with spaces after the colon is not read as a user message', () => {
+    // Claude Code writes compact JSON; if that changes, this test fails and the prefilter needs a rethink.
+    expect(parseClaudeSession('{"type": "user", "message": {"role": "user", "content": "hi"}}')).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession('{"type":"user","message":{"role":"user","content":"hi"}}').firstPrompt).toBe('hi');
   });
 });
 
@@ -113,6 +119,27 @@ describe('listClaudeSessions', () => {
       [uuid(2), 'new', 3_000_000],
       [uuid(1), 'old', 1_000_000],
     ]);
+  });
+
+  it('skips a folder named like a session file', async () => {
+    const dir = folder('dirnamed');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'ok' }), 1000);
+    mkdirSync(join(dir, `${uuid(2)}.jsonl`));
+    const rows = await listClaudeSessions(dir);
+    expect(rows.map((r) => r.title)).toEqual(['ok']);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('skips an unreadable file without failing', async () => {
+    const dir = folder('unreadable');
+    put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'ok' }), 1000);
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'secret' }), 2000);
+    chmodSync(join(dir, `${uuid(2)}.jsonl`), 0o000);
+    try {
+      const rows = await listClaudeSessions(dir);
+      expect(rows.map((r) => r.title)).toEqual(['ok']);
+    } finally {
+      chmodSync(join(dir, `${uuid(2)}.jsonl`), 0o600);
+    }
   });
 
   it('limits to 30 rows; untitled files are skipped and do not count as rows', async () => {

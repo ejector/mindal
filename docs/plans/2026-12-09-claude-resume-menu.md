@@ -42,7 +42,7 @@ Three parts that meet in the sidebar's context menu:
 - `claudeProjectDir(configDir, cwd)`: `<configDir>/projects/<cwd with every non-alphanumeric
   character replaced by "-">` (Claude Code's own rule: `.`, `_`, spaces, Windows `:` and `\`
   too). The cwd is `fs.realpath`-ed first (macOS `/tmp` → `/private/tmp`); when that fails the
-  plain cwd is used. `configDir` = `CLAUDE_CONFIG_DIR` or `<home>/.claude`; `startCore` takes it
+  plain cwd is used. `configDir` = `CLAUDE_CONFIG_DIR` of the login-shell environment, or `<home>/.claude`; `startCore` takes it
   as the option `claudeConfigDir` (tests pass a temp folder).
 - `listClaudeSessions(dir)`: async, at most 30 rows (`CLAUDE_SESSION_LIMIT`). Lists `*.jsonl` (name must be a UUID:
   `/^[0-9a-f]{8}-…-[0-9a-f]{12}$/i`; other names are ignored), sorts by file mtime, newest first,
@@ -124,7 +124,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 ### Task 1: Read Claude's session files
 - [x] `src/core/types.ts`: `ClaudeSessionRow { id, title, mtime }`, `ClaudeSessionOffer extends ClaudeSessionRow { open: SessionId | null }`
 - [x] `src/core/claude-sessions.ts`: `claudeProjectDir`, `parseClaudeSession` (title priority custom-title, agent-name, ai-title, first real user message; 60-char cut), `listClaudeSessions` (UUID names only, newest first by mtime, until 30 rows with a title, at most 100 files, cache by path+mtime+size, errors give no rows)
-- [x] `startCore` option `claudeConfigDir` (default `CLAUDE_CONFIG_DIR` or `<home>/.claude`) and `Core.claudeSessions(cwd)`
+- [x] `startCore` option `claudeConfigDir` (default `CLAUDE_CONFIG_DIR` of the login-shell environment, or `<home>/.claude`) and `Core.claudeSessions(cwd)`
 - [x] Unit tests (temp `CLAUDE_CONFIG_DIR`, folders with `.`/`_`, a realpath-resolved temp folder): title priority, first-message rules (meta, wrappers, tool results, array content), truncation, order, limit 30, skipping untitled files before the cap, broken/empty files, non-UUID names, missing folder, cache
 
 ### Task 2: Remember the Claude session id
@@ -162,7 +162,7 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - A Claude session counts as open only while a program runs in the Mindal session that reported it. Proposed by: architect. Why: no stale matches after the user quits Claude, with no hook changes.
 - Work happens in the worktree `.claude/worktrees/claude-resume-menu` on branch `worktree-claude-resume-menu`, based on `mindal-v1`. Proposed by: user. Why: keeps the main checkout untouched.
 - Not done: clearing the remembered id when Claude quits and another program starts in that session (the click then switches to that session). Proposed by: architect. Why: rare.
-- An idle shell gets its line cleared before `claude --resume <uuid>` is typed (End then Ctrl+U for bash, zsh and fish; Esc for PowerShell's PSReadLine; a shell where neither is known gets nothing sent first). Text already typed on that line is lost. Proposed by: user agent, chosen by the user. Why: unsent text cannot be detected, and appending to it would run garbage; recreating the session would lose its history and variables.
+- An idle shell gets its line cleared before `claude --resume <uuid>` is typed (Ctrl+E then Ctrl+U for bash, zsh and fish in their default emacs mode: both are single control bytes, unlike the End key's `ESC [ F`, which a vi-mode shell would run as commands; a shell in vi mode is not handled; Esc for PowerShell's PSReadLine; a shell where neither is known gets nothing sent first). Text already typed on that line is lost. Proposed by: user agent, chosen by the user. Why: unsent text cannot be detected, and appending to it would run garbage; recreating the session would lose its history and variables.
 - Not done: detecting unsent text on the shell line (it is cleared instead, see above). Proposed by: user agent. Why: not detectable.
 - Not done: remembering the id where `mindal setup claude` is not installed (a duplicate resume is possible there). Proposed by: spec. Why: out of scope; the README says so.
 - Not done: an automated test of the native macOS submenu with real Electron menus. Proposed by: architect. Why: cannot be automated on macOS; checked on plain data and with `Menu.prototype.popup` replaced.

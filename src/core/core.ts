@@ -53,7 +53,7 @@ export interface CoreOptions {
   shellEnv?: Record<string, string | undefined>;
   /** Base environment of exec sessions; default: the login-shell environment, captured once. */
   loginEnv?: Env | Promise<Env>;
-  /** Claude Code's config folder (its session files); default `CLAUDE_CONFIG_DIR` or `<home>/.claude`. */
+  /** Claude Code's config folder (its session files); default `CLAUDE_CONFIG_DIR` of the login-shell environment, or `<home>/.claude`. */
   claudeConfigDir?: string;
   backend?: PtyBackend;
   /** Period of history snapshots for sessions with new output; default 30 s. */
