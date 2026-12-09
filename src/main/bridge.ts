@@ -27,10 +27,12 @@
 //   throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
+import { isClaudeSessionId } from '../core/claude-sessions';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
   MindalError,
+  type ClaudeSessionOffer,
   type EventMessage,
   type Session,
   type SessionId,
@@ -63,7 +65,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -253,6 +255,10 @@ export class WindowBridge {
         return this.options.windowState?.() ?? { fullScreen: false };
       case 'app.contextMenu':
         return this.contextMenu(params);
+      case 'app.claudeSessions':
+        return this.claudeSessions(params);
+      case 'app.resumeClaude':
+        return this.resumeClaude(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -424,6 +430,71 @@ export class WindowBridge {
     const y = coordinate(params, 'y');
     if (!this.options.popupMenu) throw new MindalError('internal', 'Menus cannot be shown here');
     return this.options.popupMenu(items, x, y);
+  }
+
+  /** The folder and workspace a Claude menu is about: a session's (its workspace's when empty) or a workspace's. */
+  private claudeTarget(params: Params): { workspace: Workspace; session: Session | null; cwd: string } {
+    if (params?.session !== undefined && params.session !== null && params.session !== '') {
+      const session = this.core.model.resolveSession(params);
+      const workspace = this.core.model.getWorkspace(session.workspace);
+      if (!workspace) throw new MindalError('not_found', `Workspace not found: ${session.workspace}`);
+      return { workspace, session, cwd: session.cwd || workspace.cwd };
+    }
+    const workspace = this.core.model.resolveWorkspace(params?.workspace);
+    return { workspace, session: null, cwd: workspace.cwd };
+  }
+
+  /** The Mindal session a Claude session runs in now: remembered, and a program still runs there. */
+  private async openClaude(claude: string): Promise<SessionId | null> {
+    const id = this.core.model.findClaudeSession(claude);
+    if (id === undefined) return null;
+    return (await this.core.runningPrograms([id])).has(id) ? id : null;
+  }
+
+  /** `app.claudeSessions {workspace?|session?}`: the folder's recent Claude sessions, each with where it is open. */
+  private async claudeSessions(params: Params): Promise<{ rows: ClaudeSessionOffer[] }> {
+    const { cwd } = this.claudeTarget(params);
+    const rows = await this.core.claudeSessions(cwd);
+    const offers = await Promise.all(rows.map(async (row): Promise<ClaudeSessionOffer> => ({ ...row, open: await this.openClaude(row.id) })));
+    return { rows: offers };
+  }
+
+  /**
+   * `app.resumeClaude {claude, workspace?|session?}`: switches to the Mindal session that runs that
+   * Claude session; else runs `claude --resume <id>` in a new session of the workspace, in the
+   * target session when it is an idle shell, or in a new session with its folder when a program runs there.
+   */
+  private async resumeClaude(params: Params): Promise<{ session: SessionId }> {
+    const claude = params?.claude;
+    if (!isClaudeSessionId(claude)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
+    const { workspace, session, cwd } = this.claudeTarget(params);
+    const open = await this.openClaude(claude);
+    if (open !== null) return { session: open };
+    let target: SessionId;
+    if (session === null) {
+      target = this.core.model.createSession({ workspace: workspace.id }).id;
+    } else {
+      const running = await this.core.runningPrograms([session.id]);
+      // Checked again: the session may have closed while the programs were looked up.
+      const current = this.core.model.getSession(session.id);
+      if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
+      if (running.has(session.id) || current.state !== 'running') {
+        target = this.core.model.createSession({ workspace: workspace.id, cwd }).id;
+      } else {
+        target = session.id;
+        await this.clearLine(target);
+      }
+    }
+    await this.core.dispatch('session.write', { session: target, text: `claude --resume ${claude}` });
+    await this.core.dispatch('session.press', { session: target, key: 'enter' });
+    return { session: target };
+  }
+
+  /** Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish), Esc (PowerShell), nothing for an unknown shell. */
+  private async clearLine(session: SessionId): Promise<void> {
+    const kind = this.core.host.get(session)?.shellKind ?? null;
+    const keys = kind === 'pwsh' ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
+    for (const key of keys) await this.core.dispatch('session.press', { session, key });
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */

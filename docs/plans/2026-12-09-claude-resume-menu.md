@@ -133,9 +133,9 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - [x] Unit and integration tests (`bar report` through the bundled CLI with `claudeEnv()`): id stored, survives `bar clear`/`bar set`, dropped on close/exit, invalid id ignored; the CLI help and `skill.md` do not mention the param
 
 ### Task 3: Resume in main
-- [ ] `bridge.ts`: `app.claudeSessions {workspace?|session?}` → rows with `open` (Mindal session that runs it now: id remembered and `runningPrograms` has it); cwd from the session, else its workspace
-- [ ] `bridge.ts`: `app.resumeClaude {claude, workspace?|session?}` → `{ session }`; order: UUID check, already open (switch, type nothing), workspace target (new session, type), session target (idle: clear its line first (see Decisions), then type into it; running: new session with that session's cwd, type); typing = `claude --resume <uuid>` + Enter through the core's `session.write`, which waits for the shell to be ready (check how the CLI's `session write` does it; a new session's first command must not be lost or mangled)
-- [ ] Unit tests over `startCore` with a fake `PtyBackend` (`tests/unit/bridge.test.ts` style): every branch of the order above, invalid id rejected, target closed meanwhile rejected
+- [x] `bridge.ts`: `app.claudeSessions {workspace?|session?}` → rows with `open` (Mindal session that runs it now: id remembered and `runningPrograms` has it); cwd from the session, else its workspace
+- [x] `bridge.ts`: `app.resumeClaude {claude, workspace?|session?}` → `{ session }`; order: UUID check, already open (switch, type nothing), workspace target (new session, type), session target (idle: clear its line first (see Decisions), then type into it; running: new session with that session's cwd, type); typing = `claude --resume <uuid>` + Enter through the core's `session.write`, which waits for the shell to be ready (check how the CLI's `session write` does it; a new session's first command must not be lost or mangled)
+- [x] Unit tests over `startCore` with a fake `PtyBackend` (`tests/unit/bridge.test.ts` style): every branch of the order above, invalid id rejected, target closed meanwhile rejected
 
 ### Task 4: Submenus in the context menus
 - [ ] `src/preload/messages.ts`: `PageMenuItem` gets `{ kind: 'submenu', label, enabled, items }`; `menuItems()` in `bridge.ts` checks it (one level, at most 64 items each); `popupMenu` in main builds a native `submenu`; unit tests (the check, the native template over plain data)

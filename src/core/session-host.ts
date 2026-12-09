@@ -12,7 +12,7 @@ import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { keySequence } from './keys';
 import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
-import { execPlan, shellIntegration, type ShellSpec } from './shell';
+import { execPlan, shellIntegration, shellKind, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 import { answerColorQueries, type TerminalColors } from './terminal-queries';
 
@@ -302,6 +302,11 @@ export class HostedSession {
 
   private exitedError(): MindalError {
     return new MindalError('exited', `Session ${this.id} has exited`);
+  }
+
+  /** The kind of shell this session runs, or null for an exec session or an unknown shell. */
+  get shellKind(): IntegratedShell | null {
+    return this.isExec ? null : this.host.shellKind;
   }
 
   /** Resolves when the session is ready; rejects `exited` when it exits first, `timeout` after `timeoutMs`. */
@@ -624,6 +629,11 @@ export class SessionHost {
     } catch (error) {
       console.error(`SessionHost: the ${name} callback failed:`, error);
     }
+  }
+
+  /** The kind of the configured shell (null when unknown). */
+  get shellKind(): IntegratedShell | null {
+    return shellKind(this.options.shell.file);
   }
 
   get(id: SessionId): HostedSession | undefined {
