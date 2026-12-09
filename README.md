@@ -260,3 +260,7 @@ have not been run:
 - Linux and Windows by hand (CI runs the tests there; Windows Server 2025 with PowerShell 7);
 - fish shell integration, and PowerShell's outside CI's Windows E2E;
 - the Windows named pipe's access rules.
+
+## License
+
+[MIT](LICENSE).
