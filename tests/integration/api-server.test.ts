@@ -238,6 +238,24 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(all.events[0]).toMatchObject({ event: 'workspace.created', data: { name: 'demo' } });
   });
 
+  it('moves through workspace.move and session.move, and passes workspaces.reordered to a workspace subscription', async () => {
+    const core = await start();
+    const one = await Client.connect(core.socketPath);
+    const agent = await Client.connect(core.socketPath);
+    const demo = await agent.call<Workspace>('workspace.create', { name: 'demo', cwd: home });
+    await agent.call<Workspace>('workspace.create', { name: 'other', cwd: home });
+    await agent.call('session.create', { workspace: demo.id, name: 'a' });
+    await agent.call('session.create', { workspace: demo.id, name: 'b' });
+    expect(await one.call('events.subscribe', { workspace: 'demo' })).toEqual({ subscribed: true });
+
+    expect(await agent.call('workspace.move', { workspace: 'demo', to: 'last' })).toMatchObject({ name: 'demo', position: 3 });
+    expect(await agent.call('session.move', { session: 'b', workspace: 'demo', to: 1 })).toMatchObject({ name: 'b', position: 1 });
+    await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('workspaces.reordered'));
+    const reordered = one.events.find((e) => e.event === 'workspaces.reordered');
+    expect((reordered?.data as { order: string[] }).order).toHaveLength(3);
+    expect(one.events.map((e) => e.event)).toContain('workspace.updated');
+  });
+
   it('passes session.bar to a workspace subscription only for its own workspace, and never wakes a wait', async () => {
     const core = await start();
     const one = await Client.connect(core.socketPath);

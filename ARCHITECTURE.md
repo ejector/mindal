@@ -97,12 +97,13 @@ window draws under the selected session's terminal; plan in
   the user opens the session (`markSeen`) and when an agent writes or presses a key. A
   server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
   backs `session wait --status`.
-- Operations: `workspace.list|create|rename|close`,
-  `session.list|get|create|rename|close|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
+- Operations: `workspace.list|create|rename|move|close`,
+  `session.list|get|create|rename|move|close|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
   `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
-  `session.status`, `session.bar`; each carries the full object after the change (`*.closed`: the object as it
-  was). `settings.changed` carries the app settings (`SettingsState`: `{values, errors}`). Creating or closing a session also emits `workspace.updated` (its `sessions` list
+  `session.status`, `session.bar`, `workspaces.reordered` (`{order: WorkspaceId[]}`, the full
+  list, after a workspace move); each (but that one) carries the full object after the change (`*.closed`: the object as it
+  was). `settings.changed` carries the app settings (`SettingsState`: `{values, errors}`). Creating, closing or moving a session also emits `workspace.updated` (its `sessions` list
   changed); closing a workspace emits `session.closed` for each of its sessions first.
 - App settings: `getSettings()` gives the settings in use (`ModelOptions.settings` at the
   start, default every setting's default); `setSettings(state)` keeps a new reading of
@@ -319,7 +320,7 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   written asynchronously, one after another; `saveSnapshots()` saves all on demand. Rounds
   without a list (on demand, shutdown) save only the sessions started in this run: a session
   restored without a process keeps its saved snapshot as it is.
-- `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|close`,
+- `dispatch(method, params)`: `app.ping` → `{pong: true}`; `workspace.list|create|rename|move|close`,
   `session.list|create|rename|close|setStatus|setUserInput|markSeen|setBar|getBar` → the Model
   (results are the objects); `session.get {session, workspace?}` → the session
   (`resolveSession`); `session.read {session, workspace?, lines?}` → `{text}` (lines joined with

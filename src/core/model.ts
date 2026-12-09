@@ -144,11 +144,6 @@ function optionalCwd(params: Params): string | undefined {
 }
 
 /**
- * The program name of an exec command line: the basename of its first word, skipping leading
- * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`). The words
- * are split as `execPlan` splits them for the same platform, so the name matches the program it checks.
- */
-/**
  * Where `id` goes in `order` for the move parameters `to` / `before` / `after` (exactly one):
  * the new order, its final 1-based position and whether it differs from the old order.
  * `resolve` turns a `before` / `after` reference into an ID.
@@ -184,6 +179,11 @@ function moveTarget(
   return { order: next, position: index + 1, moved: next.some((x, i) => x !== order[i]) };
 }
 
+/**
+ * The program name of an exec command line: the basename of its first word, skipping leading
+ * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`). The words
+ * are split as `execPlan` splits them for the same platform, so the name matches the program it checks.
+ */
 export function programName(command: string, platform: NodeJS.Platform = process.platform): string {
   const word = splitShellWords(command, platform).find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
   if (!word) return 'exec';

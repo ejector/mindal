@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Model, programName } from '../../src/core/model';
+import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type EventMessage, type ErrorCode } from '../../src/core/protocol';
 
 const HOME = '/home/u';
@@ -793,7 +794,7 @@ describe('moving workspaces and sessions', () => {
     expect(order()).toBe('xyz');
   });
 
-  it('keeps the order through export and load, and loads an old state file as it stands', () => {
+  it('keeps the order through export and load, and loads a state file in its stored order', () => {
     const { model, order } = threeWorkspaces();
     model.createSession({ workspace: 'A', name: 'one' });
     model.createSession({ workspace: 'A', name: 'two' });
@@ -807,5 +808,22 @@ describe('moving workspaces and sessions', () => {
     expect(loaded.listSessions().map((s) => s.name)).toEqual(['two', 'one']);
     // The format is the same ordered arrays: no new field.
     expect(Object.keys(state).sort()).toEqual(['retiredIds', 'sessions', 'workspaces']);
+
+    // A hand-written file in the saved format, in a non-alphabetical order, loads as it stands.
+    const saved = (id: string, workspace: string, name: string) => ({
+      id, workspace, name, cwd: HOME, mode: 'shell', exec: null, owner: 'user', userInput: 'unlocked', state: 'running', exitCode: null,
+    });
+    const old = parseSavedState({
+      version: 1,
+      workspaces: [
+        { id: 'ws_zzzz', name: 'zulu', cwd: HOME, sessions: ['s_bbbb', 's_aaaa'] },
+        { id: 'ws_aaaa', name: 'alpha', cwd: HOME, sessions: [] },
+      ],
+      sessions: [saved('s_aaaa', 'ws_zzzz', 'first'), saved('s_bbbb', 'ws_zzzz', 'second')],
+    });
+    const { model: fromOld } = setup();
+    fromOld.load(old);
+    expect(fromOld.listWorkspaces().map((w) => w.name)).toEqual(['zulu', 'alpha']);
+    expect(fromOld.listSessions().map((s) => s.name)).toEqual(['second', 'first']);
   });
 });
