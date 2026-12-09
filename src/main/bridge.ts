@@ -5,7 +5,7 @@
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
 //   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions` (the folder's recent Claude
 //   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume`
-//   in the background after the session is chosen). `session.input`
+//   in the background after the session is chosen) and `app.newClaude` (type `claude` the same way). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
@@ -29,7 +29,7 @@
 //   throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
-import { isClaudeSessionId } from '../core/claude-sessions';
+import { CLAUDE_SESSION_LIMIT, isClaudeSessionId } from '../core/claude-sessions';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
@@ -144,6 +144,8 @@ function coordinate(params: Params, key: string): number {
 
 /** The most items a context menu takes. */
 const MAX_MENU_ITEMS = 64;
+/** The most items a submenu takes: the Claude Sessions submenu holds "New", a separator and the session rows. */
+const MAX_SUBMENU_ITEMS = CLAUDE_SESSION_LIMIT + 2;
 /** The pause between Esc and the text when a Windows PowerShell line is cleared. */
 const ESC_PAUSE_MS = 50;
 
@@ -151,8 +153,9 @@ const ESC_PAUSE_MS = 50;
 function menuItems(value: unknown, nested: true): PageMenuLeaf[];
 function menuItems(value: unknown, nested?: false): PageMenuItem[];
 function menuItems(value: unknown, nested = false): PageMenuItem[] {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MENU_ITEMS) {
-    throw new MindalError('invalid_params', `items must be a list of 1 to ${MAX_MENU_ITEMS} menu items`);
+  const max = nested ? MAX_SUBMENU_ITEMS : MAX_MENU_ITEMS;
+  if (!Array.isArray(value) || value.length === 0 || value.length > max) {
+    throw new MindalError('invalid_params', `items must be a list of 1 to ${max} menu items`);
   }
   return value.map((raw: unknown): PageMenuItem => {
     const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -273,6 +276,8 @@ export class WindowBridge {
         return this.claudeSessions(params);
       case 'app.resumeClaude':
         return this.resumeClaude(params);
+      case 'app.newClaude':
+        return this.newClaude(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -487,34 +492,43 @@ export class WindowBridge {
     const { workspace, session, cwd } = this.claudeTarget(params);
     const open = (await this.openClaudes([claude])).get(claude) ?? null;
     if (open !== null) return { session: open };
-    let target: SessionId;
-    let clear = false;
-    if (session === null) {
-      target = this.core.model.createSession({ workspace: workspace.id }).id;
-    } else {
-      const running = await this.core.runningPrograms([session.id]);
-      // Checked again: the session may have closed while the programs were looked up.
-      const current = this.core.model.getSession(session.id);
-      if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
-      // A locked session belongs to an agent: never typed into, a new session opens beside it.
-      if (running.has(session.id) || current.state !== 'running' || current.userInput === 'locked') {
-        target = this.core.model.createSession({ workspace: workspace.id, cwd }).id;
-      } else {
-        target = session.id;
-        clear = true;
-      }
-    }
+    const { target, clear } = await this.claudePlacement(workspace, session, cwd);
     // The window selects the session at once; the typing follows in the background (a new
     // shell may take a while to be ready).
-    void this.typeResume(target, claude, clear).catch((error) => console.error('Mindal: typing claude --resume failed:', error));
+    void this.typeCommand(target, `claude --resume ${claude}`, clear).catch((error) => console.error('Mindal: typing claude --resume failed:', error));
     return { session: target };
   }
 
-  /** Once the shell is ready: clears the input line (an existing session only), types `claude --resume <id>` and presses Enter. */
-  private async typeResume(session: SessionId, claude: string, clear: boolean): Promise<void> {
+  /** `app.newClaude {workspace?|session?}`: runs plain `claude` where a resume would run (see `claudePlacement`). */
+  private async newClaude(params: Params): Promise<{ session: SessionId }> {
+    const { workspace, session, cwd } = this.claudeTarget(params);
+    const { target, clear } = await this.claudePlacement(workspace, session, cwd);
+    void this.typeCommand(target, 'claude', clear).catch((error) => console.error('Mindal: typing claude failed:', error));
+    return { session: target };
+  }
+
+  /**
+   * Where a Claude command runs: a workspace's menu gets a new session; a session's menu reuses an
+   * idle unlocked shell (its line is cleared first), else a new session with the session's folder.
+   */
+  private async claudePlacement(workspace: Workspace, session: Session | null, cwd: string): Promise<{ target: SessionId; clear: boolean }> {
+    if (session === null) return { target: this.core.model.createSession({ workspace: workspace.id }).id, clear: false };
+    const running = await this.core.runningPrograms([session.id]);
+    // Checked again: the session may have closed while the programs were looked up.
+    const current = this.core.model.getSession(session.id);
+    if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
+    // A locked session belongs to an agent: never typed into, a new session opens beside it.
+    if (running.has(session.id) || current.state !== 'running' || current.userInput === 'locked') {
+      return { target: this.core.model.createSession({ workspace: workspace.id, cwd }).id, clear: false };
+    }
+    return { target: session.id, clear: true };
+  }
+
+  /** Once the shell is ready: clears the input line (an existing session only), types the command and presses Enter. */
+  private async typeCommand(session: SessionId, text: string, clear: boolean): Promise<void> {
     await this.core.host.get(session)?.whenReady();
     if (clear) await this.clearLine(session);
-    await this.core.dispatch('session.write', { session, text: `claude --resume ${claude}` });
+    await this.core.dispatch('session.write', { session, text });
     await this.core.dispatch('session.press', { session, key: 'enter' });
   }
 

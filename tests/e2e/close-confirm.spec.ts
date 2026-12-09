@@ -344,7 +344,7 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     await expect(terminalFocused(window)).toHaveCount(1);
 
     await rightClickSession(window, 'other');
-    expect(await contextLabels(window)).toEqual(['Rename…', 'Close Session']);
+    expect(await contextLabels(window)).toEqual(['Rename…', 'Close Session', 'Claude Sessions']);
     await expect(sessionRow(window, 'other')).toHaveClass(/context-target/);
     await expect(contextMenu(window)).toBeFocused();
     expect(await selectedSession(window)).toBe(shell);
@@ -372,7 +372,7 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     await rightClickSession(window, 'other');
     await rightClickWorkspace(window, 'default');
     await expect(contextMenu(window)).toHaveCount(1);
-    expect(await contextLabels(window)).toEqual(['New Session', 'Rename…', 'Close Workspace']);
+    expect(await contextLabels(window)).toEqual(['New Session', 'Rename…', 'Close Workspace', 'Claude Sessions']);
     await expect(sessionRow(window, 'other')).not.toHaveClass(/context-target/);
     await window.keyboard.press('Escape');
     await expect(terminalFocused(window)).toHaveCount(1);
@@ -427,7 +427,7 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp']) await window.keyboard.press(key);
     await expect(contextMenu(window).locator('.menu-entry.active')).toHaveText('New Session');
     await window.keyboard.press('End');
-    await expect(contextMenu(window).locator('.menu-entry.active')).toHaveText('Close Workspace');
+    await expect(contextMenu(window).locator('.menu-entry.active')).toHaveText(/^Claude Sessions/);
     await window.keyboard.press('Home');
     await window.keyboard.press('ArrowDown');
     await window.keyboard.press('Enter');
@@ -542,7 +542,7 @@ test('on macOS the context menu is a native menu', async () => {
   // Ctrl+click is the secondary click: it shows the menu and leaves the focus and the selection.
   await stubPopup(null, false);
   await sessionRow(window, 'other').locator('.session-name').click({ modifiers: ['Control'] });
-  await expect.poll(popups).toEqual([['Rename…', 'Close Session']]);
+  await expect.poll(popups).toEqual([['Rename…', 'Close Session', '-', 'Claude Sessions']]);
   await expect(terminalFocused(window)).toHaveCount(1);
   await expect(window.locator('.sidebar-list')).not.toBeFocused();
   expect(await selectedSession(window)).toBe(shell);

@@ -421,6 +421,15 @@ describe('WindowBridge', () => {
     ]);
   });
 
+  it('takes a submenu of New, a separator and 200 session rows', async () => {
+    const calls: PageMenuItem[][] = [];
+    const { bridge } = await setup({ appMenu: () => null, popupMenu: async (items: PageMenuItem[]) => (calls.push(items), null) });
+    const rows = Array.from({ length: 202 }, (_, i) => ({ kind: 'item', id: `claude:${i}`, label: `S${i}` }));
+    await bridge.invoke('app.contextMenu', { items: [{ kind: 'submenu', label: 'Claude Sessions', items: rows }], x: 1, y: 1 });
+    const sub = calls[0]![0] as { items: unknown[] };
+    expect(sub.items).toHaveLength(202);
+  });
+
   it('refuses a native context menu where the page draws its menus, and bad params', async () => {
     const menu: PageMenu = [{ label: 'File', items: [] }];
     const popped: unknown[] = [];
@@ -448,7 +457,8 @@ describe('WindowBridge', () => {
       { items: [{ kind: 'submenu', label: 'A', items: [] }], x: 1, y: 1 },
       { items: [{ kind: 'submenu', label: '', items: [item] }], x: 1, y: 1 },
       { items: [{ kind: 'submenu', label: 'A', enabled: 'no', items: [item] }], x: 1, y: 1 },
-      { items: [{ kind: 'submenu', label: 'A', items: Array.from({ length: 65 }, () => item) }], x: 1, y: 1 },
+      { items: [{ kind: 'submenu', label: 'A', items: Array.from({ length: 203 }, () => item) }], x: 1, y: 1 },
+      { items: Array.from({ length: 65 }, () => item), x: 1, y: 1 },
       { items: [{ kind: 'submenu', label: 'A', items: [{ kind: 'submenu', label: 'B', items: [item] }] }], x: 1, y: 1 },
       { items: [{ kind: 'submenu', label: 'A', items: [{ kind: 'item', id: '', label: 'B' }] }], x: 1, y: 1 },
     ];
