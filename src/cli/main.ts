@@ -633,7 +633,8 @@ export const COMMANDS: Command[] = [
       const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
       const limits = reportedLimits(statusLine, previous);
       const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
-      await ctx.call('session.setBar', { session, items, memo: { limits } });
+      const claudeSession = isObject(statusLine) ? statusLine.session_id : undefined;
+      await ctx.call('session.setBar', { session, items, memo: { limits }, claudeSession });
       return silent({ reported: true });
     },
   },

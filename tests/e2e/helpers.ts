@@ -73,6 +73,8 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   delete env.BASH_ENV;
   delete env.ENV;
   env.MINDAL_DATA_DIR = dataDir;
+  // The sidebar's context menu reads Claude's session folder: never the real one.
+  env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   env.MINDAL_TEST_SHELL = testShell();
   env.BASH_SILENCE_DEPRECATION_WARNING = '1'; // macOS's bash 3.2 notice

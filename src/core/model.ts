@@ -7,6 +7,7 @@ import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import { splitShellWords } from './shell';
 import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
+import { isClaudeSessionId } from './claude-sessions';
 import { defaultSettings } from './settings-table';
 import {
   MindalError,
@@ -204,6 +205,12 @@ export class Model {
    * last limit windows of `bar report`). Not in the `Session` wire shape, events or `state.json`.
    */
   private readonly barMemos = new Map<SessionId, unknown>();
+  /**
+   * The Claude Code session id each Mindal session last reported through `setBar`'s `claudeSession`
+   * (insertion order = report order). Not in the wire shape, events or `state.json`; unrelated to
+   * `memo`, so clearing the bar never drops it.
+   */
+  private readonly claudeSessions = new Map<SessionId, string>();
   /**
    * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
    * never name a new session. Grows by one short ID per close (about 14 bytes of `state.json`,
@@ -517,6 +524,7 @@ export class Model {
     this.sessions.delete(id);
     this.reported.delete(id);
     this.barMemos.delete(id);
+    this.claudeSessions.delete(id);
     this.retired.add(id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
     this.emitEvent('session.closed', s);
@@ -586,7 +594,7 @@ export class Model {
   // Bars
 
   /**
-   * `{session, workspace?, items, memo?}`: the session's bar (`parseBarItems` checks and
+   * `{session, workspace?, items, memo?, claudeSession?}`: the session's bar (`parseBarItems` checks and
    * normalizes the items; `[]` clears it). Emits `session.bar` only when the items changed: Claude
    * Code reports after every message, mostly the same line. An exited session keeps an empty bar
    * (`setExited` cleared it): items for it are refused with `exited`, as `write` is (a status line
@@ -594,6 +602,8 @@ export class Model {
    * `memo` is any JSON value of at most `MAX_BAR_MEMO_BYTES` serialized, kept with the session for
    * `getBar` (never shown, sent or saved): replaced on every call, removed when absent or null and
    * whenever the bar is cleared (`[]`, exit).
+   * `claudeSession` is internal to `bar report`: only a UUID is accepted, it is ignored for an exited
+   * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared).
    */
   setBar(params: Params): Session {
     const s = this.findSession(params);
@@ -604,11 +614,23 @@ export class Model {
     }
     if (memo === undefined || items.length === 0) this.barMemos.delete(s.id);
     else this.barMemos.set(s.id, memo);
+    // Internal param of `bar report`: a valid UUID sets, anything else (or absent) leaves as is.
+    if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') {
+      this.claudeSessions.delete(s.id);
+      this.claudeSessions.set(s.id, params.claudeSession);
+    }
     if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
       s.bar = items;
       this.emitEvent('session.bar', s);
     }
     return clone(s);
+  }
+
+  /** Every Mindal session that holds this Claude session id, the most recently reported last. */
+  findClaudeSessions(claudeId: string): SessionId[] {
+    const found: SessionId[] = [];
+    for (const [sid, cid] of this.claudeSessions) if (cid.toLowerCase() === claudeId.toLowerCase()) found.push(sid);
+    return found;
   }
 
   /** `{session, workspace?}`: the session's bar items and the `memo` of its last `setBar` (null when none). */
@@ -653,6 +675,7 @@ export class Model {
     if (!s || s.state === 'exited') return;
     // The program that drew the bar is gone with the process.
     this.barMemos.delete(id);
+    this.claudeSessions.delete(id);
     if (s.bar.length > 0) {
       s.bar = [];
       this.emitEvent('session.bar', s);

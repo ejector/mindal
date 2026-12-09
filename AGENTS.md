@@ -104,6 +104,9 @@ src/
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal; the window's xterm.js swallows them (no Node APIs: the
                         renderer imports it, and the theme colours from it)
+    claude-sessions.ts  the recent Claude Code sessions of a folder for the sidebar's resume
+                        submenu: reads `<claude config dir>/projects/<folder>/*.jsonl`, never
+                        writes (plain Node; `startCore`'s `claudeConfigDir`, `Core.claudeSessions`)
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
     cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots
@@ -121,7 +124,8 @@ src/
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), menu.ts (app menu template, the page menu's description,
-                        item lookup and role actions, no Electron values), title-bar.ts
+                        item lookup, role actions, nativeTemplate(): page items as Electron's
+                        template, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
                         resources.ts (paths of the icons in `resources/`)
@@ -138,8 +142,9 @@ src/
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
                         app-settings.ts (the app settings' CSS variables and message, no DOM),
-                        context-menu.ts (the sidebar's context menu items and the popup's
-                        state, no DOM), popup-menu.ts (the page-drawn context menu's DOM),
+                        context-menu.ts (the sidebar's context menu items, the Claude sessions
+                        submenu and the popup's state, no DOM),
+                        popup-menu.ts (the page-drawn context menu's DOM),
                         drag-order.ts (where a dragged sidebar row lands: the final position, no DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
                         title-bar.ts and popup-menu.ts),
@@ -227,7 +232,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
-- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `HOME` =
+- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `CLAUDE_CONFIG_DIR` = `<dataDir>/claude`, `HOME` =
   `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
   capture and the default workspace never use the user's home or startup files,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile'` with `PS1='$ '` set in the temp home's `.bashrc`
@@ -259,6 +264,17 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   off macOS only, with keys sent from main by `webContents.sendInputEvent` (Playwright's CDP
   keys never reach accelerators; on macOS synthesized keys do not reach the app menu's key
   equivalents either); those tests and the window-buttons checks run only in CI.
+- Claude resume submenu E2E (`tests/e2e/claude-resume.spec.ts`): `MINDAL_TEST_PAGE_MENU=1`, a temp
+  `CLAUDE_CONFIG_DIR` with prepared `.jsonl` session files (ages inside their buckets, so labels do
+  not depend on timing) and a fake `claude`, a shell script first on `PATH` that echoes
+  `FAKE-CLAUDE resumed <id>`; the tests wait for that marker. Tests that run the script skip
+  themselves on Windows (a Windows fake `claude` is not done: PowerShell's Esc line clearing is
+  covered by unit tests over a fake PTY); the menu's own tests (keys, hover, scrolling) run
+  everywhere. An already open Claude session is made by `mindal bar report` fed a status line
+  JSON with `session_id` under `claudeEnv()` while a program runs in that session. Unit tests:
+  `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
+  (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
+  `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
 - Close confirmation and context menu E2E (`tests/e2e/close-confirm.spec.ts`): launched with
   `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
   (it records the questions). `MINDAL_TEST_PAGE_MENU=1` makes the page draw the sidebar's context

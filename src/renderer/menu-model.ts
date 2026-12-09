@@ -6,8 +6,11 @@
 // Enter runs the active item and Escape closes. No key opens the menu.
 import type { PageMenu, PageMenuItem } from '../preload/messages';
 
-/** What the view does after an input: nothing more, close the list, or close it and run an item. */
-export type MenuAction = { kind: 'none' } | { kind: 'close' } | { kind: 'run'; id: string };
+/**
+ * What the view does after an input: nothing more, close the list, close it and run an item, or
+ * (only `PopupModel` gives this one) open the submenu of the item at `index`.
+ */
+export type MenuAction = { kind: 'none' } | { kind: 'close' } | { kind: 'run'; id: string } | { kind: 'submenu'; index: number };
 
 const NONE: MenuAction = { kind: 'none' };
 
@@ -15,16 +18,20 @@ const NONE: MenuAction = { kind: 'none' };
 export const runnable = (item: PageMenuItem | undefined): item is Extract<PageMenuItem, { kind: 'item' }> =>
   item?.kind === 'item' && item.enabled;
 
+/** A row the keys can land on: an item that can run, or an enabled submenu. */
+export const navigable = (item: PageMenuItem | undefined): boolean =>
+  runnable(item) || (item?.kind === 'submenu' && item.enabled);
+
 /**
- * The next runnable item of `items` from `active` in `direction`, wrapping; with none active, the
- * first (down) or the last (up). Null when the list has no runnable item.
+ * The next navigable item of `items` from `active` in `direction`, wrapping; with none active, the
+ * first (down) or the last (up). Null when the list has none.
  */
 export function stepItem(items: readonly PageMenuItem[], active: number | null, direction: 1 | -1): number | null {
   const count = items.length;
   let index = active ?? (direction === 1 ? -1 : count);
   for (let i = 0; i < count; i++) {
     index = (index + direction + count) % count;
-    if (runnable(items[index])) return index;
+    if (navigable(items[index])) return index;
   }
   return null;
 }

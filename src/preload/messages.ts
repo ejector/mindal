@@ -89,7 +89,12 @@ export interface PageMenuTop {
  */
 export type PageMenuItem =
   | { kind: 'item'; id: string; label: string; accelerator: string | null; enabled: boolean }
-  | { kind: 'separator' };
+  | { kind: 'separator' }
+  /** A context menu's submenu (one level: its items are items and separators). */
+  | { kind: 'submenu'; label: string; enabled: boolean; items: PageMenuLeaf[] };
+
+/** An item of a submenu: an item or a separator (a submenu holds no submenu). */
+export type PageMenuLeaf = Exclude<PageMenuItem, { kind: 'submenu' }>;
 
 /** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */
 export const WINDOW_STATE_CHANNEL = 'mindal:window-state';

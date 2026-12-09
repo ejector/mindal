@@ -8,6 +8,20 @@
 export type WorkspaceId = string;
 export type SessionId = string;
 
+/** A recent Claude Code session of a folder, as the context menu lists it. */
+export interface ClaudeSessionRow {
+  /** Claude's session id (a UUID, the name of its `.jsonl` file). */
+  id: string;
+  title: string;
+  /** File modification time, ms since the epoch. */
+  mtime: number;
+}
+
+/** A row and the Mindal session that runs that Claude session now, or null. */
+export interface ClaudeSessionOffer extends ClaudeSessionRow {
+  open: SessionId | null;
+}
+
 export const STATUS_STATES = ['working', 'blocked', 'done', 'error', 'idle'] as const;
 export type StatusState = (typeof STATUS_STATES)[number];
 
