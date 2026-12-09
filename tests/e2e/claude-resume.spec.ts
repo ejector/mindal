@@ -33,15 +33,19 @@ const FAKE_CLAUDE_NEEDS_POSIX = 'the fake claude is a POSIX script';
 const FIRST = 'aaaaaaaa-1111-4111-8111-111111111111';
 const SECOND = 'bbbbbbbb-2222-4222-8222-222222222222';
 const THIRD = 'cccccccc-3333-4333-8333-333333333333';
+const FOURTH = 'eeeeeeee-4444-4444-8444-444444444444';
 
 let launched: LaunchedApp | null = null;
 let root: string | null = null;
 
 test.afterEach(async () => {
-  await launched?.close();
-  launched = null;
-  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-  root = null;
+  try {
+    await launched?.close();
+  } finally {
+    launched = null;
+    if (root) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    root = null;
+  }
 });
 
 /** Claude's own rule for a project's folder name (the folder is already a real path). */
@@ -206,20 +210,25 @@ test('the submenu opens by keys and by hover, a diagonal move keeps it, and it s
   expect(await submenuLabels(window)).toEqual(['Write the docs · 30m ago', 'Fix the login bug · 2h ago', 'Refactor the parser · 3d ago']);
   await screenshot(window, 'claude-resume-submenu');
 
-  // A diagonal move from the submenu row to the submenu passes over the parent's other rows (the
-  // submenu row is the last one, so the way down crosses Close Workspace): crossing it within the
-  // hover delay keeps the submenu open.
   const sibling = contextMenu(window).locator('.menu-entry', { hasText: 'Close Workspace' });
   const rowBox = (await submenuRow(window).boundingBox())!;
   const siblingBox = (await sibling.boundingBox())!;
   const targetBox = (await submenu(window).locator('.menu-entry').last().boundingBox())!;
   const middle = (box: { x: number; y: number; width: number; height: number }) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  // A diagonal: straight from the submenu row to the submenu's last row. Some points fall below the
+  // parent list, so the close scheduled by its pointerleave has to be cancelled by the submenu's
+  // pointerenter.
   await window.mouse.move(middle(rowBox).x, middle(rowBox).y);
-  await window.mouse.move(middle(siblingBox).x, middle(siblingBox).y, { steps: 3 });
-  await window.mouse.move(middle(targetBox).x, middle(targetBox).y, { steps: 3 });
-  // Observed past the delay: a close that the return should have cancelled would show up here.
+  await window.mouse.move(middle(targetBox).x, middle(targetBox).y, { steps: 5 });
   await staysFor(HOVER_DELAY_MS * 2, () => expect(submenu(window)).toBeVisible());
   await expect(submenu(window).locator('.menu-entry.active')).toHaveText(/Refactor the parser/);
+
+  // A detour over a sibling row (Close Workspace sits above the submenu row) and back within the
+  // hover delay keeps the submenu open too.
+  await window.mouse.move(middle(rowBox).x, middle(rowBox).y);
+  await window.mouse.move(middle(siblingBox).x, middle(siblingBox).y, { steps: 3 });
+  await window.mouse.move(middle(rowBox).x, middle(rowBox).y, { steps: 3 });
+  await staysFor(HOVER_DELAY_MS * 2, () => expect(submenu(window)).toBeVisible());
 
   // Staying on the sibling row past the delay closes it.
   await window.mouse.move(middle(siblingBox).x, middle(siblingBox).y, { steps: 3 });
@@ -242,7 +251,7 @@ test('a workspace click opens a new session that runs the resume command', async
 
 test("a session's menu types into an idle shell, and opens a new session while a program runs", async () => {
   test.skip(windows, FAKE_CLAUDE_NEEDS_POSIX);
-  const { window, dataDir } = await prepare();
+  const { window, dataDir, configDir, project, workspace } = await prepare();
   const idle = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'proj', '--name', 'idle']);
   await expect(sessionRow(window, 'idle')).toBeVisible();
   await sessionRow(window, 'idle').click();
@@ -255,19 +264,30 @@ test("a session's menu types into an idle shell, and opens a new session while a
   await expectTerminalText(window, idle.id, new RegExp(`FAKE-CLAUDE resumed ${SECOND}`));
   expect(await sessionsOf(dataDir)).toHaveLength(count);
 
-  // A program runs: a new session in the same workspace, with the clicked session's folder.
+  // The shell moves into a subfolder (reported by OSC 7) that has its own Claude session; then a
+  // program runs.
+  const sub = join(project, 'sub');
+  mkdirSync(sub, { recursive: true });
+  writeClaudeSession(configDir, sub, FOURTH, 'Sub folder work', 10 * 60);
+  expect((await mindal(dataDir, ['session', 'write', idle.id, `cd '${sub}'`])).code).toBe(0);
+  expect((await mindal(dataDir, ['session', 'press', idle.id, 'enter'])).code).toBe(0);
+  await expect.poll(async () => (await sessionsOf(dataDir)).find((s) => s.id === idle.id)?.cwd).toBe(sub);
   expect((await mindal(dataDir, ['session', 'write', idle.id, 'echo started; sleep 100'])).code).toBe(0);
   expect((await mindal(dataDir, ['session', 'press', idle.id, 'enter'])).code).toBe(0);
   await expectTerminalText(window, idle.id, /^started$/m);
+  // A new session in the same workspace, with the clicked session's folder (not the workspace's);
+  // the menu lists that folder's Claude sessions.
   const before = await sessionIds(dataDir);
   await rightClickSession(window, 'idle');
   await openByHover(window);
-  await clickClaude(window, 'Write the docs');
+  expect(await submenuLabels(window)).toEqual(['Sub folder work · 10m ago']);
+  await clickClaude(window, 'Sub folder work');
   const fresh = await addedSession(dataDir, before);
   expect(fresh.workspace).toBe(idle.workspace);
-  expect(fresh.cwd).toBe(idle.cwd);
+  expect(fresh.cwd).toBe(sub);
+  expect(fresh.cwd).not.toBe(workspace.cwd);
   await expect.poll(() => selectedSession(window)).toBe(fresh.id);
-  await expectTerminalText(window, fresh.id, new RegExp(`FAKE-CLAUDE resumed ${THIRD}`));
+  await expectTerminalText(window, fresh.id, new RegExp(`FAKE-CLAUDE resumed ${FOURTH}`));
   // The running program was left alone: nothing was typed into its session.
   await staysFor(1000, async () => expect(await terminalText(window, idle.id)).not.toContain(`--resume ${THIRD}`));
 });
@@ -292,7 +312,7 @@ test('an already open Claude session is switched to, nothing is typed', async ()
   });
 
   await sessionRow(window, 'other').click();
-  await expect.poll(() => selectedSession(window)).not.toBe(open.id);
+  await expect.poll(() => selectedSession(window)).toBe(other.id);
   const count = (await sessionsOf(dataDir)).length;
   await rightClickSession(window, 'other');
   await openByHover(window);
