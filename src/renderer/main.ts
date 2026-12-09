@@ -243,6 +243,12 @@ function whenKnown(id: SessionId): Promise<void> {
   });
 }
 
+async function openClaude(method: string, args: Record<string, unknown>): Promise<void> {
+  const { session } = await api.invoke<{ session: SessionId }>(method, args);
+  await whenKnown(session);
+  actions.selectSession(session);
+}
+
 const sidebar = new Sidebar(
   sidebarElement,
   state,
@@ -255,9 +261,10 @@ const sidebar = new Sidebar(
       return (await api.invoke<{ rows: ClaudeSessionOffer[] }>('app.claudeSessions', target)).rows;
     },
     async resumeClaude(target, claude) {
-      const { session } = await api.invoke<{ session: SessionId }>('app.resumeClaude', { ...target, claude });
-      await whenKnown(session);
-      actions.selectSession(session);
+      await openClaude('app.resumeClaude', { ...target, claude });
+    },
+    async newClaude(target) {
+      await openClaude('app.newClaude', target);
     },
   },
   api.platform,

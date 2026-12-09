@@ -1,5 +1,5 @@
 // The sidebar's context menus (no DOM, unit-tested): the items of a session's and a workspace's
-// right-click menu, the Claude sessions submenu built from main's rows (`claudeSubmenu`, `ago`,
+// right-click menu, the Claude Sessions submenu (`New`, then main's rows) (`claudeSubmenu`, `ago`,
 // `CLAUDE_ITEM_PREFIX`), the helpers the sidebar uses with it (`withTimeout`, `claudePick`), and
 // `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`). The
 // popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),
@@ -19,6 +19,7 @@ export const CONTEXT_ITEM = {
   workspaceNewSession: 'workspace.newSession',
   workspaceRename: 'workspace.rename',
   workspaceClose: 'workspace.close',
+  claudeNew: 'claude.new',
 } as const;
 
 const item = (id: string, label: string): PageMenuLeaf => ({ kind: 'item', id, label, accelerator: null, enabled: true });
@@ -72,18 +73,17 @@ export function claudePick(picked: string | null): string | null {
   return picked?.startsWith(CLAUDE_ITEM_PREFIX) ? picked.slice(CLAUDE_ITEM_PREFIX.length) : null;
 }
 
-/** A separator and the `Recent Claude sessions` submenu for the rows; nothing when there are none. */
+/**
+ * A separator and the `Claude Sessions` submenu: `New`, then (only with rows) a separator and the
+ * rows. Always returned, so a folder without sessions can still start one.
+ */
 export function claudeSubmenu(rows: readonly { id: string; title: string; mtime: number }[], now: number): PageMenuItem[] {
-  if (rows.length === 0) return [];
-  return [
-    { kind: 'separator' },
-    {
-      kind: 'submenu',
-      label: 'Recent Claude sessions',
-      enabled: true,
-      items: rows.map((row) => item(CLAUDE_ITEM_PREFIX + row.id, `${row.title} · ${ago(now, row.mtime)}`)),
-    },
-  ];
+  const items: PageMenuLeaf[] = [item(CONTEXT_ITEM.claudeNew, 'New')];
+  if (rows.length > 0) {
+    items.push({ kind: 'separator' });
+    for (const row of rows) items.push(item(CLAUDE_ITEM_PREFIX + row.id, `${row.title} · ${ago(now, row.mtime)}`));
+  }
+  return [{ kind: 'separator' }, { kind: 'submenu', label: 'Claude Sessions', enabled: true, items }];
 }
 
 const NONE: MenuAction = { kind: 'none' };

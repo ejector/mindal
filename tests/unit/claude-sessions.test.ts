@@ -15,9 +15,43 @@ const user = (content: unknown, extra: object = {}) => ({ type: 'user', message:
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 describe('parseClaudeSession', () => {
+  it('falls back to the last prompt (as claude --resume does), then to the first message', () => {
+    const text = j(user('first'), { type: 'last-prompt', lastPrompt: 'old' }, user('second'), { type: 'last-prompt', lastPrompt: 'newest' });
+    const p = parseClaudeSession(text);
+    expect(p.lastPrompt).toBe('newest');
+    expect(p.firstPrompt).toBe('first');
+    expect(parseClaudeSession(j({ type: 'last-prompt', leafUuid: 'x' })).lastPrompt).toBeNull();
+  });
+
+  it('takes the entry\'s own timestamp, not one nested in a payload', () => {
+    const line = '{"type":"user","message":{"role":"user","content":"x"},"timestamp":"2026-12-09T10:00:00.000Z","toolUseResult":{"timestamp":"2021-01-01T00:00:00.000Z"}}';
+    expect(parseClaudeSession(line).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
+  });
+
+  it('takes the entry\'s own timestamp when a payload before it carries one', () => {
+    const uuid = '11111111-2222-3333-4444-555555555555';
+    const line = `{"parentUuid":null,"message":{"role":"assistant","content":[{"type":"tool_use","input":{"timestamp":"2021-01-01T00:00:00.000Z","uuid":"${uuid}","timestamp2":1}}]},"type":"assistant","uuid":"${uuid}","timestamp":"2026-12-09T10:00:00.000Z"}`;
+    expect(parseClaudeSession(line).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
+    const nestedAfter = `{"type":"user","uuid":"${uuid}","timestamp":"2026-12-09T10:00:00.000Z","toolUseResult":{"timestamp":"2021-01-01T00:00:00.000Z"}}`;
+    expect(parseClaudeSession(nestedAfter).activity).toBe(Date.parse('2026-12-09T10:00:00.000Z'));
+  });
+
+  it('ignores a wrapped last prompt (falls back to the first message)', () => {
+    const p = parseClaudeSession(j(user('hello'), { type: 'last-prompt', lastPrompt: 'real' }, { type: 'last-prompt', lastPrompt: '<command-name>/clear</command-name>' }));
+    expect(p.lastPrompt).toBe('real');
+    const only = parseClaudeSession(j(user('hello'), { type: 'last-prompt', lastPrompt: '<command-name>/clear</command-name>' }));
+    expect(only.lastPrompt).toBeNull();
+    expect(only.firstPrompt).toBe('hello');
+  });
+
+  it('takes the last timestamp in the file as the activity time', () => {
+    const text = j({ type: 'user', timestamp: '2026-12-09T10:00:00.000Z' }, { type: 'last-prompt' }, { type: 'assistant', timestamp: '2026-12-09T11:00:00.000Z' }, { type: 'last-prompt' });
+    expect(parseClaudeSession(text).activity).toBe(Date.parse('2026-12-09T11:00:00.000Z'));
+  });
+
   it('prefers custom-title, then agent-name, then ai-title, then the first message', () => {
     const all = j(user('hello'), { type: 'ai-title', aiTitle: 'AI' }, { type: 'agent-name', agentName: 'Agent' }, { type: 'custom-title', customTitle: 'Custom' });
-    expect(parseClaudeSession(all)).toEqual({ title: 'Custom', firstPrompt: 'hello' });
+    expect(parseClaudeSession(all)).toEqual({ title: 'Custom', firstPrompt: 'hello', lastPrompt: null, activity: null });
     expect(parseClaudeSession(j({ type: 'ai-title', aiTitle: 'AI' }, { type: 'agent-name', agentName: 'Agent' })).title).toBe('Agent');
     expect(parseClaudeSession(j({ type: 'ai-title', aiTitle: 'AI' })).title).toBe('AI');
   });
@@ -63,14 +97,14 @@ describe('parseClaudeSession', () => {
   });
 
   it('skips broken lines; empty and titleless files give nothing', () => {
-    expect(parseClaudeSession('not json\n{"type":"ai-title","aiTitle":"T"}\n{broken')).toEqual({ title: 'T', firstPrompt: null });
-    expect(parseClaudeSession('')).toEqual({ title: null, firstPrompt: null });
-    expect(parseClaudeSession(j({ type: 'summary' }))).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession('not json\n{"type":"ai-title","aiTitle":"T"}\n{broken')).toEqual({ title: 'T', firstPrompt: null, lastPrompt: null, activity: null });
+    expect(parseClaudeSession('')).toEqual({ title: null, firstPrompt: null, lastPrompt: null, activity: null });
+    expect(parseClaudeSession(j({ type: 'summary' }))).toEqual({ title: null, firstPrompt: null, lastPrompt: null, activity: null });
   });
 
   it('relies on compact JSON: a line with spaces after the colon is not read as a user message', () => {
     // Claude Code writes compact JSON; if that changes, this test fails and the prefilter needs a rethink.
-    expect(parseClaudeSession('{"type": "user", "message": {"role": "user", "content": "hi"}}')).toEqual({ title: null, firstPrompt: null });
+    expect(parseClaudeSession('{"type": "user", "message": {"role": "user", "content": "hi"}}')).toEqual({ title: null, firstPrompt: null, lastPrompt: null, activity: null });
     expect(parseClaudeSession('{"type":"user","message":{"role":"user","content":"hi"}}').firstPrompt).toBe('hi');
   });
 });
@@ -132,6 +166,19 @@ describe('listClaudeSessions', () => {
     ]);
   });
 
+  it('orders by the last timestamp in the file, shows the last prompt of an untitled session', async () => {
+    const dir = folder('ord');
+    const at = (iso: string) => ({ type: 'assistant', timestamp: iso });
+    // b was touched later than a, but its last message is older: claude --resume lists a first.
+    put(dir, uuid(1), j(user('first a'), at('2026-12-09T10:00:00.000Z'), { type: 'last-prompt', lastPrompt: 'last a' }), 2_000_000_000); // 2033: after the timestamps, inside 32 bits (Windows truncates larger times)
+    put(dir, uuid(2), j({ type: 'ai-title', aiTitle: 'b' }, at('2026-12-09T09:00:00.000Z')), 2_000_100_000);
+    const rows = await listClaudeSessions(dir);
+    expect(rows.map((r) => [r.id, r.title, r.mtime])).toEqual([
+      [uuid(1), 'last a', Date.parse('2026-12-09T10:00:00.000Z')],
+      [uuid(2), 'b', Date.parse('2026-12-09T09:00:00.000Z')],
+    ]);
+  });
+
   it('skips a folder named like a session file', async () => {
     const dir = folder('dirnamed');
     put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'ok' }), 1000);
@@ -153,19 +200,38 @@ describe('listClaudeSessions', () => {
     }
   });
 
-  it('limits to 30 rows; untitled files are skipped and do not count as rows', async () => {
+  it('limits to 200 rows; untitled files are skipped and do not count as rows', async () => {
     const dir = folder('b');
     for (let i = 1; i <= 20; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
-    for (let i = 200; i < 240; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    for (let i = 1000; i < 1250; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
     const rows = await listClaudeSessions(dir);
-    expect(rows).toHaveLength(30);
-    expect(rows[0]?.title).toBe('t239');
+    expect(rows).toHaveLength(200);
+    expect(rows[0]?.title).toBe('t1249');
+    expect(rows[199]?.title).toBe('t1050');
   });
 
-  it('examines at most 100 files', async () => {
+  it('keeps files read later whose activity is newer than the early files', async () => {
+    const dir = folder('act');
+    const titled = (name: string, iso: string) => j({ type: 'ai-title', aiTitle: name, timestamp: iso });
+    const iso = (min: number) => new Date(Date.UTC(2026, 11, 9, 0, min)).toISOString();
+    // 205 files with the newest mtimes (2033) but activity 01:00..; they are read first.
+    for (let i = 0; i < 205; i++) put(dir, uuid(i + 1), titled(`a${i}`, iso(60 + i)), 2_000_100_000 + i);
+    // 10 files with older mtimes (still after every activity) whose activity is newer than all of the above.
+    for (let i = 0; i < 10; i++) put(dir, uuid(500 + i), titled(`b${i}`, iso(600 + i)), 2_000_000_000 + i);
+    // Older mtime than the 200th row's activity (2026): cannot enter, so reading stops before it.
+    put(dir, uuid(900), titled('c', iso(1000)), 1_700_000_000);
+    const rows = await listClaudeSessions(dir);
+    expect(rows).toHaveLength(200);
+    expect(rows.slice(0, 10).map((r) => r.title)).toEqual(['b9', 'b8', 'b7', 'b6', 'b5', 'b4', 'b3', 'b2', 'b1', 'b0']);
+    expect(rows[10]?.title).toBe('a204');
+    expect(rows[199]?.title).toBe('a15');
+    expect(rows.some((r) => r.title === 'c')).toBe(false);
+  });
+
+  it('examines at most 500 files', async () => {
     const dir = folder('cap');
-    for (let i = 1; i <= 100; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
-    for (let i = 200; i < 205; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
+    for (let i = 1; i <= 500; i++) put(dir, uuid(i), j({ type: 'summary' }), 10_000 + i);
+    for (let i = 1000; i < 1005; i++) put(dir, uuid(i), j({ type: 'ai-title', aiTitle: `t${i}` }), 1000 + i);
     expect(await listClaudeSessions(dir)).toEqual([]);
   });
 
