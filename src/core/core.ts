@@ -143,7 +143,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const loginEnv = options.loginEnv ?? captureLoginEnv();
   const resolveClaudeConfigDir = async (): Promise<string> => {
     if (options.claudeConfigDir) return options.claudeConfigDir;
-    const fromEnv = (await loginEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR;
+    const fromEnv = (await loginEnv).CLAUDE_CONFIG_DIR;
     return fromEnv ? resolve(fromEnv) : join(home, '.claude');
   };
   const binDir = join(dataDir, 'bin');

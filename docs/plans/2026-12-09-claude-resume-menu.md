@@ -44,9 +44,9 @@ Three parts that meet in the sidebar's context menu:
   too). The cwd is `fs.realpath`-ed first (macOS `/tmp` → `/private/tmp`); when that fails the
   plain cwd is used. `configDir` = `CLAUDE_CONFIG_DIR` or `<home>/.claude`; `startCore` takes it
   as the option `claudeConfigDir` (tests pass a temp folder).
-- `listClaudeSessions(dir, now, limit = 30)`: async. Lists `*.jsonl` (name must be a UUID:
+- `listClaudeSessions(dir)`: async, at most 30 rows (`CLAUDE_SESSION_LIMIT`). Lists `*.jsonl` (name must be a UUID:
   `/^[0-9a-f]{8}-…-[0-9a-f]{12}$/i`; other names are ignored), sorts by file mtime, newest first,
-  and reads files newest first until `limit` rows with a usable title are found, and at most 100 files (a folder can hold hundreds; files without a title or first message are skipped before the cap). Each file is read in full,
+  and reads files newest first until 30 rows with a usable title are found, and at most 100 files (a folder can hold hundreds; files without a title or first message are skipped before the cap). Each file is streamed line by line,
   async (the last `custom-title` line wins, so the head is not enough), and cached by
   `path + mtimeMs + size`. A missing or unreadable folder or file gives no rows, never an error.
 - `parseClaudeSession(text)` (pure, unit-tested) → `{ title, firstPrompt }`. Title priority:
@@ -167,3 +167,6 @@ A person using the Mindal desktop app, mostly running Claude Code in it. User-fa
 - Not done: remembering the id where `mindal setup claude` is not installed (a duplicate resume is possible there). Proposed by: spec. Why: out of scope; the README says so.
 - Not done: an automated test of the native macOS submenu with real Electron menus. Proposed by: architect. Why: cannot be automated on macOS; checked on plain data and with `Menu.prototype.popup` replaced.
 - `AGENTS.md` and `ARCHITECTURE.md` are updated once, in Task 7, not per task. Proposed by: main session (declining a review finding). Why: the plan keeps all documentation in one task; the branch is merged as a whole.
+- Long project folder names: Claude Code is assumed to cut an encoded name over 200 characters to 200 plus a hash suffix (unverified); the folder is found by that 200-character prefix (the first match in sorted order).
+- Not done: an incremental cache of a growing session file (byte offset and parse state); the running session is re-read on each menu open. Proposed by: review. Why: reading is bounded to 100 files and streamed, and the complexity is not worth it for v1.
+- Not done: choosing between several project folders that share the 200-character prefix by their `cwd` field. Proposed by: review. Why: needs paths over 200 characters, and the truncation rule itself is unverified.

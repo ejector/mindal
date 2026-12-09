@@ -1,14 +1,15 @@
 // Claude Code's session files of a folder: `<config>/projects/<encoded cwd>/<uuid>.jsonl`.
 // Host-free: plain Node. Reading never throws: a missing or unreadable folder or file gives no rows.
-import { promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import type { ClaudeSessionRow } from './types';
 
 export const CLAUDE_SESSION_LIMIT = 30;
 export const TITLE_MAX = 60;
 /** At most this many files are examined per listing (cache hits and untitled files count). */
 export const CLAUDE_FILE_LIMIT = 100;
-/** Claude Code cuts longer encoded folder names and adds a hash suffix (see the plan's Decisions). */
+/** Claude Code cuts longer encoded folder names and adds a hash suffix (an assumed rule, see the plan's Decisions). */
 const ENCODED_MAX = 200;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,45 +68,70 @@ function firstText(content: unknown): string | null {
   return null;
 }
 
-/** Title (custom-title, agent-name, ai-title, in that order; last one wins) and the first real user message. */
-export function parseClaudeSession(text: string): ParsedClaudeSession {
-  let custom: string | null = null;
-  let agent: string | null = null;
-  let ai: string | null = null;
-  let firstPrompt: string | null = null;
-  for (const line of text.split('\n')) {
+/** Collects the title and the first real user message from a session file's lines, one at a time. */
+class SessionScanner {
+  private custom: string | null = null;
+  private agent: string | null = null;
+  private ai: string | null = null;
+  private firstPrompt: string | null = null;
+
+  feed(line: string): void {
     // Skip lines that cannot matter before parsing (tool results can be megabytes).
     const wantsTitle = line.includes('"custom-title"') || line.includes('"agent-name"') || line.includes('"ai-title"');
-    if (!wantsTitle && !(firstPrompt === null && line.includes('"type":"user"'))) continue;
+    if (!wantsTitle && !(this.firstPrompt === null && line.includes('"type":"user"'))) return;
     let entry: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (typeof parsed !== 'object' || parsed === null) continue;
+      if (typeof parsed !== 'object' || parsed === null) return;
       entry = parsed as Record<string, unknown>;
     } catch {
-      continue;
+      return;
     }
     switch (entry.type) {
       case 'custom-title':
-        custom = keep(entry.customTitle) ?? custom;
+        this.custom = keep(entry.customTitle) ?? this.custom;
         break;
       case 'agent-name':
-        agent = keep(entry.agentName) ?? agent;
+        this.agent = keep(entry.agentName) ?? this.agent;
         break;
       case 'ai-title':
-        ai = keep(entry.aiTitle) ?? ai;
+        this.ai = keep(entry.aiTitle) ?? this.ai;
         break;
       case 'user': {
-        if (firstPrompt !== null || entry.isMeta === true || entry.isSidechain === true) break;
+        if (this.firstPrompt !== null || entry.isMeta === true || entry.isSidechain === true) break;
         const message = entry.message as { content?: unknown } | undefined;
         const raw = firstText(message?.content);
         if (raw === null || raw.trimStart().startsWith('<')) break;
-        firstPrompt = keep(raw);
+        this.firstPrompt = keep(raw);
         break;
       }
     }
   }
-  return { title: custom ?? agent ?? ai, firstPrompt };
+
+  result(): ParsedClaudeSession {
+    return { title: this.custom ?? this.agent ?? this.ai, firstPrompt: this.firstPrompt };
+  }
+}
+
+/** Title (custom-title, agent-name, ai-title, in that order; last one wins) and the first real user message. */
+export function parseClaudeSession(text: string): ParsedClaudeSession {
+  const scanner = new SessionScanner();
+  for (const line of text.split('\n')) scanner.feed(line);
+  return scanner.result();
+}
+
+/** The same, read line by line from a file, so no string of the file's size exists. */
+async function parseClaudeSessionFile(path: string): Promise<ParsedClaudeSession> {
+  const stream = createReadStream(path, { encoding: 'utf8' });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  const scanner = new SessionScanner();
+  try {
+    for await (const line of lines) scanner.feed(line);
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return scanner.result();
 }
 
 interface CacheEntry {
@@ -113,19 +139,20 @@ interface CacheEntry {
   size: number;
   title: string | null;
 }
-const cache = new Map<string, CacheEntry>();
+/** Per project folder: file path -> entry. A failed read is cached as no title, so it is not retried. */
+const cache = new Map<string, Map<string, CacheEntry>>();
 const inFlight = new Map<string, Promise<ClaudeSessionRow[]>>();
 
 /** The recent sessions in `dir`, newest first; only those with a title or a first message. */
-export function listClaudeSessions(dir: string, limit = CLAUDE_SESSION_LIMIT): Promise<ClaudeSessionRow[]> {
+export function listClaudeSessions(dir: string): Promise<ClaudeSessionRow[]> {
   const pending = inFlight.get(dir);
   if (pending) return pending;
-  const run = listUncached(dir, limit).finally(() => inFlight.delete(dir));
+  const run = listUncached(dir).finally(() => inFlight.delete(dir));
   inFlight.set(dir, run);
   return run;
 }
 
-async function listUncached(dir: string, limit: number): Promise<ClaudeSessionRow[]> {
+async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
   let names: string[];
   try {
     names = await fs.readdir(dir);
@@ -147,30 +174,34 @@ async function listUncached(dir: string, limit: number): Promise<ClaudeSessionRo
       }
     }),
   );
-  // Forget cached titles of files that are gone.
-  const present = new Set(files.map((f) => f.path));
-  const prefix = join(dir, '');
-  for (const key of cache.keys()) if (key.startsWith(prefix) && !present.has(key)) cache.delete(key);
+  const old = cache.get(dir);
+  const fresh = new Map<string, CacheEntry>();
+  // Only files still present stay cached; the folder's map is replaced after the listing.
+  for (const f of files) {
+    const e = old?.get(f.path);
+    if (e) fresh.set(f.path, e);
+  }
+  cache.set(dir, fresh);
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const rows: ClaudeSessionRow[] = [];
   let examined = 0;
   for (const file of files) {
-    // Reading stops at `limit` rows or CLAUDE_FILE_LIMIT files, whichever comes first.
-    if (rows.length >= limit || examined >= CLAUDE_FILE_LIMIT) break;
+    // Reading stops at CLAUDE_SESSION_LIMIT rows or CLAUDE_FILE_LIMIT files, whichever comes first.
+    if (rows.length >= CLAUDE_SESSION_LIMIT || examined >= CLAUDE_FILE_LIMIT) break;
     examined++;
     if (file.size === 0) continue;
     let title: string | null;
-    const hit = cache.get(file.path);
+    const hit = fresh.get(file.path);
     if (hit && hit.mtimeMs === file.mtimeMs && hit.size === file.size) {
       title = hit.title;
     } else {
       try {
-        const parsed = parseClaudeSession(await fs.readFile(file.path, 'utf8'));
+        const parsed = await parseClaudeSessionFile(file.path);
         title = parsed.title ?? parsed.firstPrompt;
       } catch {
-        continue;
+        title = null;
       }
-      cache.set(file.path, { mtimeMs: file.mtimeMs, size: file.size, title });
+      fresh.set(file.path, { mtimeMs: file.mtimeMs, size: file.size, title });
     }
     if (title) rows.push({ id: file.id, title, mtime: file.mtimeMs });
   }
@@ -184,5 +215,7 @@ export function clearClaudeSessionCache(): void {
 
 /** Test hook: how many titles are cached. */
 export function claudeSessionCacheSize(): number {
-  return cache.size;
+  let n = 0;
+  for (const m of cache.values()) n += m.size;
+  return n;
 }

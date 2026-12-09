@@ -142,6 +142,16 @@ describe('listClaudeSessions', () => {
     expect(claudeSessionCacheSize()).toBe(before - 1);
   });
 
+  it('listing one folder keeps the cache of a sibling folder with the same name prefix', async () => {
+    const a = folder('proj');
+    const b = folder('proj--wt');
+    put(a, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
+    put(b, uuid(2), j({ type: 'ai-title', aiTitle: 'b' }), 1000);
+    await listClaudeSessions(b);
+    await listClaudeSessions(a);
+    expect(claudeSessionCacheSize()).toBe(2);
+  });
+
   it('concurrent calls share one listing', async () => {
     const dir = folder('conc');
     put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'a' }), 1000);
