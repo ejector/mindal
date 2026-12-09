@@ -517,7 +517,7 @@ export class Model {
   // Bars
 
   /**
-   * `{session, workspace?, items, memo?}`: the session's bar (`parseBarItems` checks and
+   * `{session, workspace?, items, memo?, claudeSession?}`: the session's bar (`parseBarItems` checks and
    * normalizes the items; `[]` clears it). Emits `session.bar` only when the items changed: Claude
    * Code reports after every message, mostly the same line. An exited session keeps an empty bar
    * (`setExited` cleared it): items for it are refused with `exited`, as `write` is (a status line
@@ -525,6 +525,8 @@ export class Model {
    * `memo` is any JSON value of at most `MAX_BAR_MEMO_BYTES` serialized, kept with the session for
    * `getBar` (never shown, sent or saved): replaced on every call, removed when absent or null and
    * whenever the bar is cleared (`[]`, exit).
+   * `claudeSession` is internal to `bar report`: only a UUID is accepted, it is ignored for an exited
+   * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared).
    */
   setBar(params: Params): Session {
     const s = this.findSession(params);
