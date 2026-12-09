@@ -39,10 +39,8 @@ export function planDrop(
   let anchor: DragItem;
   if (dragged.kind === 'workspace') {
     ids = workspaces.map((w) => w.id);
-    const owner =
-      hovered.kind === 'workspace' ? hovered.id : workspaces.find((w) => w.sessions.includes(hovered.id))?.id;
-    if (owner === undefined) return null;
-    anchor = { kind: 'workspace', id: owner };
+    if (hovered.kind !== 'workspace') return null;
+    anchor = hovered;
   } else {
     if (hovered.kind !== 'session') return null;
     const own = workspaces.find((w) => w.sessions.includes(dragged.id));

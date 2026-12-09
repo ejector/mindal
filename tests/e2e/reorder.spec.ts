@@ -82,7 +82,10 @@ test('dragging a session reorders it inside its workspace only', async () => {
   // Another workspace's session row and a workspace row are no targets.
   await sessionRow(window, 'one').dragTo(sessionRow(window, 'bee'));
   await sessionRow(window, 'one').dragTo(workspaceGroup(window, 'C').locator('.workspace-row'));
-  expect(await sessionNames(dataDir, 'A')).toEqual(['one', 'two', 'shell']);
+  // A successful move after them goes through the same channel: the refused drops are over.
+  const first = sessionRow(window, 'one');
+  await sessionRow(window, 'shell').dragTo(first, { targetPosition: { x: 40, y: (await first.boundingBox())!.height * 0.2 } });
+  await expect.poll(() => sessionNames(dataDir, 'A')).toEqual(['shell', 'one', 'two']);
   expect(await sessionNames(dataDir, 'B')).toEqual(['bee']);
   expect(await workspaceNames(dataDir)).toEqual(['A', 'B', 'C']);
 });
@@ -118,6 +121,21 @@ test('a drop on the terminal changes nothing and types nothing; Escape cancels a
   const row = workspaceGroup(window, 'A').locator('.workspace-row');
   await row.dragTo(window.locator('.xterm-screen').first());
   await sessionRow(window, 'one').dragTo(window.locator('.xterm-screen').first());
+  // A non-file drag carrying text/plain onto the terminal: the guard must refuse it.
+  const refused = await window.evaluate(() => {
+    const target = document.querySelector('.xterm-screen')!;
+    const result: boolean[] = [];
+    for (const type of ['dragover', 'drop']) {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'dropped-text');
+      const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data });
+      target.dispatchEvent(event);
+      result.push(event.defaultPrevented);
+    }
+    return result;
+  });
+  expect(refused).toEqual([true, true]);
+  await mindalJson<Session[]>(dataDir, ['session', 'list', '--workspace', 'A']); // a round trip
   expect(await workspaceNames(dataDir)).toEqual(['A', 'B', 'C']);
   expect(await sessionNames(dataDir, 'A')).toEqual(['shell', 'one', 'two']);
   await expect(window.locator('.dragging, .drop-before, .drop-after')).toHaveCount(0);

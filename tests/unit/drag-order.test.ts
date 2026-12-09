@@ -25,11 +25,6 @@ describe('planDrop: workspaces', () => {
     expect(planDrop(order, ws('w2'), ws('w1'), true)).toBeNull(); // right after w1 = where it is
     expect(planDrop(order, ws('w2'), ws('w3'), false)).toBeNull();
   });
-  it('targets the whole group when a session row is hovered', () => {
-    expect(planDrop(order, ws('w3'), se('s2'), false)).toEqual({ to: 1, anchor: ws('w1'), after: false });
-    expect(planDrop(order, ws('w1'), se('s4'), true)?.anchor).toEqual(ws('w2'));
-    expect(planDrop(order, ws('w1'), se('s2'), true)).toBeNull(); // inside itself
-  });
   it('is null for an unknown row', () => {
     expect(planDrop(order, ws('w1'), se('nope'), true)).toBeNull();
   });

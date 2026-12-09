@@ -250,10 +250,13 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
 
     expect(await agent.call('workspace.move', { workspace: 'demo', to: 'last' })).toMatchObject({ name: 'demo', position: 3 });
     expect(await agent.call('session.move', { session: 'b', workspace: 'demo', to: 1 })).toMatchObject({ name: 'b', position: 1 });
-    await vi.waitFor(() => expect(one.events.map((e) => e.event)).toContain('workspaces.reordered'));
+    await vi.waitFor(() => {
+      const names = one.events.map((e) => e.event);
+      expect(names).toContain('workspaces.reordered');
+      expect(names).toContain('workspace.updated');
+    });
     const reordered = one.events.find((e) => e.event === 'workspaces.reordered');
     expect((reordered?.data as { order: string[] }).order).toHaveLength(3);
-    expect(one.events.map((e) => e.event)).toContain('workspace.updated');
   });
 
   it('passes session.bar to a workspace subscription only for its own workspace, and never wakes a wait', async () => {

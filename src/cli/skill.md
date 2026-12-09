@@ -38,7 +38,7 @@ leave `--name` out (the default name gets `-2`, `-3` … when taken).
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
 `move` takes exactly one of `--to N|last`, `--before X`, `--after X`; `--to` is the final
 position after the move. Prefer `--before`/`--after` to `list` + `--to N`: the user or another
-agent can reorder between your calls. `--json` prints the moved object with its `position`.
+agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere). `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. Close the sessions you no longer need.

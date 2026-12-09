@@ -496,7 +496,7 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'move',
     summary: "Move a session to another place in its workspace's list",
-    details: [...MOVE_DETAILS, 'A session moves only inside its own workspace.', ...SESSION_REF_DETAILS],
+    details: [...MOVE_DETAILS, 'A session moves only inside its own workspace; --before/--after given by name are looked up there (not_found otherwise).', ...SESSION_REF_DETAILS],
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE, ...MOVE_OPTIONS],
     run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...moveTarget(ctx, 'mindal session move') })),

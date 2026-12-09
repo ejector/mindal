@@ -108,7 +108,6 @@ export class Sidebar {
   private cursor: Item | null = null;
   /** The drag in progress (started in this sidebar) and where it would land now. */
   private drag: { item: DragItem; element: HTMLElement } | null = null;
-  private plan: DropPlan | null = null;
   private indicator: HTMLElement | null = null;
 
   constructor(
@@ -148,7 +147,6 @@ export class Sidebar {
     this.drag?.element.classList.remove('dragging');
     this.clearIndicator();
     this.drag = null;
-    this.plan = null;
   }
 
   private clearIndicator(): void {
@@ -200,7 +198,6 @@ export class Sidebar {
       const drag = this.drag;
       if (!drag || !event.dataTransfer) return;
       const plan = this.planFor(event);
-      this.plan = plan;
       const anchor = plan ? this.elementOf(plan.anchor) : undefined;
       if (this.indicator !== anchor) this.clearIndicator();
       if (!plan || !anchor) {
@@ -225,13 +222,12 @@ export class Sidebar {
       else this.actions.moveSession(drag.item.id, plan.to);
     });
     // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
-    // On the document: the source may have been removed during the drag, and a dragend then never
-    // reaches the list.
+    // On the document, so a dragend that bubbles past the list is caught too (a source removed
+    // during the drag is cleared by render()).
     document.addEventListener('dragend', () => this.clearDrag(), true);
     list.addEventListener('dragleave', (event) => {
       if (!(event.relatedTarget instanceof Node && list.contains(event.relatedTarget))) {
         this.clearIndicator();
-        this.plan = null;
       }
     });
 
@@ -333,6 +329,9 @@ export class Sidebar {
       return item.group;
     });
     arrange(this.list, groups);
+    if (this.drag && !(this.drag.item.kind === 'workspace' ? liveWorkspaces : liveSessions).has(this.drag.item.id)) {
+      this.clearDrag(); // the dragged row was closed mid-drag
+    }
     for (const id of this.workspaceItems.keys()) if (!liveWorkspaces.has(id)) this.workspaceItems.delete(id);
     for (const id of this.sessionItems.keys()) if (!liveSessions.has(id)) this.sessionItems.delete(id);
   }
