@@ -336,16 +336,16 @@ test('spacers take the free width: a text pushed to the right end, a middle text
   await expect.poll(async () => (await barGeometry(window)).right).toBeGreaterThan(wide - 2);
   await expect.poll(endsAtRight).toBeLessThanOrEqual(2);
 
-  // Two spacers around a middle text, with equally wide outer texts: the middle text is centred.
+  // Two spacers around a middle text, with the same text at both ends: the middle text is centred.
   const centred = [
-    { type: 'text', text: 'left' },
+    { type: 'text', text: 'edge' },
     { type: 'spacer' },
     { type: 'text', text: 'middle', color: 'blue' },
     { type: 'spacer' },
-    { type: 'text', text: 'left' },
+    { type: 'text', text: 'edge' },
   ];
   expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(centred)])).toEqual({ code: 0, stdout: '', stderr: '' });
-  await expect.poll(() => barText(window)).toBe('left  middle  left');
+  await expect.poll(() => barText(window)).toBe('edge  middle  edge');
   const offCentre = async (): Promise<number> => {
     const geometry = await barGeometry(window);
     const middle = geometry.spans.find((span) => span.text === 'middle')!;

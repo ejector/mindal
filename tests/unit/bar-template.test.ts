@@ -646,10 +646,13 @@ describe('withBarErrors', () => {
     // The 60th item is a spacer: it goes with the cut.
     const items = withBarErrors([], [...plain(59), spacer, ...plain(10)]);
     expect(items.slice(-5)).toEqual([item, ...gap, expect.objectContaining({ text: '…' })]);
-    // A spacer between a real item and its estimate does not hide the pair.
+    // A spacer between a real item and its estimate does not hide the pair: the real item is the
+    // 59th, the spacer the 60th (the last kept), the estimate is cut. The spacer goes, then the real item.
     const real: BarItem = { type: 'text', text: 'R', until: 100 };
     const estimate: BarItem = { type: 'text', text: 'S', from: 100 };
-    const pair = withBarErrors([], [...plain(59), real, spacer, estimate, ...plain(10)]);
+    const pair = withBarErrors([], [...plain(58), real, spacer, estimate, ...plain(10)]);
     expect(pair).not.toContainEqual(real);
+    expect(pair).not.toContainEqual(spacer);
+    expect(pair.slice(-5)).toEqual([item, ...gap, expect.objectContaining({ text: '…' })]);
   });
 });

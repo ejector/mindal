@@ -8,7 +8,7 @@
 // now. A spacer is an empty inline-block whose width `layout()` sets from the line's free width
 // (the line keeps its inline layout, so a too-long line is still cut at the right with `…`). See
 // `src/core/bar.ts`.
-import { barItemText, barShown, barText, itemVisible, nextBarChange } from '../core/bar';
+import { barItemText, barShown, itemVisible, nextBarChange } from '../core/bar';
 import type { BarItem } from '../core/types';
 
 /** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
@@ -51,17 +51,33 @@ export class SessionBar {
   }
 
   /**
-   * The line's text as drawn: the shown items' text, a run of spacers between two of them as two
-   * spaces ('' when hidden). E2E tests and diagnostics (`mindalDebug.bar()`).
+   * The line's text as drawn, read from the shown spans: their text, a run of spacers between two
+   * of them as two spaces, as `barText` writes it ('' when hidden). E2E tests and diagnostics
+   * (`mindalDebug.bar()`): it changes only when the line is redrawn.
    */
   text(): string {
     if (this.element.hidden) return '';
-    return barText(this.items, nowSeconds());
+    let text = '';
+    let drawn = false;
+    let spaced = false;
+    for (const { span, item } of this.spans) {
+      if (span.hidden) continue;
+      if (item.type === 'spacer') {
+        spaced = drawn;
+        continue;
+      }
+      if (spaced) text += '  ';
+      spaced = false;
+      drawn = true;
+      text += span.textContent ?? '';
+    }
+    return text;
   }
 
   /**
-   * Gives the spacers the line's free width: the content width minus the drawn items' width,
-   * shared equally and floored (never negative), so the spacers never make the line overflow and
+   * Gives the spacers the line's free width: the content width minus the drawn items' width (both
+   * fractional, from `getBoundingClientRect()`; `clientWidth` is rounded and may be wider than the
+   * box), shared equally and floored (never negative), so the spacers never make the line overflow and
    * shrink to nothing first when it is too narrow. Runs after the texts change, on a resize of the
    * line, once the fonts load and when the app settings change (the text size). Nothing is
    * measured while the line is hidden.
@@ -76,7 +92,12 @@ export class SessionBar {
     const last = shown[shown.length - 1];
     if (first === undefined || last === undefined) return;
     const style = getComputedStyle(this.element);
-    const content = this.element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const content =
+      this.element.getBoundingClientRect().width -
+      parseFloat(style.borderLeftWidth) -
+      parseFloat(style.borderRightWidth) -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight);
     const drawn = last.getBoundingClientRect().right - first.getBoundingClientRect().left;
     const width = Math.floor(Math.max(0, content - drawn) / spacers.length);
     for (const spacer of spacers) spacer.style.width = `${width}px`;
@@ -113,7 +134,7 @@ export class SessionBar {
       const text = barItemText(item, now);
       if (span.textContent !== text) span.textContent = text;
     }
-    // The line goes while no item but separators is shown, as for an empty bar.
+    // The line goes while no item but separators and spacers is shown, as for an empty bar.
     const shown = barShown(this.items, now);
     if (this.element.hidden === shown) this.element.hidden = !shown;
     // The error message keeps clear of the line only while it is shown.
