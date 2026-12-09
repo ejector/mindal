@@ -140,21 +140,26 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
 - `{"type": "time", "at": 1798761600, "day": "auto"}`: `at` (Unix seconds) as the window's local
   time, 24-hour: `18:40` when it is today, `Fri 18:40` on another day; `"day": "never"` always
   shows `18:40` alone;
-- `{"type": "separator"}`: `│`, dim.
+- `{"type": "separator"}`: `│`, dim;
+- `{"type": "spacer"}`: empty space taking the line's free width, e.g. text, spacer, text puts
+  the second text at the right edge; several spacers share the free width equally; when the
+  line is too narrow they shrink to nothing first, then the line is cut at the right.
 
 A countdown or a time may have `"repeat"` (seconds, 60 to one year): once its time is reached it
 moves on to the next `to + k·repeat` (`at + k·repeat`), so a countdown starts again from the full
 `repeat` and never shows `done`.
 
-Every item but a separator may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
+Every item but a separator or a spacer may have `"color"` (`default`, `dim`, `green`, `yellow`, `red`,
 `blue`, or a hex colour `#rgb` / `#rrggbb` such as `"#ff8800"`), `"title"` (a tooltip) and
 `"from"` / `"until"` (Unix seconds): the item is shown while `from ≤ now < until` (either may be
 left out), so a line can switch at a given time without a new `bar set`, e.g. a meter `"until":
-T` followed by another `"from": T`. When no item but separators is shown, the line goes, as for
-an empty bar, and `bar show` prints `(empty)`. At most 64 items; a text or `done` at most 200 characters, a
+T` followed by another `"from": T`. A separator or a spacer takes no other keys. When no item but
+separators and spacers is shown, the line goes, as for an empty bar, and `bar show` prints
+`(empty)`. At most 64 items; a text or `done` at most 200 characters, a
 title at most 500; control characters are removed and unknown keys dropped. `bar set` with a bad
 item exits 2 and names it (`items[1]: value must be a number`); `[]` clears the bar. `bar show`
-prints the line as the window shows it at that moment (in this computer's local time); `bar show
+prints the line as the window shows it at that moment (in this computer's local time; a spacer
+as two spaces between items, nothing at the line's start or end); `bar show
 --json` prints all the items, those outside their `from`/`until` too.
 
 ### The bar template
@@ -194,7 +199,7 @@ The spaces right after `kind:` are not part of the line.
 In a line, text is shown as written (spaces kept), `│` (U+2502, not `|`) is a separator, and
 `{blocks}` are filled in from Claude Code's status line. With 42% of the 5-hour limit used and
 its reset at 18:40 (in 2h 15m), 75% of the weekly limit used and its reset on Friday at 18:40
-(in 3d 2h), a cost of $1.84, the model Opus and 63% of the context left, on a Tuesday at 16:25,
+(in 3d 2h), a cost of $1.84, the model Opus at high effort and 63% of the context left, on a Tuesday at 16:25,
 with the default settings:
 
 | Block | Shows | Example |
@@ -210,8 +215,10 @@ with the default settings:
 | `{week}` | the same for the weekly limit, whose reset time has the weekday when it is not today; also `{week.meter}`, `{week.percent}`, `{week.left}`, `{week.used}`, `{week.at}`, `{week.reset}` | `▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40` |
 | `{cost}` | this Claude session's estimated cost at API prices (not the bill) | `$1.84` |
 | `{model}` | the model's name | `Opus` |
+| `{effort}` | the model's reasoning effort: `◔ low`, `◑ medium`, `◕ high`, `● xhigh`, `● max` (an unknown level alone); nothing for a model without effort | `◕ high` |
 | `{context}` | the part of the context window used (left with `meters: left`), `meter width` cells | `▰▰▰▰▱▱▱▱▱▱` |
 | `{context.left}` | the part of the context window left | `63%` |
+| `{spacer}` | empty space taking the line's free width (see below) | no text |
 
 - Settings, one line each anywhere in the file: `meters: used` or `meters: left` says what the
   meters (also `{context}`) and `{5h.percent}` / `{week.percent}` show: the part used, growing,
@@ -238,11 +245,21 @@ with the default settings:
   `{"any text"|red}` is coloured text. Names: `default`, `dim`, `green`, `yellow`, `red`, `blue`;
   or a hex colour `#rgb` / `#rrggbb`: `{plan|#ff8800}`, `{"extra"|#888}`.
 - Escapes: in text, `{{` and `}}` are a literal `{` and `}`; inside `{"…"}`, `\"` is `"` and `\\` is `\`.
-- Empty blocks vanish: the line is split at `│` into parts, and a part whose blocks all have no
-  data goes with its text and one separator (`│ 5h {5h}` goes when Claude reports no 5-hour
-  limit; the free plan without limits shows `Free`). A part without blocks always stays.
-- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a wrong
-  setting, a `{` without its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
+- Empty blocks vanish: the line is split at `│` and `{spacer}` into parts, and a part whose
+  blocks all have no data goes with its text and one separator (`│ 5h {5h}` goes when Claude
+  reports no 5-hour limit; the free plan without limits shows `Free`). A part without blocks
+  always stays. A block without data in a part that stays takes one space next to it:
+  `{model} {effort}` for a model without effort shows `Opus`, not `Opus ` with a doubled gap.
+- Spacers: `{spacer}` takes the line's free width in the window, so `{spacer}{plan} │ …` puts
+  the line at the right and `{plan} {spacer} {model} {spacer} 5h {5h}` puts the model between
+  the plan and the limit. Several spacers share the free width equally, so a group between two
+  of them is centred only when the groups on both sides are equally wide. A spacer bounds parts
+  like `│`, but no `│` and no spaces are drawn next to it: text next to a spacer loses its
+  spaces, so `{spacer}` may be written with or without spaces around it, and in
+  `Week {week} {spacer} {model}` no weekly data leaves the model. When the line is too narrow
+  the spacers shrink to nothing first. A spacer takes no colour: `{spacer|blue}` is a mistake.
+- Mistakes (an unknown kind or block, a line without `kind:`, an unknown colour, a colour on
+  `{spacer}`, a wrong setting, a `{` without its `}`) show as red items, e.g. `{modle?}`, whose tooltip says what is wrong (`bar show <s>
   --json` prints it as `title`); the rest of the line is still drawn. A `bar.txt` that cannot be
   read, is over 64 KB or is not a regular file gives the default with a red item.
 

@@ -10,7 +10,10 @@
 // Text is drawn as written; `│` is a separator; `{blocks}` are filled in from the status line JSON
 // (or the limits given) and the plan (`{plan}`, `{5h}`, `{cost}`, …); `{name|colour}` and
 // `{"text"|colour}` give a colour (a name or `#rgb` / `#rrggbb`). A part of the line (between
-// separators) whose blocks all have no data is dropped with one neighbouring separator. A limit
+// separators) whose blocks all have no data is dropped with one neighbouring separator; a block
+// without data in a part that stays takes one space next to it. `{spacer}` takes the line's free
+// width in the window and bounds parts like `│`: the line is split at spacers into segments, each
+// drawn as a whole line, the text next to a spacer without its spaces. A limit
 // window with a reset time is drawn twice: as reported until the reset, estimated after it (the
 // window shows its items by their `from` / `until`). Mistakes become red items naming the
 // problem; the rest is drawn.
@@ -42,8 +45,10 @@ export const BAR_TEMPLATE_BLOCKS = [
   'week.reset',
   'cost',
   'model',
+  'effort',
   'context',
   'context.left',
+  'spacer',
 ] as const;
 
 /** What a meter and `{….percent}` show: the part used (grows) or the part left (shrinks). */
@@ -335,6 +340,25 @@ function modelBlock(statusLine: unknown, color: BarColor | undefined): BarItem[]
   return typeof name === 'string' && name.trim() !== '' ? [textItem(name.trim(), color)] : [];
 }
 
+/** The symbol of each known effort level (by the lower-cased level). */
+const EFFORT_SYMBOLS: ReadonlyMap<string, string> = new Map([
+  ['low', '◔'],
+  ['medium', '◑'],
+  ['high', '◕'],
+  ['xhigh', '●'],
+  ['max', '●'],
+]);
+
+/** The reasoning effort (`effort.level`): the symbol and the level, the level alone when unknown. */
+function effortBlock(statusLine: unknown, color: BarColor | undefined): BarItem[] {
+  if (!isRecord(statusLine) || !isRecord(statusLine.effort)) return [];
+  const { level } = statusLine.effort;
+  if (typeof level !== 'string' || level.trim() === '') return [];
+  const name = level.trim();
+  const symbol = EFFORT_SYMBOLS.get(name.toLowerCase());
+  return [textItem(symbol === undefined ? name : `${symbol} ${name}`, color, `Reasoning effort: ${name}`)];
+}
+
 /** The context left in percent: `remaining_percentage`, else 100 − `used_percentage`. */
 function contextLeft(statusLine: unknown): number | undefined {
   if (!isRecord(statusLine) || !isRecord(statusLine.context_window)) return undefined;
@@ -371,8 +395,13 @@ function blockItems(name: string, color: BarColor | undefined, ctx: LineContext)
       return costBlock(ctx.data.statusLine, color);
     case 'model':
       return modelBlock(ctx.data.statusLine, color);
-    default:
+    case 'effort':
+      return effortBlock(ctx.data.statusLine, color);
+    case 'context':
       return contextBlock(part, color, ctx);
+    default:
+      // `{spacer}` is a layout token (`readBlock`), never a block with items.
+      return [];
   }
 }
 
@@ -381,6 +410,8 @@ function blockItems(name: string, color: BarColor | undefined, ctx: LineContext)
 type Token =
   | { type: 'text'; text: string }
   | { type: 'separator' }
+  /** `{spacer}`: a boundary of a part, drawn as the line's free width. */
+  | { type: 'spacer' }
   /** Coloured text from `{"text"|colour}`: always drawn. */
   | { type: 'item'; item: BarItem }
   /** A mistake: always drawn, and keeps its part of the line. */
@@ -475,6 +506,10 @@ function readBlock(line: string, start: number, ctx: LineContext): { token: Toke
   const name = (bar < 0 ? inner : inner.slice(0, bar)).trim();
   const color = parseColor(bar < 0 ? undefined : inner.slice(bar + 1));
   const shown = `{${shorten(inner.trim(), QUOTE_LIMIT)}?}`;
+  if (name === 'spacer') {
+    if (bar < 0) return { token: { type: 'spacer' }, end: end + 1 };
+    return { token: { type: 'error', item: barErrorItem(shown, `${ctx.where}: a spacer takes no colour; write {spacer}`) }, end: end + 1 };
+  }
   if (color === null) {
     const raw = inner.slice(bar + 1).trim();
     return { token: { type: 'error', item: barErrorItem(shown, `${ctx.where}: unknown colour "${shorten(raw, QUOTE_LIMIT)}"; ${COLORS_HINT}`) }, end: end + 1 };
@@ -521,15 +556,66 @@ function tokenize(line: string, ctx: LineContext): Token[] {
   return tokens;
 }
 
-/** Trims the start or the end of a part's plain text at the line's new edge. */
+/** Whether a token draws nothing: a block without data or empty text. */
+function drawsNothing(token: Token): boolean {
+  return (token.type === 'block' && token.items.length === 0) || (token.type === 'text' && token.text === '');
+}
+
+/**
+ * Trims the plain text at the start or the end of a part (a new edge of the line, or a side next
+ * to a spacer): from that edge past what draws nothing, up to the first thing drawn.
+ */
 function trimEdge(part: Token[], edge: 'start' | 'end'): Token[] {
   const tokens = [...part];
-  const index = edge === 'start' ? 0 : tokens.length - 1;
-  const token = tokens[index];
-  if (token?.type !== 'text') return tokens;
-  const text = edge === 'start' ? token.text.trimStart() : token.text.trimEnd();
-  if (text === '') tokens.splice(index, 1);
-  else tokens[index] = { type: 'text', text };
+  let index = edge === 'start' ? 0 : tokens.length - 1;
+  for (let token = tokens[index]; token !== undefined; token = tokens[index]) {
+    if (token.type === 'text') {
+      const text = edge === 'start' ? token.text.trimStart() : token.text.trimEnd();
+      if (text !== '') {
+        tokens[index] = { type: 'text', text };
+        break;
+      }
+      tokens.splice(index, 1);
+      // At the start the next token moved to `index`.
+      if (edge === 'end') index--;
+    } else if (drawsNothing(token)) {
+      index += edge === 'start' ? 1 : -1;
+    } else {
+      break;
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Each block without data takes one space next to it, where that space would otherwise double
+ * another or stand at the part's edge: the one just before it (when a space or the part's edge
+ * follows it), else the one just after it (when the part's edge precedes it). ` {model} {effort} `
+ * without an effort draws ` Opus `, not ` Opus  `; `x{cost} y` keeps its space. Other blocks
+ * without data are looked past.
+ */
+function withoutEmptyBlockSpaces(part: Token[]): Token[] {
+  const tokens = [...part];
+  const isEmptyBlock = (token: Token | undefined): boolean => token?.type === 'block' && token.items.length === 0;
+  const neighbour = (from: number, step: 1 | -1): number => {
+    let i = from + step;
+    while (isEmptyBlock(tokens[i])) i += step;
+    return i;
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    if (!isEmptyBlock(tokens[i])) continue;
+    const beforeIndex = neighbour(i, -1);
+    const afterIndex = neighbour(i, 1);
+    const before = tokens[beforeIndex];
+    const after = tokens[afterIndex];
+    const spaceBefore = before?.type === 'text' && before.text.endsWith(' ');
+    const spaceAfter = after?.type === 'text' && after.text.startsWith(' ');
+    if (before?.type === 'text' && spaceBefore && (spaceAfter || after === undefined)) {
+      tokens[beforeIndex] = { type: 'text', text: before.text.slice(0, -1) };
+    } else if (after?.type === 'text' && spaceAfter && before === undefined) {
+      tokens[afterIndex] = { type: 'text', text: after.text.slice(1) };
+    }
+  }
   return tokens;
 }
 
@@ -563,10 +649,16 @@ export function mergeText(items: readonly BarItem[]): BarItem[] {
   return merged;
 }
 
-/** The items of one template line. */
-function renderLine(line: string, ctx: LineContext): BarItem[] {
+/**
+ * The items of one segment of a line (the line, or a piece of it between spacers): split at `│`
+ * into parts, a part whose blocks all have no data dropped with one neighbouring separator. Where
+ * the segment's edge moved (a dropped part) or a spacer stands next to it, the plain text there
+ * loses its spaces and a part left drawing nothing goes with its separator, so no separator and
+ * no stray spaces stand at the line's edge or next to a spacer.
+ */
+function renderSegment(segment: Token[], spacerBefore: boolean, spacerAfter: boolean): BarItem[] {
   const parts: Token[][] = [[]];
-  for (const token of tokenize(line, ctx)) {
+  for (const token of segment) {
     if (token.type === 'separator') parts.push([]);
     else parts[parts.length - 1]?.push(token);
   }
@@ -574,13 +666,11 @@ function renderLine(line: string, ctx: LineContext): BarItem[] {
     const blocks = part.filter((token) => token.type === 'block');
     return blocks.length === 0 || blocks.some((block) => block.items.length > 0) || part.some((token) => token.type === 'error');
   });
-  const kept = parts.flatMap((tokens, index) => (keep[index] ? [{ tokens, index }] : []));
-  // The line's edge moved: the spaces that stood next to a dropped part's separator go too, and a
-  // part left with nothing to draw goes with its separator (no separator at the line's edge).
-  const drawsNothing = (tokens: Token[]): boolean => tokens.every((token) => token.type === 'block' && token.items.length === 0);
-  while (kept[0] !== undefined && kept[0].index > 0) {
+  const kept = parts.flatMap((tokens, index) => (keep[index] ? [{ tokens: withoutEmptyBlockSpaces(tokens), index }] : []));
+  const empty = (tokens: Token[]): boolean => tokens.every(drawsNothing);
+  while (kept[0] !== undefined && (spacerBefore || kept[0].index > 0)) {
     const tokens = trimEdge(kept[0].tokens, 'start');
-    if (!drawsNothing(tokens)) {
+    if (!empty(tokens)) {
       kept[0] = { ...kept[0], tokens };
       break;
     }
@@ -588,9 +678,9 @@ function renderLine(line: string, ctx: LineContext): BarItem[] {
   }
   while (kept.length > 0) {
     const last = kept[kept.length - 1];
-    if (last === undefined || last.index >= parts.length - 1) break;
+    if (last === undefined || (!spacerAfter && last.index >= parts.length - 1)) break;
     const tokens = trimEdge(last.tokens, 'end');
-    if (!drawsNothing(tokens)) {
+    if (!empty(tokens)) {
       kept[kept.length - 1] = { ...last, tokens };
       break;
     }
@@ -602,9 +692,27 @@ function renderLine(line: string, ctx: LineContext): BarItem[] {
     for (const token of tokens) {
       if (token.type === 'text') items.push(...textItems(token.text));
       else if (token.type === 'block') items.push(...token.items);
-      else if (token.type !== 'separator') items.push(token.item);
+      else if (token.type === 'item' || token.type === 'error') items.push(token.item);
     }
   });
+  return items;
+}
+
+/**
+ * The items of one template line: split at `{spacer}` into segments, each drawn as a whole line
+ * (`renderSegment`), joined with one spacer item for each `{spacer}`. Spacers are never dropped or
+ * merged: a leading `{spacer}` pushes the line to the right even though nothing stands before it.
+ */
+function renderLine(line: string, ctx: LineContext): BarItem[] {
+  const segments: Token[][] = [[]];
+  for (const token of tokenize(line, ctx)) {
+    if (token.type === 'spacer') segments.push([]);
+    else segments[segments.length - 1]?.push(token);
+  }
+  const items = segments.flatMap((segment, index) => [
+    ...(index > 0 ? [{ type: 'spacer' } as const] : []),
+    ...renderSegment(segment, index > 0, index < segments.length - 1),
+  ]);
   return mergeText(items);
 }
 

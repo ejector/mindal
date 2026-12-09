@@ -55,6 +55,7 @@ const FULL = {
   rate_limits: LIMITS,
   cost: { total_cost_usd: 4.2 },
   model: { id: 'claude-opus', display_name: 'Opus' },
+  effort: { level: 'high' },
   context_window: { remaining_percentage: 63, used_percentage: 37 },
 };
 const API_LINE = { cost: { total_cost_usd: 1.8412 }, model: { display_name: 'Sonnet' } };
@@ -221,11 +222,15 @@ describe('blocks', () => {
       ['{week.reset}', '3d 2h'],
       ['{cost}', '$4.20'],
       ['{model}', 'Opus'],
+      ['{effort}', '◕ high'],
       ['{context}', '▰▰▰▰▱▱▱▱▱▱'],
       ['{context.left}', '63%'],
+      // Drawn as the line's free width by the window, as no text.
+      ['{spacer}', ''],
     ];
     expect(cases.map(([block]) => block)).toEqual(BAR_TEMPLATE_BLOCKS.map((name) => `{${name}}`));
     for (const [block, text] of cases) expect(line(sub(block)), block).toBe(text);
+    expect(render(sub('{spacer}'), FULL)).toEqual([{ type: 'spacer' }]);
   });
 
   it('gives tooltips: limits with what the meter shows and the local reset time, cost, context', () => {
@@ -249,6 +254,27 @@ describe('blocks', () => {
 
   it('reads the model id when there is no display name', () => {
     expect(line(sub('{model}'), { model: { id: 'claude-x' } })).toBe('claude-x');
+  });
+
+  it('shows the effort level with its symbol, an unknown level alone, nothing without a level', () => {
+    const effort = (level: unknown): BarItem[] => render(sub('{effort}'), { effort: { level } });
+    const levels: Array<[string, string]> = [
+      ['low', '◔ low'],
+      ['medium', '◑ medium'],
+      ['high', '◕ high'],
+      ['xhigh', '● xhigh'],
+      ['max', '● max'],
+    ];
+    for (const [level, text] of levels) expect(effort(level), level).toEqual([{ type: 'text', text, title: `Reasoning effort: ${level}` }]);
+    expect(effort('turbo')).toEqual([{ type: 'text', text: 'turbo', title: 'Reasoning effort: turbo' }]);
+    // The symbol by the lower-cased level; the level as written, trimmed.
+    expect(effort(' High ')).toEqual([{ type: 'text', text: '◕ High', title: 'Reasoning effort: High' }]);
+    for (const level of ['', '  ', 3, null, undefined]) expect(effort(level), String(level)).toEqual([]);
+    expect(render(sub('{effort}'), {})).toEqual([]);
+    expect(render(sub('{effort}'), { effort: 'high' })).toEqual([]);
+    expect(render(sub('{effort|blue}'), FULL)).toEqual([{ type: 'text', text: '◕ high', color: 'blue', title: 'Reasoning effort: high' }]);
+    // A model without effort: the model stays, no effort text and no doubled space.
+    expect(line(sub('{plan} │ {model} {effort} │ {cost}'), { ...FULL, effort: undefined })).toBe('Max 5x │ Opus │ $4.20');
   });
 
   it('shows a window with only one of its numbers', () => {
@@ -526,6 +552,75 @@ describe('text and escapes', () => {
   });
 });
 
+describe('spacers', () => {
+  const SPACER: BarItem = { type: 'spacer' };
+  const NO_WEEK = { model: FULL.model, effort: FULL.effort };
+
+  it('turns {spacer} into a spacer item, the text next to it without its spaces', () => {
+    expect(render(sub('{plan} {spacer} {model}'), FULL)).toEqual([{ type: 'text', text: 'Max 5x' }, SPACER, { type: 'text', text: 'Opus' }]);
+    expect(render(sub('{plan}{ spacer }{model}'), FULL)).toEqual([{ type: 'text', text: 'Max 5x' }, SPACER, { type: 'text', text: 'Opus' }]);
+    expect(render(sub('a  {spacer}  b  {spacer}  c'), {})).toEqual([{ type: 'text', text: 'a' }, SPACER, { type: 'text', text: 'b' }, SPACER, { type: 'text', text: 'c' }]);
+    expect(barText(render(sub('a {spacer} b'), {}), NOW)).toBe('a  b');
+  });
+
+  it('is a part boundary: a part without data next to it goes, the spacer stays', () => {
+    expect(render(sub('Week {week} {spacer} {model}'), NO_WEEK)).toEqual([SPACER, { type: 'text', text: 'Opus' }]);
+    expect(render(sub('{model} {spacer} Week {week}'), NO_WEEK)).toEqual([{ type: 'text', text: 'Opus' }, SPACER]);
+    // No separator next to a spacer.
+    expect(render(sub('{spacer} │ {model}'), FULL)).toEqual([SPACER, { type: 'text', text: 'Opus' }]);
+    expect(render(sub('{model} │ {spacer}'), FULL)).toEqual([{ type: 'text', text: 'Opus' }, SPACER]);
+    expect(render(sub('{cost} │ {spacer} │ {model}'), NO_WEEK)).toEqual([SPACER, { type: 'text', text: 'Opus' }]);
+    // A dropped part takes one separator; the rest of the segment stays as it was.
+    expect(render(sub('A │ {cost} {spacer} C'), {})).toEqual([{ type: 'text', text: 'A' }, SPACER, { type: 'text', text: 'C' }]);
+    expect(barText(render(sub('A │ B │ {cost} {spacer} {cost} │ C │ D'), {}), NOW)).toBe('A │ B  C │ D');
+  });
+
+  it('keeps every spacer: leading, trailing and around an empty segment', () => {
+    expect(render(sub('A {spacer} {cost} {spacer} C'), {})).toEqual([{ type: 'text', text: 'A' }, SPACER, SPACER, { type: 'text', text: 'C' }]);
+    expect(render(sub('{spacer}{plan}'), {})).toEqual([SPACER, { type: 'text', text: 'Max 5x' }]);
+    expect(render(sub('  {spacer} {plan}'), {})).toEqual([SPACER, { type: 'text', text: 'Max 5x' }]);
+    expect(render(sub('{plan} {spacer}'), {})).toEqual([{ type: 'text', text: 'Max 5x' }, SPACER]);
+    expect(render(sub('{spacer} │ {spacer}'), {})).toEqual([SPACER, SPACER]);
+    // The window shows no line of spacers alone.
+    expect(barText(render(sub('{spacer}{cost}{spacer}'), {}), NOW)).toBe('');
+  });
+
+  it('draws a line without spacers as before: its own start and end are kept', () => {
+    expect(render(sub('{plan} │ x '), {})).toEqual([{ type: 'text', text: 'Max 5x ' }, { type: 'separator' }, { type: 'text', text: ' x ' }]);
+    expect(line(sub('│ A'), {})).toBe('│ A');
+    // Between spacers a segment is drawn the same way; only its sides next to a spacer are trimmed.
+    expect(line(sub('{spacer} {plan} │ x {spacer}'), {})).toBe('Max 5x │ x');
+  });
+
+  it('shows {spacer|colour} as a red item: a spacer takes no colour', () => {
+    const items = render(sub('{plan} {spacer|red} {model}'), FULL);
+    expect(reds(items)).toEqual([{ text: '{spacer|red?}', title: 'bar.txt:1: a spacer takes no colour; write {spacer}' }]);
+    expect(items).not.toContainEqual(SPACER);
+    expect(reds(render(sub('{spacer|pink}'), {}))).toEqual([expect.objectContaining({ text: '{spacer|pink?}' })]);
+  });
+});
+
+describe('blocks without data inside a part that stays', () => {
+  it('take one space next to them, where it would double another or stand at the edge', () => {
+    const noEffort = { ...FULL, effort: undefined };
+    expect(render(sub('A │ {model} {effort} │ B'), noEffort)).toEqual([
+      { type: 'text', text: 'A ' },
+      { type: 'separator' },
+      { type: 'text', text: ' Opus ' },
+      { type: 'separator' },
+      { type: 'text', text: ' B' },
+    ]);
+    expect(line(sub('A │ {model} {effort} │ B'), { effort: FULL.effort })).toBe('A │ ◕ high │ B');
+    expect(line(sub('{model} {effort}'), noEffort)).toBe('Opus');
+    expect(line(sub('{effort} {model}'), noEffort)).toBe('Opus');
+    // No space to double: the text keeps its spaces.
+    expect(line(sub('x{cost} y {model}'), { model: FULL.model })).toBe('x y Opus');
+    expect(line(sub('A │ {cost}{model} │ B'), { model: { display_name: 'M' } })).toBe('A │ M │ B');
+    // Several blocks without data in a row take one space between them.
+    expect(line(sub('a {cost}{effort} b {model}'), { model: { display_name: 'M' } })).toBe('a b M');
+  });
+});
+
 describe('mistakes', () => {
   it('shows an unknown block as a red item, the rest still drawn', () => {
     const items = render(sub('{plan} │ {nope} │ {cost}'), {});
@@ -534,7 +629,7 @@ describe('mistakes', () => {
   });
 
   it('keeps a part with a mistake even when its blocks have no data', () => {
-    expect(barText(render(sub('{plan} │ {cost} {bad}'), {}), NOW)).toBe('Max 5x │  {bad?}');
+    expect(barText(render(sub('{plan} │ {cost} {bad}'), {}), NOW)).toBe('Max 5x │ {bad?}');
   });
 
   it('shows an unknown colour as a red item', () => {

@@ -38,6 +38,7 @@ const STATUS_LINE = {
   },
   cost: { total_cost_usd: 1.84 },
   model: { id: 'claude-opus', display_name: 'Opus' },
+  effort: { level: 'high' },
   context_window: { remaining_percentage: 63 },
 };
 
@@ -89,7 +90,7 @@ describe("the skill's session bar section", () => {
 
   it("shows each block's example for the data it describes", () => {
     const rows = [...section.matchAll(/^\| `\{([^}]+)\}` \|.*\| `([^`]+)` \|$/gm)];
-    expect(rows.map((row) => row[1])).toEqual(['plan', '5h', '5h.meter', '5h.percent', '5h.left', '5h.used', '5h.at', '5h.reset', 'week', 'cost', 'model', 'context', 'context.left']);
+    expect(rows.map((row) => row[1])).toEqual(['plan', '5h', '5h.meter', '5h.percent', '5h.left', '5h.used', '5h.at', '5h.reset', 'week', 'cost', 'model', 'effort', 'context', 'context.left']);
     for (const [, block, example] of rows) {
       const items = render(`subscription: {${block}}`);
       expect(reds(items)).toEqual([]);
