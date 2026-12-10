@@ -111,17 +111,52 @@ describe('createProcessTableReader', () => {
     expect(await c).toEqual([{ pid: 11, ppid: 1, commandLine: '/bin/zsh' }]);
   });
 
-  it('gives null when the read fails and does not cache the failure', async () => {
+  it('counts the cache time from when a slow read finished', async () => {
     const { run, calls } = fakeRun();
-    const reader = createProcessTableReader({ platform: 'win32', run, now: () => 0 });
+    let time = 0;
+    const reader = createProcessTableReader({ platform: 'win32', run, now: () => time, cacheMs: 1000 });
+    const a = reader.read();
+    time = 1200; // the PowerShell read took longer than the cache time
+    calls[0]!.resolve('5\t1\tx.exe\r\n');
+    expect(await a).toEqual([{ pid: 5, ppid: 1, commandLine: 'x.exe' }]);
+    time = 1300;
+    expect(await reader.read()).toBe(await a);
+    time = 2199;
+    expect(await reader.read()).toBe(await a);
+    expect(calls).toHaveLength(1);
+    time = 2200;
+    void reader.read();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('gives null when the read fails and caches the failure for the cache time', async () => {
+    const { run, calls } = fakeRun();
+    let time = 0;
+    const reader = createProcessTableReader({ platform: 'win32', run, now: () => time, cacheMs: 1000 });
     const a = reader.read();
     expect(calls[0]!.file).toBe('powershell.exe');
+    time = 500;
     calls[0]!.reject(new Error('timeout'));
     expect(await a).toBeNull();
+    time = 1499;
+    expect(await reader.read()).toBeNull();
+    expect(calls).toHaveLength(1);
+    time = 1500;
     const b = reader.read();
     expect(calls).toHaveLength(2);
     calls[1]!.resolve('5\t1\tx.exe\r\n');
     expect(await b).toEqual([{ pid: 5, ppid: 1, commandLine: 'x.exe' }]);
+  });
+
+  it('clear forgets a cached failure', async () => {
+    const { run, calls } = fakeRun();
+    const reader = createProcessTableReader({ platform: 'linux', run, now: () => 0 });
+    const a = reader.read();
+    calls[0]!.reject(new Error('ps failed'));
+    expect(await a).toBeNull();
+    reader.clear();
+    void reader.read();
+    expect(calls).toHaveLength(2);
   });
 
   it('clear forgets the cache, and a read started before it does not fill the cache', async () => {

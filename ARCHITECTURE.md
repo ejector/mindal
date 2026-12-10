@@ -986,8 +986,8 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   for at most 500 ms (then it uses what came in by then); `reason: "clear"` (`/clear`) keeps the
   bar, anything else (also empty, cut or invalid input) clears it, so a hand-run
   `status set idle --hook` never hangs.
-- `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -o pid=,ppid=,comm=` (`args=` on
-  Linux) and walks from its parent up to the session's root process (whose parent is
+- `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -ww -o pid=,ppid=,comm=` (`args=` on
+  Linux; the arguments and parser of `src/core/process-table.ts`) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the
   way (a `claude` whose parent is a `claude`, as `claude rc` starts its sessions, is the same
   run), and when the walk reaches pid 1 without meeting `MINDAL_APP_PID` (tmux, screen or nohup
