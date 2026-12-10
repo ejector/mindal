@@ -284,3 +284,60 @@ export function claudeSessionCacheSize(): number {
   for (const m of cache.values()) n += m.size;
   return n;
 }
+
+/** A Claude Code session that runs under Claude's background supervisor (`<config>/sessions/<pid>.json`, `kind: "bg"`). */
+export interface BackgroundClaudeJob {
+  /** The background session's process. */
+  pid: number;
+  /** The Claude session UUID, lower case. */
+  sessionId: string;
+  /** What `claude attach` takes (the first 8 hex digits of the UUID). */
+  jobId: string;
+}
+
+/** A job id that is safe to type into a shell. */
+const JOB_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** More session files than this are not read (each is a few hundred bytes). */
+const SESSION_FILE_LIMIT = 500;
+
+/** Whether a process runs (a process of another user counts: `EPERM`). */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * The background Claude sessions that run now: entries of `<config>/sessions/*.json` with
+ * `kind: "bg"`, a live `pid`, a UUID `sessionId` and a `jobId`. Read-only; a missing folder or a
+ * bad file gives no rows, never an error.
+ */
+export async function backgroundClaudeJobs(configDir: string, alive: (pid: number) => boolean = processAlive): Promise<BackgroundClaudeJob[]> {
+  const dir = join(configDir, 'sessions');
+  let names: string[];
+  try {
+    names = (await fs.readdir(dir)).filter((name) => name.endsWith('.json')).slice(0, SESSION_FILE_LIMIT);
+  } catch {
+    return [];
+  }
+  const jobs = await Promise.all(
+    names.map(async (name): Promise<BackgroundClaudeJob | null> => {
+      let entry: unknown;
+      try {
+        entry = JSON.parse(await fs.readFile(join(dir, name), 'utf8'));
+      } catch {
+        return null;
+      }
+      if (typeof entry !== 'object' || entry === null) return null;
+      const { kind, pid, sessionId, jobId } = entry as Record<string, unknown>;
+      if (kind !== 'bg' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
+      if (!isClaudeSessionId(sessionId) || typeof jobId !== 'string' || !JOB_ID.test(jobId)) return null;
+      if (!alive(pid)) return null;
+      return { pid, sessionId: sessionId.toLowerCase(), jobId };
+    }),
+  );
+  return jobs.filter((job): job is BackgroundClaudeJob => job !== null).sort((a, b) => a.pid - b.pid);
+}

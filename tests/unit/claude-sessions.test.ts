@@ -2,7 +2,15 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, u
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, listClaudeSessions, parseClaudeSession } from '../../src/core/claude-sessions';
+import {
+  backgroundClaudeJobs,
+  claudeProjectDir,
+  claudeSessionCacheSize,
+  clearClaudeSessionCache,
+  listClaudeSessions,
+  parseClaudeSession,
+  processAlive,
+} from '../../src/core/claude-sessions';
 import { startCore } from '../../src/core/core';
 import type { PtyBackend } from '../../src/core/pty-backend';
 
@@ -326,5 +334,48 @@ describe('Core.claudeSessions', () => {
         await core.shutdown();
       }
     }
+  });
+});
+
+describe('backgroundClaudeJobs', () => {
+  const bg = (pid: number, n: number, extra: object = {}) => ({ pid, sessionId: uuid(n), jobId: '00000000', kind: 'bg', cwd: '/x', ...extra });
+  const configWith = (files: Record<string, string>) => {
+    const config = mkdtempSync(join(root, 'bg-'));
+    mkdirSync(join(config, 'sessions'));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(config, 'sessions', name), text);
+    return config;
+  };
+
+  it('lists live background sessions only, read-only and tolerant of bad files', async () => {
+    const config = configWith({
+      '101.json': JSON.stringify(bg(101, 1)),
+      '102.json': JSON.stringify(bg(102, 2, { kind: 'interactive' })),
+      '103.json': JSON.stringify(bg(103, 3)), // not alive
+      '104.json': '{not json',
+      '105.json': JSON.stringify(bg(105, 5, { jobId: 'a b; rm' })), // unsafe to type
+      '106.json': JSON.stringify(bg(106, 6, { sessionId: 'nope' })),
+      '107.json': JSON.stringify(bg(-1, 7)),
+      '108.json': JSON.stringify(bg(108, 8, { jobId: undefined })),
+      '109.json': 'null',
+      '110.json': JSON.stringify({ ...bg(110, 10), sessionId: uuid(10).toUpperCase(), jobId: 'AbCd1234' }),
+      '101.abc.key': 'secret',
+    });
+    const alive = vi.fn((pid: number) => pid !== 103);
+    expect(await backgroundClaudeJobs(config, alive)).toEqual([
+      { pid: 101, sessionId: uuid(1), jobId: '00000000' },
+      { pid: 110, sessionId: uuid(10), jobId: 'AbCd1234' },
+    ]);
+    expect(alive).not.toHaveBeenCalledWith(102);
+  });
+
+  it('a missing folder gives no rows', async () => {
+    expect(await backgroundClaudeJobs(join(root, 'no-such-config'))).toEqual([]);
+    expect(await backgroundClaudeJobs(mkdtempSync(join(root, 'bg-empty-')))).toEqual([]);
+  });
+
+  it('the default liveness check: this process runs', async () => {
+    expect(processAlive(process.pid)).toBe(true);
+    const config = configWith({ 'a.json': JSON.stringify(bg(process.pid, 1)) });
+    expect(await backgroundClaudeJobs(config)).toEqual([{ pid: process.pid, sessionId: uuid(1), jobId: '00000000' }]);
   });
 });

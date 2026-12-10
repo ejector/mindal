@@ -18,7 +18,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeProjectDir, listClaudeSessions } from './claude-sessions';
+import { backgroundClaudeJobs, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
@@ -106,6 +106,13 @@ export interface Core {
   runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
   /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
   claudeSessions(cwd: string): Promise<ClaudeSessionRow[]>;
+  /** The Claude Code sessions running under Claude's background supervisor now (`<config>/sessions/*.json`, `kind: "bg"`). */
+  backgroundClaudeJobs(): Promise<BackgroundClaudeJob[]>;
+  /**
+   * The Mindal sessions that show this background Claude session: a `claude attach <ref>` client
+   * of it runs in their PTY (see `session.route`; unlike it, nothing is marked as routed).
+   */
+  claudeAttachSessions(claudeSession: string, jobId: string): Promise<SessionId[]>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -432,6 +439,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const dir = await claudeProjectDir(await resolveClaudeConfigDir(), cwd);
       return listClaudeSessions(dir);
     },
+    backgroundClaudeJobs: async () => backgroundClaudeJobs(await resolveClaudeConfigDir()),
+    claudeAttachSessions: (claudeSession, jobId) => attachedNow(model, host, routeContext, claudeSession, jobId),
     saveSnapshots: () => runRound(),
     shutdown,
   };
@@ -549,6 +558,32 @@ interface RouteContext {
 }
 
 /**
+ * The running Mindal sessions whose PTY has a `claude attach` client of this Claude session and a
+ * command running now (a cached process table never names a session that already detached).
+ */
+async function attachedNow(
+  model: Model,
+  host: SessionHost,
+  context: Pick<RouteContext, 'processTable' | 'commandEnds'>,
+  claudeSession: string | undefined,
+  jobId: string | undefined,
+): Promise<SessionId[]> {
+  const table = await context.processTable.read();
+  if (table === null) return [];
+  const candidates = attachedSessions(table, host.rootPids(), claudeSession, jobId);
+  // A command that ends while its session is checked (OSC 133 D/A parsed during the await) drops
+  // the session: routed after the end, it would never be reset.
+  const active = await Promise.all(
+    candidates.map(async (id) => {
+      const ends = context.commandEnds.get(id) ?? 0;
+      if (model.getSession(id)?.state !== 'running' || !((await host.get(id)?.commandActive()) ?? false)) return false;
+      return (context.commandEnds.get(id) ?? 0) === ends;
+    }),
+  );
+  return candidates.filter((_, i) => active[i]);
+}
+
+/**
  * `session.route`: the Mindal sessions a Claude Code hook or status line report applies to.
  * `background` (a Claude session under Claude's background supervisor, named by `claudeSession`
  * and/or `jobId`): every session whose PTY has a `claude attach <ref>` client of it and a command
@@ -567,19 +602,7 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
     if (claudeSession === undefined && jobId === undefined) {
       throw new MindalError('invalid_params', 'claudeSession or jobId is required for a background report');
     }
-    const table = await context.processTable.read();
-    if (table === null) return { sessions: [] };
-    const candidates = attachedSessions(table, host.rootPids(), claudeSession, jobId);
-    // A command that ends while its session is checked (OSC 133 D/A parsed during the await) drops
-    // the session: routed after the end, it would never be reset.
-    const active = await Promise.all(
-      candidates.map(async (id) => {
-        const ends = context.commandEnds.get(id) ?? 0;
-        if (model.getSession(id)?.state !== 'running' || !((await host.get(id)?.commandActive()) ?? false)) return false;
-        return (context.commandEnds.get(id) ?? 0) === ends;
-      }),
-    );
-    const sessions = candidates.filter((_, i) => active[i]);
+    const sessions = await attachedNow(model, host, context, claudeSession, jobId);
     for (const id of sessions) context.routed.set(id, context.nextStamp++);
     return { sessions };
   }
