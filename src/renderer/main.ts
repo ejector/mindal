@@ -210,7 +210,7 @@ const actions = {
   closeSession(id: SessionId | null = state.selected): void {
     if (id !== null) void closeAsking('app.closeSession', { session: id });
   },
-  /** Closes a workspace; main asks first when a program runs in one of its sessions. */
+  /** Closes a workspace; main always asks first. */
   closeWorkspace(id: WorkspaceId): void {
     void closeAsking('app.closeWorkspace', { workspace: id });
   },
