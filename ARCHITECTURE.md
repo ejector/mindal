@@ -209,7 +209,7 @@ window draws under the selected session's terminal; plan in
 - **SessionHost** (`SessionHost` → one `HostedSession` per session): a headless terminal
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
-  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 D or A after a C (a command line ended) → `onCommandEnd` (the core
+  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C (a command line starts) → `onCommandStart`, OSC 133 D or A after a C (a command line ended) → `onCommandEnd` (the core
   forwards them to the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns. `rootPids()` gives the PTY
   root pid of every running session (`PtyProcess.pid`, `HostedSession.pid`) and
@@ -324,9 +324,11 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown.
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
-  `setExited`; `onCommandEnd` takes the session out of the core's `routes` set (below), and for a
-  session a routed background report was applied to (the core's `routed` set) clears the process
-  table's cache, sets it `idle` with an empty bar and takes it out of the set (R9: a detached
+  `setExited`; `onCommandStart` and `onCommandEnd` of every session clear the process table's
+  cache (a `claude attach` started or ended there shows in the next read); `onCommandEnd` takes
+  the session out of the core's `routes` set (below), and for a
+  session a routed background report was applied to (the core's `routed` set) sets it `idle`
+  with an empty bar and takes it out of the set (R9: a detached
   `claude attach` never leaves `working`). A command can
   end without OSC 133 marks (no shell integration; `session.route` let it in by the PTY's
   foreground or a fresh process table), so every 2 s (`routedCheckMs`) the routed sessions'
@@ -365,9 +367,11 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   `{sessions}` (internal: only the CLI's `status set --hook` and `bar report` call it; not in
   `skill.md`): the sessions a Claude Code hook or status line report applies to. `background: true` (needs `claudeSession` or `jobId`): the sessions whose
   PTY root pid is an ancestor of a `claude attach <ref>` process of that Claude session
-  (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`; when
-  the cached table names no session, a fresh read, so a `claude attach` started within the cache
-  time gets its first reports) and
+  (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`; any
+  session's command start or end clears the cache, so a new `claude attach` shows in the next
+  report's read, and an unattached job's reports keep using the cache; in a shell that sends no
+  OSC 133 C, e.g. cmd.exe or PowerShell without PSReadLine, a new attach may be seen up to ~1 s
+  late) and
   that run a command now (`HostedSession.commandActivity()`: the PTY's foreground, else the OSC 133
   marks, as `runningProgram()`; where neither tells, e.g. cmd.exe or PowerShell without PSReadLine
   on Windows, a fresh process-table read that still shows the client under the session's root);
@@ -894,8 +898,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     Main's `resumeClaude` checks, in order: the id is a UUID (it is typed into a shell; lower-cased);
     the Claude session is already open (`findClaudeSessions`, one that still runs a program; for
     a Claude session in `Core.backgroundClaudeJobs()` only the newest Mindal session that
-    `Core.claudeAttachSessions(id, jobId)` gives, which shares `session.route`'s matching but marks
-    nothing as routed; a bar naming it elsewhere does not count, and when the process table cannot
+    `Core.claudeAttachSessions(jobs)` gives for it, which shares `session.route`'s matching but marks
+    nothing as routed and matches all jobs in the one (cached) table `backgroundClaudeJobs()` read,
+    with no fresh read even where a session cannot tell whether a command runs; a bar naming it elsewhere does not count, and when the process table cannot
     be read it is open nowhere) → `{session}` of that one, nothing typed; a workspace target → a new session (owned by the
     user, input unlocked), then type; a session target → nothing runs there → type into it, else
     (a program runs, or the session exited, or an agent locked its input) → a new session in the

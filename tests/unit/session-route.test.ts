@@ -245,18 +245,31 @@ describe('session.route (background)', () => {
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
   });
 
-  it('reads a fresh table when the cached one names no session (an attach client started within the cache time)', async () => {
-    const { core, table, first, firstPty } = await setup();
+  it('reads no fresh table when the cached one names no session; any command start or end clears the cache', async () => {
+    const { core, backend, table, first, firstPty } = await setup();
+    const other = (await core.dispatch('session.create', { workspace: first.workspace })) as Session;
+    const otherPty = backend.last();
     const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
     table.rows = [shell];
     table.freshRows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
     firstPty.foregroundName = 'claude';
-    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    expect(table.freshReads).toBe(1);
-    // A cached table that names the session needs no fresh read.
+    // An unattached job: the cached table decides, no fresh read.
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
+    expect(table.freshReads).toBe(0);
+    // A command starts or ends in any session (routed or not): the cached table is forgotten.
+    const clears = table.clears;
+    firstPty.print('\x1b]133;C\x07');
+    await core.dispatch('session.read', { session: first.id });
+    expect(table.clears).toBe(clears + 1);
+    otherPty.print('\x1b]133;C\x07');
+    await core.dispatch('session.read', { session: other.id });
+    expect(table.clears).toBe(clears + 2);
+    otherPty.print('\x1b]133;D;0\x07');
+    await core.dispatch('session.read', { session: other.id });
+    expect(table.clears).toBe(clears + 3);
     table.rows = table.freshRows;
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    expect(table.freshReads).toBe(1);
+    expect(table.freshReads).toBe(0);
   });
 
   it('routes to an exec session that runs the attach client itself', async () => {
@@ -308,7 +321,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
     await expect.poll(() => status(core, first.id)).toBe('idle');
     expect(bar(core, first.id)).toEqual([]);
-    expect(table.clears).toBe(clears + 1);
+    expect(table.clears).toBeGreaterThan(clears);
     expect(status(core, other.id)).toBe('working');
     expect(bar(core, other.id)).toEqual(BAR);
 
@@ -322,7 +335,6 @@ describe('a routed session after its attach client ends (R9)', () => {
     firstPty.print('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ');
     await core.dispatch('session.read', { session: first.id });
     expect(status(core, first.id)).toBe('done');
-    expect(table.clears).toBe(clears + 1);
   });
 
   it('goes back to idle when the attach client ends in a shell without OSC 133 marks', async () => {
@@ -383,7 +395,8 @@ describe('a routed session after its attach client ends (R9)', () => {
     await core.dispatch('session.read', { session: first.id });
     expect(status(core, first.id)).toBe('working');
     expect(bar(core, first.id)).toEqual(BAR);
-    expect(table.clears).toBe(0);
+    // Its command's start and end clear the cached table, as every session's do.
+    expect(table.clears).toBe(2);
     // The route ended with the command: a background report now changes nothing.
     await core.dispatch('session.setStatus', { session: first.id, state: 'done', background: true });
     expect(status(core, first.id)).toBe('working');

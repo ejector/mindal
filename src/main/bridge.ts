@@ -475,9 +475,9 @@ export class WindowBridge {
     const wanted = new Set(claudeIds);
     const jobs = new Map<string, string>();
     for (const job of await this.core.backgroundClaudeJobs()) if (wanted.has(job.sessionId)) jobs.set(job.sessionId, job.jobId);
-    const attached = new Map(
-      await Promise.all([...jobs].map(async ([id, jobId]) => [id, (await this.core.claudeAttachSessions(id, jobId)).at(-1) ?? null] as const)),
-    );
+    // All jobs matched in the one table `backgroundClaudeJobs` read (no fresh read for the menu).
+    const attachSessions = jobs.size === 0 ? new Map<string, SessionId[]>() : await this.core.claudeAttachSessions([...jobs].map(([sessionId, jobId]) => ({ sessionId, jobId })));
+    const attached = new Map([...jobs.keys()].map((id) => [id, attachSessions.get(id)?.at(-1) ?? null] as const));
     const others = claudeIds.filter((id) => !jobs.has(id));
     const holders = new Map(others.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
     const all = [...new Set([...holders.values()].flat())];

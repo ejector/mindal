@@ -18,7 +18,7 @@ class FakePty implements PtyProcess {
   readonly writtenAt: number[] = [];
   /** Held back: the prompt is not printed until `print()`. */
   static holdPrompt = false;
-  foregroundName: string | null = null;
+  foregroundName: string | null | undefined = null;
   /** Runs inside `foreground()` before it answers. */
   onForeground: (() => void) | null = null;
   private dataListeners: Array<(d: string) => void> = [];
@@ -93,11 +93,11 @@ async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
   /** The process table the core reads (`claude attach` clients); empty until a test fills it. */
   const table: ProcessEntry[] = [];
   /** `unreadable`: the process table cannot be read (`read` and `readFresh` give null). */
-  const tableState = { unreadable: false };
+  const tableState = { unreadable: false, reads: 0, freshReads: 0 };
   const core = await startCore({
     processTable: {
-      read: async () => (tableState.unreadable ? null : table),
-      readFresh: async () => (tableState.unreadable ? null : table),
+      read: async () => (tableState.reads++, tableState.unreadable ? null : table),
+      readFresh: async () => (tableState.freshReads++, tableState.unreadable ? null : table),
       clear: () => {},
     },
     dataDir: join(root, 'data'),
@@ -386,6 +386,19 @@ describe('background Claude sessions (AC5)', () => {
     expect(await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })).toEqual({ session: other.id });
     expect(backend.spawned).toHaveLength(count);
     expect(typed(pty)).toBe('');
+  });
+
+  it('where a session cannot tell its command (Windows, no marks): one table for all jobs, no fresh read', async () => {
+    const { bridge, workspace, session, config, table, tableState, backend } = await setup();
+    backgroundJob(config, table, A, 'aaaa1111', BG_PID);
+    backgroundJob(config, table, B, 'bbbb2222', BG_PID + 1);
+    const pty = backend.spawned.at(-1)!;
+    pty.foregroundName = undefined;
+    attachClient(table, pty, 'aaaa1111');
+    const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
+    expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
+    expect(rows.find((r) => r.id === B)!.open).toBeNull();
+    expect(tableState.freshReads).toBe(0);
   });
 
   it('attached by the full UUID counts too', async () => {

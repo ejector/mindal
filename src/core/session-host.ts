@@ -47,6 +47,8 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
+  /** A command line starts: OSC 133 C. */
+  onCommandStart?(id: SessionId): void;
   /** A command line ended: OSC 133 D or A after a C (the shell shows its prompt again). */
   onCommandEnd?(id: SessionId): void;
 }
@@ -200,8 +202,10 @@ export class HostedSession {
     // C: a command line runs, until D (it ended) or the next A.
     this.terminal.parser.registerOscHandler(133, (data) => {
       const mark = data.split(';', 1)[0];
-      if (mark === 'C') this.commandRunning = true;
-      else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
+      if (mark === 'C') {
+        this.commandRunning = true;
+        if (!this.killRequested) host.report('onCommandStart', this.id);
+      } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
         this.commandRunning = false;
         if (!this.killRequested) host.report('onCommandEnd', this.id);
       }

@@ -219,7 +219,8 @@ describe.runIf(posix)('reports of a background Claude session (AC3, AC4, AC9)', 
     // The nested claude inherits CLAUDE_JOB_DIR but has its own session id.
     expect(await hook(env, 'done', { session_id: OTHER_UUID })).toEqual(SILENT);
     expect(await statusLine(env, statusLineJson(OTHER_UUID))).toEqual(SILENT);
-    // Also with the current run id: its process is outside Mindal's tree, so the guard drops it.
+    // Also with the current run id: CLAUDE_JOB_DIR without its own job id, so the routing drops it
+    // before the guard runs.
     const current = backgroundEnv(named, { MINDAL_RUN_ID: await currentRunId() });
     expect(await hook(current, 'done', { session_id: OTHER_UUID })).toEqual(SILENT);
     expect(await status(attached)).toBe('working');

@@ -113,10 +113,11 @@ export interface Core {
    */
   backgroundClaudeJobs(): Promise<BackgroundClaudeJob[]>;
   /**
-   * The Mindal sessions that show this background Claude session: a `claude attach <ref>` client
-   * of it runs in their PTY (see `session.route`; unlike it, no session joins `routes`).
+   * The Mindal sessions that show each of these background Claude sessions (by Claude session id):
+   * a `claude attach <ref>` client of it runs in their PTY (see `session.route`; unlike it, no
+   * session joins `routes`). All jobs are matched in one (cached) process table, with no fresh read.
    */
-  claudeAttachSessions(claudeSession: string, jobId: string): Promise<SessionId[]>;
+  claudeAttachSessions(jobs: ReadonlyArray<{ sessionId: string; jobId: string }>): Promise<Map<string, SessionId[]>>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -215,8 +216,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     model.setStatus({ session: id, state: 'idle' });
     model.setBar({ session: id, items: [] });
   };
+  /**
+   * Any session's command start or end (OSC 133 C, D/A after C) forgets the cached process table:
+   * a `claude attach` started or ended there shows in the next read. Unchanged, reports keep the
+   * cached table; in a shell that sends no C (cmd.exe, PowerShell without PSReadLine) a new attach
+   * may be seen up to the cache time late.
+   */
+  const commandStarted = (): void => processTable.clear();
   const commandEnded = (id: SessionId): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
+    processTable.clear();
     endRouted(id);
   };
   const forget = (id: SessionId): void => {
@@ -251,6 +260,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         forget(id);
         model.setExited(id, code);
       },
+      onCommandStart: commandStarted,
       onCommandEnd: commandEnded,
     },
   });
@@ -459,7 +469,23 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const [configDir, table] = await Promise.all([resolveClaudeConfigDir(), processTable.read()]);
       return backgroundClaudeJobs(configDir, claudeProcessCheck(table));
     },
-    claudeAttachSessions: (claudeSession, jobId) => attachedNow(model, host, routeContext, claudeSession, jobId),
+    claudeAttachSessions: async (jobs) => {
+      // One table for every job, also where a session cannot tell whether a command runs: the menu
+      // reads no fresh table (`backgroundClaudeJobs` read this one just before).
+      const table = await processTable.read();
+      const roots = host.rootPids();
+      const find = (t: ProcessEntry[], r: Map<SessionId, number>, job: { sessionId: string; jobId: string }) =>
+        attachedSessions(t, r, job.sessionId, job.jobId);
+      const result = new Map<string, SessionId[]>();
+      await Promise.all(
+        jobs.map(async (job) => {
+          const sessions =
+            table === null ? [] : await attachedNow(model, host, routeContext, table, (t) => find(t, roots, job), async () => find(table, roots, job));
+          result.set(job.sessionId, sessions);
+        }),
+      );
+      return result;
+    },
     saveSnapshots: () => runRound(),
     shutdown,
   };
@@ -597,29 +623,23 @@ function freshTableSessions(
 }
 
 /**
- * The running Mindal sessions whose PTY has a `claude attach` client of this Claude session and a
- * command running now (a cached process table never names a session that already detached). A
- * cached table that names no session is read again fresh: an attach client started within the
- * cache time is not in it yet.
+ * The running Mindal sessions that `find` names in `table` (the sessions with a `claude attach`
+ * client of one Claude session) and that run a command now (a cached process table never names a
+ * session that already detached; any session's command start or end clears the cache, so a new
+ * attach client shows in the next read).
  * Where a session cannot tell whether a command runs (no PTY foreground, no pending OSC 133 C:
- * cmd.exe, PowerShell without PSReadLine), a fresh process table decides: the client still under
- * its root counts as the running command.
+ * cmd.exe, PowerShell without PSReadLine), `decide` does (`session.route`: a fresh process table,
+ * the client still under its root counts as the running command; null: unreadable).
  */
 async function attachedNow(
   model: Model,
   host: SessionHost,
-  context: Pick<RouteContext, 'processTable' | 'commandEnds'>,
-  claudeSession: string | undefined,
-  jobId: string | undefined,
+  context: Pick<RouteContext, 'commandEnds'>,
+  table: ProcessEntry[],
+  find: (table: ProcessEntry[]) => SessionId[],
+  decide: () => Promise<SessionId[] | null>,
 ): Promise<SessionId[]> {
-  const cachedTable = await context.processTable.read();
-  let candidates = cachedTable === null ? [] : attachedSessions(cachedTable, host.rootPids(), claudeSession, jobId);
-  if (candidates.length === 0) {
-    const table = await context.processTable.readFresh();
-    if (table === null) return [];
-    candidates = attachedSessions(table, host.rootPids(), claudeSession, jobId);
-  }
-  const fresh = freshTableSessions(context.processTable, host, (t, roots) => attachedSessions(t, roots, claudeSession, jobId));
+  const candidates = find(table);
   // A command that ends while its session is checked (OSC 133 D/A parsed during the await) drops
   // the session: routed after the end, it would never be reset.
   const active = await Promise.all(
@@ -628,7 +648,7 @@ async function attachedNow(
       if (model.getSession(id)?.state !== 'running') return false;
       const hosted = host.get(id);
       const activity = hosted ? await hosted.commandActivity() : false;
-      if (!(activity ?? (await fresh())?.includes(id) ?? false)) return false;
+      if (!(activity ?? (await decide())?.includes(id) ?? false)) return false;
       return model.getSession(id)?.state === 'running' && (context.commandEnds.get(id) ?? 0) === ends;
     }),
   );
@@ -655,7 +675,11 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
     if (claudeSession === undefined && jobId === undefined) {
       throw new MindalError('invalid_params', 'claudeSession or jobId is required for a background report');
     }
-    const sessions = await attachedNow(model, host, context, claudeSession, jobId);
+    const table = await context.processTable.read();
+    if (table === null) return { sessions: [] };
+    const find = (t: ProcessEntry[], roots: Map<SessionId, number>) => attachedSessions(t, roots, claudeSession, jobId);
+    const fresh = freshTableSessions(context.processTable, host, find);
+    const sessions = await attachedNow(model, host, context, table, (t) => find(t, host.rootPids()), fresh);
     for (const id of sessions) context.routes.add(id);
     return { sessions };
   }
