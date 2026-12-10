@@ -104,8 +104,8 @@ Claude bg session process (env: run 1, session A) → hook `sh -c 'mindal status
 - [x] Run it on this Mac and record the result: passed (2026-12-10, Claude Code 2.1.341, macOS): B saw `working → done` and a full bar (plan, Haiku, 5h and weekly meters), A got no status or bar events; two Haiku turns, ~10 s; the supervisor the test started exited by itself after `claude stop`
 
 ### Task 7: Docs
-- [ ] `README.md`: background sessions (status/bar follow `claude attach`, the menu attaches), the limits and the way out, `npm run test:real-claude` (what it uses and costs, when it skips)
-- [ ] `ARCHITECTURE.md` (components table, `session.route`, `MINDAL_RUN_ID`, the routing data flow), `AGENTS.md` (source layout, the real-claude test and its isolation exception), CLI help text of `status set` / `bar report`
+- [x] `README.md`: background sessions (status/bar follow `claude attach`, the menu attaches), the limits and the way out, `npm run test:real-claude` (what it uses and costs, when it skips)
+- [x] `ARCHITECTURE.md` (components table, `session.route`, `MINDAL_RUN_ID`, the routing data flow), `AGENTS.md` (source layout, the real-claude test and its isolation exception), CLI help text of `status set` / `bar report`
 
 ## Decisions
 - The design follows measurements on macOS with Claude Code 2.1.341 (`claude --bg`, `claude attach`, `←`, `--resume` of a running background session): hooks and the status line of a background session always run in its process under the supervisor with the environment of the shell that started the supervisor; only the attach client's argv links a terminal to a session. Proposed by: main session. Why: measured, not documented by Claude Code.

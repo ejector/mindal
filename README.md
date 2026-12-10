@@ -69,6 +69,10 @@ line you had typed there is cleared first), else in a new session beside it. If 
 Mindal session, the click switches to that session instead. This works for the conversation id
 Claude is running under now, and only where the status line reports of `mindal setup claude` are
 installed, since Mindal learns the id from them; a conversation resumed this way may get a new id.
+A conversation that runs in the background (under Claude Code's background supervisor, see
+[Background sessions](#background-sessions)) counts as open where a `claude attach` of it runs,
+and the click switches there; where none runs, the click types `claude attach <job id>` instead
+of `claude --resume` (which Claude Code refuses for a session running in the background).
 
 ## The `mindal` CLI
 
@@ -144,6 +148,32 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
 
 Run it from inside a Mindal session (or with the shim's full path) so the hooks point at the
 right shim. Then `claude` in any Mindal session shows its status in the sidebar.
+
+### Background sessions
+
+A Claude Code session in the background (`claude --bg`, `/bg`, `←` on an empty prompt) does not
+run in the terminal: it runs under Claude Code's background supervisor, which keeps the
+environment of the shell that first started it, so its hooks and status line name that shell's
+Mindal session (maybe of an earlier Mindal run) whoever looks at it. Mindal therefore routes its
+reports by the Claude session instead: its status and session bar go to every Mindal session
+where `claude attach <id>` of it runs, and to no other. When the `claude attach` command ends
+(you detach), that session goes back to `idle` and its bar goes; a background session that is not
+attached anywhere shows nothing. The `Claude Sessions` submenu attaches to a running background
+session rather than resuming it (see above).
+
+Limits:
+
+- `claude attach` is recognized by the job id (as `claude agents` shows it), the session's full
+  id, or a prefix of the full id of at least 8 characters; not by the session's name.
+- `claude agents` without `attach` gets no status, and after you switch to another session inside
+  an attached agent view, the Mindal session keeps showing the first one (`claude attach`'s
+  command line does not change).
+- A supervisor started outside Mindal (in another terminal) reports nothing: the installed hooks
+  and status line run only inside a Mindal session. Run `claude daemon stop` (it stops the
+  background sessions), then start the background session again from a Mindal session.
+
+Mindal also sets `MINDAL_RUN_ID` in every session, so the hooks of a `claude` started before a
+Mindal restart (other than a background one, routed as above) no longer change a session.
 
 ### The session bar
 
@@ -244,9 +274,20 @@ npm run test:e2e    # builds, then end-to-end tests against the Electron app (Pl
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
 npm run dist        # builds, then packages the installer for this OS into release/
 npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)
+MINDAL_REAL_CLAUDE=1 npm run test:real-claude  # opt-in: background routing against the real claude
 ```
 
-Tests use temporary data and config folders and never touch a running Mindal or your
+`npm run test:real-claude` is skipped unless `MINDAL_REAL_CLAUDE=1` and is not part of `npm test`.
+It runs the real `claude` with your login and config (the one exception to the isolation below):
+a background session started from one Mindal session, Mindal restarted, `claude attach` in
+another session, two tiny Haiku turns (a little of your plan's limits, or API usage). It passes its own hooks and status line with `--settings` and never edits
+`settings.json`, but it leaves a trust entry for its temp folder in `~/.claude.json` and the
+transcripts in `~/.claude/projects`. It is skipped (the reason printed) off macOS/Linux and while
+a Claude background supervisor already runs: stop your background sessions first. At the end it
+stops its own background sessions, and the supervisor only when it started it and no other
+background session is listed.
+
+The other tests use temporary data and config folders and never touch a running Mindal or your
 `~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
 Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). On Windows the E2E shells write the
