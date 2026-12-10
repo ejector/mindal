@@ -19,6 +19,8 @@ import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
 import { claudeProjectDir, listClaudeSessions } from './claude-sessions';
+import { attachedSessions } from './claude-attach';
+import { createProcessTableReader, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
 
@@ -57,6 +59,8 @@ export interface CoreOptions {
   /** Claude Code's config folder (its session files); default `CLAUDE_CONFIG_DIR` of the login-shell environment, or `<home>/.claude`. */
   claudeConfigDir?: string;
   backend?: PtyBackend;
+  /** The process table (`session.route` of background Claude reports); default a cached `ps`/PowerShell reader. */
+  processTable?: ProcessTableReader;
   /** Period of history snapshots for sessions with new output; default 30 s. */
   snapshotIntervalMs?: number;
   /** Debounce of state saves; default 200 ms. */
@@ -116,6 +120,13 @@ function optionalNumber(params: Params, key: string): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     throw new MindalError('invalid_params', `${key} must be a non-negative number`);
   }
+  return value;
+}
+
+function optionalText(params: Params, key: string): string | undefined {
+  const value = params?.[key];
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') throw new MindalError('invalid_params', `${key} must be a string`);
   return value;
 }
 
@@ -305,7 +316,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
   snapshotTimer.unref();
 
-  const dispatch = createDispatch(model, host);
+  const dispatch = createDispatch(model, host, { runId, processTable: options.processTable ?? createProcessTableReader() });
 
   const runningPrograms = async (ids: Iterable<SessionId>): Promise<Map<SessionId, string>> => {
     const checks = [...new Set(ids)].map(async (id): Promise<[SessionId, string | null]> => {
@@ -465,8 +476,44 @@ function restoreState(saved: ModelState): { state: ModelState; newShell: Set<Ses
   return { state: { ...saved, sessions }, newShell };
 }
 
+interface RouteContext {
+  runId: string;
+  processTable: ProcessTableReader;
+}
+
+/**
+ * `session.route`: the Mindal sessions a Claude Code hook or status line report applies to.
+ * `background` (a Claude session under Claude's background supervisor, named by `claudeSession`
+ * and/or `jobId`): every session whose PTY has a `claude attach <ref>` client of it and a command
+ * running now (a cached process table never routes to a session that already detached). Else
+ * the named session, or none when `runId` is given and is not this run's (a stale report).
+ */
+async function routeReport(model: Model, host: SessionHost, context: RouteContext, params: Params): Promise<{ sessions: SessionId[] }> {
+  const background = params?.background;
+  if (background !== undefined && background !== null && typeof background !== 'boolean') {
+    throw new MindalError('invalid_params', 'background must be a boolean');
+  }
+  const runId = optionalText(params, 'runId');
+  const claudeSession = optionalText(params, 'claudeSession');
+  const jobId = optionalText(params, 'jobId');
+  if (background === true) {
+    if (claudeSession === undefined && jobId === undefined) {
+      throw new MindalError('invalid_params', 'claudeSession or jobId is required for a background report');
+    }
+    const table = await context.processTable.read();
+    if (table === null) return { sessions: [] };
+    const candidates = attachedSessions(table, host.rootPids(), claudeSession, jobId);
+    const active = await Promise.all(
+      candidates.map(async (id) => model.getSession(id)?.state === 'running' && ((await host.get(id)?.commandActive()) ?? false)),
+    );
+    return { sessions: candidates.filter((_, i) => active[i]) };
+  }
+  if (runId !== undefined && runId !== context.runId) return { sessions: [] };
+  return { sessions: [model.resolveSession(params).id] };
+}
+
 /** The protocol methods served by the core (the API server and the IPC bridge call this). */
-function createDispatch(model: Model, host: SessionHost): Dispatch {
+function createDispatch(model: Model, host: SessionHost, route: RouteContext): Dispatch {
   /** A session's running process host; `exited` when it has exited. */
   const running = (session: Session): HostedSession => {
     const hosted = host.get(session.id);
@@ -494,6 +541,7 @@ function createDispatch(model: Model, host: SessionHost): Dispatch {
     'session.markSeen': (p) => model.markSeen(p),
     'session.setBar': (p) => model.setBar(p),
     'session.getBar': (p) => model.getBar(p),
+    'session.route': (p) => routeReport(model, host, route, p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);
       const lines = optionalNumber(p, 'lines');

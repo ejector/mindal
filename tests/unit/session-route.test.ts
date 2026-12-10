@@ -1,0 +1,200 @@
+// `session.route`: the Mindal sessions a Claude Code hook or status line report applies to, over a
+// core with a fake PTY backend and a fake process table.
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { startCore, type Core } from '../../src/core/core';
+import type { ProcessEntry, ProcessTableReader } from '../../src/core/process-table';
+import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
+import type { Session } from '../../src/core/protocol';
+
+const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
+const JOB = '9cb27d19';
+
+class FakePty implements PtyProcess {
+  foregroundName: string | null | undefined = null;
+  private dataListeners: Array<(data: string) => void> = [];
+  private exitListeners: Array<(e: PtyExit) => void> = [];
+  constructor(
+    readonly pid: number,
+    readonly options: PtySpawnOptions,
+  ) {}
+  write(): void {}
+  resize(): void {}
+  onData(listener: (data: string) => void): Disposable {
+    this.dataListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  onExit(listener: (exit: PtyExit) => void): Disposable {
+    this.exitListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  kill(): void {
+    this.exit(0);
+  }
+  async foreground(): Promise<string | null | undefined> {
+    return this.foregroundName;
+  }
+  print(data: string): void {
+    for (const l of this.dataListeners) l(data);
+  }
+  exit(exitCode: number): void {
+    for (const l of this.exitListeners.splice(0)) l({ exitCode });
+  }
+}
+
+class FakeBackend implements PtyBackend {
+  readonly spawned: FakePty[] = [];
+  private nextPid = 1000;
+  spawn(options: PtySpawnOptions): PtyProcess {
+    const p = new FakePty(this.nextPid++, options);
+    this.spawned.push(p);
+    return p;
+  }
+  last(): FakePty {
+    return this.spawned[this.spawned.length - 1]!;
+  }
+}
+
+class FakeTable implements ProcessTableReader {
+  rows: ProcessEntry[] | null = [];
+  reads = 0;
+  async read(): Promise<ProcessEntry[] | null> {
+    this.reads++;
+    return this.rows;
+  }
+  clear(): void {}
+}
+
+const roots: string[] = [];
+const cores: Core[] = [];
+
+afterEach(async () => {
+  for (const core of cores.splice(0)) await core.shutdown();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+async function setup() {
+  const root = mkdtempSync(join(tmpdir(), 'mindal-route-'));
+  roots.push(root);
+  const home = join(root, 'home');
+  mkdirSync(home);
+  const backend = new FakeBackend();
+  const table = new FakeTable();
+  const core = await startCore({
+    dataDir: join(root, 'data'),
+    home,
+    backend,
+    processTable: table,
+    shellOverride: '/bin/sh',
+    shellEnv: {},
+    loginEnv: {},
+    snapshotIntervalMs: 60_000,
+    host: { killGraceMs: 10 },
+  });
+  cores.push(core);
+  const first = core.model.listSessions(undefined)[0]!;
+  return { core, backend, table, first, firstPty: backend.spawned[0]! };
+}
+
+const route = (core: Core, params: Record<string, unknown>) => core.dispatch('session.route', params) as Promise<{ sessions: string[] }>;
+
+describe('session.route (not background)', () => {
+  it('gives the named session for the current run id or none, and nothing for a stale one', async () => {
+    const { core, first } = await setup();
+    expect(await route(core, { session: first.id })).toEqual({ sessions: [first.id] });
+    expect(await route(core, { session: first.id, runId: core.runId })).toEqual({ sessions: [first.id] });
+    expect(await route(core, { session: first.id, runId: 'deadbeefdeadbeef' })).toEqual({ sessions: [] });
+    expect(await route(core, { session: 's_gone', runId: 'deadbeefdeadbeef' })).toEqual({ sessions: [] });
+    expect(await route(core, { session: first.id, background: false, claudeSession: UUID })).toEqual({ sessions: [first.id] });
+  });
+
+  it('keeps not_found and invalid_params for the current run', async () => {
+    const { core } = await setup();
+    await expect(route(core, { session: 's_gone', runId: core.runId })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(route(core, {})).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { session: 's_x', runId: 5 })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { session: 's_x', background: 'yes' })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+});
+
+describe('session.route (background)', () => {
+  it('needs the Claude session or its job id', async () => {
+    const { core, table } = await setup();
+    await expect(route(core, { background: true })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { background: true, jobId: 7 })).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(table.reads).toBe(0);
+  });
+
+  it('routes to the sessions with a running attach client, by job id, UUID or prefix, never by the named session', async () => {
+    const { core, backend, table, first, firstPty } = await setup();
+    const second = (await core.dispatch('session.create', { workspace: first.workspace })) as Session;
+    const secondPty = backend.last();
+    const third = (await core.dispatch('session.create', { workspace: first.workspace })) as Session;
+    const thirdPty = backend.last();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: secondPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: secondPty.pid, commandLine: `claude attach ${JOB}` },
+      { pid: thirdPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5002, ppid: thirdPty.pid, commandLine: 'claude attach aaaaaaaa' },
+    ];
+    secondPty.foregroundName = 'claude';
+    thirdPty.foregroundName = 'claude';
+    const stale = { session: first.id, runId: 'deadbeefdeadbeef' };
+    expect(await route(core, { ...stale, background: true, claudeSession: UUID, jobId: JOB })).toEqual({ sessions: [second.id] });
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [second.id] });
+    expect(await route(core, { background: true, claudeSession: UUID })).toEqual({ sessions: [second.id] });
+
+    table.rows[2]!.commandLine = `node /usr/local/bin/claude attach ${UUID.slice(0, 10).toUpperCase()}`;
+    expect(await route(core, { background: true, claudeSession: UUID, jobId: JOB })).toEqual({ sessions: [second.id] });
+    // A job id alone cannot match a longer UUID prefix.
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
+    expect(await route(core, { background: true, claudeSession: 'bbbbbbbb-0000-0000-0000-000000000000' })).toEqual({ sessions: [] });
+  });
+
+  it('leaves out sessions whose command has ended (a stale table) and exited sessions', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    const params = { background: true, claudeSession: UUID, jobId: JOB };
+    // No shell marks: the PTY's foreground decides.
+    firstPty.foregroundName = null;
+    expect(await route(core, params)).toEqual({ sessions: [] });
+    firstPty.foregroundName = undefined; // cannot tell, no OSC 133 C seen
+    expect(await route(core, params)).toEqual({ sessions: [] });
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, params)).toEqual({ sessions: [first.id] });
+    // With shell marks, they decide: C runs a command until D or A.
+    firstPty.foregroundName = undefined;
+    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07');
+    expect(await route(core, params)).toEqual({ sessions: [] });
+    firstPty.print('\x1b]133;C\x07');
+    expect(await route(core, params)).toEqual({ sessions: [first.id] });
+    firstPty.print('\x1b]133;D;0\x07');
+    expect(await route(core, params)).toEqual({ sessions: [] });
+    firstPty.print('\x1b]133;C\x07');
+    expect(await route(core, params)).toEqual({ sessions: [first.id] });
+    firstPty.exit(0);
+    expect(await route(core, params)).toEqual({ sessions: [] });
+  });
+
+  it('routes to an exec session that runs the attach client itself', async () => {
+    const { core, backend, table, first } = await setup();
+    const exec = (await core.dispatch('session.create', { workspace: first.workspace, exec: `claude attach ${JOB}` })) as Session;
+    await expect.poll(() => backend.spawned.length).toBe(2);
+    const execPty = backend.last();
+    execPty.foregroundName = null;
+    table.rows = [{ pid: execPty.pid, ppid: 1, commandLine: `claude attach ${JOB}` }];
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [exec.id] });
+  });
+
+  it('routes nowhere when the process table cannot be read', async () => {
+    const { core, table } = await setup();
+    table.rows = null;
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
+  });
+});

@@ -83,8 +83,8 @@ Claude bg session process (env: run 1, session A) → hook `sh -c 'mindal status
 - [x] `PtyProcess.pid` and `SessionHost` access to each running session's root pid
 
 ### Task 3: Attach clients and `session.route`
-- [ ] `src/core/claude-attach.ts`: `parseClaudeAttach`, `refMatches`, `attachedSessions` with unit tests (native binary, versions path, node/bun script, Windows quoted path, options before `attach`, non-matching commands, UUID prefix rules)
-- [ ] Core dispatch `session.route` (rules of Architecture 6) with unit/integration tests over run-core and fake attach processes (a script named `claude` run as `claude attach <id>`)
+- [x] `src/core/claude-attach.ts`: `parseClaudeAttach`, `refMatches`, `attachedSessions` with unit tests (native binary, versions path, node/bun script, Windows quoted path, options before `attach`, non-matching commands, UUID prefix rules)
+- [x] Core dispatch `session.route` (rules of Architecture 6) with unit/integration tests over run-core and fake attach processes (a script named `claude` run as `claude attach <id>`)
 
 ### Task 4: Hooks and the status line use the routing (user-facing)
 - [ ] Add `CLAUDE_JOB_DIR` to what `sanitizeEnv` (session envs) and `tests/test-env.ts` `sanitizedEnv()` remove

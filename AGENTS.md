@@ -107,6 +107,8 @@ src/
     claude-sessions.ts  the recent Claude Code sessions of a folder for the sidebar's resume
                         submenu: reads `<claude config dir>/projects/<folder>/*.jsonl`, never
                         writes (plain Node; `startCore`'s `claudeConfigDir`, `Core.claudeSessions`)
+    claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
+                        a background Claude session (`session.route`; no I/O)
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
     cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots

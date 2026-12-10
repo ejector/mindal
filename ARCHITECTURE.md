@@ -71,6 +71,7 @@ window draws under the selected session's terminal; plan in
 | Model | `src/core/model.ts` | workspaces and sessions, operations, events, name resolution, defaults, status rules, session bars | **implemented** (state only; processes follow its events) |
 | Bar items | `src/core/bar.ts` | checking and normalizing a session's bar items (`parseBarItems`), the text of a meter, a countdown, a time and the line (`meterText`, `formatRemaining`, `timeText`, `barItemText`, `barText`, `joinBarParts`), which items are shown when (`itemVisible`, `countdownTarget`, `timeTarget`) and the line's next change (`nextBarChange`); no Node APIs: the renderer and the CLI import it | **implemented** |
 | Claude sessions | `src/core/claude-sessions.ts` | the recent Claude Code sessions of a folder for the sidebar's resume submenu: `claudeProjectDir`, `parseClaudeSession`, `listClaudeSessions` (host-free, async, reads Claude's own `.jsonl` files, never writes) | **implemented** |
+| Claude attach clients | `src/core/claude-attach.ts` | `parseClaudeAttach` (the ref of a `claude attach <ref>` command line: `claude`, `.exe`, `…/claude/versions/<v>`, `node`/`bun` with Claude Code's script, Windows quoting), `refMatches` (job id, or a UUID prefix of 8+ characters), `attachedSessions` (the Mindal sessions whose PTY root is an ancestor of a matching client); host-free, no I/O | **implemented** |
 | Settings | `src/core/settings-table.ts`, `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment) and their defaults (`defaultSettings`) in `settings-table.ts` (no Node APIs, no YAML: the Model's defaults come from there), parsing with errors (`parseSettings`), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettings`, `ensureSettingsFile`), the file a write goes to through a symbolic link (`linkTarget`) and editing one value in place (`setSettingInText`); the window's CSS variables and message from them (`app-settings.ts`, no DOM) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
@@ -343,6 +344,14 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   workspace?, key}` → `{ok: true}`, after `exited` / unknown-key checks and `agentInput` (clears
   `reported`, resets `blocked`/`done`). Anything else is `invalid_params` `Unknown method: <name>`
   (`session.wait` and `events.subscribe` belong to a connection: the API server serves them).
+  `session.route {session?, workspace?, runId?, claudeSession?, jobId?, background?}` →
+  `{sessions}` (internal, not in `skill.md`): the sessions a Claude Code hook or status line
+  report applies to. `background: true` (needs `claudeSession` or `jobId`): the sessions whose
+  PTY root pid is an ancestor of a `claude attach <ref>` process of that Claude session
+  (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`) and
+  that run a command now (`HostedSession.commandActive()`); none when the table cannot be read.
+  Otherwise the named session (`not_found` as usual), or `[]` when `runId` is given and is not
+  `core.runId` (a stale report).
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
   what closing those sessions would stop, checked in parallel: a running exec session's program
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
