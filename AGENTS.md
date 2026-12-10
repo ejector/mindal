@@ -85,7 +85,7 @@ Tests must never touch the real user setup:
 | `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
-| `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing against the real `claude` (`tests/real-claude/`, real login, two Haiku turns; skipped without the variable or while a Claude supervisor runs) |
+| `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing against the real `claude` (`tests/real-claude/`, real login, two Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
 | `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
 | `npm run test:packaged` | Playwright smoke test of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable) |
@@ -125,8 +125,8 @@ src/
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
                         a background Claude session (`session.route`; no I/O)
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
-                        parsers, a 1 s cached reader with one shared read (`session.route`,
-                        hook-guard)
+                        parsers and a 1 s cached reader with one shared read (`session.route`);
+                        hook-guard reuses the `ps` arguments and parser
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
     cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
     persistence.ts      state.json, history snapshots
@@ -243,9 +243,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `MINDAL_APP_PID` is the test's PID so the nested-claude walk stops there
   (`tests/integration/claude-hooks.test.ts`, `tests/integration/bar-report.test.ts`;
   `tests/integration/background-report.test.ts` for stale run ids and background reports routed
-  to fake `claude attach` clients, a script named `claude` run as `claude attach <id>`;
+  to fake `claude attach` clients;
   `tests/integration/session-route.test.ts` for `session.route` itself). A fake `claude` is a symlink to `/bin/bash` named `claude` (`ps` shows that
-  name); keep a shell between two fake `claude` processes, or they count as one.
+  name); keep a shell between two fake `claude` processes, or they count as one. Fake attach
+  clients are a Node script named `claude`, run as `claude attach <id>` (ps shows
+  `<node> …/claude attach <id>`).
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
