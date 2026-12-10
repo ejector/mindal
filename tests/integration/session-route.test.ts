@@ -56,15 +56,9 @@ async function waitForRead(id: string, needle: string): Promise<string> {
 const route = (params: Record<string, unknown>) => client.call('session.route', params) as Promise<{ sessions: string[] }>;
 
 describe.runIf(posix)('session.route (run-core, real process table)', () => {
-  it('routes a stale run id nowhere and the current one to its session', async () => {
+  it('refuses a call that is not for a background report', async () => {
     const id = await newSession('plain');
-    await core.cli(['session', 'write', id, 'echo RUN=$MINDAL_RUN_ID\n']);
-    const text = await waitForRead(id, 'RUN=');
-    const runId = /RUN=([0-9a-f]{16})/.exec(text)?.[1];
-    expect(runId).toBeDefined();
-    expect(await route({ session: id, runId })).toEqual({ sessions: [id] });
-    expect(await route({ session: id })).toEqual({ sessions: [id] });
-    expect(await route({ session: id, runId: '0000000000000000' })).toEqual({ sessions: [] });
+    await expect(route({ session: id })).rejects.toMatchObject({ payload: { code: 'invalid_params' } });
   });
 
   it('routes a background report to the session with the attach client, by job id, UUID and prefix, until it ends', async () => {

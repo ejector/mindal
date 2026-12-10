@@ -100,4 +100,26 @@ describe('cachedReader', () => {
     expect(await first).toBe(1);
     expect(await reader.read()).toBe(2);
   });
+
+  it('shares a read in flight, but a read after a clear starts a new one instead of joining it', async () => {
+    const releases: Array<() => void> = [];
+    let reads = 0;
+    const reader = cachedReader(async () => {
+      const n = ++reads;
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return n;
+    }, 1000);
+    const a = reader.read();
+    const b = reader.read();
+    expect(reads).toBe(1);
+    reader.clear();
+    const c = reader.read();
+    const d = reader.read();
+    expect(reads).toBe(2);
+    for (const release of releases) release();
+    expect([await a, await b, await c, await d]).toEqual([1, 1, 2, 2]);
+    // The read started after the clear fills the cache.
+    expect(await reader.read()).toBe(2);
+    expect(reads).toBe(2);
+  });
 });

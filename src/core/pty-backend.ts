@@ -86,13 +86,21 @@ const isWindows = process.platform === 'win32';
  */
 function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
   let run: Promise<T | undefined> | null = null;
+  const read = psReader(columns, parse);
   return () =>
-    (run ??= new Promise<T | undefined>((resolve) => {
+    (run ??= read().finally(() => {
+      run = null;
+    }));
+}
+
+/** One run of `ps -A -o <columns>` per call, parsed; undefined when `ps` fails. */
+function psReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
+  return () =>
+    new Promise<T | undefined>((resolve) => {
       execFile('ps', ['-A', '-o', columns], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
-        run = null;
         resolve(error ? undefined : parse(stdout));
       });
-    }));
+    });
 }
 
 /** The process table as `pid ppid pgid start` lines (start: the start time, `lstart`); undefined when `ps` fails. */
@@ -204,8 +212,10 @@ export const FOREGROUND_CACHE_MS = 1000;
 
 /**
  * Foreground rows with a short cache, shared by every PTY: a read that finished less than `cacheMs`
- * ago, else a new read (shared with one in flight). `clear` forgets the table; a read in flight
- * when it is called does not fill the cache. A failed read is not cached.
+ * ago, else a new read (shared with one in flight; `read` itself must not share runs). `clear`
+ * forgets the table: a read in flight when it is called does not fill the cache, and the next read
+ * starts a new run instead of joining it (an OSC 133 C clears it, so a `claude attach` just
+ * started shows). A failed read is not cached.
  */
 export function cachedReader<T>(
   read: () => Promise<T | undefined>,
@@ -213,23 +223,33 @@ export function cachedReader<T>(
   now: () => number = Date.now,
 ): { read(): Promise<T | undefined>; clear(): void } {
   let cached: { value: T; at: number } | null = null;
+  let inFlight: Promise<T | undefined> | null = null;
   let generation = 0;
   return {
-    async read() {
-      if (cached && now() - cached.at < cacheMs) return cached.value;
+    read() {
+      if (cached && now() - cached.at < cacheMs) return Promise.resolve(cached.value);
+      if (inFlight) return inFlight;
       const started = generation;
-      const value = await read();
-      if (value !== undefined && started === generation) cached = { value, at: now() };
-      return value;
+      const promise: Promise<T | undefined> = read()
+        .then((value) => {
+          if (value !== undefined && started === generation) cached = { value, at: now() };
+          return value;
+        })
+        .finally(() => {
+          if (inFlight === promise) inFlight = null;
+        });
+      inFlight = promise;
+      return promise;
     },
     clear() {
       generation++;
       cached = null;
+      inFlight = null;
     },
   };
 }
 
-const cachedForegroundRows = cachedReader(readForegroundRows, FOREGROUND_CACHE_MS);
+const cachedForegroundRows = cachedReader(psReader('pid=,pgid=,tpgid=,comm=', parseForegroundTable), FOREGROUND_CACHE_MS);
 
 /**
  * The program name shown for a `comm`, without a login shell's leading `-`: the basename of the

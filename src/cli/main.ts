@@ -89,8 +89,8 @@ interface Context {
   print: (line: string) => void;
   /**
    * All of stdin as text: empty for a terminal; with `timeoutMs`, what came in by then when stdin
-   * has not ended (`bar report` reads the status line JSON, the SessionEnd hook's `status set idle --hook`
-   * the hook's JSON).
+   * has not ended (`bar report` reads the status line JSON, every `status set --hook` the hook's
+   * JSON: `session_id`, and `reason` for SessionEnd).
    */
   readStdin: (timeoutMs?: number) => Promise<string>;
   /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
@@ -246,7 +246,7 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
   return items;
 }
 
-/** How long the SessionEnd hook's `status set idle --hook` waits for the hook's JSON on stdin. */
+/** How long every `status set --hook` waits for the hook's JSON on stdin (`session_id`, and `reason` for SessionEnd). */
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**

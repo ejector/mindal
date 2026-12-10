@@ -128,16 +128,7 @@ async function setup(routedCheckMs = 60_000) {
 
 const route = (core: Core, params: Record<string, unknown>) => core.dispatch('session.route', params) as Promise<{ sessions: string[] }>;
 
-describe('session.route (not background)', () => {
-  it('gives the named session for the current run id or none, and nothing for a stale one', async () => {
-    const { core, first } = await setup();
-    expect(await route(core, { session: first.id })).toEqual({ sessions: [first.id] });
-    expect(await route(core, { session: first.id, runId: core.runId })).toEqual({ sessions: [first.id] });
-    expect(await route(core, { session: first.id, runId: 'deadbeefdeadbeef' })).toEqual({ sessions: [] });
-    expect(await route(core, { session: 's_gone', runId: 'deadbeefdeadbeef' })).toEqual({ sessions: [] });
-    expect(await route(core, { session: first.id, background: false, claudeSession: UUID })).toEqual({ sessions: [first.id] });
-  });
-
+describe('run ids and session.route without background', () => {
   it('drops a setStatus/getBar/setBar whose run id is not the current one, before resolving its session', async () => {
     const { core, first } = await setup();
     const stale = { session: first.id, runId: 'deadbeefdeadbeef' };
@@ -153,12 +144,13 @@ describe('session.route (not background)', () => {
     await expect(core.dispatch('session.getBar', { session: first.id, runId: 5 })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
-  it('keeps not_found and invalid_params for the current run', async () => {
-    const { core } = await setup();
-    await expect(route(core, { session: 's_gone', runId: core.runId })).rejects.toMatchObject({ code: 'not_found' });
-    await expect(route(core, {})).rejects.toMatchObject({ code: 'invalid_params' });
-    await expect(route(core, { session: 's_x', runId: 5 })).rejects.toMatchObject({ code: 'invalid_params' });
-    await expect(route(core, { session: 's_x', background: 'yes' })).rejects.toMatchObject({ code: 'invalid_params' });
+  it('session.route is for background reports only', async () => {
+    const { core, table, first } = await setup();
+    await expect(route(core, { session: first.id })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { session: first.id, runId: core.runId })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { session: first.id, background: false, claudeSession: UUID })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { background: 'yes', claudeSession: UUID })).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(table.reads).toBe(0);
   });
 });
 
@@ -209,30 +201,22 @@ describe('session.route (background)', () => {
     // No shell marks: the PTY's foreground decides.
     firstPty.foregroundName = null;
     expect(await route(core, params)).toEqual({ sessions: [] });
-    // Cannot tell, no OSC 133 C seen: a fresh table decides (the cached one may be stale).
+    // Cannot tell, no OSC 133 C seen: the client in the cached table counts (no fresh read).
     firstPty.foregroundName = undefined;
-    const shellOnly = [table.rows[0]!];
-    table.freshRows = shellOnly;
-    expect(await route(core, params)).toEqual({ sessions: [] });
-    table.freshRows = undefined; // the fresh table still has the client
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
     firstPty.foregroundName = 'claude';
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
-    // Where the PTY cannot tell, a pending C runs a command until D or A; without one, the fresh
-    // table (here without the client) decides.
+    // Where the PTY cannot tell, the marks do: a C seen and then D or A means no command runs.
     firstPty.foregroundName = undefined;
-    table.freshRows = shellOnly;
-    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07');
-    expect(await route(core, params)).toEqual({ sessions: [] });
-    firstPty.print('\x1b]133;C\x07');
+    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
     firstPty.print('\x1b]133;D;0\x07');
     expect(await route(core, params)).toEqual({ sessions: [] });
     firstPty.print('\x1b]133;C\x07');
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
+    expect(table.freshReads).toBe(0);
     // A shell that sends A and D but no C for the line (pwsh without PSReadLine, a compound-only
     // bash line): the PTY's foreground still decides.
-    table.freshRows = undefined;
     firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
     firstPty.foregroundName = 'claude';
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
@@ -254,23 +238,22 @@ describe('session.route (background)', () => {
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
   });
 
-  it('routes by a fresh table where the PTY cannot tell its foreground and no marks come (Windows: cmd.exe, pwsh without PSReadLine)', async () => {
+  it('routes by the cached table, with no fresh read, where the PTY cannot tell its foreground and no marks come (Windows: cmd.exe, pwsh without PSReadLine)', async () => {
     const { core, table, first, firstPty } = await setup();
     table.rows = [
       { pid: firstPty.pid, ppid: 1, commandLine: 'pwsh.exe' },
       { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
     ];
+    table.freshRows = [table.rows[0]!];
     firstPty.foregroundName = undefined;
     firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07PS> ');
-    const freshReads = table.freshReads;
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    expect(table.freshReads).toBe(freshReads + 1); // one fresh read
-    // A cached table that still names a client that has ended: the fresh one decides.
-    table.freshRows = [table.rows[0]!];
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    expect(table.freshReads).toBe(0);
+    // The cached table without the client routes nowhere.
+    table.rows = [table.rows[0]!];
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
-    // A fresh table that cannot be read routes nowhere.
-    table.freshRows = null;
-    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
+    expect(table.freshReads).toBe(0);
   });
 
   it('reads no fresh table when the cached one names no session; any command start or end clears the cache', async () => {

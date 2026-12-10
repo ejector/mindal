@@ -208,10 +208,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const routed = new Map<SessionId, number>();
   /** Command ends (OSC 133) seen per session: a check that awaited across one is out of date. */
   const commandEnds = new Map<SessionId, number>();
+  /** Resets a routed session (its command ended); the caller clears the process-table cache. */
   const endRouted = (id: SessionId): void => {
     routes.delete(id);
     if (!routed.delete(id)) return;
-    processTable.clear();
     if (model.getSession(id)?.state !== 'running') return;
     model.setStatus({ session: id, state: 'idle' });
     model.setBar({ session: id, items: [] });
@@ -402,7 +402,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         const hosted = host.get(id);
         const activity = hosted ? await hosted.commandActivity() : false;
         const active = activity ?? (await fresh())?.includes(id) ?? true;
-        if (!active && routed.get(id) === stamp && (commandEnds.get(id) ?? 0) === ends) endRouted(id);
+        if (!active && routed.get(id) === stamp && (commandEnds.get(id) ?? 0) === ends) {
+          processTable.clear();
+          endRouted(id);
+        }
       }),
     );
   };
@@ -476,18 +479,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       return backgroundClaudeJobs(configDir, claudeProcessCheck(table));
     },
     claudeAttachSessions: async (jobs) => {
-      // One table for every job, also where a session cannot tell whether a command runs: the menu
-      // reads no fresh table (`backgroundClaudeJobs` read this one just before).
+      // One table for every job (`backgroundClaudeJobs` read this one just before).
       const endsBefore = new Map(commandEnds);
       const table = await processTable.read();
       const roots = host.rootPids();
-      const find = (t: ProcessEntry[], r: Map<SessionId, number>, job: { sessionId: string; jobId: string }) =>
-        attachedSessions(t, r, job.sessionId, job.jobId);
       const result = new Map<string, SessionId[]>();
       await Promise.all(
         jobs.map(async (job) => {
           const sessions =
-            table === null ? [] : await attachedNow(model, host, routeContext, endsBefore, table, (t) => find(t, roots, job), async () => find(table, roots, job));
+            table === null ? [] : await attachedNow(model, host, routeContext, endsBefore, attachedSessions(table, roots, job.sessionId, job.jobId));
           result.set(job.sessionId, sessions);
         }),
       );
@@ -630,25 +630,23 @@ function freshTableSessions(
 }
 
 /**
- * The running Mindal sessions that `find` names in `table` (the sessions with a `claude attach`
- * client of one Claude session) and that run a command now (a cached process table never names a
+ * The `candidates` (the sessions a process table names with a `claude attach` client of one
+ * Claude session) that are running and run a command now (a cached process table never names a
  * session that already detached; any session's command start or end clears the cache, so a new
  * attach client shows in the next read).
  * Where a session cannot tell whether a command runs (no PTY foreground, no pending OSC 133 C:
- * cmd.exe, PowerShell without PSReadLine), `decide` does (`session.route`: a fresh process table,
- * the client still under its root counts as the running command; null: unreadable).
+ * cmd.exe, PowerShell without PSReadLine), the client the table names under its root counts as
+ * the running command (no fresh read: a detach the cached table missed is reset by the 2 s routed
+ * check).
  */
 async function attachedNow(
   model: Model,
   host: SessionHost,
   context: Pick<RouteContext, 'commandEnds'>,
   endsBefore: ReadonlyMap<SessionId, number>,
-  table: ProcessEntry[],
-  find: (table: ProcessEntry[]) => SessionId[],
-  decide: () => Promise<SessionId[] | null>,
+  candidates: SessionId[],
 ): Promise<SessionId[]> {
-  const candidates = find(table);
-  // A command that ended since `endsBefore` (taken before `table` was read: a read in flight can
+  // A command that ended since `endsBefore` (taken before the table was read: a read in flight can
   // deliver a table from before a detach) or while its session is checked (OSC 133 D/A parsed
   // during the await) drops the session: routed after the end, it would never be reset.
   const active = await Promise.all(
@@ -658,7 +656,7 @@ async function attachedNow(
       if (model.getSession(id)?.state !== 'running') return false;
       const hosted = host.get(id);
       const activity = hosted ? await hosted.commandActivity() : false;
-      if (!(activity ?? (await decide())?.includes(id) ?? false)) return false;
+      if (activity === false) return false;
       return model.getSession(id)?.state === 'running' && (context.commandEnds.get(id) ?? 0) === ends;
     }),
   );
@@ -666,36 +664,25 @@ async function attachedNow(
 }
 
 /**
- * `session.route`: the Mindal sessions a Claude Code hook or status line report applies to.
- * `background` (a Claude session under Claude's background supervisor, named by `claudeSession`
- * and/or `jobId`): every session whose PTY has a `claude attach <ref>` client of it and a command
- * running now (a cached process table never routes to a session that already detached); they
- * join `routes` (a later `background` setStatus/setBar may apply to them). Else the named
- * session, or none when `runId` is given and is not this run's (a stale report).
+ * `session.route` (internal, CLI-only; `background: true` required): the Mindal sessions a report
+ * of a Claude session under Claude's background supervisor (named by `claudeSession` and/or
+ * `jobId`) applies to: every session whose PTY has a `claude attach <ref>` client of it and a
+ * command running now (a cached process table never routes to a session that already detached);
+ * they join `routes` (a later `background` setStatus/setBar may apply to them).
  */
 async function routeReport(model: Model, host: SessionHost, context: RouteContext, params: Params): Promise<{ sessions: SessionId[] }> {
-  const background = params?.background;
-  if (background !== undefined && background !== null && typeof background !== 'boolean') {
-    throw new MindalError('invalid_params', 'background must be a boolean');
-  }
-  const runId = optionalText(params, 'runId');
+  if (params?.background !== true) throw new MindalError('invalid_params', 'session.route needs background: true');
   const claudeSession = optionalText(params, 'claudeSession');
   const jobId = optionalText(params, 'jobId');
-  if (background === true) {
-    if (claudeSession === undefined && jobId === undefined) {
-      throw new MindalError('invalid_params', 'claudeSession or jobId is required for a background report');
-    }
-    const endsBefore = new Map(context.commandEnds);
-    const table = await context.processTable.read();
-    if (table === null) return { sessions: [] };
-    const find = (t: ProcessEntry[], roots: Map<SessionId, number>) => attachedSessions(t, roots, claudeSession, jobId);
-    const fresh = freshTableSessions(context.processTable, host, find);
-    const sessions = await attachedNow(model, host, context, endsBefore, table, (t) => find(t, host.rootPids()), fresh);
-    for (const id of sessions) context.routes.add(id);
-    return { sessions };
+  if (claudeSession === undefined && jobId === undefined) {
+    throw new MindalError('invalid_params', 'claudeSession or jobId is required for a background report');
   }
-  if (runId !== undefined && runId !== context.runId) return { sessions: [] };
-  return { sessions: [model.resolveSession(params).id] };
+  const endsBefore = new Map(context.commandEnds);
+  const table = await context.processTable.read();
+  if (table === null) return { sessions: [] };
+  const sessions = await attachedNow(model, host, context, endsBefore, attachedSessions(table, host.rootPids(), claudeSession, jobId));
+  for (const id of sessions) context.routes.add(id);
+  return { sessions };
 }
 
 /** The protocol methods served by the core (the API server and the IPC bridge call this). */
