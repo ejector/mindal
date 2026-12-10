@@ -532,8 +532,9 @@ export const COMMANDS: Command[] = [
     details: [
       `States: ${STATUS_STATES.join(', ')}.`,
       '--hook is for Claude Code hooks (`mindal setup claude` installs them). The hook\'s JSON is',
-      `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms; the Claude session id in`,
-      'it decides where the status goes:',
+      `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s`,
+      'background supervisor (CLAUDE_JOB_DIR set) or for `idle`; the Claude session id in it',
+      'decides where the status goes:',
       '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
       '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
       '    (not the session named), none when it is not attached; a session goes back to idle',
@@ -561,7 +562,10 @@ export const COMMANDS: Command[] = [
       if (msg !== undefined) params.msg = msg;
       if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
       // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
-      const input = await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS);
+      // Read only where it matters: the Claude session id for a report under the background
+      // supervisor, `reason` for the SessionEnd hook. Any other hook waits for nothing.
+      const needsInput = !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle';
+      const input = needsInput ? await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS) : '';
       const routed = await routeReport(
         { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
         { env: ctx.env, call: ctx.call },

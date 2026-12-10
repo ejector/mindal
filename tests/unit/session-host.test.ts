@@ -774,6 +774,24 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
     answer('sleep');
     expect(await check).toBeNull();
   });
+
+  it('repeated checks by the marks leave no exit waiter behind, and an exit still ends a pending one', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.foreground = async () => undefined;
+    const waiters = (): number => (s as unknown as { exitWaiters: unknown[] }).exitWaiters.length;
+    p.output('\x1b]133;C\x07');
+    for (let i = 0; i < 5; i++) {
+      expect(await s.runningProgram()).toBe('');
+      expect(await s.commandActivity()).toBe(true);
+    }
+    expect(waiters()).toBe(0);
+    const pending = s.commandActivity();
+    p.exit({ exitCode: 0 });
+    expect(await pending).toBe(false);
+    expect(waiters()).toBe(0);
+  });
 });
 
 describe('SessionHost restore', () => {

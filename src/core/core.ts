@@ -390,8 +390,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // foreground or a fresh process table let `session.route` in): routed sessions (a background
   // report applied) are checked on a
   // timer as well, and one whose command no longer runs is reset as a command end would. Where the
-  // session cannot tell (no foreground, no pending C), a fresh process table decides: a session
-  // with no `claude attach` client under its root is reset; an unreadable table keeps it. A check
+  // session cannot tell (no foreground, no pending C), or a program runs in a session that never
+  // sent an OSC 133 C (it may be another program than the attach client), a fresh process table
+  // decides: a session with no `claude attach` client under its root is reset; an unreadable
+  // table keeps it. A check
   // skips a session that was routed again or saw a command end while it awaited.
   let routedCheckPending = false;
   const checkRouted = async (): Promise<void> => {
@@ -401,7 +403,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         const ends = commandEnds.get(id) ?? 0;
         const hosted = host.get(id);
         const activity = hosted ? await hosted.commandActivity() : false;
-        const active = activity ?? (await fresh())?.includes(id) ?? true;
+        // Without command marks a running foreground program may be another one (`vim` after the
+        // attach client ended): the fresh table must still name an attach client under the session.
+        const unmarked = activity === true && hosted !== undefined && !hosted.marksCommands;
+        const active = activity === null || unmarked ? ((await fresh())?.includes(id) ?? true) : activity;
         if (!active && routed.get(id) === stamp && (commandEnds.get(id) ?? 0) === ends) {
           processTable.clear();
           endRouted(id);

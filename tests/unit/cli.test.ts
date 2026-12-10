@@ -692,4 +692,34 @@ describe('routed background reports (status set --hook, bar report)', () => {
     });
     await expect(other.run).rejects.toThrow('boom');
   });
+
+  it('status set --hook reads stdin only under the background supervisor or for idle', async () => {
+    const reads = async (state: string, hookEnv: Record<string, string | undefined>): Promise<number> => {
+      let count = 0;
+      const parsed = command(['status', 'set', 's_named', state, '--hook']);
+      await parsed.command
+        .run({
+          args: parsed.args,
+          options: parsed.options,
+          json: false,
+          env: hookEnv,
+          cwd: root,
+          print: () => {},
+          readStdin: async () => {
+            count++;
+            return '';
+          },
+          call: async () => ({ sessions: [] }),
+          connection: async () => {
+            throw new Error('no connection');
+          },
+        })
+        .catch(() => undefined);
+      return count;
+    };
+    const plain = { ...env, CLAUDE_JOB_DIR: undefined };
+    expect(await reads('working', plain)).toBe(0);
+    expect(await reads('idle', plain)).toBe(1);
+    expect(await reads('working', env)).toBe(1);
+  });
 });

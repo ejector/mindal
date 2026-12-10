@@ -168,6 +168,8 @@ export class HostedSession {
   private sawOutput = false;
   /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
   private commandRunning = false;
+  /** An OSC 133 C arrived at least once: the shell marks its command lines. */
+  private sawCommandStart = false;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
@@ -204,6 +206,7 @@ export class HostedSession {
       const mark = data.split(';', 1)[0];
       if (mark === 'C') {
         this.commandRunning = true;
+        this.sawCommandStart = true;
         if (!this.killRequested) host.report('onCommandStart', this.id);
       } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
         this.commandRunning = false;
@@ -418,8 +421,7 @@ export class HostedSession {
     }
     if (this._state !== 'running' || this.pty !== pty) return null;
     if (name !== undefined) return name;
-    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
-    await Promise.race([this.flush(), this.whenExited()]);
+    await this.flushUntilExit();
     return this._state === 'running' && this.commandRunning ? '' : null;
   }
 
@@ -445,10 +447,18 @@ export class HostedSession {
     }
     if (this._state !== 'running' || this.pty !== pty) return false;
     if (name !== undefined) return name !== null;
-    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
-    await Promise.race([this.flush(), this.whenExited()]);
+    await this.flushUntilExit();
     if (this._state !== 'running') return false;
     return this.commandRunning ? true : null;
+  }
+
+  /**
+   * Whether the shell marks its command lines (an OSC 133 C has arrived): its command end is then
+   * seen from the marks. Without them a foreground program may be another one than the command a
+   * caller cares about (a `vim` started after a `claude attach` ended).
+   */
+  get marksCommands(): boolean {
+    return this.sawCommandStart;
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
@@ -509,6 +519,23 @@ export class HostedSession {
   /** Resolves once the headless terminal has parsed everything written so far. */
   flush(): Promise<void> {
     return new Promise((resolve) => this.terminal.write('', resolve));
+  }
+
+  /**
+   * Resolves once the marks of the output so far are parsed, or at the exit (the terminal disposed);
+   * its exit waiter is removed when the flush resolves first, so repeated calls leave nothing behind.
+   */
+  private flushUntilExit(): Promise<void> {
+    if (this._state === 'exited') return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        const i = this.exitWaiters.indexOf(done);
+        if (i >= 0) this.exitWaiters.splice(i, 1);
+        resolve();
+      };
+      this.exitWaiters.push(done);
+      this.terminal.write('', done);
+    });
   }
 
   /** Resolves when the process has exited. */

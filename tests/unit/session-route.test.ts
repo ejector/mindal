@@ -373,6 +373,31 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(status(core, first.id)).toBe('idle');
   });
 
+  it('goes back to idle when another program follows the attach client in a shell without OSC 133 marks', async () => {
+    const { core, table, first, firstPty } = await setup(20);
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    // Still attached: the fresh tables show the client, nothing changes.
+    const freshReads = table.freshReads;
+    await expect.poll(() => table.freshReads).toBeGreaterThanOrEqual(freshReads + 2);
+    expect(status(core, first.id)).toBe('working');
+    // An unreadable table keeps it.
+    table.freshRows = null;
+    const nullReads = table.freshReads;
+    await expect.poll(() => table.freshReads).toBeGreaterThanOrEqual(nullReads + 2);
+    expect(status(core, first.id)).toBe('working');
+    // The client ends and `vim` runs in the foreground: the fresh table has no attach client.
+    table.freshRows = undefined;
+    firstPty.foregroundName = 'vim';
+    table.rows = [shell, { pid: 5002, ppid: firstPty.pid, commandLine: 'vim notes.txt' }];
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+    expect(bar(core, first.id)).toEqual([]);
+  });
+
   it('goes back to idle when the attach client ends where the PTY cannot tell its foreground and no marks come', async () => {
     const { core, table, first, firstPty } = await setup(20);
     const shell = { pid: firstPty.pid, ppid: 1, commandLine: 'cmd.exe' };

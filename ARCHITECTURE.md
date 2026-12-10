@@ -334,7 +334,9 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   end without OSC 133 marks (no shell integration; `session.route` let it in by the PTY's
   foreground or the cached process table), so every 2 s (`routedCheckMs`) the routed sessions'
   `commandActivity()` is checked too, and one whose command no longer runs is reset the same way;
-  where it cannot tell, one fresh process-table read (`readFresh`) per check decides: a session
+  where it cannot tell, or a program runs in a session that never sent an OSC 133 C (it may be
+  another program, `vim` after a detach), one fresh process-table read (`readFresh`) per check
+  decides: a session
   with no `claude attach` client under its root is reset, an unreadable table keeps it. A check
   skips a session routed again or with a command end while it awaited.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
@@ -1072,7 +1074,8 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   bar, anything else (also empty, cut or invalid input) clears it, so a hand-run
   `status set idle --hook` never hangs.
 - Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
-  (read always for a hook, same 500 ms bound) or the status line JSON gives `session_id`. A
+  (read for a hook only with `CLAUDE_JOB_DIR` set or for `idle`, same 500 ms bound; any other
+  hook reads no stdin) or the status line JSON gives `session_id`. A
   background report (`CLAUDE_JOB_DIR`'s last part, lower case, is a valid job id —
   `isClaudeJobId`, the rule `backgroundClaudeJobs` uses — and equals the first 8 characters of
   `session_id`, lower case) skips the nested-claude guard and goes to every session `session.route
