@@ -17,7 +17,7 @@ import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type 
 import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
-import { ConnectionLostError, dataDirFrom, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
+import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
 import { hookShouldReport } from './hook-guard';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
@@ -1008,7 +1008,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const { command } = parsed;
     let connecting: Promise<MindalClient> | null = null;
     const connection = (): Promise<MindalClient> => {
-      connecting ??= MindalClient.connect(discoverSocket(io.env, io.cwd)).then((c) => (opened.client = c));
+      connecting ??= connectDiscovered(io.env, io.cwd).then((c) => (opened.client = c));
       return connecting;
     };
     const output = await command.run({

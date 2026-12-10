@@ -379,6 +379,12 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(listed.length).toBeGreaterThan(0);
   });
 
+  it('falls back to socket-path when MINDAL_SOCKET names a socket nobody listens on', async () => {
+    // A session of an earlier run: its MINDAL_SOCKET is gone, MINDAL_DATA_DIR names the running core's folder.
+    const listed = await json<Session[]>(['session', 'list'], { env: { MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
+    expect(Array.isArray(listed)).toBe(true);
+  });
+
   it('exits 3 for unknown or ambiguous targets', async () => {
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
@@ -454,7 +460,7 @@ describe('mindal CLI without a running Mindal', () => {
   });
 
   it('exits 4 when MINDAL_SOCKET names a socket nobody listens on', async () => {
-    const result = await cli(['session', 'list'], { env: { MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
+    const result = await cli(['session', 'list'], { env: { ...env, MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
     expect(result.code).toBe(4);
   });
 

@@ -74,8 +74,8 @@ Claude bg session process (env: run 1, session A) → hook `sh -c 'mindal status
 
 ## Tasks
 ### Task 1: CLI falls back to socket-path
-- [ ] In `src/cli/client.ts`, when connecting to `MINDAL_SOCKET` fails with a not-running error, try the path in `<dataDir>/socket-path` (if it exists and differs) before `NotRunningError`
-- [ ] Unit test for the discovery order; integration test: `MINDAL_SOCKET` = a missing path, `MINDAL_DATA_DIR` = a running run-core's folder → `mindal session list` works (AC1)
+- [x] In `src/cli/client.ts`, when connecting to `MINDAL_SOCKET` fails with a not-running error, try the path in `<dataDir>/socket-path` (if it exists and differs) before `NotRunningError`
+- [x] Unit test for the discovery order; integration test: `MINDAL_SOCKET` = a missing path, `MINDAL_DATA_DIR` = a running run-core's folder → `mindal session list` works (AC1)
 
 ### Task 2: Run id and the process table
 - [ ] `MINDAL_RUN_ID` in `sessionEnv` (option `runId`), one random id per `startCore`, `core.runId`; shell-env tests
