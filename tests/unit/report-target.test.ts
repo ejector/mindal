@@ -60,7 +60,7 @@ describe('routeReport', () => {
   it('routes a background report by its Claude session, without the guard or the session it names', async () => {
     const f = fake({ sessions: ['s_b', 's_c'] }, false);
     const env = { CLAUDE_JOB_DIR: JOB_DIR, MINDAL_SESSION_ID: 's_a', MINDAL_RUN_ID: 'stale' };
-    expect(await routeReport({ claudeSession: UUID, session: 's_a' }, f.options(env))).toEqual({ sessions: ['s_b', 's_c'], background: true, params: { background: true } });
+    expect(await routeReport({ claudeSession: UUID, session: 's_a' }, f.options(env))).toEqual({ sessions: ['s_b', 's_c'], background: true, params: { background: true, jobId: '9cb27d19' } });
     expect(f.calls).toEqual([['session.route', { background: true, claudeSession: UUID, jobId: '9cb27d19' }]]);
     expect(f.guarded()).toBe(0);
     // Also without a session (a supervisor started outside Mindal). The installed hook and status

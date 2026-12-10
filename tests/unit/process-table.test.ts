@@ -190,11 +190,34 @@ describe('createProcessTableReader', () => {
     time = 500;
     const fresh = reader.readFresh(); // queued behind the read started at 0
     reader.clear();
-    const after = reader.read(); // starts at once
-    expect(calls).toHaveLength(2);
+    const after = reader.read(); // queued behind the stale read too
+    expect(calls).toHaveLength(1);
     calls[0]!.resolve('1 0 old\n');
+    await expect.poll(() => calls.length).toBe(2);
     calls[1]!.resolve('2 0 new\n');
+    expect(await after).toEqual([{ pid: 2, ppid: 0, commandLine: 'new' }]);
     expect(await fresh).toBe(await after);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reads after clears share one new read behind a stale one in flight', async () => {
+    const { run, calls } = fakeRun();
+    const reader = createProcessTableReader({ platform: 'linux', run, now: () => 0 });
+    const a = reader.read();
+    reader.clear();
+    const b = reader.read();
+    const c = reader.read();
+    reader.clear();
+    const d = reader.read();
+    expect(calls).toHaveLength(1);
+    calls[0]!.resolve('1 0 old\n');
+    expect(await a).toEqual([{ pid: 1, ppid: 0, commandLine: 'old' }]);
+    await expect.poll(() => calls.length).toBe(2);
+    calls[1]!.resolve('2 0 new\n');
+    expect(await b).toEqual([{ pid: 2, ppid: 0, commandLine: 'new' }]);
+    expect(await c).toBe(await b);
+    expect(await d).toBe(await b);
+    expect(await reader.read()).toBe(await b);
     expect(calls).toHaveLength(2);
   });
 
@@ -215,10 +238,11 @@ describe('createProcessTableReader', () => {
     const a = reader.read();
     reader.clear();
     const b = reader.read();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
     calls[0]!.resolve('1 0 old\n');
-    calls[1]!.resolve('2 0 new\n');
     expect(await a).toEqual([{ pid: 1, ppid: 0, commandLine: 'old' }]);
+    await expect.poll(() => calls.length).toBe(2);
+    calls[1]!.resolve('2 0 new\n');
     expect(await b).toEqual([{ pid: 2, ppid: 0, commandLine: 'new' }]);
     expect(await reader.read()).toEqual([{ pid: 2, ppid: 0, commandLine: 'new' }]);
     expect(calls).toHaveLength(2);

@@ -671,7 +671,7 @@ describe('routed background reports (status set --hook, bar report)', () => {
     const setBars = calls.filter(([method]) => method === 'session.setBar');
     expect(setBars.map(([, params]) => params?.session)).toEqual(['s_b', 's_c']);
     for (const [, params] of setBars) {
-      expect(params).toMatchObject({ background: true });
+      expect(params).toMatchObject({ background: true, jobId: '9cb27d19' });
       expect(params?.claudeSession).toBeUndefined();
     }
   });

@@ -1,7 +1,7 @@
 // `claude attach <ref>` clients: parsing their command lines, matching refs, and the Mindal
 // sessions they run in.
 import { describe, expect, it } from 'vitest';
-import { anyAttachSessions, attachedSessions, isClaudeCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
+import { attachedSessions, isClaudeCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
 import type { ProcessEntry } from '../../src/core/process-table';
 
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
@@ -134,11 +134,6 @@ describe('attachedSessions', () => {
     expect(attachedSessions(table, roots, undefined, JOB)).toEqual(['s_a', 's_e']);
     expect(attachedSessions(table, roots, undefined, 'aaaaaaaa')).toEqual(['s_c']);
     expect(attachedSessions(table, roots, 'bbbbbbbb-0000', 'bbbbbbbb')).toEqual([]);
-  });
-
-  it('finds the sessions with an attach client of any Claude session (anyAttachSessions)', () => {
-    expect(anyAttachSessions(table, roots)).toEqual(['s_a', 's_b', 's_c', 's_e']);
-    expect(anyAttachSessions([], roots)).toEqual([]);
   });
 
   it('survives parent cycles and pids missing from the table', () => {

@@ -169,14 +169,6 @@ export function attachedSessions(
   return sessionsWithAttach(table, sessionRoots, (ref) => refMatches(ref, claudeSession, jobId));
 }
 
-/**
- * The Mindal sessions whose PTY root process is (or is an ancestor of) a `claude attach` client of
- * any Claude session, in the order of `sessionRoots`.
- */
-export function anyAttachSessions(table: readonly ProcessEntry[], sessionRoots: ReadonlyMap<SessionId, number>): SessionId[] {
-  return sessionsWithAttach(table, sessionRoots, () => true);
-}
-
 function sessionsWithAttach(
   table: readonly ProcessEntry[],
   sessionRoots: ReadonlyMap<SessionId, number>,

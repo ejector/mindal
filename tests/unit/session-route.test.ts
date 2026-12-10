@@ -11,6 +11,7 @@ import type { Session } from '../../src/core/protocol';
 
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
 const JOB = '9cb27d19';
+const OTHER_JOB = 'abcdef01';
 
 class FakePty implements PtyProcess {
   foregroundName: string | null | undefined = null;
@@ -319,8 +320,8 @@ describe('a routed session after its attach client ends (R9)', () => {
     firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
     otherPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
     await core.dispatch('session.setStatus', { session: other.id, state: 'working' });
     await core.dispatch('session.setBar', { session: other.id, items: BAR });
     expect(status(core, first.id)).toBe('working');
@@ -339,8 +340,8 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(bar(core, other.id)).toEqual(BAR);
 
     // A report routed before the end that arrives after it changes nothing.
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
     expect(status(core, first.id)).toBe('idle');
     expect(bar(core, first.id)).toEqual([]);
     // Reports that are not routed still apply; a later command end resets nothing.
@@ -358,8 +359,8 @@ describe('a routed session after its attach client ends (R9)', () => {
     ];
     firstPty.foregroundName = 'claude';
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
     // Still attached: the timer's checks change nothing.
     const calls = firstPty.foregroundCalls;
     await expect.poll(() => firstPty.foregroundCalls).toBeGreaterThanOrEqual(calls + 2);
@@ -369,7 +370,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     firstPty.foregroundName = null;
     await expect.poll(() => status(core, first.id)).toBe('idle');
     expect(bar(core, first.id)).toEqual([]);
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
     expect(status(core, first.id)).toBe('idle');
   });
 
@@ -379,8 +380,8 @@ describe('a routed session after its attach client ends (R9)', () => {
     table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
     firstPty.foregroundName = 'claude';
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
     // Still attached: the fresh tables show the client, nothing changes.
     const freshReads = table.freshReads;
     await expect.poll(() => table.freshReads).toBeGreaterThanOrEqual(freshReads + 2);
@@ -398,14 +399,46 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(bar(core, first.id)).toEqual([]);
   });
 
+  it('goes back to idle in a shell without OSC 133 marks when its client detaches and attaches another job', async () => {
+    const { core, table, first, firstPty } = await setup(20);
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    const freshReads = table.freshReads;
+    await expect.poll(() => table.freshReads).toBeGreaterThanOrEqual(freshReads + 2);
+    expect(status(core, first.id)).toBe('working');
+    // The client of JOB ends and an (idle) client of another job runs there: it does not keep JOB's status.
+    table.rows = [shell, { pid: 5002, ppid: firstPty.pid, commandLine: `claude attach ${OTHER_JOB}` }];
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+  });
+
+  it("applies a background report only to a session routed for the report's job", async () => {
+    const { core, table, first, firstPty } = await setup();
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${OTHER_JOB}` }];
+    firstPty.foregroundName = 'claude';
+    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
+    expect(await route(core, { background: true, jobId: OTHER_JOB })).toEqual({ sessions: [first.id] });
+    // A late report of JOB (the session showed it before) changes nothing; one of the routed job applies.
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    expect(status(core, first.id)).toBe('idle');
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: OTHER_JOB.toUpperCase() });
+    expect(status(core, first.id)).toBe('working');
+    await expect(core.dispatch('session.setStatus', { session: first.id, state: 'done', background: true })).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+  });
+
   it('goes back to idle when the attach client ends where the PTY cannot tell its foreground and no marks come', async () => {
     const { core, table, first, firstPty } = await setup(20);
     const shell = { pid: firstPty.pid, ppid: 1, commandLine: 'cmd.exe' };
     table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
     firstPty.foregroundName = undefined;
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
     // Still attached: the timer's fresh tables show the client, nothing changes.
     const freshReads = table.freshReads;
     await expect.poll(() => table.freshReads).toBeGreaterThanOrEqual(freshReads + 2);
@@ -436,7 +469,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     // Its command's start and end clear the cached table, as every session's do.
     expect(table.clears).toBe(2);
     // The route ended with the command: a background report now changes nothing.
-    await core.dispatch('session.setStatus', { session: first.id, state: 'done', background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'done', background: true, jobId: JOB });
     expect(status(core, first.id)).toBe('working');
   });
 
@@ -452,7 +485,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     ];
     firstPty.foregroundName = 'claude';
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
     expect(core.model.findClaudeSessions(own)).toEqual([]);
   });
 
@@ -464,7 +497,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     ];
     firstPty.foregroundName = 'claude';
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, claudeSession: UUID });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB, claudeSession: UUID });
     expect(bar(core, first.id)).toEqual(BAR);
     expect(core.model.findClaudeSessions(UUID)).toEqual([]);
     // A report of the session's own Claude still records it.
@@ -489,7 +522,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     await core.dispatch('session.read', { session: first.id });
     release();
     expect(await routing).toEqual({ sessions: [] });
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
     expect(status(core, first.id)).toBe('idle');
     // The next command's attach is routed again.
     firstPty.foregroundGate = null;
@@ -514,7 +547,7 @@ describe('a routed session after its attach client ends (R9)', () => {
     await core.dispatch('session.read', { session: first.id });
     release();
     expect(await routing).toEqual({ sessions: [] });
-    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
     expect(status(core, first.id)).toBe('idle');
   });
 });

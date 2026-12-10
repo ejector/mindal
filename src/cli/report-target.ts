@@ -67,8 +67,8 @@ export interface RoutedReport {
   /** Whether they came from the background routing (the core then accepts the report only while routed). */
   background: boolean;
   /**
-   * Params every setStatus/getBar/setBar call of the report adds to `session`: `background: true`,
-   * or the session's `workspace` and the internal `runId` (`MINDAL_RUN_ID`).
+   * Params every setStatus/getBar/setBar call of the report adds to `session`: `background: true`
+   * and the job's `jobId`, or the session's `workspace` and the internal `runId` (`MINDAL_RUN_ID`).
    */
   params: Record<string, unknown>;
 }
@@ -84,7 +84,7 @@ export async function routeReport(target: ReportTarget, options: RouteOptions): 
   const jobId = backgroundJobId(options.env, target.claudeSession);
   if (jobId !== null) {
     const result = await options.call('session.route', { background: true, claudeSession: target.claudeSession, jobId });
-    return { sessions: routedSessions(result), background: true, params: { background: true } };
+    return { sessions: routedSessions(result), background: true, params: { background: true, jobId } };
   }
   // Under the supervisor but not its own session (a nested claude): no Mindal session shows it.
   if (options.env.CLAUDE_JOB_DIR) return nowhere;

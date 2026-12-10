@@ -111,7 +111,11 @@ export interface ProcessTableReader {
    * cache like `read`.
    */
   readFresh(): Promise<ProcessEntry[] | null>;
-  /** Forgets the cached table: the next `read` reads anew (a read in flight is not reused either). */
+  /**
+   * Forgets the cached table: the next `read` reads anew (a read in flight is not reused either).
+   * A read still in flight from before goes on: the reads after the clear share one new read that
+   * starts when it finishes, so frequent clears never run more than one extra command at a time.
+   */
   clear(): void;
 }
 
@@ -126,7 +130,10 @@ export function createProcessTableReader(options: ProcessTableReaderOptions = {}
   const timeoutMs = platform === 'win32' ? 10_000 : 2000;
   /** `at`: when its read finished (the cache time counts from it); `startedAt`: when it started. */
   let cached: { table: ProcessEntry[] | null; at: number; startedAt: number } | null = null;
-  let inFlight: { promise: Promise<ProcessEntry[] | null>; startedAt: number } | null = null;
+  /** `generation`: the `clear` count when it started (older than `generation`: stale, not reused). */
+  let inFlight: { promise: Promise<ProcessEntry[] | null>; startedAt: number; generation: number } | null = null;
+  /** The `read` queued behind a stale read in flight, shared by the reads of its generation. */
+  let pending: { promise: Promise<ProcessEntry[] | null>; generation: number } | null = null;
   /** The latest read started (kept after it finishes) and its number. */
   let latest: { promise: Promise<ProcessEntry[] | null>; seq: number } | null = null;
   /** The fresh read queued behind a read in flight that started too early for `readFresh`. */
@@ -148,7 +155,7 @@ export function createProcessTableReader(options: ProcessTableReaderOptions = {}
       if (started === generation) cached = { table, at: now(), startedAt };
       return table;
     });
-    inFlight = { promise, startedAt };
+    inFlight = { promise, startedAt, generation: started };
     latest = { promise, seq };
     return promise;
   };
@@ -156,13 +163,23 @@ export function createProcessTableReader(options: ProcessTableReaderOptions = {}
   return {
     read() {
       if (cached && now() - cached.at < cacheMs) return Promise.resolve(cached.table);
-      if (inFlight) return inFlight.promise;
-      return start();
+      if (!inFlight) return start();
+      if (inFlight.generation === generation) return inFlight.promise;
+      // A read from before a `clear`: one new read starts when it finishes, shared by this generation.
+      if (pending?.generation === generation) return pending.promise;
+      const wanted = generation;
+      const promise: Promise<ProcessEntry[] | null> = inFlight.promise.then(() => {
+        if (pending?.promise === promise) pending = null;
+        // A read started meanwhile (by `readFresh` or for a later generation) is new enough.
+        return inFlight !== null && inFlight.generation >= wanted ? inFlight.promise : start();
+      });
+      pending = { promise, generation: wanted };
+      return promise;
     },
     readFresh() {
       const t = now();
       if (cached && t - cached.startedAt <= freshMs) return Promise.resolve(cached.table);
-      if (inFlight && t - inFlight.startedAt <= freshMs) return inFlight.promise;
+      if (inFlight && inFlight.generation === generation && t - inFlight.startedAt <= freshMs) return inFlight.promise;
       if (!inFlight) return start();
       if (queued) return queued;
       const before = reads;
@@ -176,7 +193,6 @@ export function createProcessTableReader(options: ProcessTableReaderOptions = {}
     clear() {
       generation++;
       cached = null;
-      inFlight = null;
     },
   };
 }

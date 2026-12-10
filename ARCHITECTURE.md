@@ -327,8 +327,8 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`; `onCommandStart` and `onCommandEnd` of every session clear the process table's
   cache (a `claude attach` started or ended there shows in the next read); `onCommandEnd` takes
-  the session out of the core's `routes` set (below), and for a
-  session a routed background report was applied to (the core's `routed` set) sets it `idle`
+  the session out of the core's `routes` map (below), and for a
+  session a routed background report was applied to (the core's `routed` map) sets it `idle`
   with an empty bar and takes it out of the set (R9: a detached
   `claude attach` never leaves `working`). A command can
   end without OSC 133 marks (no shell integration; `session.route` let it in by the PTY's
@@ -337,7 +337,8 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   where it cannot tell, or a program runs in a session that never sent an OSC 133 C (it may be
   another program, `vim` after a detach), one fresh process-table read (`readFresh`) per check
   decides: a session
-  with no `claude attach` client under its root is reset, an unreadable table keeps it. A check
+  with no `claude attach` client of its routed job (the job of the latest applied report) under its
+  root is reset (a client of another job does not keep it), an unreadable table keeps it. A check
   skips a session routed again or with a command end while it awaited.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
@@ -383,16 +384,21 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   fresh read: a detach it missed is reset by the 2 s routed check);
   none when the table cannot be read. The routed check's fresh reads (`readFresh`) take a read
   started at most 200 ms before, and ones that arrive while an older read runs share one read
-  queued behind it, so concurrent checks never start a PowerShell each.
+  queued behind it, so concurrent checks never start a PowerShell each. A `clear()` (every
+  session's command start and end) lets a read in flight finish without reusing it: the reads after
+  it share one new read that starts when it finishes, so frequent clears never run several
+  `ps`/PowerShell commands at once.
   A session whose command ends (`onCommandEnd`, counted per session) after the counts were taken,
   just before the table was read (a read in flight may give a table from before a detach and a
   new command), or while it is checked is left out, so it never joins the set after its end.
   `claudeAttachSessions` (the menu) takes the counts the same way.
-  The sessions it returns join the `routes` set (until their next command end); it marks nothing
-  routed itself. `session.setStatus` / `session.setBar` with the internal `background: true`
-  (CLI-only, like `session.route`) change nothing (they return the session) for a session not in
-  `routes`, so a report routed just before the client ended is dropped; applied, they put the
-  session in the `routed` set, whose command end resets it. `session.setBar` with `background:
+  With a `jobId`, the sessions it returns join the `routes` map for that job (until their next
+  command end); it marks nothing routed itself. `session.setStatus` / `session.setBar` with the
+  internal `background: true` and `jobId` (CLI-only, like `session.route`; `background` without
+  `jobId` is `invalid_params`) change nothing (they return the session) for a session not in
+  `routes` for that job, so a report routed just before the client ended, or one of a job the
+  session showed before it attached to another, is dropped; applied, they put the session in the
+  `routed` map with the job, whose command end resets it. `session.setBar` with `background:
   true` ignores the report's `claudeSession` and clears the one the session recorded (the Model's
   `claudeSession: null`): the attach session does not hold the background conversation, nor an
   earlier interactive one while `claude attach` runs there.
@@ -513,9 +519,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `session.route {background: true, claudeSession, jobId}` → the core reads the process table
   (`process-table.ts`, cached 1 s), finds `claude attach 9cb27d19` (job id, full UUID or a UUID
   prefix of 8+ characters) under session B's PTY root (`claude-attach.ts`, `SessionHost.rootPids()`)
-  with a command running (`commandActivity()`, else the client in that table) → `[B]`, B joins the core's `routes` set → the CLI
-  sends `session.setStatus {session: B, state: done, background: true}`, which applies (B is in
-  `routes`) and puts B in the `routed` set. No attach client → `[]`,
+  with a command running (`commandActivity()`, else the client in that table) → `[B]`, B joins the core's `routes` map for the job → the CLI
+  sends `session.setStatus {session: B, state: done, background: true, jobId}`, which applies (B is
+  in `routes` for the job) and puts B in the `routed` map. No attach client → `[]`,
   nothing changes. When B's command ends (OSC 133, or the 2 s check), B goes back to `idle` with
   an empty bar. A nested `claude` inside a background session inherits `CLAUDE_JOB_DIR` but has
   another session id, so it is not background; it runs under the supervisor, never in a Mindal
@@ -1009,11 +1015,11 @@ Mindal is not running.
 | `session wait <s> (--status a,b \| --exit) [--timeout sec]` | `session.wait` | the status reached, or the exit code (`unknown` when there is none) |
 | `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
 | `session move <s> [--workspace W] (--to N\|last \| --before X \| --after X)` | `session.move` (as `workspace move`; `X` is a session of the same workspace) | nothing; `--json` the moved session with its `position` |
-| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested `claude`; a background Claude session's report goes to its `claude attach` sessions with the internal `background: true`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
+| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested `claude`; a background Claude session's report goes to its `claude attach` sessions with the internal `background: true` and the job's `jobId`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
 | `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; a run of spacers between items as two spaces; or `(empty)` when no item but separators and spacers is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
-| `bar report` | — without `MINDAL_SESSION_ID` and `CLAUDE_JOB_DIR`, for a nested `claude`, a stale `MINDAL_RUN_ID` or a background Claude session attached nowhere; else, per session (`$MINDAL_SESSION_ID` with the internal `runId: $MINDAL_RUN_ID`, dropped by the core when stale; or the `claude attach` sessions `session.route` gives for a background Claude session, with `background: true`), `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` with `memo: {limits}`, the status line's `session_id` as `claudeSession` (internal; not for a background report) and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
+| `bar report` | — without `MINDAL_SESSION_ID` and `CLAUDE_JOB_DIR`, for a nested `claude`, a stale `MINDAL_RUN_ID` or a background Claude session attached nowhere; else, per session (`$MINDAL_SESSION_ID` with the internal `runId: $MINDAL_RUN_ID`, dropped by the core when stale; or the `claude attach` sessions `session.route` gives for a background Claude session, with `background: true` and the job's `jobId`), `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` with `memo: {limits}`, the status line's `session_id` as `claudeSession` (internal; not for a background report) and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
@@ -1079,7 +1085,7 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   background report (`CLAUDE_JOB_DIR`'s last part, lower case, is a valid job id —
   `isClaudeJobId`, the rule `backgroundClaudeJobs` uses — and equals the first 8 characters of
   `session_id`, lower case) skips the nested-claude guard and goes to every session `session.route
-  {background, claudeSession, jobId}` returns (with `background: true` on the setStatus/setBar
+  {background, claudeSession, jobId}` returns (with `background: true` and `jobId` on the setStatus/setBar
   calls; a routed session that exited or closed meanwhile, `exited`/`not_found`, is skipped and
   the others still get the report); any other report with `CLAUDE_JOB_DIR` (a nested `claude` in a
   background session) goes nowhere without the guard; the rest pass the guard and go to the named
