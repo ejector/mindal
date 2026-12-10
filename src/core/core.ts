@@ -3,6 +3,7 @@
 // API, and `shutdown()`.
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
+import { randomBytes } from 'node:crypto';
 import { realpathSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -78,6 +79,8 @@ export interface Core {
   /** Folder of the `mindal` shim (first on every session's PATH). */
   readonly binDir: string;
   readonly socketPath: string;
+  /** Random per core start; every session gets it as `MINDAL_RUN_ID`. */
+  readonly runId: string;
   /** The agent API server (`api: true`), else null. */
   readonly api: ApiServer | null;
   /** The kept copy of a corrupted `state.json` (the app says so in the window), else null. */
@@ -147,6 +150,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return fromEnv ? resolve(fromEnv) : join(home, '.claude');
   };
   const binDir = join(dataDir, 'bin');
+  const runId = randomBytes(8).toString('hex');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
   options.beforeStart?.();
   installShellIntegration(shellIntegrationDir);
@@ -173,6 +177,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     loginEnv,
     socket: socketPath,
     binDir,
+    runId,
     home,
     shellIntegrationDir,
     events: {
@@ -345,6 +350,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     dataDir,
     binDir,
     socketPath,
+    runId,
     api,
     corruptStateCopy,
     settings: () => model.getSettings(),

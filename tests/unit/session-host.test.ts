@@ -120,6 +120,25 @@ describe('SessionHost (fake PTY)', () => {
     expect(() => host.start(shellSpec())).toThrow(/already started/);
   });
 
+  it('gives every session MINDAL_RUN_ID when the host has a run id, and none without one', () => {
+    const { backend, host } = makeHost({ platform: 'linux', extra: { runId: 'run123' } });
+    host.start(shellSpec());
+    expect(backend.last().options.env.MINDAL_RUN_ID).toBe('run123');
+    const plain = makeHost({ platform: 'linux' });
+    plain.host.start(shellSpec());
+    expect(plain.backend.last().options.env.MINDAL_RUN_ID).toBeUndefined();
+  });
+
+  it('rootPids gives the PTY root PID of running sessions only', () => {
+    const { backend, host } = makeHost({ platform: 'linux' });
+    host.start(shellSpec('s_aaaa'));
+    const first = backend.last();
+    host.start(shellSpec('s_cccc'));
+    expect(host.rootPids()).toEqual(new Map([['s_aaaa', first.pid], ['s_cccc', backend.last().pid]]));
+    first.exit({ exitCode: 0 });
+    expect([...host.rootPids().keys()]).toEqual(['s_cccc']);
+  });
+
   it('feeds output to the headless terminal and listeners; reports OSC 0/2 title and OSC 7 cwd', async () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec());

@@ -61,6 +61,8 @@ export interface SessionHostOptions {
   socket: string;
   /** Folder with the `mindal` shim (`MINDAL_BIN`, first on PATH). */
   binDir: string;
+  /** The core's run id (`MINDAL_RUN_ID` of every session); none when not given. */
+  runId?: string;
   home?: string;
   cols?: number;
   rows?: number;
@@ -644,6 +646,16 @@ export class SessionHost {
     return [...this.sessions.keys()];
   }
 
+  /** The PID of the PTY's root process (the shell or the exec program) of every running session. */
+  rootPids(): Map<SessionId, number> {
+    const pids = new Map<SessionId, number>();
+    for (const [id, session] of this.sessions) {
+      const pid = session.state === 'running' ? session.pid : null;
+      if (pid !== null) pids.set(id, pid);
+    }
+    return pids;
+  }
+
   private create(spec: SessionSpec): HostedSession {
     if (this.sessions.has(spec.id)) throw new Error(`Session ${spec.id} is already started`);
     const session = new HostedSession(spec, this, this.options.cols ?? DEFAULT_COLS, this.options.rows ?? DEFAULT_ROWS);
@@ -704,6 +716,7 @@ export class SessionHost {
       workspaceId: spec.workspace,
       socket: this.options.socket,
       binDir: this.options.binDir,
+      runId: this.options.runId,
       platform: this.platform,
     });
     const plan = command === null ? null : execPlan(command, this.platform, env);

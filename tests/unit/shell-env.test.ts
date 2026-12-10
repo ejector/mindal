@@ -45,6 +45,14 @@ describe('sessionEnv', () => {
     expect(sessionEnv({ ...ids, base: {}, appPid: 42 }).MINDAL_APP_PID).toBe('42');
   });
 
+  it('sets MINDAL_RUN_ID only when a run id is given', () => {
+    expect(sessionEnv({ ...ids, base: {}, runId: 'abc123' }).MINDAL_RUN_ID).toBe('abc123');
+    expect(sessionEnv({ ...ids, base: {} }).MINDAL_RUN_ID).toBeUndefined();
+    // An inherited run id (a session started from another Mindal) is never passed on.
+    expect(sessionEnv({ ...ids, base: { MINDAL_RUN_ID: 'old' } }).MINDAL_RUN_ID).toBeUndefined();
+    expect(sessionEnv({ ...ids, base: { MINDAL_RUN_ID: 'old' }, runId: 'new' }).MINDAL_RUN_ID).toBe('new');
+  });
+
   it('works without a PATH and keeps the Windows spelling of Path', () => {
     expect(sessionEnv({ ...ids, base: {}, platform: 'linux' }).PATH).toBe('/data/bin');
     const win = sessionEnv({ ...ids, binDir: 'C:\\data\\bin', base: { Path: 'C:\\Windows' }, platform: 'win32' });

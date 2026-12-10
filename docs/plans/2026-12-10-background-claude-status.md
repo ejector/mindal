@@ -78,9 +78,9 @@ Claude bg session process (env: run 1, session A) → hook `sh -c 'mindal status
 - [x] Unit test for the discovery order; integration test: `MINDAL_SOCKET` = a missing path, `MINDAL_DATA_DIR` = a running run-core's folder → `mindal session list` works (AC1)
 
 ### Task 2: Run id and the process table
-- [ ] `MINDAL_RUN_ID` in `sessionEnv` (option `runId`), one random id per `startCore`, `core.runId`; shell-env tests
-- [ ] `src/core/process-table.ts`: async reader for macOS/Linux (`ps -A -o pid=,ppid=,args=`) and Windows (PowerShell `Get-CimInstance Win32_Process`), pure parsers, ~1 s cache; unit tests for each format
-- [ ] `PtyProcess.pid` and `SessionHost` access to each running session's root pid
+- [x] `MINDAL_RUN_ID` in `sessionEnv` (option `runId`), one random id per `startCore`, `core.runId`; shell-env tests
+- [x] `src/core/process-table.ts`: async reader for macOS/Linux (`ps -A -o pid=,ppid=,args=`) and Windows (PowerShell `Get-CimInstance Win32_Process`), pure parsers, ~1 s cache; unit tests for each format
+- [x] `PtyProcess.pid` and `SessionHost` access to each running session's root pid
 
 ### Task 3: Attach clients and `session.route`
 - [ ] `src/core/claude-attach.ts`: `parseClaudeAttach`, `refMatches`, `attachedSessions` with unit tests (native binary, versions path, node/bun script, Windows quoted path, options before `attach`, non-matching commands, UUID prefix rules)
