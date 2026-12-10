@@ -22,7 +22,7 @@ Session close, the CLI, the dialog's look, the quit confirmation.
 - Docs updated; typecheck and unit tests pass.
 
 ## Architecture
-- `src/main/lifecycle.ts`: `closeWorkspaceQuestion(workspace, running, sessionCount = running.length)`; empty `running` → detail `The workspace has no sessions.` (0), `Its session will be closed.` (1), `Its N sessions will be closed.` (N); non-empty as today.
+- `src/main/lifecycle.ts`: `closeWorkspaceQuestion(workspace, running, sessionCount)`; empty `running` → detail `The workspace has no sessions.` (0), `Its session will be closed.` (1), `Its N sessions will be closed.` (N); non-empty as today.
 - `src/main/bridge.ts` `closeWorkspace`: `named` starts as `null` (not asked yet); the "nothing new to ask" shortcut applies only when `named !== null`; pass `sessions.length` to the question. Rest (ask → 'gone', no confirmClose → close, re-check loop) unchanged. `closeSession`/`closeAfter` untouched. Update the now outdated comments (bridge.ts header and `closeWorkspace` docstring, `src/renderer/main.ts` `closeWorkspace` comment, `closeWorkspaceQuestion` "(not empty)" doc).
 - Tests: bridge.test.ts (flip the idle case, add idle/empty confirm test; the CLI no-ask test exists), lifecycle.test.ts (new wording), e2e close-confirm.spec.ts (idle workspace asks).
 - Docs: README paragraph, ARCHITECTURE.md (bridge close paragraph, sidebar context menu, E2E table row), this repo's close-confirm plan Decisions note.

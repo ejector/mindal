@@ -571,7 +571,8 @@ export class WindowBridge {
   private async closeWorkspace(params: Params): Promise<CloseResult> {
     const workspace = this.core.model.resolveWorkspace(params?.workspace);
     const close = (): Promise<CloseResult> => this.close(() => this.core.dispatch('workspace.close', { workspace: workspace.id }));
-    let named: Set<string> | null = null; // null: not asked yet
+    let asked = false; // not asked yet
+    let named = new Set<string>();
     for (;;) {
       const sessions = this.core.model.listSessions({ workspace: workspace.id });
       const running = await this.core.runningPrograms(sessions.map((s) => s.id));
@@ -581,12 +582,12 @@ export class WindowBridge {
       });
       const keys = programs.map((p) => `${p.id}\0${p.program}`);
       // Asked already, and nothing runs but what the user confirmed (closed meanwhile: `close` finds nothing).
-      const confirmed = named as Set<string> | null;
-      if (confirmed !== null && keys.every((key) => confirmed.has(key))) return close();
+      if (asked && keys.every((key) => named.has(key))) return close();
       const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
       const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs, sessions.length));
       if (answer !== 'close') return { closed: answer === 'gone' };
       if (!this.options.confirmClose) return close();
+      asked = true;
       named = new Set(keys);
     }
   }
