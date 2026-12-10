@@ -33,10 +33,10 @@ A person using the Mindal terminal app who closes workspaces from the window. Us
 ## Tasks
 
 ### Task 1: Always ask before closing a workspace (user-facing)
-- [ ] Add the idle/empty wording to `closeWorkspaceQuestion` and unit-test it
-- [ ] Make `closeWorkspace` in bridge.ts ask at least once, keeping the re-check loop; update the outdated comments
-- [ ] Update bridge unit tests (idle workspace asks, empty workspace asks, CLI never asks)
-- [ ] Update the e2e close-confirm spec for an idle workspace
+- [x] Add the idle/empty wording to `closeWorkspaceQuestion` and unit-test it
+- [x] Make `closeWorkspace` in bridge.ts ask at least once, keeping the re-check loop; update the outdated comments
+- [x] Update bridge unit tests (idle workspace asks, empty workspace asks, CLI never asks)
+- [x] Update the e2e close-confirm spec for an idle workspace
 
 ### Task 2: Docs
 - [ ] Update README, ARCHITECTURE.md and docs/plans/2026-12-08-close-confirm.md (a workspace always asks)

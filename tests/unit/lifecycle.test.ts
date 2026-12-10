@@ -81,6 +81,15 @@ describe('lifecycle', () => {
     ).toBe('Programs are still running in 3 sessions: "agent", "build" (npm), "ssh" (ssh).');
   });
 
+  it('asks before closing a workspace where nothing runs, without saying a program runs', () => {
+    expect(closeWorkspaceQuestion('main', [], 0)).toEqual({
+      message: 'Close workspace "main"?',
+      detail: 'The workspace has no sessions.',
+    });
+    expect(closeWorkspaceQuestion('main', [], 1).detail).toBe('Its session will be closed.');
+    expect(closeWorkspaceQuestion('main', [], 3).detail).toBe('Its 3 sessions will be closed.');
+  });
+
   it('reloads a crashed window at most three times a minute', () => {
     const crashes = new CrashReloads();
     expect(crashes.shouldReload(0)).toBe(true);

@@ -614,7 +614,7 @@ describe('WindowBridge', () => {
       expect(asked).toHaveLength(2);
     });
 
-    it('asks before closing a workspace only when a program runs in one of its sessions', async () => {
+    it('asks before closing a workspace, naming what runs in it', async () => {
       const { asked, confirmClose } = asker(false);
       const { core, backend, bridge, pty } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
@@ -629,12 +629,35 @@ describe('WindowBridge', () => {
       ]);
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
 
-      // Idle shells only: closes at once.
+      // Idle shells only: asks too, without saying a program runs.
       backend.spawned.at(-2)!.foregroundName = null;
-      expect(await bridge.invoke('app.closeWorkspace', { workspace: ws.id })).toEqual({ closed: true });
-      expect(asked).toHaveLength(1);
-      expect(core.model.getWorkspace(ws.id)).toBeUndefined();
-      expect(core.model.getSession(agent.id)).toBeUndefined();
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: ws.id })).toEqual({ closed: false });
+      expect(asked.at(-1)!.question).toEqual({
+        message: 'Close workspace "main"?',
+        detail: 'Its 2 sessions will be closed.',
+      });
+      expect(core.model.getWorkspace(ws.id)).toBeDefined();
+      expect(core.model.getSession(agent.id)).toBeDefined();
+    });
+
+    it('asks before closing an idle or an empty workspace, and closes it once the user confirms', async () => {
+      const { asked, confirmClose } = asker(true);
+      const { core, bridge } = await setup({ confirmClose });
+      const idle = (await core.dispatch('workspace.create', { name: 'idle' })) as Workspace;
+      await core.dispatch('session.create', { workspace: idle.id });
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'idle' })).toEqual({ closed: true });
+      expect(asked.map((a) => a.question)).toEqual([
+        { message: 'Close workspace "idle"?', detail: 'Its session will be closed.' },
+      ]);
+      expect(core.model.getWorkspace(idle.id)).toBeUndefined();
+
+      const empty = (await core.dispatch('workspace.create', { name: 'empty' })) as Workspace;
+      expect(await bridge.invoke('app.closeWorkspace', { workspace: 'empty' })).toEqual({ closed: true });
+      expect(asked.at(-1)!.question).toEqual({
+        message: 'Close workspace "empty"?',
+        detail: 'The workspace has no sessions.',
+      });
+      expect(core.model.getWorkspace(empty.id)).toBeUndefined();
     });
 
     it('closes a workspace once the user confirms', async () => {

@@ -97,9 +97,25 @@ export function closeSessionQuestion(session: string, program: string): CloseQue
   };
 }
 
-/** The question before closing workspace `workspace` while programs run in its sessions `running` (not empty). */
-export function closeWorkspaceQuestion(workspace: string, running: RunningProgram[]): CloseQuestion {
+/**
+ * The question before closing workspace `workspace`: `running` are the programs that run in its
+ * sessions (empty: nothing runs, the detail says its `sessionCount` sessions will be closed).
+ */
+export function closeWorkspaceQuestion(
+  workspace: string,
+  running: RunningProgram[],
+  sessionCount = running.length,
+): CloseQuestion {
   const message = `Close workspace "${workspace}"?`;
+  if (running.length === 0) {
+    const detail =
+      sessionCount === 0
+        ? 'The workspace has no sessions.'
+        : sessionCount === 1
+          ? 'Its session will be closed.'
+          : `Its ${sessionCount} sessions will be closed.`;
+    return { message, detail };
+  }
   const [only] = running;
   if (running.length === 1 && only) {
     const detail =

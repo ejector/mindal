@@ -15,8 +15,8 @@
 //   screen or not). Where the page draws no menu (macOS), `app.contextMenu` pops up a sidebar
 //   row's context menu as a native menu and answers the picked item's id (null: none). The window
 //   closes sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask
-//   the user first (`confirmClose`) when a program runs in a session that would close; the agent
-//   API's `session.close` / `workspace.close` never ask.
+//   the user first (`confirmClose`): a session when a program runs in it, a workspace always;
+//   the agent API's `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -564,14 +564,14 @@ export class WindowBridge {
   }
 
   /**
-   * A workspace closed from the window: asks first when a program runs in one of its sessions.
-   * After Close is confirmed its programs are checked again: one the question did not name (an
-   * agent added a session or started a program meanwhile) asks again with the new list.
+   * A workspace closed from the window: always asks first, also when it is empty or nothing runs
+   * in it. After Close is confirmed its programs are checked again: one the question did not name
+   * (an agent added a session or started a program meanwhile) asks again with the new list.
    */
   private async closeWorkspace(params: Params): Promise<CloseResult> {
     const workspace = this.core.model.resolveWorkspace(params?.workspace);
     const close = (): Promise<CloseResult> => this.close(() => this.core.dispatch('workspace.close', { workspace: workspace.id }));
-    let named = new Set<string>();
+    let named: Set<string> | null = null; // null: not asked yet
     for (;;) {
       const sessions = this.core.model.listSessions({ workspace: workspace.id });
       const running = await this.core.runningPrograms(sessions.map((s) => s.id));
@@ -580,10 +580,10 @@ export class WindowBridge {
         return program === undefined ? [] : [{ id: s.id, session: s.name, program }];
       });
       const keys = programs.map((p) => `${p.id}\0${p.program}`);
-      // Nothing runs, or only what the user already confirmed (closed meanwhile: `close` finds nothing).
-      if (keys.every((key) => named.has(key))) return close();
+      // Asked already, and nothing runs but what the user confirmed (closed meanwhile: `close` finds nothing).
+      if (named !== null && keys.every((key) => named?.has(key))) return close();
       const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
-      const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs));
+      const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs, sessions.length));
       if (answer !== 'close') return { closed: answer === 'gone' };
       if (!this.options.confirmClose) return close();
       named = new Set(keys);

@@ -1,6 +1,6 @@
-// Closing a session or workspace from the window asks first while a program runs in it (the ×
-// buttons, the Close Session shortcut, the sidebar's context menu); an idle shell closes at once,
-// and the CLI never asks. The native question is replaced in main through `app.evaluate`, as in
+// Closing a workspace from the window always asks; closing a session asks while a program runs in
+// it, an idle shell closes at once (the × buttons, the Close Session shortcut, the sidebar's
+// context menu). The CLI never asks. The native question is replaced in main through `app.evaluate`, as in
 // `lifecycle.spec.ts`. The sidebar's context menu is tested as the page draws it
 // (`MINDAL_TEST_PAGE_MENU=1` on macOS too), and on macOS as a native menu with `Menu.popup`
 // replaced in main.
@@ -226,7 +226,7 @@ test('an idle shell closes by the × and by the shortcut without a question', as
   expect(await asked(app)).toEqual([]);
 });
 
-test('closing a workspace asks while a program runs in one of its sessions', async () => {
+test('closing a workspace always asks; the question names a running program', async () => {
   const launch = await launchAsking();
   const { app, window, dataDir } = launch;
   await readySelectedSession(launch);
@@ -256,13 +256,24 @@ test('closing a workspace asks while a program runs in one of its sessions', asy
   await expect(workspaceGroup(window, 'main')).toHaveCount(0);
   expect(await asked(app)).toEqual([question, question]);
 
-  // Idle shells only: no question.
-  await stubQuestion(app, null);
+  // Idle shells only: asks too, without saying a program runs. Cancel keeps it, Close closes it.
+  const quiet: Asked = {
+    message: 'Close workspace "quiet"?',
+    detail: 'Its session will be closed.',
+    buttons: 'Close/Cancel',
+    sheet: true,
+  };
+  await stubQuestion(app, 1);
+  await clickWorkspaceClose(window, 'quiet');
+  await expect.poll(async () => (await asked(app)).length).toBe(3);
+  expect((await asked(app))[2]).toEqual(quiet);
+  await expect(workspaceGroup(window, 'quiet')).toBeVisible();
+  await stubQuestion(app, 0);
   await clickWorkspaceClose(window, 'quiet');
   await expect(workspaceGroup(window, 'quiet')).toHaveCount(0);
   const workspaces = await mindalJson<Workspace[]>(dataDir, ['workspace', 'list']);
   expect(workspaces.map((ws) => ws.name)).toEqual(['default']);
-  expect(await asked(app)).toHaveLength(2);
+  expect(await asked(app)).toEqual([question, question, quiet, quiet]);
 });
 
 test('the CLI closes sessions and workspaces with running programs without a question', async () => {
@@ -489,12 +500,12 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     expect(sessions).toHaveLength(2);
     expect(await selectedSession(window)).toBe(sessions[1]!.id);
 
-    // Idle shells only: closes without a question.
-    await stubQuestion(app, null);
+    // Idle shells only: asks anyway; Close closes it.
+    await stubQuestion(app, 0);
     await rightClickWorkspace(window, 'extra');
     await contextItem(window, 'Close Workspace').click();
     await expect(workspaceGroup(window, 'extra')).toHaveCount(0);
-    expect(await asked(app)).toEqual([]);
+    expect((await asked(app)).map((q) => q.detail)).toEqual(['Its 2 sessions will be closed.']);
   });
 });
 
