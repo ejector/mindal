@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   backgroundClaudeJobs,
+  claudeProcessCheck,
   claudeProjectDir,
   claudeSessionCacheSize,
   clearClaudeSessionCache,
@@ -358,6 +359,8 @@ describe('backgroundClaudeJobs', () => {
       '108.json': JSON.stringify(bg(108, 8, { jobId: undefined })),
       '109.json': 'null',
       '110.json': JSON.stringify({ ...bg(110, 10), sessionId: uuid(10).toUpperCase(), jobId: 'AbCd1234' }),
+      '111.json': JSON.stringify(bg(111, 11, { jobId: '-help' })), // an option to `claude attach`
+      '112.json': JSON.stringify(bg(112, 12, { jobId: '_x' })),
       '101.abc.key': 'secret',
     });
     const alive = vi.fn((pid: number) => pid !== 103);
@@ -371,6 +374,27 @@ describe('backgroundClaudeJobs', () => {
   it('a missing folder gives no rows', async () => {
     expect(await backgroundClaudeJobs(join(root, 'no-such-config'))).toEqual([]);
     expect(await backgroundClaudeJobs(mkdtempSync(join(root, 'bg-empty-')))).toEqual([]);
+  });
+
+  it('claudeProcessCheck: a live pid counts only when the process table shows Claude Code there', async () => {
+    const config = configWith({
+      '201.json': JSON.stringify(bg(201, 1)),
+      '202.json': JSON.stringify(bg(202, 2, { jobId: 'bbbbbbbb' })), // pid reused by another program
+      '203.json': JSON.stringify(bg(203, 3, { jobId: 'cccccccc' })), // not in the table
+      '204.json': JSON.stringify(bg(204, 4, { jobId: 'dddddddd' })),
+    });
+    const table = [
+      { pid: 201, ppid: 1, commandLine: '/Users/me/.local/share/claude/versions/2.1.341 bg-spare 00000000' },
+      { pid: 202, ppid: 1, commandLine: '/usr/bin/python3 server.py' },
+      { pid: 204, ppid: 1, commandLine: 'node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js bg-spare' },
+    ];
+    expect(await backgroundClaudeJobs(config, claudeProcessCheck(table, () => true))).toEqual([
+      { pid: 201, sessionId: uuid(1), jobId: '00000000' },
+      { pid: 204, sessionId: uuid(4), jobId: 'dddddddd' },
+    ]);
+    // Without a table (it could not be read): only whether the process runs.
+    const alive = vi.fn((pid: number) => pid !== 203);
+    expect((await backgroundClaudeJobs(config, claudeProcessCheck(null, alive))).map((job) => job.pid)).toEqual([201, 202, 204]);
   });
 
   it('the default liveness check: this process runs', async () => {

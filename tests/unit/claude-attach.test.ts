@@ -1,7 +1,7 @@
 // `claude attach <ref>` clients: parsing their command lines, matching refs, and the Mindal
 // sessions they run in.
 import { describe, expect, it } from 'vitest';
-import { attachedSessions, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
+import { attachedSessions, isClaudeCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
 import type { ProcessEntry } from '../../src/core/process-table';
 
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
@@ -59,6 +59,23 @@ describe('parseClaudeAttach', () => {
     '',
   ])('%s → null', (line) => {
     expect(parseClaudeAttach(line)).toBeNull();
+  });
+});
+
+describe('isClaudeCommandLine', () => {
+  it.each([
+    '/usr/local/bin/claude bg-spare 9cb27d19',
+    'claude',
+    '/Users/me/.local/share/claude/versions/2.1.341 bg-spare',
+    '"C:\\Program Files\\Claude\\claude.exe" bg-spare',
+    'node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js bg-spare',
+    'bun /opt/bin/claude',
+  ])('Claude Code: %s', (line) => {
+    expect(isClaudeCommandLine(line)).toBe(true);
+  });
+
+  it.each(['', '/usr/bin/python3 claude', 'node server.js claude', 'node', '/bin/bash -c claude', 'claude-helper'])('not Claude Code: %s', (line) => {
+    expect(isClaudeCommandLine(line)).toBe(false);
   });
 });
 

@@ -87,6 +87,20 @@ const VALUE_OPTIONS = new Set([
 ]);
 
 /**
+ * Whether a command line runs Claude Code: its program is `claude` (any path, `.exe`, the native
+ * installer's `…/claude/versions/<v>`), or a JS runtime (`node`, `bun`) whose script (after the
+ * runtime's own options) is Claude Code's.
+ */
+export function isClaudeCommandLine(commandLine: string): boolean {
+  const words = splitCommandLine(commandLine.trim());
+  if (words.length === 0) return false;
+  if (isClaudeBinary(words[0]!)) return true;
+  if (!RUNTIMES.has(programBase(words[0]!))) return false;
+  const script = words.slice(1).find((word) => !word.startsWith('-'));
+  return script !== undefined && isClaudeScript(script);
+}
+
+/**
  * The `<ref>` of a `claude attach <ref>` command line, else null. The program is `claude` (any
  * path, `.exe`, the native installer's `…/claude/versions/<v>`) or a JS runtime (`node`, `bun`)
  * running Claude Code's script. Options before `attach` are skipped, with one value word for the

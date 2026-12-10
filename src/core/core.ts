@@ -18,7 +18,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { backgroundClaudeJobs, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
+import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
@@ -106,7 +106,11 @@ export interface Core {
   runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
   /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
   claudeSessions(cwd: string): Promise<ClaudeSessionRow[]>;
-  /** The Claude Code sessions running under Claude's background supervisor now (`<config>/sessions/*.json`, `kind: "bg"`). */
+  /**
+   * The Claude Code sessions running under Claude's background supervisor now
+   * (`<config>/sessions/*.json`, `kind: "bg"`, whose pid the process table shows as Claude Code;
+   * only alive when the table cannot be read).
+   */
   backgroundClaudeJobs(): Promise<BackgroundClaudeJob[]>;
   /**
    * The Mindal sessions that show this background Claude session: a `claude attach <ref>` client
@@ -439,7 +443,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const dir = await claudeProjectDir(await resolveClaudeConfigDir(), cwd);
       return listClaudeSessions(dir);
     },
-    backgroundClaudeJobs: async () => backgroundClaudeJobs(await resolveClaudeConfigDir()),
+    backgroundClaudeJobs: async () => {
+      const [configDir, table] = await Promise.all([resolveClaudeConfigDir(), processTable.read()]);
+      return backgroundClaudeJobs(configDir, claudeProcessCheck(table));
+    },
     claudeAttachSessions: (claudeSession, jobId) => attachedNow(model, host, routeContext, claudeSession, jobId),
     saveSnapshots: () => runRound(),
     shutdown,

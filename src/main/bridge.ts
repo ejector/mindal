@@ -465,9 +465,11 @@ export class WindowBridge {
 
   /**
    * For each Claude session id: where it is open, else null. A Claude session that runs under
-   * Claude's background supervisor is open in the last Mindal session with a `claude attach`
-   * client of it (it runs nowhere else); any other in the most recent Mindal session that holds it
-   * and still runs a program. Also gives the job id of each background session (for `claude attach`).
+   * Claude's background supervisor is open in the most recently created Mindal session with a
+   * `claude attach` client of it (it runs nowhere else); any other in the most recent Mindal
+   * session that holds it and still runs a program. Also gives the job id of each background
+   * session (for `claude attach`). Best effort: when the process table cannot be read, a background
+   * session counts as open nowhere (resuming it types another `claude attach`).
    */
   private async openClaudes(claudeIds: string[]): Promise<{ open: Map<string, SessionId | null>; jobs: Map<string, string> }> {
     const wanted = new Set(claudeIds);

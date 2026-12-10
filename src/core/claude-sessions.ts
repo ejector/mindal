@@ -3,6 +3,8 @@
 import { createReadStream, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { isClaudeCommandLine } from './claude-attach';
+import type { ProcessEntry } from './process-table';
 import type { ClaudeSessionRow } from './types';
 
 /** At most this many rows are returned (the 200 most recently active sessions). */
@@ -295,8 +297,8 @@ export interface BackgroundClaudeJob {
   jobId: string;
 }
 
-/** A job id that is safe to type into a shell. */
-const JOB_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** A job id that is safe to type into a shell (not an option: no leading `-`). */
+const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** More session files than this are not read (each is a few hundred bytes). */
 const SESSION_FILE_LIMIT = 500;
 
@@ -311,9 +313,21 @@ export function processAlive(pid: number): boolean {
 }
 
 /**
+ * Whether a pid is a running Claude Code process, by the process table: the pid is in it and its
+ * command line runs Claude Code (a stale session file whose pid was reused by another program does
+ * not count). Without a table (it could not be read), whether the process runs at all.
+ */
+export function claudeProcessCheck(table: readonly ProcessEntry[] | null, alive: (pid: number) => boolean = processAlive): (pid: number) => boolean {
+  if (table === null) return alive;
+  const claudePids = new Set(table.filter((row) => isClaudeCommandLine(row.commandLine)).map((row) => row.pid));
+  return (pid) => claudePids.has(pid);
+}
+
+/**
  * The background Claude sessions that run now: entries of `<config>/sessions/*.json` with
- * `kind: "bg"`, a live `pid`, a UUID `sessionId` and a `jobId`. Read-only; a missing folder or a
- * bad file gives no rows, never an error.
+ * `kind: "bg"`, a live `pid` (`alive`; the core passes `claudeProcessCheck`, which also checks the
+ * process is Claude Code), a UUID `sessionId` and a `jobId`. Read-only; a missing folder or a bad
+ * file gives no rows, never an error.
  */
 export async function backgroundClaudeJobs(configDir: string, alive: (pid: number) => boolean = processAlive): Promise<BackgroundClaudeJob[]> {
   const dir = join(configDir, 'sessions');
