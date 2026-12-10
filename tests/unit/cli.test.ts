@@ -344,45 +344,70 @@ describe('socket discovery', () => {
     expect(() => discoverSocket({ MINDAL_DATA_DIR: dataDir })).toThrow(NotRunningError);
   });
 
-  it('falls back to socket-path when nothing listens on MINDAL_SOCKET', async () => {
-    const dataDir = join(root, 'd2');
-    mkdirSync(dataDir);
+  describe('falls back to socket-path when nothing listens on MINDAL_SOCKET', () => {
     const client = {} as MindalClient;
-    const attempts: string[] = [];
-    /** A fake connect: only the paths in `live` answer. */
-    const connectTo =
-      (live: string[]) =>
-      async (path: string): Promise<MindalClient> => {
+    let dirCount = 0;
+
+    /** A fresh data folder, with a socket-path file when `socketPath` is given. */
+    function dataDirWith(socketPath?: string): string {
+      const dataDir = join(root, `fallback-${++dirCount}`);
+      mkdirSync(dataDir);
+      if (socketPath !== undefined) writeFileSync(join(dataDir, 'socket-path'), `${socketPath}\n`);
+      return dataDir;
+    }
+
+    /** Runs discovery with a fake connect where only the paths in `live` answer; returns the result and the paths tried. */
+    async function run(env: Record<string, string>, live: string[]): Promise<{ result: MindalClient | Error; attempts: string[] }> {
+      const attempts: string[] = [];
+      const connect = async (path: string): Promise<MindalClient> => {
         attempts.push(path);
         if (live.includes(path)) return client;
         throw new NotRunningError();
       };
-    const run = async (env: Record<string, string>, live: string[]): Promise<{ result: MindalClient | Error; attempts: string[] }> => {
-      attempts.length = 0;
-      const result = await connectDiscovered(env, root, connectTo(live)).catch((error: Error) => error);
-      return { result, attempts: [...attempts] };
-    };
-    const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDir };
+      const result = await connectDiscovered(env, root, connect).catch((error: Error) => error);
+      return { result, attempts };
+    }
 
-    // No socket-path file: only MINDAL_SOCKET is tried.
-    expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/old.sock'] });
-    writeFileSync(join(dataDir, 'socket-path'), '/new.sock\n');
-    // MINDAL_SOCKET first; socket-path only when it fails.
-    expect(await run(env, ['/old.sock', '/new.sock'])).toEqual({ result: client, attempts: ['/old.sock'] });
-    expect(await run(env, ['/new.sock'])).toEqual({ result: client, attempts: ['/old.sock', '/new.sock'] });
-    expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/old.sock', '/new.sock'] });
-    // The same path is not tried twice; without MINDAL_SOCKET socket-path is the only candidate.
-    expect(await run({ MINDAL_SOCKET: '/new.sock', MINDAL_DATA_DIR: dataDir }, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/new.sock'] });
-    expect(await run({ MINDAL_DATA_DIR: dataDir }, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/new.sock'] });
+    it('tries only MINDAL_SOCKET when there is no socket-path file', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith() };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/old.sock'] });
+    });
 
-    // Errors other than "not running" are not retried.
-    attempts.length = 0;
-    const broken = async (path: string): Promise<MindalClient> => {
-      attempts.push(path);
-      throw new Error('EACCES');
-    };
-    await expect(connectDiscovered(env, root, broken)).rejects.toThrow('EACCES');
-    expect(attempts).toEqual(['/old.sock']);
+    it('does not try socket-path when MINDAL_SOCKET answers', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, ['/old.sock', '/new.sock'])).toEqual({ result: client, attempts: ['/old.sock'] });
+    });
+
+    it('connects to socket-path when MINDAL_SOCKET does not answer', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, ['/new.sock'])).toEqual({ result: client, attempts: ['/old.sock', '/new.sock'] });
+    });
+
+    it('fails with NotRunningError when neither answers', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/old.sock', '/new.sock'] });
+    });
+
+    it('does not try the same path twice', async () => {
+      const env = { MINDAL_SOCKET: '/new.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/new.sock'] });
+    });
+
+    it('tries only socket-path without MINDAL_SOCKET', async () => {
+      const env = { MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/new.sock'] });
+    });
+
+    it('does not retry errors other than "not running"', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      const attempts: string[] = [];
+      const broken = async (path: string): Promise<MindalClient> => {
+        attempts.push(path);
+        throw new Error('EACCES');
+      };
+      await expect(connectDiscovered(env, root, broken)).rejects.toThrow('EACCES');
+      expect(attempts).toEqual(['/old.sock']);
+    });
   });
 });
 
