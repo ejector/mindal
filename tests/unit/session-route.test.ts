@@ -14,6 +14,8 @@ const JOB = '9cb27d19';
 
 class FakePty implements PtyProcess {
   foregroundName: string | null | undefined = null;
+  /** While set, `foreground()` waits for it (a slow foreground check). */
+  foregroundGate: Promise<void> | null = null;
   private dataListeners: Array<(data: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(
@@ -34,6 +36,7 @@ class FakePty implements PtyProcess {
     this.exit(0);
   }
   async foreground(): Promise<string | null | undefined> {
+    if (this.foregroundGate) await this.foregroundGate;
     return this.foregroundName;
   }
   print(data: string): void {
@@ -78,7 +81,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function setup() {
+async function setup(routedCheckMs = 60_000) {
   const root = mkdtempSync(join(tmpdir(), 'mindal-route-'));
   roots.push(root);
   const home = join(root, 'home');
@@ -94,6 +97,7 @@ async function setup() {
     shellEnv: {},
     loginEnv: {},
     snapshotIntervalMs: 60_000,
+    routedCheckMs,
     host: { killGraceMs: 10 },
   });
   cores.push(core);
@@ -270,17 +274,50 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(table.clears).toBe(clears + 1);
   });
 
-  it('forgets a routed session that is closed', async () => {
-    const { core, table, first, firstPty } = await setup();
+  it('goes back to idle when the attach client ends in a shell without OSC 133 marks', async () => {
+    const { core, table, first, firstPty } = await setup(20);
     table.rows = [
       { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
       { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
     ];
     firstPty.foregroundName = 'claude';
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
-    await core.dispatch('session.close', { session: first.id });
-    await expect(core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true })).rejects.toMatchObject({
-      code: 'not_found',
-    });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    // Still attached: the timer's checks change nothing.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(status(core, first.id)).toBe('working');
+    expect(bar(core, first.id)).toEqual(BAR);
+    // The client ends; no mark comes, the PTY's foreground is the shell again.
+    firstPty.foregroundName = null;
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+    expect(bar(core, first.id)).toEqual([]);
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    expect(status(core, first.id)).toBe('idle');
+  });
+
+  it('does not route a session whose command ends while it is checked', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
+    firstPty.foregroundName = 'claude';
+    let release!: () => void;
+    firstPty.foregroundGate = new Promise((resolve) => (release = resolve));
+    const routing = route(core, { background: true, jobId: JOB });
+    await expect.poll(() => table.reads).toBe(1);
+    // The client ends while the foreground is being read, which still answers `claude`.
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await core.dispatch('session.read', { session: first.id });
+    release();
+    expect(await routing).toEqual({ sessions: [] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    expect(status(core, first.id)).toBe('idle');
+    // The next command's attach is routed again.
+    firstPty.foregroundGate = null;
+    firstPty.print('\x1b]133;C\x07');
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
   });
 });

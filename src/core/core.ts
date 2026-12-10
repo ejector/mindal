@@ -30,6 +30,8 @@ export const SNAPSHOT_INTERVAL_MS = 30_000;
 export const RESTARTED_EXITED_LINE = 'Session exited: the app was restarted';
 /** Changes to `settings.yaml` are read this long after the last one (an editor's save is several events). */
 export const SETTINGS_DEBOUNCE_MS = 100;
+/** Routed sessions (`session.route` with `background`) are checked this often for a command that ended without OSC 133 marks. */
+export const ROUTED_CHECK_MS = 2_000;
 /** Snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
 const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
 
@@ -63,6 +65,8 @@ export interface CoreOptions {
   processTable?: ProcessTableReader;
   /** Period of history snapshots for sessions with new output; default 30 s. */
   snapshotIntervalMs?: number;
+  /** Period of the check that resets routed sessions whose command ended without OSC 133 marks; default 2 s. */
+  routedCheckMs?: number;
   /** Debounce of state saves; default 200 ms. */
   saveDebounceMs?: number;
   /** Current time (the restart separator, the corrupt copy's name); overridable for tests. */
@@ -181,16 +185,27 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const processTable = options.processTable ?? createProcessTableReader();
   /**
    * Sessions that `session.route` gave a background Claude report to (a `claude attach` client
-   * runs there): when that command ends, the session goes back to `idle` with an empty bar, and
-   * a routed report that arrives later (`background` on setStatus/setBar) changes nothing.
+   * runs there), each with the stamp of its latest routing: when that command ends, the session
+   * goes back to `idle` with an empty bar, and a routed report that arrives later (`background`
+   * on setStatus/setBar) changes nothing.
    */
-  const routed = new Set<SessionId>();
-  const commandEnded = (id: SessionId): void => {
+  const routed = new Map<SessionId, number>();
+  /** Command ends (OSC 133) seen per session: a check that awaited across one is out of date. */
+  const commandEnds = new Map<SessionId, number>();
+  const endRouted = (id: SessionId): void => {
     if (!routed.delete(id)) return;
     processTable.clear();
     if (model.getSession(id)?.state !== 'running') return;
     model.setStatus({ session: id, state: 'idle' });
     model.setBar({ session: id, items: [] });
+  };
+  const commandEnded = (id: SessionId): void => {
+    commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
+    endRouted(id);
+  };
+  const forget = (id: SessionId): void => {
+    routed.delete(id);
+    commandEnds.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
@@ -216,7 +231,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         }
       },
       onExit: (id, code) => {
-        routed.delete(id);
+        forget(id);
         model.setExited(id, code);
       },
       onCommandEnd: commandEnded,
@@ -243,7 +258,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         break;
       case 'session.closed':
         host.close(message.data.id);
-        routed.delete(message.data.id);
+        forget(message.data.id);
         dirty.delete(message.data.id);
         tracked.delete(message.data.id);
         persistence.deleteSnapshot(message.data.id);
@@ -335,7 +350,33 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
   snapshotTimer.unref();
 
-  const dispatch = createDispatch(model, host, { runId, processTable, routed });
+  const routeContext: RouteContext = { runId, processTable, routed, commandEnds, nextStamp: 1 };
+  const dispatch = createDispatch(model, host, routeContext);
+
+  // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
+  // foreground let `session.route` in): routed sessions are checked on a timer as well, and one
+  // whose command no longer runs is reset as a command end would. A check skips a session that
+  // was routed again or saw a command end while it awaited.
+  let routedCheckPending = false;
+  const checkRouted = async (): Promise<void> => {
+    await Promise.all(
+      [...routed].map(async ([id, stamp]) => {
+        const ends = commandEnds.get(id) ?? 0;
+        const active = (await host.get(id)?.commandActive()) ?? false;
+        if (!active && routed.get(id) === stamp && (commandEnds.get(id) ?? 0) === ends) endRouted(id);
+      }),
+    );
+  };
+  const routedTimer = setInterval(() => {
+    if (routedCheckPending || routed.size === 0) return;
+    routedCheckPending = true;
+    void checkRouted()
+      .catch((error: unknown) => console.error('Mindal: checking routed sessions failed:', error))
+      .finally(() => {
+        routedCheckPending = false;
+      });
+  }, options.routedCheckMs ?? ROUTED_CHECK_MS);
+  routedTimer.unref();
 
   const runningPrograms = async (ids: Iterable<SessionId>): Promise<Map<SessionId, string>> => {
     const checks = [...new Set(ids)].map(async (id): Promise<[SessionId, string | null]> => {
@@ -354,6 +395,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const shutdown = (): Promise<void> => {
     shutdownPromise ??= (async () => {
       clearInterval(snapshotTimer);
+      clearInterval(routedTimer);
       settingsWatcher.close();
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
@@ -498,8 +540,12 @@ function restoreState(saved: ModelState): { state: ModelState; newShell: Set<Ses
 interface RouteContext {
   runId: string;
   processTable: ProcessTableReader;
-  /** The sessions given background reports, until their command ends (`startCore`'s `routed`). */
-  routed: Set<SessionId>;
+  /** The sessions given background reports, until their command ends, with their latest routing's stamp (`startCore`'s `routed`). */
+  routed: Map<SessionId, number>;
+  /** Command ends seen per session (`startCore`'s `commandEnds`). */
+  commandEnds: Map<SessionId, number>;
+  /** The stamp of the next routing. */
+  nextStamp: number;
 }
 
 /**
@@ -524,11 +570,17 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
     const table = await context.processTable.read();
     if (table === null) return { sessions: [] };
     const candidates = attachedSessions(table, host.rootPids(), claudeSession, jobId);
+    // A command that ends while its session is checked (OSC 133 D/A parsed during the await) drops
+    // the session: routed after the end, it would never be reset.
     const active = await Promise.all(
-      candidates.map(async (id) => model.getSession(id)?.state === 'running' && ((await host.get(id)?.commandActive()) ?? false)),
+      candidates.map(async (id) => {
+        const ends = context.commandEnds.get(id) ?? 0;
+        if (model.getSession(id)?.state !== 'running' || !((await host.get(id)?.commandActive()) ?? false)) return false;
+        return (context.commandEnds.get(id) ?? 0) === ends;
+      }),
     );
     const sessions = candidates.filter((_, i) => active[i]);
-    for (const id of sessions) context.routed.add(id);
+    for (const id of sessions) context.routed.set(id, context.nextStamp++);
     return { sessions };
   }
   if (runId !== undefined && runId !== context.runId) return { sessions: [] };

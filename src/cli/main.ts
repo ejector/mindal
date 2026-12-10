@@ -516,11 +516,21 @@ export const COMMANDS: Command[] = [
     summary: "Set a session's status (shown in the sidebar)",
     details: [
       `States: ${STATUS_STATES.join(', ')}.`,
-      '--hook is for Claude Code hooks (`mindal setup claude` installs them): the status is left',
-      'alone when the hook belongs to a claude started by another claude in the session.',
-      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON on',
-      'stdin says `"reason": "clear"` (/clear); stdin is read only when it is not a terminal,',
-      `for at most ${HOOK_INPUT_TIMEOUT_MS} ms.`,
+      '--hook is for Claude Code hooks (`mindal setup claude` installs them). The hook\'s JSON is',
+      `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms; the Claude session id in`,
+      'it decides where the status goes:',
+      '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
+      '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
+      '    (not the session named), none when it is not attached; a session goes back to idle',
+      '    with an empty bar when its attach command ends;',
+      '  - any other: the session named, left alone when the hook belongs to a claude started by',
+      '    another claude in the session, or when MINDAL_RUN_ID is not the running Mindal\'s (a',
+      '    claude started before Mindal restarted).',
+      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON',
+      'says `"reason": "clear"` (/clear).',
+      'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
+      'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
+      'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
@@ -622,15 +632,24 @@ export const COMMANDS: Command[] = [
       'Claude Code runs it as its status line (`mindal setup claude` installs it) with the status',
       'line JSON on stdin. It works out the plan (subscription, API key, cloud provider), fills in',
       'the bar template (<data folder>/bar.txt, else the built-in default; see `mindal bar',
-      'customize`) and sets the bar of $MINDAL_SESSION_ID. A limit window (5h, week) the status line',
-      'lacks is kept from the session\'s previous report (estimated after its reset). Prints nothing;',
-      'does nothing outside a Mindal session or for a claude started by another claude in the session.',
+      'customize`) and sets the bar of the session(s) the report goes to: for a Claude session',
+      'under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first 8 characters of the',
+      'Claude session id in the JSON), every Mindal session running `claude attach <ref>` of it, none when it',
+      'is not attached; for any other, $MINDAL_SESSION_ID, unless MINDAL_RUN_ID is not the running',
+      'Mindal\'s (a claude started before Mindal restarted) or the claude was started by another',
+      'claude in the session. A limit window (5h, week) the status line lacks is kept from the',
+      'session\'s previous report (estimated after its reset). Prints nothing; does nothing',
+      'without MINDAL_SESSION_ID and CLAUDE_JOB_DIR.',
+      'Known limit: the installed status line runs it only with MINDAL_SESSION_ID set, so a',
+      'background supervisor started outside Mindal reports nothing. Way out: `claude daemon',
+      'stop`, then start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
     ],
     args: [],
     options: [],
     run: async (ctx) => {
       const session = ctx.env.MINDAL_SESSION_ID;
-      // Outside Mindal, unless it may be a background Claude session's report (report-target.ts).
+      // Outside Mindal, unless it may be a background Claude session's report (report-target.ts;
+      // the installed status line never runs it without MINDAL_SESSION_ID, a hand-written one could).
       if (!session && !ctx.env.CLAUDE_JOB_DIR) return silent({ reported: false });
       const input = await ctx.readStdin();
       let statusLine: unknown;

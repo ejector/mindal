@@ -61,7 +61,8 @@ describe('routeReport', () => {
     expect(await routeReport({ claudeSession: UUID, session: 's_a' }, f.options(env))).toEqual({ sessions: ['s_b', 's_c'], background: true });
     expect(f.calls).toEqual([['session.route', { background: true, claudeSession: UUID, jobId: '9cb27d19' }]]);
     expect(f.guarded()).toBe(0);
-    // Also without a session (a supervisor started outside Mindal).
+    // Also without a session (a supervisor started outside Mindal). The installed hook and status
+    // line commands never get here (they run only with MINDAL_SESSION_ID); a hand-written one could.
     expect(await routeReport({ claudeSession: UUID }, f.options({ CLAUDE_JOB_DIR: JOB_DIR }))).toMatchObject({ background: true });
   });
 

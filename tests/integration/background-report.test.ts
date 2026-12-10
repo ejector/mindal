@@ -247,7 +247,9 @@ describe.runIf(posix)('reports of a background Claude session (AC3, AC4, AC9)', 
     await detach(attached);
     await vi.waitFor(async () => expect(await status(attached)).toBe('idle'), { timeout: 10_000, interval: 100 });
     expect(await bar(attached)).toEqual([]);
-    // A report right after the client ended changes nothing.
+    // A report after the client ended changes nothing: `session.route` finds no running command.
+    // (A report routed just before the end and applied after it is dropped by the core: unit test
+    // "goes back to idle … a late routed report changes nothing" in session-route.test.ts.)
     expect(await hook(env, 'working', { session_id: UUID })).toEqual(SILENT);
     expect(await statusLine(env, statusLineJson(UUID))).toEqual(SILENT);
     expect(await status(attached)).toBe('idle');

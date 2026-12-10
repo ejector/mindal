@@ -318,7 +318,11 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`; `onCommandEnd` of a session that `session.route` gave a background report (the
   core's `routed` set) clears the process table's cache, sets it `idle` with an empty bar and
-  takes it out of the set (R9: a detached `claude attach` never leaves `working`).
+  takes it out of the set (R9: a detached `claude attach` never leaves `working`). A command can
+  end without OSC 133 marks (no shell integration; `session.route` let it in by the PTY's
+  foreground), so every 2 s (`routedCheckMs`) the routed sessions' `commandActive()` is checked
+  too, and one whose command no longer runs is reset the same way; a check skips a session routed
+  again or with a command end while it awaited.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
   file's folder when `settings.yaml` is a symbolic link; 100 ms after the last
@@ -353,6 +357,8 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`) and
   that run a command now (`HostedSession.commandActive()`: the PTY's foreground, else the OSC 133
   marks, as `runningProgram()`); none when the table cannot be read.
+  A session whose command ends (`onCommandEnd`, counted per session) while it is checked is left
+  out, so it never joins the set after its end.
   The sessions it returns join the `routed` set; `session.setStatus` / `session.setBar` with the
   internal `background: true` change nothing (they return the session) for a session not in it,
   so a report routed just before the client ended is dropped.
@@ -1009,6 +1015,11 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   calls); any other report passes the guard, then `session.route {session, runId:
   $MINDAL_RUN_ID}`. No session → nothing, exit 0 (`{skipped: true}` / `{reported: false}`).
   `bar report` without `MINDAL_SESSION_ID` and without `CLAUDE_JOB_DIR` does nothing as before.
+  Known limit (stated in the `status set` / `bar report` help too): the installed hook and status
+  line commands start the CLI only when `MINDAL_SESSION_ID` is set (R7 keeps them unchanged), so a
+  background supervisor started outside Mindal reports nothing, though the CLI would route a
+  background report without `MINDAL_SESSION_ID`. The way out: `claude daemon stop`, then start the
+  supervisor (`claude --bg`, `/bg`, `←`) from a Mindal session.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -ww -o pid=,ppid=,comm=` (`args=` on
   Linux; the arguments and parser of `src/core/process-table.ts`) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the

@@ -7,6 +7,9 @@
 //   nested-claude guard (the supervisor is no Mindal descendant) and goes to every session that runs
 //   `claude attach <ref>` of it (`session.route` with `background`). A nested claude started inside
 //   a background session inherits `CLAUDE_JOB_DIR` but has another session id: not background.
+//   A background report without `MINDAL_SESSION_ID` (a supervisor started outside Mindal) is
+//   routed too, but the hook and status line commands `mindal setup claude` installs never run the
+//   CLI without it (`[ -z "$MINDAL_SESSION_ID" ] || …`, R7): only a hand-written command reaches it.
 // - Any other report keeps today's rules (the guard, `MINDAL_SESSION_ID`), and is dropped when its
 //   `MINDAL_RUN_ID` is not the running core's (a supervisor of an earlier run).
 import { isObject } from '../core/protocol';
