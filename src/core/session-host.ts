@@ -427,9 +427,30 @@ export class HostedSession {
    * False once the session has exited.
    */
   async commandActive(): Promise<boolean> {
+    return (await this.commandActivity()) === true;
+  }
+
+  /**
+   * `commandActive`, but null when the session cannot tell: the PTY cannot tell its foreground
+   * (Windows' ConPTY, `ps` failed) and no OSC 133 C is pending (a shell without the marks, cmd.exe,
+   * PowerShell without PSReadLine sends no C). The caller then decides from a fresh process table.
+   */
+  async commandActivity(): Promise<boolean | null> {
     if (this._state !== 'running' || !this.pty) return false;
     if (this.isExec) return true;
-    return (await this.runningProgram()) !== null;
+    const pty = this.pty;
+    let name: string | null | undefined;
+    try {
+      name = await pty.foreground?.();
+    } catch {
+      name = undefined;
+    }
+    if (this._state !== 'running' || this.pty !== pty) return false;
+    if (name !== undefined) return name !== null;
+    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
+    await Promise.race([this.flush(), this.whenExited()]);
+    if (this._state !== 'running') return false;
+    return this.commandRunning ? true : null;
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */

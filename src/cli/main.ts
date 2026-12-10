@@ -302,6 +302,21 @@ export function reportedBarItems(
   }
 }
 
+/**
+ * Runs one routed session's update of a background report: a session that exited or closed
+ * between `session.route` and the update (`exited`, `not_found`) is skipped, so the other routed
+ * sessions still get the report. Any other error, and every error of a report that is not
+ * background, is thrown.
+ */
+async function skipGoneRouted(background: boolean, update: () => Promise<void>): Promise<void> {
+  try {
+    await update();
+  } catch (error) {
+    const code = error instanceof RemoteError ? error.payload.code : error instanceof MindalError ? error.code : undefined;
+    if (background !== true || (code !== 'exited' && code !== 'not_found')) throw error;
+  }
+}
+
 export const COMMANDS: Command[] = [
   {
     noun: 'workspace',
@@ -557,8 +572,10 @@ export const COMMANDS: Command[] = [
       const extra = routed.background ? { background: true } : {};
       let result: unknown = null;
       for (const session of routed.sessions) {
-        result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...extra });
-        if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...extra });
+        await skipGoneRouted(routed.background, async () => {
+          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...extra });
+          if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...extra });
+        });
       }
       return silent(result);
     },
@@ -660,15 +677,19 @@ export const COMMANDS: Command[] = [
       }
       const routed = await routeReport({ claudeSession: claudeSessionOf(statusLine), session }, { env: ctx.env, call: ctx.call });
       if (routed.sessions.length === 0) return silent({ reported: false });
-      const claudeSession = isObject(statusLine) ? statusLine.session_id : undefined;
+      // A routed (background) report never records its Claude session on the attach session: the
+      // attach session does not hold that conversation once the background job stops.
+      const claudeSession = !routed.background && isObject(statusLine) ? statusLine.session_id : undefined;
       const extra = routed.background ? { background: true } : {};
       for (const target of routed.sessions) {
-        // The last report's windows: a window this report lacks is kept (estimated after its reset).
-        const bar = await ctx.call('session.getBar', { session: target });
-        const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
-        const limits = reportedLimits(statusLine, previous);
-        const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
-        await ctx.call('session.setBar', { session: target, items, memo: { limits }, claudeSession, ...extra });
+        await skipGoneRouted(routed.background, async () => {
+          // The last report's windows: a window this report lacks is kept (estimated after its reset).
+          const bar = await ctx.call('session.getBar', { session: target });
+          const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
+          const limits = reportedLimits(statusLine, previous);
+          const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
+          await ctx.call('session.setBar', { session: target, items, memo: { limits }, claudeSession, ...extra });
+        });
       }
       return silent({ reported: true });
     },

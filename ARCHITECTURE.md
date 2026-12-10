@@ -214,8 +214,9 @@ window draws under the selected session's terminal; plan in
   walks back from the end and translates only the rows it returns. `rootPids()` gives the PTY
   root pid of every running session (`PtyProcess.pid`, `HostedSession.pid`) and
   `commandActive()` whether a session runs a command now (an exec session while it runs; a shell
-  session by `runningProgram()`: the PTY's foreground, else the OSC 133 marks); `session.route`
-  uses both.
+  session by `runningProgram()`: the PTY's foreground, else the OSC 133 marks); `commandActivity()`
+  is the same but null where the session cannot tell (no PTY foreground, no pending OSC 133 C:
+  cmd.exe, PowerShell without PSReadLine); `session.route` uses `rootPids()` and `commandActivity()`.
 - **Terminal queries** (`src/core/terminal-queries.ts`): the headless terminal answers the
   program's queries and its replies go straight to the PTY, whether or not the session is shown
   or locked: DA1/DA2 (`CSI c`, `CSI > c`), DSR and cursor position (`CSI 5n`, `CSI 6n`,
@@ -327,9 +328,11 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   core's `routed` set) clears the process table's cache, sets it `idle` with an empty bar and
   takes it out of the set (R9: a detached `claude attach` never leaves `working`). A command can
   end without OSC 133 marks (no shell integration; `session.route` let it in by the PTY's
-  foreground), so every 2 s (`routedCheckMs`) the routed sessions' `commandActive()` is checked
-  too, and one whose command no longer runs is reset the same way; a check skips a session routed
-  again or with a command end while it awaited.
+  foreground or a fresh process table), so every 2 s (`routedCheckMs`) the routed sessions'
+  `commandActivity()` is checked too, and one whose command no longer runs is reset the same way;
+  where it cannot tell, one fresh process-table read (cache cleared) per check decides: a session
+  with no `claude attach` client under its root is reset, an unreadable table keeps it. A check
+  skips a session routed again or with a command end while it awaited.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
   file's folder when `settings.yaml` is a symbolic link; 100 ms after the last
@@ -362,13 +365,16 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   report applies to. `background: true` (needs `claudeSession` or `jobId`): the sessions whose
   PTY root pid is an ancestor of a `claude attach <ref>` process of that Claude session
   (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`) and
-  that run a command now (`HostedSession.commandActive()`: the PTY's foreground, else the OSC 133
-  marks, as `runningProgram()`); none when the table cannot be read.
+  that run a command now (`HostedSession.commandActivity()`: the PTY's foreground, else the OSC 133
+  marks, as `runningProgram()`; where neither tells, e.g. cmd.exe or PowerShell without PSReadLine
+  on Windows, a fresh process-table read (cache cleared) that still shows the client under the
+  session's root); none when the table cannot be read.
   A session whose command ends (`onCommandEnd`, counted per session) while it is checked is left
   out, so it never joins the set after its end.
   The sessions it returns join the `routed` set; `session.setStatus` / `session.setBar` with the
   internal `background: true` change nothing (they return the session) for a session not in it,
-  so a report routed just before the client ended is dropped.
+  so a report routed just before the client ended is dropped. `session.setBar` with `background:
+  true` ignores `claudeSession`: the attach session does not hold the background conversation.
   Otherwise the named session (`not_found` as usual), or `[]` when `runId` is given and is not
   `core.runId` (a stale report).
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
@@ -460,8 +466,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   neighbouring text items merge only with the same colour, tooltip, `from` and `until`), checks
   the result with `parseBarItems` (a
   failure becomes one red item) and sends
-  `session.setBar {session, items, memo: {limits}, claudeSession: session_id}` to each session
-  `session.route` gives (`$MINDAL_SESSION_ID` of the current run, or the `claude attach` sessions
+  `session.setBar {session, items, memo: {limits}, claudeSession: session_id}` (no `claudeSession`
+  for a background report) to each session `session.route` gives (`$MINDAL_SESSION_ID` of the current run, or the `claude attach` sessions
   of a background Claude session; see "Background Claude reports") (internal, see "Claude session id") → Model (the memo kept
   for the next report) → `session.bar` event → the
   window (`AppState` stores the session, `SessionBar` draws the selected one's items). Claude's
@@ -485,7 +491,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `session.route {background: true, claudeSession, jobId}` → the core reads the process table
   (`process-table.ts`, cached 1 s), finds `claude attach 9cb27d19` (job id, full UUID or a UUID
   prefix of 8+ characters) under session B's PTY root (`claude-attach.ts`, `SessionHost.rootPids()`)
-  with a command running (`commandActive()`) → `[B]`, B joins the core's `routed` set → the CLI
+  with a command running (`commandActivity()`, else a fresh table) → `[B]`, B joins the core's `routed` set → the CLI
   sends `session.setStatus {session: B, state: done, background: true}`. No attach client → `[]`,
   nothing changes. When B's command ends (OSC 133, or the 2 s check), B goes back to `idle` with
   an empty bar. A nested `claude` inside a background session inherits `CLAUDE_JOB_DIR` but has
@@ -982,7 +988,7 @@ Mindal is not running.
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
 | `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; a run of spacers between items as two spaces; or `(empty)` when no item but separators and spacers is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
-| `bar report` | — without `MINDAL_SESSION_ID` and `CLAUDE_JOB_DIR`, for a nested `claude`, a stale `MINDAL_RUN_ID` or a background Claude session attached nowhere; else, per session `session.route` gives (`$MINDAL_SESSION_ID`, or the `claude attach` sessions of a background Claude session, with `background: true`), `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` with `memo: {limits}`, the status line's `session_id` as `claudeSession` (internal) and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
+| `bar report` | — without `MINDAL_SESSION_ID` and `CLAUDE_JOB_DIR`, for a nested `claude`, a stale `MINDAL_RUN_ID` or a background Claude session attached nowhere; else, per session `session.route` gives (`$MINDAL_SESSION_ID`, or the `claude attach` sessions of a background Claude session, with `background: true`), `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` with `memo: {limits}`, the status line's `session_id` as `claudeSession` (internal; not for a background report) and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
@@ -1044,10 +1050,12 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   `status set idle --hook` never hangs.
 - Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
   (read always for a hook, same 500 ms bound) or the status line JSON gives `session_id`. A
-  background report (`CLAUDE_JOB_DIR`'s last part equals the first 8 characters of `session_id`,
-  lower case) skips the nested-claude guard and goes to every session `session.route
+  background report (`CLAUDE_JOB_DIR`'s last part, lower case, is a valid job id —
+  `isClaudeJobId`, the rule `backgroundClaudeJobs` uses — and equals the first 8 characters of
+  `session_id`, lower case) skips the nested-claude guard and goes to every session `session.route
   {background, claudeSession, jobId}` returns (with `background: true` on the setStatus/setBar
-  calls); any other report passes the guard, then `session.route {session, runId:
+  calls; a routed session that exited or closed meanwhile, `exited`/`not_found`, is skipped and
+  the others still get the report); any other report passes the guard, then `session.route {session, runId:
   $MINDAL_RUN_ID}`. No session → nothing, exit 0 (`{skipped: true}` / `{reported: false}`).
   `bar report` without `MINDAL_SESSION_ID` and without `CLAUDE_JOB_DIR` does nothing as before.
   Known limit (stated in the `status set` / `bar report` help too): the installed hook and status

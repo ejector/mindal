@@ -299,6 +299,11 @@ export interface BackgroundClaudeJob {
 
 /** A job id that is safe to type into a shell (not an option: no leading `-`). */
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Whether `value` is a valid background job id (`backgroundClaudeJobs` and `bar report`/hooks share this rule). */
+export function isClaudeJobId(value: unknown): value is string {
+  return typeof value === 'string' && JOB_ID.test(value);
+}
 /** More session files than this are not read (each is a few hundred bytes). */
 const SESSION_FILE_LIMIT = 500;
 
@@ -348,7 +353,7 @@ export async function backgroundClaudeJobs(configDir: string, alive: (pid: numbe
       if (typeof entry !== 'object' || entry === null) return null;
       const { kind, pid, sessionId, jobId } = entry as Record<string, unknown>;
       if (kind !== 'bg' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
-      if (!isClaudeSessionId(sessionId) || typeof jobId !== 'string' || !JOB_ID.test(jobId)) return null;
+      if (!isClaudeSessionId(sessionId) || !isClaudeJobId(jobId)) return null;
       if (!alive(pid)) return null;
       return { pid, sessionId: sessionId.toLowerCase(), jobId };
     }),

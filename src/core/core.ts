@@ -19,8 +19,8 @@ import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
-import { attachedSessions } from './claude-attach';
-import { createProcessTableReader, type ProcessTableReader } from './process-table';
+import { anyAttachSessions, attachedSessions } from './claude-attach';
+import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
 
@@ -365,15 +365,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const dispatch = createDispatch(model, host, routeContext);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
-  // foreground let `session.route` in): routed sessions are checked on a timer as well, and one
-  // whose command no longer runs is reset as a command end would. A check skips a session that
-  // was routed again or saw a command end while it awaited.
+  // foreground or a fresh process table let `session.route` in): routed sessions are checked on a
+  // timer as well, and one whose command no longer runs is reset as a command end would. Where the
+  // session cannot tell (no foreground, no pending C), a fresh process table decides: a session
+  // with no `claude attach` client under its root is reset; an unreadable table keeps it. A check
+  // skips a session that was routed again or saw a command end while it awaited.
   let routedCheckPending = false;
   const checkRouted = async (): Promise<void> => {
+    const fresh = freshTableSessions(processTable, host, anyAttachSessions);
     await Promise.all(
       [...routed].map(async ([id, stamp]) => {
         const ends = commandEnds.get(id) ?? 0;
-        const active = (await host.get(id)?.commandActive()) ?? false;
+        const hosted = host.get(id);
+        const activity = hosted ? await hosted.commandActivity() : false;
+        const active = activity ?? (await fresh())?.includes(id) ?? true;
         if (!active && routed.get(id) === stamp && (commandEnds.get(id) ?? 0) === ends) endRouted(id);
       }),
     );
@@ -565,8 +570,29 @@ interface RouteContext {
 }
 
 /**
+ * A lazy, shared fresh process-table read (the cache is cleared first): the sessions `find` names in
+ * it, or null when the table cannot be read. Read at most once per returned function.
+ */
+function freshTableSessions(
+  processTable: ProcessTableReader,
+  host: SessionHost,
+  find: (table: ProcessEntry[], roots: Map<SessionId, number>) => SessionId[],
+): () => Promise<SessionId[] | null> {
+  let result: Promise<SessionId[] | null> | undefined;
+  return () =>
+    (result ??= (async () => {
+      processTable.clear();
+      const table = await processTable.read();
+      return table === null ? null : find(table, host.rootPids());
+    })());
+}
+
+/**
  * The running Mindal sessions whose PTY has a `claude attach` client of this Claude session and a
  * command running now (a cached process table never names a session that already detached).
+ * Where a session cannot tell whether a command runs (no PTY foreground, no pending OSC 133 C:
+ * cmd.exe, PowerShell without PSReadLine), a fresh process table decides: the client still under
+ * its root counts as the running command.
  */
 async function attachedNow(
   model: Model,
@@ -578,13 +604,17 @@ async function attachedNow(
   const table = await context.processTable.read();
   if (table === null) return [];
   const candidates = attachedSessions(table, host.rootPids(), claudeSession, jobId);
+  const fresh = freshTableSessions(context.processTable, host, (t, roots) => attachedSessions(t, roots, claudeSession, jobId));
   // A command that ends while its session is checked (OSC 133 D/A parsed during the await) drops
   // the session: routed after the end, it would never be reset.
   const active = await Promise.all(
     candidates.map(async (id) => {
       const ends = context.commandEnds.get(id) ?? 0;
-      if (model.getSession(id)?.state !== 'running' || !((await host.get(id)?.commandActive()) ?? false)) return false;
-      return (context.commandEnds.get(id) ?? 0) === ends;
+      if (model.getSession(id)?.state !== 'running') return false;
+      const hosted = host.get(id);
+      const activity = hosted ? await hosted.commandActivity() : false;
+      if (!(activity ?? (await fresh())?.includes(id) ?? false)) return false;
+      return model.getSession(id)?.state === 'running' && (context.commandEnds.get(id) ?? 0) === ends;
     }),
   );
   return candidates.filter((_, i) => active[i]);
@@ -654,7 +684,8 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     'session.setStatus': (p) => notRouted(p) ?? model.setStatus(p),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
-    'session.setBar': (p) => notRouted(p) ?? model.setBar(p),
+    // A routed report's Claude session belongs to the background job, not to the attach session.
+    'session.setBar': (p) => notRouted(p) ?? model.setBar(p?.background === true ? { ...p, claudeSession: undefined } : p),
     'session.getBar': (p) => model.getBar(p),
     'session.route': (p) => routeReport(model, host, route, p),
     'session.read': async (p) => {

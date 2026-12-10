@@ -24,6 +24,7 @@ describe('backgroundJobId', () => {
     expect(backgroundJobId({ CLAUDE_JOB_DIR: `${JOB_DIR}/` }, UUID)).toBe('9cb27d19');
     expect(backgroundJobId({ CLAUDE_JOB_DIR: 'C:\\Users\\u\\.claude\\jobs\\9cb27d19' }, UUID)).toBe('9cb27d19');
     expect(backgroundJobId({ CLAUDE_JOB_DIR: JOB_DIR }, UUID.toUpperCase())).toBe('9cb27d19');
+    expect(backgroundJobId({ CLAUDE_JOB_DIR: '/x/jobs/9CB27D19' }, UUID)).toBe('9cb27d19');
   });
 
   it('is null for any other report', () => {
@@ -32,8 +33,9 @@ describe('backgroundJobId', () => {
     expect(backgroundJobId({ CLAUDE_JOB_DIR: JOB_DIR }, undefined)).toBeNull();
     // A nested claude inside a background session: it inherits the folder, its session id differs.
     expect(backgroundJobId({ CLAUDE_JOB_DIR: JOB_DIR }, 'aaaaaaaa-0000-0000-0000-000000000000')).toBeNull();
-    expect(backgroundJobId({ CLAUDE_JOB_DIR: '/x/jobs/9CB27D19' }, UUID)).toBeNull();
     expect(backgroundJobId({ CLAUDE_JOB_DIR: '/x/jobs/9cb27d1' }, '9cb27d1')).toBeNull();
+    // Not a valid job id (the rule `backgroundClaudeJobs` uses): no leading '-'.
+    expect(backgroundJobId({ CLAUDE_JOB_DIR: '/x/jobs/-cb27d19' }, '-cb27d19-0cfd-4a2b-8c3d-1234567890ab')).toBeNull();
   });
 });
 

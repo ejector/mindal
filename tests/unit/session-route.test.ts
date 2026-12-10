@@ -14,6 +14,8 @@ const JOB = '9cb27d19';
 
 class FakePty implements PtyProcess {
   foregroundName: string | null | undefined = null;
+  /** How many times `foreground()` was called. */
+  foregroundCalls = 0;
   /** While set, `foreground()` waits for it (a slow foreground check). */
   foregroundGate: Promise<void> | null = null;
   private dataListeners: Array<(data: string) => void> = [];
@@ -36,6 +38,7 @@ class FakePty implements PtyProcess {
     this.exit(0);
   }
   async foreground(): Promise<string | null | undefined> {
+    this.foregroundCalls++;
     if (this.foregroundGate) await this.foregroundGate;
     return this.foregroundName;
   }
@@ -62,14 +65,20 @@ class FakeBackend implements PtyBackend {
 
 class FakeTable implements ProcessTableReader {
   rows: ProcessEntry[] | null = [];
+  /** When set, the first read after a `clear` (a fresh table) gives these rows instead of `rows`. */
+  freshRows: ProcessEntry[] | null | undefined = undefined;
   reads = 0;
   clears = 0;
+  private cleared = false;
   async read(): Promise<ProcessEntry[] | null> {
     this.reads++;
-    return this.rows;
+    const fresh = this.cleared && this.freshRows !== undefined;
+    this.cleared = false;
+    return fresh ? this.freshRows! : this.rows;
   }
   clear(): void {
     this.clears++;
+    this.cleared = true;
   }
 }
 
@@ -171,12 +180,19 @@ describe('session.route (background)', () => {
     // No shell marks: the PTY's foreground decides.
     firstPty.foregroundName = null;
     expect(await route(core, params)).toEqual({ sessions: [] });
-    firstPty.foregroundName = undefined; // cannot tell, no OSC 133 C seen
+    // Cannot tell, no OSC 133 C seen: a fresh table decides (the cached one may be stale).
+    firstPty.foregroundName = undefined;
+    const shellOnly = [table.rows[0]!];
+    table.freshRows = shellOnly;
     expect(await route(core, params)).toEqual({ sessions: [] });
+    table.freshRows = undefined; // the fresh table still has the client
+    expect(await route(core, params)).toEqual({ sessions: [first.id] });
     firstPty.foregroundName = 'claude';
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
-    // Where the PTY cannot tell, the shell marks decide: C runs a command until D or A.
+    // Where the PTY cannot tell, a pending C runs a command until D or A; without one, the fresh
+    // table (here without the client) decides.
     firstPty.foregroundName = undefined;
+    table.freshRows = shellOnly;
     firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07');
     expect(await route(core, params)).toEqual({ sessions: [] });
     firstPty.print('\x1b]133;C\x07');
@@ -187,6 +203,7 @@ describe('session.route (background)', () => {
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
     // A shell that sends A and D but no C for the line (pwsh without PSReadLine, a compound-only
     // bash line): the PTY's foreground still decides.
+    table.freshRows = undefined;
     firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
     firstPty.foregroundName = 'claude';
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
@@ -206,6 +223,25 @@ describe('session.route (background)', () => {
     firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07PS> ');
     firstPty.foregroundName = 'claude';
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
+  });
+
+  it('routes by a fresh table where the PTY cannot tell its foreground and no marks come (Windows: cmd.exe, pwsh without PSReadLine)', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: 'pwsh.exe' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = undefined;
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07PS> ');
+    const clears = table.clears;
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    expect(table.clears).toBe(clears + 1); // one fresh read
+    // A cached table that still names a client that has ended: the fresh one decides.
+    table.freshRows = [table.rows[0]!];
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
+    // A fresh table that cannot be read routes nowhere.
+    table.freshRows = null;
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
   });
 
   it('routes to an exec session that runs the attach client itself', async () => {
@@ -285,7 +321,8 @@ describe('a routed session after its attach client ends (R9)', () => {
     await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
     await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
     // Still attached: the timer's checks change nothing.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const calls = firstPty.foregroundCalls;
+    await expect.poll(() => firstPty.foregroundCalls).toBeGreaterThanOrEqual(calls + 2);
     expect(status(core, first.id)).toBe('working');
     expect(bar(core, first.id)).toEqual(BAR);
     // The client ends; no mark comes, the PTY's foreground is the shell again.
@@ -294,6 +331,41 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(bar(core, first.id)).toEqual([]);
     await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
     expect(status(core, first.id)).toBe('idle');
+  });
+
+  it('goes back to idle when the attach client ends where the PTY cannot tell its foreground and no marks come', async () => {
+    const { core, table, first, firstPty } = await setup(20);
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: 'cmd.exe' };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.foregroundName = undefined;
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    // Still attached: the timer's fresh tables show the client, nothing changes.
+    const clears = table.clears;
+    await expect.poll(() => table.clears).toBeGreaterThanOrEqual(clears + 2);
+    expect(status(core, first.id)).toBe('working');
+    expect(bar(core, first.id)).toEqual(BAR);
+    // The client ends: the next fresh table has no attach client under the session.
+    table.rows = [shell];
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+    expect(bar(core, first.id)).toEqual([]);
+  });
+
+  it("never records a routed report's Claude session on the attach session", async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, claudeSession: UUID });
+    expect(bar(core, first.id)).toEqual(BAR);
+    expect(core.model.findClaudeSessions(UUID)).toEqual([]);
+    // A report of the session's own Claude still records it.
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, claudeSession: UUID });
+    expect(core.model.findClaudeSessions(UUID)).toEqual([first.id]);
   });
 
   it('does not route a session whose command ends while it is checked', async () => {

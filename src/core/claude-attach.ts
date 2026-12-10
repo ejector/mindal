@@ -160,6 +160,22 @@ export function attachedSessions(
   claudeSession: string | undefined,
   jobId: string | undefined,
 ): SessionId[] {
+  return sessionsWithAttach(table, sessionRoots, (ref) => refMatches(ref, claudeSession, jobId));
+}
+
+/**
+ * The Mindal sessions whose PTY root process is (or is an ancestor of) a `claude attach` client of
+ * any Claude session, in the order of `sessionRoots`.
+ */
+export function anyAttachSessions(table: readonly ProcessEntry[], sessionRoots: ReadonlyMap<SessionId, number>): SessionId[] {
+  return sessionsWithAttach(table, sessionRoots, () => true);
+}
+
+function sessionsWithAttach(
+  table: readonly ProcessEntry[],
+  sessionRoots: ReadonlyMap<SessionId, number>,
+  matches: (ref: string) => boolean,
+): SessionId[] {
   const parents = new Map<number, number>();
   for (const row of table) parents.set(row.pid, row.ppid);
   const sessionOfRoot = new Map<number, SessionId>();
@@ -168,7 +184,7 @@ export function attachedSessions(
   for (const row of table) {
     if (!row.commandLine.includes('attach')) continue; // most rows: no need to split them
     const ref = parseClaudeAttach(row.commandLine);
-    if (ref === null || !refMatches(ref, claudeSession, jobId)) continue;
+    if (ref === null || !matches(ref)) continue;
     const seen = new Set<number>();
     for (let pid: number | undefined = row.pid; pid !== undefined && pid > 0 && !seen.has(pid); pid = parents.get(pid)) {
       seen.add(pid);

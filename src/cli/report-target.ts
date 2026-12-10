@@ -12,6 +12,7 @@
 //   CLI without it (`[ -z "$MINDAL_SESSION_ID" ] || …`, R7): only a hand-written command reaches it.
 // - Any other report keeps today's rules (the guard, `MINDAL_SESSION_ID`), and is dropped when its
 //   `MINDAL_RUN_ID` is not the running core's (a supervisor of an earlier run).
+import { isClaudeJobId } from '../core/claude-sessions';
 import { isObject } from '../core/protocol';
 import type { EnvVars } from '../core/shell-env';
 import { hookShouldReport } from './hook-guard';
@@ -30,14 +31,15 @@ export function claudeSessionOf(input: string | unknown): string | undefined {
 }
 
 /**
- * The job id of a background Claude session's report: the last part of `CLAUDE_JOB_DIR` when it
- * equals the first 8 characters, lower case, of `claudeSession`; null for any other report.
+ * The job id of a background Claude session's report: the last part of `CLAUDE_JOB_DIR`, lower case,
+ * when it is a valid job id (`isClaudeJobId`, the rule `backgroundClaudeJobs` uses) and equals the
+ * first 8 characters, lower case, of `claudeSession`; null for any other report.
  */
 export function backgroundJobId(env: EnvVars, claudeSession: string | undefined): string | null {
   const jobDir = env.CLAUDE_JOB_DIR;
   if (!jobDir || claudeSession === undefined || claudeSession.length < 8) return null;
-  const jobId = jobDir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
-  return jobId.length === 8 && jobId === claudeSession.slice(0, 8).toLowerCase() ? jobId : null;
+  const jobId = (jobDir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '').toLowerCase();
+  return isClaudeJobId(jobId) && jobId.length === 8 && jobId === claudeSession.slice(0, 8).toLowerCase() ? jobId : null;
 }
 
 export interface ReportTarget {
