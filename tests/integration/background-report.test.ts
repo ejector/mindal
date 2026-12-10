@@ -47,6 +47,15 @@ async function newSession(name: string): Promise<string> {
   return result.stdout.trim();
 }
 
+/**
+ * Runs a command line in the shell of `id`: the text, then Enter as a separate key (bash 5 turns
+ * bracketed paste on, so a newline inside a write stays text on the command line).
+ */
+async function runLine(id: string, text: string): Promise<void> {
+  expect((await core.cli(['session', 'write', id, text])).code).toBe(0);
+  expect((await core.cli(['session', 'press', id, 'enter'])).code).toBe(0);
+}
+
 async function waitForRead(id: string, needle: string): Promise<string> {
   let text = '';
   await vi.waitFor(
@@ -72,9 +81,16 @@ const bar = async (id: string): Promise<BarItem[]> => (await session(id)).bar;
 /** The run id this core gives its sessions. */
 async function currentRunId(): Promise<string> {
   const id = await newSession(`run-${++counter}`);
-  await core.cli(['session', 'write', id, 'echo RUN=$MINDAL_RUN_ID\n']);
-  const runId = /RUN=([0-9a-f]{16})/.exec(await waitForRead(id, 'RUN='))?.[1];
-  expect(runId).toBeDefined();
+  await runLine(id, 'echo RUN=$MINDAL_RUN_ID');
+  // The command line holds `RUN=` too: wait for the echoed value itself.
+  let runId: string | undefined;
+  await vi.waitFor(
+    async () => {
+      runId = /RUN=([0-9a-f]{16})/.exec((await core.cli(['session', 'read', id])).stdout)?.[1];
+      expect(runId).toBeDefined();
+    },
+    { timeout: 15_000, interval: 100 },
+  );
   await core.cli(['session', 'close', id]);
   return runId!;
 }
@@ -109,7 +125,7 @@ const statusLineJson = (sessionId: string) => ({ session_id: sessionId, model: {
 
 /** Starts a fake `claude attach <ref>` in `id` and waits until it runs. */
 async function attach(id: string, ref: string): Promise<void> {
-  await core.cli(['session', 'write', id, `${fakeClaude} attach ${ref}\n`]);
+  await runLine(id, `${fakeClaude} attach ${ref}`);
   await waitForRead(id, `FAKE-ATTACH attach ${ref}`);
 }
 

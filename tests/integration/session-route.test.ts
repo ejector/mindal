@@ -41,6 +41,15 @@ async function newSession(name: string): Promise<string> {
   return result.stdout.trim();
 }
 
+/**
+ * Runs a command line in the shell of `id`: the text, then Enter as a separate key (bash 5 turns
+ * bracketed paste on, so a newline inside a write stays text on the command line).
+ */
+async function runLine(id: string, text: string): Promise<void> {
+  expect((await core.cli(['session', 'write', id, text])).code).toBe(0);
+  expect((await core.cli(['session', 'press', id, 'enter'])).code).toBe(0);
+}
+
 async function waitForRead(id: string, needle: string): Promise<string> {
   let text = '';
   await vi.waitFor(
@@ -68,18 +77,18 @@ describe.runIf(posix)('session.route (run-core, real process table)', () => {
     const params = { background: true, claudeSession: UUID, jobId: JOB, session: other };
     expect(await route(params)).toEqual({ sessions: [] });
 
-    await core.cli(['session', 'write', attached, `${fakeClaude} attach ${JOB}\n`]);
+    await runLine(attached, `${fakeClaude} attach ${JOB}`);
     await waitForRead(attached, `FAKE-ATTACH attach ${JOB}`);
     await vi.waitFor(async () => expect(await route(params)).toEqual({ sessions: [attached] }), { timeout: 10_000, interval: 200 });
     expect(await route({ background: true, jobId: JOB })).toEqual({ sessions: [attached] });
     expect(await route({ background: true, claudeSession: 'aaaaaaaa-0000-0000-0000-000000000000', jobId: 'aaaaaaaa' })).toEqual({ sessions: [] });
 
-    await core.cli(['session', 'write', prefixed, `${fakeClaude} attach ${UUID.slice(0, 13).toUpperCase()}\n`]);
+    await runLine(prefixed, `${fakeClaude} attach ${UUID.slice(0, 13).toUpperCase()}`);
     await waitForRead(prefixed, 'FAKE-ATTACH attach 9CB27D19-0CF');
     await vi.waitFor(async () => expect(await route(params)).toEqual({ sessions: [attached, prefixed] }), { timeout: 10_000, interval: 200 });
     await core.cli(['session', 'write', prefixed, 'q\n']); // the client ends
     await vi.waitFor(async () => expect(await route(params)).toEqual({ sessions: [attached] }), { timeout: 10_000, interval: 100 });
-    await core.cli(['session', 'write', prefixed, `${fakeClaude} attach ${UUID}\n`]);
+    await runLine(prefixed, `${fakeClaude} attach ${UUID}`);
     await waitForRead(prefixed, `FAKE-ATTACH attach ${UUID}`);
     await vi.waitFor(async () => expect(await route({ background: true, claudeSession: UUID })).toEqual({ sessions: [attached, prefixed] }), {
       timeout: 10_000,
