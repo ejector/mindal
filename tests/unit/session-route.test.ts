@@ -168,7 +168,7 @@ describe('session.route (background)', () => {
     expect(await route(core, params)).toEqual({ sessions: [] });
     firstPty.foregroundName = 'claude';
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
-    // With shell marks, they decide: C runs a command until D or A.
+    // Where the PTY cannot tell, the shell marks decide: C runs a command until D or A.
     firstPty.foregroundName = undefined;
     firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07');
     expect(await route(core, params)).toEqual({ sessions: [] });
@@ -178,8 +178,27 @@ describe('session.route (background)', () => {
     expect(await route(core, params)).toEqual({ sessions: [] });
     firstPty.print('\x1b]133;C\x07');
     expect(await route(core, params)).toEqual({ sessions: [first.id] });
+    // A shell that sends A and D but no C for the line (pwsh without PSReadLine, a compound-only
+    // bash line): the PTY's foreground still decides.
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, params)).toEqual({ sessions: [first.id] });
+    firstPty.foregroundName = null;
+    expect(await route(core, params)).toEqual({ sessions: [] });
     firstPty.exit(0);
     expect(await route(core, params)).toEqual({ sessions: [] });
+  });
+
+  it('routes to a shell that sends only OSC 133 A and D while its foreground is the client', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    const params = { background: true, claudeSession: UUID, jobId: JOB };
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07PS> ');
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, params)).toEqual({ sessions: [first.id] });
   });
 
   it('routes to an exec session that runs the attach client itself', async () => {

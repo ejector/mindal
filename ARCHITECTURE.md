@@ -349,7 +349,8 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   report applies to. `background: true` (needs `claudeSession` or `jobId`): the sessions whose
   PTY root pid is an ancestor of a `claude attach <ref>` process of that Claude session
   (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`) and
-  that run a command now (`HostedSession.commandActive()`); none when the table cannot be read.
+  that run a command now (`HostedSession.commandActive()`: the PTY's foreground, else the OSC 133
+  marks, as `runningProgram()`); none when the table cannot be read.
   Otherwise the named session (`not_found` as usual), or `[]` when `runId` is given and is not
   `core.runId` (a stale report).
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):

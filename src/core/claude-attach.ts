@@ -61,11 +61,38 @@ function isClaudeScript(path: string): boolean {
   return pathParts(path).slice(-3).join('/') === '@anthropic-ai/claude-code/cli.js';
 }
 
+/** Claude Code options that take a value in the next word (`--model haiku`); others take none or `--opt=value`. */
+const VALUE_OPTIONS = new Set([
+  '--model',
+  '--fallback-model',
+  '--settings',
+  '--setting-sources',
+  '--add-dir',
+  '--agent',
+  '--agents',
+  '--permission-mode',
+  '--effort',
+  '--mcp-config',
+  '--plugin-dir',
+  '--append-system-prompt',
+  '--system-prompt',
+  '--allowedTools',
+  '--allowed-tools',
+  '--disallowedTools',
+  '--disallowed-tools',
+  '--output-format',
+  '--input-format',
+  '--session-id',
+  '--debug-file',
+]);
+
 /**
  * The `<ref>` of a `claude attach <ref>` command line, else null. The program is `claude` (any
  * path, `.exe`, the native installer's `…/claude/versions/<v>`) or a JS runtime (`node`, `bun`)
- * running Claude Code's script. Options before `attach` (also an option's value, `--model haiku`)
- * and before the ref are skipped.
+ * running Claude Code's script. Options before `attach` are skipped, with one value word for the
+ * options that take one (`--model haiku`); any other word before `attach` (a prompt, another
+ * subcommand) means it is not an attach client. After `attach`, the ref is the last word that is
+ * neither an option nor a known option's value (`attach` takes one; an unknown option's value comes first).
  */
 export function parseClaudeAttach(commandLine: string): string | null {
   const words = splitCommandLine(commandLine.trim());
@@ -81,23 +108,21 @@ export function parseClaudeAttach(commandLine: string): string | null {
   } else {
     return null;
   }
-  let afterOption = false;
   for (; i < words.length; i++) {
     const word = words[i]!;
     if (word === 'attach') break;
-    if (word.startsWith('-')) {
-      afterOption = !word.includes('=');
-      continue;
-    }
-    // A word that is not an option: the value of the option before it, or another subcommand.
-    if (!afterOption) return null;
-    afterOption = false;
+    if (!word.startsWith('-')) return null; // a prompt or another subcommand
+    if (VALUE_OPTIONS.has(word)) i++; // its value
   }
   if (i >= words.length) return null;
+  // `attach` takes one ref: the last such word wins over the value of an option not known here.
+  let ref: string | null = null;
   for (i++; i < words.length; i++) {
-    if (!words[i]!.startsWith('-')) return words[i]!;
+    const word = words[i]!;
+    if (!word.startsWith('-')) ref = word;
+    else if (VALUE_OPTIONS.has(word)) i++;
   }
-  return null;
+  return ref;
 }
 
 /**
@@ -127,6 +152,7 @@ export function attachedSessions(
   for (const [id, pid] of sessionRoots) sessionOfRoot.set(pid, id);
   const found = new Set<SessionId>();
   for (const row of table) {
+    if (!row.commandLine.includes('attach')) continue; // most rows: no need to split them
     const ref = parseClaudeAttach(row.commandLine);
     if (ref === null || !refMatches(ref, claudeSession, jobId)) continue;
     const seen = new Set<number>();

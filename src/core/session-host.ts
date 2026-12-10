@@ -164,8 +164,6 @@ export class HostedSession {
   private sawOutput = false;
   /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
   private commandRunning = false;
-  /** Any OSC 133 mark arrived since the start: the shell reports its commands. */
-  private shellMarks = false;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
@@ -200,7 +198,6 @@ export class HostedSession {
     // C: a command line runs, until D (it ended) or the next A.
     this.terminal.parser.registerOscHandler(133, (data) => {
       const mark = data.split(';', 1)[0];
-      this.shellMarks = true;
       if (mark === 'C') this.commandRunning = true;
       else if (mark === 'D' || mark === 'A') this.commandRunning = false;
       if (mark === 'A' && !this._ready) {
@@ -418,17 +415,15 @@ export class HostedSession {
   }
 
   /**
-   * Whether a command runs in the session now: an exec session's program while it runs; in a shell
-   * that reports its commands (OSC 133), a command line between C and the next D or A; else a
-   * program in the PTY's foreground (`runningProgram`). False once the session has exited.
+   * Whether a command runs in the session now: an exec session's program while it runs; in a shell,
+   * a program in the PTY's foreground, or where the PTY cannot tell, a command line between OSC 133
+   * C and the next D or A (`runningProgram`). Shells that send A and D but no C for a line
+   * (PowerShell without PSReadLine, bash for a compound-only line) are decided by the foreground.
+   * False once the session has exited.
    */
   async commandActive(): Promise<boolean> {
     if (this._state !== 'running' || !this.pty) return false;
     if (this.isExec) return true;
-    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
-    await Promise.race([this.flush(), this.whenExited()]);
-    if (this._state !== 'running') return false;
-    if (this.shellMarks) return this.commandRunning;
     return (await this.runningProgram()) !== null;
   }
 

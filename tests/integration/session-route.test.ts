@@ -92,7 +92,7 @@ describe.runIf(posix)('session.route (run-core, real process table)', () => {
       interval: 200,
     });
 
-    // The client ends: the session no longer gets the reports, even from a cached process table.
+    // The client ends: the session no longer gets the reports.
     await core.cli(['session', 'write', attached, 'q\n']);
     await vi.waitFor(async () => expect(await route(params)).toEqual({ sessions: [prefixed] }), { timeout: 10_000, interval: 100 });
     await core.cli(['session', 'write', prefixed, 'q\n']);

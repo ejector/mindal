@@ -32,6 +32,10 @@ describe('parseClaudeAttach', () => {
     ['claude --debug attach 9cb27d19', '9cb27d19'],
     ['claude --model haiku attach 9cb27d19', '9cb27d19'],
     ['claude --model=haiku attach --verbose 9cb27d19', '9cb27d19'],
+    ['claude --settings /tmp/s.json --add-dir /tmp attach 9cb27d19', '9cb27d19'],
+    ['claude attach --model haiku 9cb27d19', '9cb27d19'],
+    // An option not known here may take a value: `attach` takes one ref, the last word.
+    ['claude attach --foo bar 9cb27d19', '9cb27d19'],
   ])('%s → %s', (line, ref) => {
     expect(parseClaudeAttach(line)).toBe(ref);
   });
@@ -41,6 +45,9 @@ describe('parseClaudeAttach', () => {
     'claude attach',
     'claude --resume 9cb27d19',
     'claude agents',
+    // What `ps` shows for `claude -p "please attach 9cb27d19"`: a prompt, not a subcommand.
+    'claude -p please attach 9cb27d19',
+    'claude --verbose please attach 9cb27d19',
     'claude bg-spare attach 9cb27d19',
     'claude-wrapper attach 9cb27d19',
     '/usr/bin/git attach 9cb27d19',
