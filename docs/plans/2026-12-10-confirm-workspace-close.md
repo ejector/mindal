@@ -39,7 +39,7 @@ A person using the Mindal terminal app who closes workspaces from the window. Us
 - [x] Update the e2e close-confirm spec for an idle workspace
 
 ### Task 2: Docs
-- [ ] Update README, ARCHITECTURE.md and docs/plans/2026-12-08-close-confirm.md (a workspace always asks)
+- [x] Update README, ARCHITECTURE.md and docs/plans/2026-12-08-close-confirm.md (a workspace always asks)
 
 ## Decisions
 - Not done: check the plural forms of "Its N sessions will be closed." beyond N = 1 and N > 1. Proposed by: user agent. Why: beyond the task.
