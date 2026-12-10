@@ -47,6 +47,8 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
+  /** A command line ended: OSC 133 D or A after a C (the shell shows its prompt again). */
+  onCommandEnd?(id: SessionId): void;
 }
 
 export interface SessionHostOptions {
@@ -199,7 +201,10 @@ export class HostedSession {
     this.terminal.parser.registerOscHandler(133, (data) => {
       const mark = data.split(';', 1)[0];
       if (mark === 'C') this.commandRunning = true;
-      else if (mark === 'D' || mark === 'A') this.commandRunning = false;
+      else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
+        this.commandRunning = false;
+        if (!this.killRequested) host.report('onCommandEnd', this.id);
+      }
       if (mark === 'A' && !this._ready) {
         this.promptSeen = true;
         this.restartQuietTimer();

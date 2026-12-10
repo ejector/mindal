@@ -48,7 +48,7 @@ Tests must never touch the real user setup:
   `ZDOTDIR`/`BASH_ENV`/`ENV` (`startRunCore()`, `isolatedEnv()`).
 - Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
   environment of anything a test starts.
-- Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE` and `CLAUDE_CODE_*` from
+- Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE`, `CLAUDE_CODE_*` and `CLAUDE_JOB_DIR` from
   the environment of launched apps and child processes: use `sanitizedEnv()` from
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
 - Never the real Claude setup in what a Claude Code hook or status line runs (`mindal bar report`,
@@ -159,7 +159,9 @@ src/
                         terminal), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
-                        (`status set --hook`: the nested-claude check over `ps`), claude-plan.ts
+                        (`status set --hook`: the nested-claude check over `ps`), report-target.ts (which
+                        sessions a hook or status line report goes to: background routing,
+                        stale run ids), claude-plan.ts
                         (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
                         and the status line JSON), bar-default.txt (the built-in bar template,
                         bundled with `?raw`), bar-template-file.ts (`<dataDir>/bar.txt` or the
@@ -219,7 +221,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `setupClaude` read it from the env they are given). Hook and status line commands are tested
   as Claude Code runs them (`sh -c <command>`, JSON on stdin) with `claudeEnv()`, whose
   `MINDAL_APP_PID` is the test's PID so the nested-claude walk stops there
-  (`tests/integration/claude-hooks.test.ts`, `tests/integration/bar-report.test.ts`). A fake `claude` is a symlink to `/bin/bash` named `claude` (`ps` shows that
+  (`tests/integration/claude-hooks.test.ts`, `tests/integration/bar-report.test.ts`;
+  `tests/integration/background-report.test.ts` for stale run ids and background reports routed
+  to fake `claude attach` clients). A fake `claude` is a symlink to `/bin/bash` named `claude` (`ps` shows that
   name); keep a shell between two fake `claude` processes, or they count as one.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).

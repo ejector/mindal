@@ -72,6 +72,7 @@ function makeHost(
     onCwd: vi.fn(),
     onTitle: vi.fn(),
     onExit: vi.fn(),
+    onCommandEnd: vi.fn(),
     ...options.events,
   };
   const host = new SessionHost({
@@ -152,6 +153,28 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onTitle).toHaveBeenNthCalledWith(2, 's_aaaa', 'second');
     expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', '/tmp/a b');
     expect(s.serialize()).toContain('hello');
+  });
+
+  it('reports the end of a command line: OSC 133 D or A after a C, once', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    p.output('\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa');
+    p.output('\x1b]133;C\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    p.output('\x1b]133;C\x07');
+    await s.flush();
+    host.close('s_aaaa');
+    p.output('\x1b]133;D;0\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
   });
 
   it("answers the program's terminal queries itself, once each, by writing to the PTY", async () => {

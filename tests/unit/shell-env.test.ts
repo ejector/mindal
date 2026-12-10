@@ -7,6 +7,7 @@ describe('sanitizeEnv', () => {
       HOME: '/home/u',
       CLAUDECODE: '1',
       CLAUDE_CODE_ENTRYPOINT: 'cli',
+      CLAUDE_JOB_DIR: '/home/u/.claude/jobs/9cb27d19',
       CLAUDE_CONFIG_DIR: '/keep',
       MINDAL_SOCKET: '/old.sock',
       MINDAL_SESSION_ID: 's_old',
@@ -21,6 +22,8 @@ describe('sanitizeEnv', () => {
     expect(isStrippedVariable('CLAUDECODE')).toBe(true);
     expect(isStrippedVariable('CLAUDE_CODE_X')).toBe(true);
     expect(isStrippedVariable('MINDAL_ANYTHING')).toBe(true);
+    expect(isStrippedVariable('CLAUDE_JOB_DIR')).toBe(true);
+    expect(isStrippedVariable('CLAUDE_JOB_DIRS')).toBe(false);
     expect(isStrippedVariable('CLAUDE')).toBe(false);
     expect(isStrippedVariable('PATH')).toBe(false);
   });

@@ -16,6 +16,7 @@ export function isStrippedVariable(key: string): boolean {
   return (
     key === 'CLAUDECODE' ||
     key.startsWith('CLAUDE_CODE_') ||
+    key === 'CLAUDE_JOB_DIR' ||
     key.startsWith('MINDAL_') ||
     key === 'ELECTRON_RUN_AS_NODE' ||
     key === 'ELECTRON_RENDERER_URL'

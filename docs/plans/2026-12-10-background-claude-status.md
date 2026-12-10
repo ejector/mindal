@@ -87,12 +87,12 @@ Claude bg session process (env: run 1, session A) → hook `sh -c 'mindal status
 - [x] Core dispatch `session.route` (rules of Architecture 6) with unit/integration tests over run-core and fake attach processes (a script named `claude` run as `claude attach <id>`)
 
 ### Task 4: Hooks and the status line use the routing (user-facing)
-- [ ] Add `CLAUDE_JOB_DIR` to what `sanitizeEnv` (session envs) and `tests/test-env.ts` `sanitizedEnv()` remove
-- [ ] A shared report-target helper in the CLI: Claude session id from stdin, `CLAUDE_JOB_DIR` job id, background check, guard skip for background, `session.route`
-- [ ] `status set --hook` (stdin read always for hooks, bounded) and `bar report` apply to every routed session; none → silent no-op
-- [ ] Integration tests: AC2 (stale run id dropped, current run unchanged), AC3 (background report routed by job id / UUID / prefix to the attach session only; none → nothing), AC4 (nested claude in a background session not routed); existing hook/bar tests stay green; `setup claude` output unchanged (AC6)
+- [x] Add `CLAUDE_JOB_DIR` to what `sanitizeEnv` (session envs) and `tests/test-env.ts` `sanitizedEnv()` remove
+- [x] A shared report-target helper in the CLI: Claude session id from stdin, `CLAUDE_JOB_DIR` job id, background check, guard skip for background, `session.route`
+- [x] `status set --hook` (stdin read always for hooks, bounded) and `bar report` apply to every routed session; none → silent no-op
+- [x] Integration tests: AC2 (stale run id dropped, current run unchanged), AC3 (background report routed by job id / UUID / prefix to the attach session only; none → nothing), AC4 (nested claude in a background session not routed); existing hook/bar tests stay green; `setup claude` output unchanged (AC6)
 
-- [ ] R9: the core resets a routed session to `idle` with an empty bar when its command ends (SessionHost reports OSC 133 D/A after C); test with a fake attach client that exits (AC9), including a routed report that arrives right after the exit and changes nothing; `session.route` keeps only sessions with a running command
+- [x] R9: the core resets a routed session to `idle` with an empty bar when its command ends (SessionHost reports OSC 133 D/A after C); test with a fake attach client that exits (AC9), including a routed report that arrives right after the exit and changes nothing; `session.route` keeps only sessions with a running command
 
 ### Task 5: Claude Sessions submenu attaches to background sessions (user-facing)
 - [ ] `backgroundClaudeJobs` in `src/core/claude-sessions.ts` (read-only, async) with unit tests

@@ -199,15 +199,15 @@ window draws under the selected session's terminal; plan in
 - **Environment:** shell sessions start from the process environment, exec sessions from the
   login environment captured once (`<shell> -l -i -c 'env -0'` between random markers, accepted
   as soon as the closing marker arrives, 10 s timeout, any failure → the process environment). Both are sanitized (no `CLAUDECODE`,
-  `CLAUDE_CODE_*`, `MINDAL_*`, `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`), then get
+  `CLAUDE_CODE_*`, `CLAUDE_JOB_DIR`, `MINDAL_*`, `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`), then get
   `MINDAL_SOCKET`, `MINDAL_SESSION_ID`, `MINDAL_WORKSPACE_ID`, `MINDAL_BIN` (the shim folder),
   `MINDAL_APP_PID` (the process that spawns sessions, where `status set --hook` stops walking up
   the process tree), `TERM=xterm-256color`, `COLORTERM=truecolor` and the shim folder first on PATH.
 - **SessionHost** (`SessionHost` → one `HostedSession` per session): a headless terminal
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
-  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit` (the core forwards them to
-  the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
+  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 D or A after a C (a command line ended) → `onCommandEnd` (the core
+  forwards them to the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns.
 - **Terminal queries** (`src/core/terminal-queries.ts`): the headless terminal answers the
   program's queries and its replies go straight to the PTY, whether or not the session is shown
@@ -316,7 +316,9 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown.
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
-  `setExited`.
+  `setExited`; `onCommandEnd` of a session that `session.route` gave a background report (the
+  core's `routed` set) clears the process table's cache, sets it `idle` with an empty bar and
+  takes it out of the set (R9: a detached `claude attach` never leaves `working`).
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
   file's folder when `settings.yaml` is a symbolic link; 100 ms after the last
@@ -351,6 +353,9 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   (`src/core/claude-attach.ts` over the cached process table, `CoreOptions.processTable`) and
   that run a command now (`HostedSession.commandActive()`: the PTY's foreground, else the OSC 133
   marks, as `runningProgram()`); none when the table cannot be read.
+  The sessions it returns join the `routed` set; `session.setStatus` / `session.setBar` with the
+  internal `background: true` change nothing (they return the session) for a session not in it,
+  so a report routed just before the client ended is dropped.
   Otherwise the named session (`not_found` as usual), or `[]` when `runId` is given and is not
   `core.runId` (a stale report).
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
@@ -996,6 +1001,14 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   for at most 500 ms (then it uses what came in by then); `reason: "clear"` (`/clear`) keeps the
   bar, anything else (also empty, cut or invalid input) clears it, so a hand-run
   `status set idle --hook` never hangs.
+- Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
+  (read always for a hook, same 500 ms bound) or the status line JSON gives `session_id`. A
+  background report (`CLAUDE_JOB_DIR`'s last part equals the first 8 characters of `session_id`,
+  lower case) skips the nested-claude guard and goes to every session `session.route
+  {background, claudeSession, jobId}` returns (with `background: true` on the setStatus/setBar
+  calls); any other report passes the guard, then `session.route {session, runId:
+  $MINDAL_RUN_ID}`. No session → nothing, exit 0 (`{skipped: true}` / `{reported: false}`).
+  `bar report` without `MINDAL_SESSION_ID` and without `CLAUDE_JOB_DIR` does nothing as before.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -ww -o pid=,ppid=,comm=` (`args=` on
   Linux; the arguments and parser of `src/core/process-table.ts`) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the

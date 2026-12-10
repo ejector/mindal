@@ -1,0 +1,83 @@
+// Which Mindal sessions a Claude Code hook (`status set --hook`) or status line report
+// (`bar report`) applies to.
+// - A report of a Claude session under Claude's background supervisor carries the supervisor's
+//   environment (the shell that started it: maybe another Mindal session, maybe an older run), so
+//   its `MINDAL_SESSION_ID` says nothing. It is recognized by `CLAUDE_JOB_DIR=<config>/jobs/<jobId>`
+//   whose `<jobId>` is the first 8 characters of the report's Claude `session_id`, skips the
+//   nested-claude guard (the supervisor is no Mindal descendant) and goes to every session that runs
+//   `claude attach <ref>` of it (`session.route` with `background`). A nested claude started inside
+//   a background session inherits `CLAUDE_JOB_DIR` but has another session id: not background.
+// - Any other report keeps today's rules (the guard, `MINDAL_SESSION_ID`), and is dropped when its
+//   `MINDAL_RUN_ID` is not the running core's (a supervisor of an earlier run).
+import { isObject } from '../core/protocol';
+import type { EnvVars } from '../core/shell-env';
+import { hookShouldReport } from './hook-guard';
+
+/** The Claude session id (`session_id`) of a hook's or status line's JSON; undefined when absent or not JSON. */
+export function claudeSessionOf(input: string | unknown): string | undefined {
+  let value: unknown = input;
+  if (typeof input === 'string') {
+    try {
+      value = JSON.parse(input);
+    } catch {
+      return undefined;
+    }
+  }
+  return isObject(value) && typeof value.session_id === 'string' && value.session_id !== '' ? value.session_id : undefined;
+}
+
+/**
+ * The job id of a background Claude session's report: the last part of `CLAUDE_JOB_DIR` when it
+ * equals the first 8 characters, lower case, of `claudeSession`; null for any other report.
+ */
+export function backgroundJobId(env: EnvVars, claudeSession: string | undefined): string | null {
+  const jobDir = env.CLAUDE_JOB_DIR;
+  if (!jobDir || claudeSession === undefined || claudeSession.length < 8) return null;
+  const jobId = jobDir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+  return jobId.length === 8 && jobId === claudeSession.slice(0, 8).toLowerCase() ? jobId : null;
+}
+
+export interface ReportTarget {
+  /** The report's Claude session id, from its JSON. */
+  claudeSession?: string;
+  /** `MINDAL_SESSION_ID` (or the hook's session argument): the session of a report that is not background. */
+  session?: string;
+  /** The session's workspace, when `session` is a name. */
+  workspace?: string;
+}
+
+export interface RouteOptions {
+  env: EnvVars;
+  call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  /** The nested-claude guard; `hookShouldReport` by default (tests replace it). */
+  guard?: (env: EnvVars) => boolean;
+}
+
+export interface RoutedReport {
+  /** The Mindal sessions to apply the report to (none: do nothing). */
+  sessions: string[];
+  /** Whether they came from the background routing (the core then accepts the report only while routed). */
+  background: boolean;
+}
+
+/**
+ * The sessions a report applies to (see the file comment). A report that is not background
+ * without a session, or one the nested-claude guard stops, goes nowhere, without connecting.
+ */
+export async function routeReport(target: ReportTarget, options: RouteOptions): Promise<RoutedReport> {
+  const jobId = backgroundJobId(options.env, target.claudeSession);
+  if (jobId !== null) {
+    const result = await options.call('session.route', { background: true, claudeSession: target.claudeSession, jobId });
+    return { sessions: routedSessions(result), background: true };
+  }
+  if (!target.session) return { sessions: [], background: false };
+  if (!(options.guard ?? ((env) => hookShouldReport({ env })))(options.env)) return { sessions: [], background: false };
+  const params: Record<string, unknown> = { session: target.session };
+  if (target.workspace !== undefined) params.workspace = target.workspace;
+  if (options.env.MINDAL_RUN_ID) params.runId = options.env.MINDAL_RUN_ID;
+  return { sessions: routedSessions(await options.call('session.route', params)), background: false };
+}
+
+function routedSessions(result: unknown): string[] {
+  return isObject(result) && Array.isArray(result.sessions) ? result.sessions.filter((id): id is string => typeof id === 'string') : [];
+}

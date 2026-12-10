@@ -18,7 +18,7 @@ import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SET
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
-import { hookShouldReport } from './hook-guard';
+import { claudeSessionOf, routeReport } from './report-target';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
 import skillText from './skill.md?raw';
@@ -534,12 +534,23 @@ export const COMMANDS: Command[] = [
       const params: Record<string, unknown> = { ...sessionRef(ctx), state: ctx.args.state };
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
-      const hook = ctx.options.hook === true;
-      if (hook && !hookShouldReport({ env: ctx.env })) return { json: { skipped: true }, text: null };
+      if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
+      // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
+      const input = await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS);
+      const routed = await routeReport(
+        { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
+        { env: ctx.env, call: ctx.call },
+      );
+      if (routed.sessions.length === 0) return { json: { skipped: true }, text: null };
       // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
-      const clearBar = hook && ctx.args.state === 'idle' && !sessionEndKeepsBar(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS));
-      const session = await ctx.call('session.setStatus', params);
-      return silent(clearBar ? await ctx.call('session.setBar', { ...sessionRef(ctx), items: [] }) : session);
+      const clearBar = ctx.args.state === 'idle' && !sessionEndKeepsBar(input);
+      const extra = routed.background ? { background: true } : {};
+      let result: unknown = null;
+      for (const session of routed.sessions) {
+        result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...extra });
+        if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...extra });
+      }
+      return silent(result);
     },
   },
   {
@@ -619,7 +630,8 @@ export const COMMANDS: Command[] = [
     options: [],
     run: async (ctx) => {
       const session = ctx.env.MINDAL_SESSION_ID;
-      if (!session) return silent({ reported: false });
+      // Outside Mindal, unless it may be a background Claude session's report (report-target.ts).
+      if (!session && !ctx.env.CLAUDE_JOB_DIR) return silent({ reported: false });
       const input = await ctx.readStdin();
       let statusLine: unknown;
       try {
@@ -627,14 +639,18 @@ export const COMMANDS: Command[] = [
       } catch {
         throw new UsageError("stdin is not JSON: bar report reads Claude Code's status line JSON", 'mindal bar report');
       }
-      if (!hookShouldReport({ env: ctx.env })) return silent({ reported: false });
-      // The last report's windows: a window this report lacks is kept (estimated after its reset).
-      const bar = await ctx.call('session.getBar', { session });
-      const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
-      const limits = reportedLimits(statusLine, previous);
-      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
+      const routed = await routeReport({ claudeSession: claudeSessionOf(statusLine), session }, { env: ctx.env, call: ctx.call });
+      if (routed.sessions.length === 0) return silent({ reported: false });
       const claudeSession = isObject(statusLine) ? statusLine.session_id : undefined;
-      await ctx.call('session.setBar', { session, items, memo: { limits }, claudeSession });
+      const extra = routed.background ? { background: true } : {};
+      for (const target of routed.sessions) {
+        // The last report's windows: a window this report lacks is kept (estimated after its reset).
+        const bar = await ctx.call('session.getBar', { session: target });
+        const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
+        const limits = reportedLimits(statusLine, previous);
+        const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
+        await ctx.call('session.setBar', { session: target, items, memo: { limits }, claudeSession, ...extra });
+      }
       return silent({ reported: true });
     },
   },

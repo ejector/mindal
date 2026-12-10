@@ -60,11 +60,14 @@ class FakeBackend implements PtyBackend {
 class FakeTable implements ProcessTableReader {
   rows: ProcessEntry[] | null = [];
   reads = 0;
+  clears = 0;
   async read(): Promise<ProcessEntry[] | null> {
     this.reads++;
     return this.rows;
   }
-  clear(): void {}
+  clear(): void {
+    this.clears++;
+  }
 }
 
 const roots: string[] = [];
@@ -215,5 +218,69 @@ describe('session.route (background)', () => {
     const { core, table } = await setup();
     table.rows = null;
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [] });
+  });
+});
+
+describe('a routed session after its attach client ends (R9)', () => {
+  const BAR = [{ type: 'text', text: 'Max 5x' }];
+  const status = (core: Core, id: string) => core.model.getSession(id)?.status.state;
+  const bar = (core: Core, id: string) => core.model.getSession(id)?.bar;
+
+  it('goes back to idle with an empty bar when the command ends, and a late routed report changes nothing', async () => {
+    const { core, backend, table, first, firstPty } = await setup();
+    const other = (await core.dispatch('session.create', { workspace: first.workspace })) as Session;
+    const otherPty = backend.last();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = 'claude';
+    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
+    otherPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    await core.dispatch('session.setStatus', { session: other.id, state: 'working' });
+    await core.dispatch('session.setBar', { session: other.id, items: BAR });
+    expect(status(core, first.id)).toBe('working');
+    expect(bar(core, first.id)).toEqual(BAR);
+
+    // A command that is not routed ends: nothing changes there.
+    otherPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    // The attach client ends: the shell shows its prompt.
+    const clears = table.clears;
+    firstPty.foregroundName = null;
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+    expect(bar(core, first.id)).toEqual([]);
+    expect(table.clears).toBe(clears + 1);
+    expect(status(core, other.id)).toBe('working');
+    expect(bar(core, other.id)).toEqual(BAR);
+
+    // A report routed before the end that arrives after it changes nothing.
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true });
+    expect(status(core, first.id)).toBe('idle');
+    expect(bar(core, first.id)).toEqual([]);
+    // Reports that are not routed still apply; a later command end resets nothing.
+    await core.dispatch('session.setStatus', { session: first.id, state: 'done' });
+    firstPty.print('\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await core.dispatch('session.read', { session: first.id });
+    expect(status(core, first.id)).toBe('done');
+    expect(table.clears).toBe(clears + 1);
+  });
+
+  it('forgets a routed session that is closed', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.close', { session: first.id });
+    await expect(core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true })).rejects.toMatchObject({
+      code: 'not_found',
+    });
   });
 });

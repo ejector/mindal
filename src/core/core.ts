@@ -178,6 +178,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     debounceMs: options.saveDebounceMs,
     now,
   });
+  const processTable = options.processTable ?? createProcessTableReader();
+  /**
+   * Sessions that `session.route` gave a background Claude report to (a `claude attach` client
+   * runs there): when that command ends, the session goes back to `idle` with an empty bar, and
+   * a routed report that arrives later (`background` on setStatus/setBar) changes nothing.
+   */
+  const routed = new Set<SessionId>();
+  const commandEnded = (id: SessionId): void => {
+    if (!routed.delete(id)) return;
+    processTable.clear();
+    if (model.getSession(id)?.state !== 'running') return;
+    model.setStatus({ session: id, state: 'idle' });
+    model.setBar({ session: id, items: [] });
+  };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
   const host = new SessionHost({
@@ -201,7 +215,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           titleChange = false;
         }
       },
-      onExit: (id, code) => model.setExited(id, code),
+      onExit: (id, code) => {
+        routed.delete(id);
+        model.setExited(id, code);
+      },
+      onCommandEnd: commandEnded,
     },
   });
 
@@ -225,6 +243,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         break;
       case 'session.closed':
         host.close(message.data.id);
+        routed.delete(message.data.id);
         dirty.delete(message.data.id);
         tracked.delete(message.data.id);
         persistence.deleteSnapshot(message.data.id);
@@ -316,7 +335,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
   snapshotTimer.unref();
 
-  const dispatch = createDispatch(model, host, { runId, processTable: options.processTable ?? createProcessTableReader() });
+  const dispatch = createDispatch(model, host, { runId, processTable, routed });
 
   const runningPrograms = async (ids: Iterable<SessionId>): Promise<Map<SessionId, string>> => {
     const checks = [...new Set(ids)].map(async (id): Promise<[SessionId, string | null]> => {
@@ -479,6 +498,8 @@ function restoreState(saved: ModelState): { state: ModelState; newShell: Set<Ses
 interface RouteContext {
   runId: string;
   processTable: ProcessTableReader;
+  /** The sessions given background reports, until their command ends (`startCore`'s `routed`). */
+  routed: Set<SessionId>;
 }
 
 /**
@@ -506,7 +527,9 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
     const active = await Promise.all(
       candidates.map(async (id) => model.getSession(id)?.state === 'running' && ((await host.get(id)?.commandActive()) ?? false)),
     );
-    return { sessions: candidates.filter((_, i) => active[i]) };
+    const sessions = candidates.filter((_, i) => active[i]);
+    for (const id of sessions) context.routed.add(id);
+    return { sessions };
   }
   if (runId !== undefined && runId !== context.runId) return { sessions: [] };
   return { sessions: [model.resolveSession(params).id] };
@@ -523,6 +546,16 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     return hosted;
   };
 
+  /**
+   * A routed background report (internal param `background`) for a session that is no longer
+   * routed (its `claude attach` ended after `session.route`): the session, unchanged. Else null.
+   */
+  const notRouted = (params: Params): Session | null => {
+    if (params?.background !== true) return null;
+    const session = model.resolveSession(params);
+    return route.routed.has(session.id) ? null : session;
+  };
+
   const handlers: Record<string, (params: Params) => unknown> = {
     'app.ping': () => ({ pong: true }),
     'workspace.list': () => model.listWorkspaces(),
@@ -536,10 +569,10 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     'session.rename': (p) => model.renameSession(p),
     'session.move': (p) => model.moveSession(p),
     'session.close': (p) => model.closeSession(p),
-    'session.setStatus': (p) => model.setStatus(p),
+    'session.setStatus': (p) => notRouted(p) ?? model.setStatus(p),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
-    'session.setBar': (p) => model.setBar(p),
+    'session.setBar': (p) => notRouted(p) ?? model.setBar(p),
     'session.getBar': (p) => model.getBar(p),
     'session.route': (p) => routeReport(model, host, route, p),
     'session.read': async (p) => {
