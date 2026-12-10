@@ -603,7 +603,8 @@ export class Model {
    * `getBar` (never shown, sent or saved): replaced on every call, removed when absent or null and
    * whenever the bar is cleared (`[]`, exit).
    * `claudeSession` is internal to `bar report`: only a UUID is accepted, it is ignored for an exited
-   * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared).
+   * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared);
+   * `null` clears it (the core's routed background reports).
    */
   setBar(params: Params): Session {
     const s = this.findSession(params);
@@ -614,8 +615,9 @@ export class Model {
     }
     if (memo === undefined || items.length === 0) this.barMemos.delete(s.id);
     else this.barMemos.set(s.id, memo);
-    // Internal param of `bar report`: a valid UUID sets, anything else (or absent) leaves as is.
-    if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') {
+    // Internal param of `bar report`: a valid UUID sets, null clears, anything else (or absent) leaves as is.
+    if (params?.claudeSession === null) this.claudeSessions.delete(s.id);
+    else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') {
       this.claudeSessions.delete(s.id);
       this.claudeSessions.set(s.id, params.claudeSession);
     }

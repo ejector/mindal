@@ -17,8 +17,8 @@ import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type 
 import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
-import { ConnectionLostError, dataDirFrom, discoverSocket, MindalClient, NotRunningError, RemoteError } from './client';
-import { hookShouldReport } from './hook-guard';
+import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
+import { claudeSessionOf, routeReport } from './report-target';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
 import skillText from './skill.md?raw';
@@ -89,8 +89,8 @@ interface Context {
   print: (line: string) => void;
   /**
    * All of stdin as text: empty for a terminal; with `timeoutMs`, what came in by then when stdin
-   * has not ended (`bar report` reads the status line JSON, the SessionEnd hook's `status set idle --hook`
-   * the hook's JSON).
+   * has not ended (`bar report` reads the status line JSON, every `status set --hook` the hook's
+   * JSON: `session_id`, and `reason` for SessionEnd).
    */
   readStdin: (timeoutMs?: number) => Promise<string>;
   /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
@@ -246,7 +246,7 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
   return items;
 }
 
-/** How long the SessionEnd hook's `status set idle --hook` waits for the hook's JSON on stdin. */
+/** How long every `status set --hook` waits for the hook's JSON on stdin (`session_id`, and `reason` for SessionEnd). */
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**
@@ -299,6 +299,21 @@ export function reportedBarItems(
     return parseBarItems(items);
   } catch (error) {
     return [barErrorItem('bar: invalid items', error instanceof Error ? error.message : String(error))];
+  }
+}
+
+/**
+ * Runs one routed session's update of a background report: a session that exited or closed
+ * between `session.route` and the update (`exited`, `not_found`) is skipped, so the other routed
+ * sessions still get the report. Any other error, and every error of a report that is not
+ * background, is thrown.
+ */
+async function skipGoneRouted(background: boolean, update: () => Promise<void>): Promise<void> {
+  try {
+    await update();
+  } catch (error) {
+    const code = error instanceof RemoteError ? error.payload.code : error instanceof MindalError ? error.code : undefined;
+    if (background !== true || (code !== 'exited' && code !== 'not_found')) throw error;
   }
 }
 
@@ -516,11 +531,22 @@ export const COMMANDS: Command[] = [
     summary: "Set a session's status (shown in the sidebar)",
     details: [
       `States: ${STATUS_STATES.join(', ')}.`,
-      '--hook is for Claude Code hooks (`mindal setup claude` installs them): the status is left',
-      'alone when the hook belongs to a claude started by another claude in the session.',
-      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON on',
-      'stdin says `"reason": "clear"` (/clear); stdin is read only when it is not a terminal,',
-      `for at most ${HOOK_INPUT_TIMEOUT_MS} ms.`,
+      '--hook is for Claude Code hooks (`mindal setup claude` installs them). The hook\'s JSON is',
+      `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s`,
+      'background supervisor (CLAUDE_JOB_DIR set) or for `idle`; the Claude session id in it',
+      'decides where the status goes:',
+      '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
+      '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
+      '    (not the session named), none when it is not attached; a session goes back to idle',
+      '    with an empty bar when its attach command ends;',
+      '  - any other: the session named, left alone when the hook belongs to a claude started by',
+      '    another claude in the session or in a background Claude session, or when MINDAL_RUN_ID',
+      '    is not the running Mindal\'s (a claude started before Mindal restarted).',
+      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON',
+      'says `"reason": "clear"` (/clear).',
+      'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
+      'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
+      'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
@@ -534,12 +560,27 @@ export const COMMANDS: Command[] = [
       const params: Record<string, unknown> = { ...sessionRef(ctx), state: ctx.args.state };
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
-      const hook = ctx.options.hook === true;
-      if (hook && !hookShouldReport({ env: ctx.env })) return { json: { skipped: true }, text: null };
+      if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
+      // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
+      // Read only where it matters: the Claude session id for a report under the background
+      // supervisor, `reason` for the SessionEnd hook. Any other hook waits for nothing.
+      const needsInput = !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle';
+      const input = needsInput ? await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS) : '';
+      const routed = await routeReport(
+        { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
+        { env: ctx.env, call: ctx.call },
+      );
+      if (routed.sessions.length === 0) return { json: { skipped: true }, text: null };
       // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
-      const clearBar = hook && ctx.args.state === 'idle' && !sessionEndKeepsBar(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS));
-      const session = await ctx.call('session.setStatus', params);
-      return silent(clearBar ? await ctx.call('session.setBar', { ...sessionRef(ctx), items: [] }) : session);
+      const clearBar = ctx.args.state === 'idle' && !sessionEndKeepsBar(input);
+      let result: unknown = null;
+      for (const session of routed.sessions) {
+        await skipGoneRouted(routed.background, async () => {
+          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...routed.params });
+          if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...routed.params });
+        });
+      }
+      return silent(result);
     },
   },
   {
@@ -611,15 +652,25 @@ export const COMMANDS: Command[] = [
       'Claude Code runs it as its status line (`mindal setup claude` installs it) with the status',
       'line JSON on stdin. It works out the plan (subscription, API key, cloud provider), fills in',
       'the bar template (<data folder>/bar.txt, else the built-in default; see `mindal bar',
-      'customize`) and sets the bar of $MINDAL_SESSION_ID. A limit window (5h, week) the status line',
-      'lacks is kept from the session\'s previous report (estimated after its reset). Prints nothing;',
-      'does nothing outside a Mindal session or for a claude started by another claude in the session.',
+      'customize`) and sets the bar of the session(s) the report goes to: for a Claude session',
+      'under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first 8 characters of the',
+      'Claude session id in the JSON), every Mindal session running `claude attach <ref>` of it, none when it',
+      'is not attached; for any other, $MINDAL_SESSION_ID, unless MINDAL_RUN_ID is not the running',
+      'Mindal\'s (a claude started before Mindal restarted) or the claude was started by another',
+      'claude in the session or in a background Claude session. A limit window (5h, week) the',
+      'status line lacks is kept from the session\'s previous report (estimated after its reset).',
+      'Prints nothing; does nothing when neither MINDAL_SESSION_ID nor CLAUDE_JOB_DIR is set.',
+      'Known limit: the installed status line runs it only with MINDAL_SESSION_ID set, so a',
+      'background supervisor started outside Mindal reports nothing. Way out: `claude daemon',
+      'stop`, then start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
     ],
     args: [],
     options: [],
     run: async (ctx) => {
       const session = ctx.env.MINDAL_SESSION_ID;
-      if (!session) return silent({ reported: false });
+      // Outside Mindal, unless it may be a background Claude session's report (report-target.ts;
+      // the installed status line never runs it without MINDAL_SESSION_ID, a hand-written one could).
+      if (!session && !ctx.env.CLAUDE_JOB_DIR) return silent({ reported: false });
       const input = await ctx.readStdin();
       let statusLine: unknown;
       try {
@@ -627,15 +678,25 @@ export const COMMANDS: Command[] = [
       } catch {
         throw new UsageError("stdin is not JSON: bar report reads Claude Code's status line JSON", 'mindal bar report');
       }
-      if (!hookShouldReport({ env: ctx.env })) return silent({ reported: false });
-      // The last report's windows: a window this report lacks is kept (estimated after its reset).
-      const bar = await ctx.call('session.getBar', { session });
-      const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
-      const limits = reportedLimits(statusLine, previous);
-      const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
-      const claudeSession = isObject(statusLine) ? statusLine.session_id : undefined;
-      await ctx.call('session.setBar', { session, items, memo: { limits }, claudeSession });
-      return silent({ reported: true });
+      const routed = await routeReport({ claudeSession: claudeSessionOf(statusLine), session }, { env: ctx.env, call: ctx.call });
+      if (routed.sessions.length === 0) return silent({ reported: false });
+      // A routed (background) report never records its Claude session on the attach session: the
+      // attach session does not hold that conversation once the background job stops.
+      const claudeSession = !routed.background && isObject(statusLine) ? statusLine.session_id : undefined;
+      let reported = false;
+      for (const target of routed.sessions) {
+        await skipGoneRouted(routed.background, async () => {
+          // The last report's windows: a window this report lacks is kept (estimated after its reset).
+          const bar = await ctx.call('session.getBar', { session: target, ...routed.params });
+          if (isObject(bar) && bar.skipped === true) return; // a stale MINDAL_RUN_ID: dropped by the core
+          const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
+          const limits = reportedLimits(statusLine, previous);
+          const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
+          await ctx.call('session.setBar', { session: target, items, memo: { limits }, claudeSession, ...routed.params });
+          reported = true;
+        });
+      }
+      return silent({ reported });
     },
   },
   {
@@ -1008,7 +1069,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const { command } = parsed;
     let connecting: Promise<MindalClient> | null = null;
     const connection = (): Promise<MindalClient> => {
-      connecting ??= MindalClient.connect(discoverSocket(io.env, io.cwd)).then((c) => (opened.client = c));
+      connecting ??= connectDiscovered(io.env, io.cwd).then((c) => (opened.client = c));
       return connecting;
     };
     const output = await command.run({

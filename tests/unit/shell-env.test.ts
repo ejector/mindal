@@ -7,6 +7,7 @@ describe('sanitizeEnv', () => {
       HOME: '/home/u',
       CLAUDECODE: '1',
       CLAUDE_CODE_ENTRYPOINT: 'cli',
+      CLAUDE_JOB_DIR: '/home/u/.claude/jobs/9cb27d19',
       CLAUDE_CONFIG_DIR: '/keep',
       MINDAL_SOCKET: '/old.sock',
       MINDAL_SESSION_ID: 's_old',
@@ -21,6 +22,8 @@ describe('sanitizeEnv', () => {
     expect(isStrippedVariable('CLAUDECODE')).toBe(true);
     expect(isStrippedVariable('CLAUDE_CODE_X')).toBe(true);
     expect(isStrippedVariable('MINDAL_ANYTHING')).toBe(true);
+    expect(isStrippedVariable('CLAUDE_JOB_DIR')).toBe(true);
+    expect(isStrippedVariable('CLAUDE_JOB_DIRS')).toBe(false);
     expect(isStrippedVariable('CLAUDE')).toBe(false);
     expect(isStrippedVariable('PATH')).toBe(false);
   });
@@ -43,6 +46,14 @@ describe('sessionEnv', () => {
     });
     expect(env.CLAUDECODE).toBeUndefined();
     expect(sessionEnv({ ...ids, base: {}, appPid: 42 }).MINDAL_APP_PID).toBe('42');
+  });
+
+  it('sets MINDAL_RUN_ID only when a run id is given', () => {
+    expect(sessionEnv({ ...ids, base: {}, runId: 'abc123' }).MINDAL_RUN_ID).toBe('abc123');
+    expect(sessionEnv({ ...ids, base: {} }).MINDAL_RUN_ID).toBeUndefined();
+    // An inherited run id (a session started from another Mindal) is never passed on.
+    expect(sessionEnv({ ...ids, base: { MINDAL_RUN_ID: 'old' } }).MINDAL_RUN_ID).toBeUndefined();
+    expect(sessionEnv({ ...ids, base: { MINDAL_RUN_ID: 'old' }, runId: 'new' }).MINDAL_RUN_ID).toBe('new');
   });
 
   it('works without a PATH and keeps the Windows spelling of Path', () => {

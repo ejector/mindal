@@ -20,6 +20,18 @@ export default defineConfig({
           hookTimeout: 30_000,
         },
       },
+      {
+        // Opt-in tests against the real `claude` (MINDAL_REAL_CLAUDE=1): `npm run test:real-claude`.
+        // `npm test` runs only the unit and integration projects.
+        test: {
+          name: 'real-claude',
+          include: ['tests/real-claude/**/*.test.ts'],
+          globalSetup: ['tests/integration/global-setup.ts'],
+          environment: 'node',
+          testTimeout: 300_000,
+          hookTimeout: 120_000,
+        },
+      },
     ],
   },
 });

@@ -72,6 +72,8 @@ function makeHost(
     onCwd: vi.fn(),
     onTitle: vi.fn(),
     onExit: vi.fn(),
+    onCommandStart: vi.fn(),
+    onCommandEnd: vi.fn(),
     ...options.events,
   };
   const host = new SessionHost({
@@ -120,6 +122,25 @@ describe('SessionHost (fake PTY)', () => {
     expect(() => host.start(shellSpec())).toThrow(/already started/);
   });
 
+  it('gives every session MINDAL_RUN_ID when the host has a run id, and none without one', () => {
+    const { backend, host } = makeHost({ platform: 'linux', extra: { runId: 'run123' } });
+    host.start(shellSpec());
+    expect(backend.last().options.env.MINDAL_RUN_ID).toBe('run123');
+    const plain = makeHost({ platform: 'linux' });
+    plain.host.start(shellSpec());
+    expect(plain.backend.last().options.env.MINDAL_RUN_ID).toBeUndefined();
+  });
+
+  it('rootPids gives the PTY root PID of running sessions only', () => {
+    const { backend, host } = makeHost({ platform: 'linux' });
+    host.start(shellSpec('s_aaaa'));
+    const first = backend.last();
+    host.start(shellSpec('s_cccc'));
+    expect(host.rootPids()).toEqual(new Map([['s_aaaa', first.pid], ['s_cccc', backend.last().pid]]));
+    first.exit({ exitCode: 0 });
+    expect([...host.rootPids().keys()]).toEqual(['s_cccc']);
+  });
+
   it('feeds output to the headless terminal and listeners; reports OSC 0/2 title and OSC 7 cwd', async () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec());
@@ -133,6 +154,31 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onTitle).toHaveBeenNthCalledWith(2, 's_aaaa', 'second');
     expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', '/tmp/a b');
     expect(s.serialize()).toContain('hello');
+  });
+
+  it('reports the start (OSC 133 C) and the end of a command line: OSC 133 D or A after a C, once', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    expect(events.onCommandStart).not.toHaveBeenCalled();
+    p.output('\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledWith('s_aaaa');
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa');
+    p.output('\x1b]133;C\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    p.output('\x1b]133;C\x07');
+    await s.flush();
+    host.close('s_aaaa');
+    p.output('\x1b]133;C\x07\x1b]133;D;0\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    expect(events.onCommandStart).toHaveBeenCalledTimes(3);
   });
 
   it("answers the program's terminal queries itself, once each, by writing to the PTY", async () => {
@@ -727,6 +773,24 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
     p.exit({ exitCode: 0 });
     answer('sleep');
     expect(await check).toBeNull();
+  });
+
+  it('repeated checks by the marks leave no exit waiter behind, and an exit still ends a pending one', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.foreground = async () => undefined;
+    const waiters = (): number => (s as unknown as { exitWaiters: unknown[] }).exitWaiters.length;
+    p.output('\x1b]133;C\x07');
+    for (let i = 0; i < 5; i++) {
+      expect(await s.runningProgram()).toBe('');
+      expect(await s.commandActivity()).toBe(true);
+    }
+    expect(waiters()).toBe(0);
+    const pending = s.commandActivity();
+    p.exit({ exitCode: 0 });
+    expect(await pending).toBe(false);
+    expect(waiters()).toBe(0);
   });
 });
 

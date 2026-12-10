@@ -47,6 +47,10 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
+  /** A command line starts: OSC 133 C. */
+  onCommandStart?(id: SessionId): void;
+  /** A command line ended: OSC 133 D or A after a C (the shell shows its prompt again). */
+  onCommandEnd?(id: SessionId): void;
 }
 
 export interface SessionHostOptions {
@@ -61,6 +65,8 @@ export interface SessionHostOptions {
   socket: string;
   /** Folder with the `mindal` shim (`MINDAL_BIN`, first on PATH). */
   binDir: string;
+  /** The core's run id (`MINDAL_RUN_ID` of every session); none when not given. */
+  runId?: string;
   home?: string;
   cols?: number;
   rows?: number;
@@ -162,6 +168,8 @@ export class HostedSession {
   private sawOutput = false;
   /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
   private commandRunning = false;
+  /** An OSC 133 C arrived at least once: the shell marks its command lines. */
+  private sawCommandStart = false;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
@@ -196,8 +204,14 @@ export class HostedSession {
     // C: a command line runs, until D (it ended) or the next A.
     this.terminal.parser.registerOscHandler(133, (data) => {
       const mark = data.split(';', 1)[0];
-      if (mark === 'C') this.commandRunning = true;
-      else if (mark === 'D' || mark === 'A') this.commandRunning = false;
+      if (mark === 'C') {
+        this.commandRunning = true;
+        this.sawCommandStart = true;
+        if (!this.killRequested) host.report('onCommandStart', this.id);
+      } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
+        this.commandRunning = false;
+        if (!this.killRequested) host.report('onCommandEnd', this.id);
+      }
       if (mark === 'A' && !this._ready) {
         this.promptSeen = true;
         this.restartQuietTimer();
@@ -407,9 +421,44 @@ export class HostedSession {
     }
     if (this._state !== 'running' || this.pty !== pty) return null;
     if (name !== undefined) return name;
-    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
-    await Promise.race([this.flush(), this.whenExited()]);
+    await this.flushUntilExit();
     return this._state === 'running' && this.commandRunning ? '' : null;
+  }
+
+  /**
+   * Whether a command runs in the session now: an exec session's program while it runs; in a shell,
+   * a program in the PTY's foreground (read with the backend's short cache, `{ cached: true }`), or
+   * where the PTY cannot tell, a command line between OSC 133 C and the next D or A. Shells that send
+   * A and D but no C for a line (PowerShell without PSReadLine, bash for a compound-only line) are
+   * decided by the foreground. False once the session has exited; null when the session cannot
+   * tell: the PTY cannot tell its foreground (Windows' ConPTY, `ps` failed) and no OSC 133 C is
+   * pending (a shell without the marks, cmd.exe, PowerShell without PSReadLine sends no C). The
+   * caller then decides from a fresh process table.
+   */
+  async commandActivity(): Promise<boolean | null> {
+    if (this._state !== 'running' || !this.pty) return false;
+    if (this.isExec) return true;
+    const pty = this.pty;
+    let name: string | null | undefined;
+    try {
+      name = await pty.foreground?.({ cached: true });
+    } catch {
+      name = undefined;
+    }
+    if (this._state !== 'running' || this.pty !== pty) return false;
+    if (name !== undefined) return name !== null;
+    await this.flushUntilExit();
+    if (this._state !== 'running') return false;
+    return this.commandRunning ? true : null;
+  }
+
+  /**
+   * Whether the shell marks its command lines (an OSC 133 C has arrived): its command end is then
+   * seen from the marks. Without them a foreground program may be another one than the command a
+   * caller cares about (a `vim` started after a `claude attach` ended).
+   */
+  get marksCommands(): boolean {
+    return this.sawCommandStart;
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
@@ -470,6 +519,23 @@ export class HostedSession {
   /** Resolves once the headless terminal has parsed everything written so far. */
   flush(): Promise<void> {
     return new Promise((resolve) => this.terminal.write('', resolve));
+  }
+
+  /**
+   * Resolves once the marks of the output so far are parsed, or at the exit (the terminal disposed);
+   * its exit waiter is removed when the flush resolves first, so repeated calls leave nothing behind.
+   */
+  private flushUntilExit(): Promise<void> {
+    if (this._state === 'exited') return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        const i = this.exitWaiters.indexOf(done);
+        if (i >= 0) this.exitWaiters.splice(i, 1);
+        resolve();
+      };
+      this.exitWaiters.push(done);
+      this.terminal.write('', done);
+    });
   }
 
   /** Resolves when the process has exited. */
@@ -644,6 +710,16 @@ export class SessionHost {
     return [...this.sessions.keys()];
   }
 
+  /** The PID of the PTY's root process (the shell or the exec program) of every running session. */
+  rootPids(): Map<SessionId, number> {
+    const pids = new Map<SessionId, number>();
+    for (const [id, session] of this.sessions) {
+      const pid = session.state === 'running' ? session.pid : null;
+      if (pid !== null) pids.set(id, pid);
+    }
+    return pids;
+  }
+
   private create(spec: SessionSpec): HostedSession {
     if (this.sessions.has(spec.id)) throw new Error(`Session ${spec.id} is already started`);
     const session = new HostedSession(spec, this, this.options.cols ?? DEFAULT_COLS, this.options.rows ?? DEFAULT_ROWS);
@@ -704,6 +780,7 @@ export class SessionHost {
       workspaceId: spec.workspace,
       socket: this.options.socket,
       binDir: this.options.binDir,
+      runId: this.options.runId,
       platform: this.platform,
     });
     const plan = command === null ? null : execPlan(command, this.platform, env);

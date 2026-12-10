@@ -4,7 +4,7 @@
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
 //   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions` (the folder's recent Claude
-//   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume`
+//   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume` / `claude attach`
 //   in the background after the session is chosen) and `app.newClaude` (type `claude` the same way). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
@@ -68,7 +68,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -463,26 +463,45 @@ export class WindowBridge {
     return { workspace, session: null, cwd: workspace.cwd };
   }
 
-  /** For each Claude session id: the most recent Mindal session that holds it and still runs a program, else null. */
-  private async openClaudes(claudeIds: string[]): Promise<Map<string, SessionId | null>> {
-    const holders = new Map(claudeIds.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
+  /**
+   * For each Claude session id: where it is open, else null. A Claude session that runs under
+   * Claude's background supervisor is open in the most recently started Mindal session with a
+   * `claude attach` client of it (it runs nowhere else); any other in the most recent Mindal
+   * session that holds it and still runs a program. Also gives the job id of each background
+   * session (for `claude attach`). Best effort: when the process table cannot be read, a background
+   * session counts as open nowhere (resuming it types another `claude attach`).
+   */
+  private async openClaudes(claudeIds: string[]): Promise<{ open: Map<string, SessionId | null>; jobs: Map<string, string> }> {
+    const wanted = new Set(claudeIds);
+    const jobs = new Map<string, string>();
+    for (const job of await this.core.backgroundClaudeJobs()) if (wanted.has(job.sessionId)) jobs.set(job.sessionId, job.jobId);
+    // All jobs matched in the one table `backgroundClaudeJobs` read (no fresh read for the menu).
+    const attachSessions = jobs.size === 0 ? new Map<string, SessionId[]>() : await this.core.claudeAttachSessions([...jobs].map(([sessionId, jobId]) => ({ sessionId, jobId })));
+    const attached = new Map([...jobs.keys()].map((id) => [id, attachSessions.get(id)?.at(-1) ?? null] as const));
+    const others = claudeIds.filter((id) => !jobs.has(id));
+    const holders = new Map(others.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
     const all = [...new Set([...holders.values()].flat())];
     const running = all.length === 0 ? new Map<SessionId, string>() : await this.core.runningPrograms(all);
-    return new Map(claudeIds.map((id) => [id, holders.get(id)!.findLast((sid) => running.has(sid)) ?? null]));
+    const open = new Map(
+      claudeIds.map((id) => [id, jobs.has(id) ? (attached.get(id) ?? null) : (holders.get(id)!.findLast((sid) => running.has(sid)) ?? null)] as const),
+    );
+    return { open, jobs };
   }
 
   /** `app.claudeSessions {workspace?|session?}`: the folder's recent Claude sessions, each with where it is open. */
   private async claudeSessions(params: Params): Promise<{ rows: ClaudeSessionOffer[] }> {
     const { cwd } = this.claudeTarget(params);
     const rows = await this.core.claudeSessions(cwd);
-    const open = await this.openClaudes(rows.map((row) => row.id));
+    const { open } = await this.openClaudes(rows.map((row) => row.id));
     return { rows: rows.map((row) => ({ ...row, open: open.get(row.id) ?? null })) };
   }
 
   /**
    * `app.resumeClaude {claude, workspace?|session?}`: switches to the Mindal session that runs that
-   * Claude session; else runs `claude --resume <id>` in a new session of the workspace, in the
-   * target session when it is an idle shell, or in a new session with its folder when a program runs there.
+   * Claude session; else runs `claude --resume <id>` (`claude attach <jobId>` for a session that
+   * runs under Claude's background supervisor, which `--resume` refuses) in a new session of the
+   * workspace, in the target session when it is an idle shell, or in a new session with its folder
+   * when a program runs there.
    */
   private async resumeClaude(params: Params): Promise<{ session: SessionId }> {
     const given = params?.claude;
@@ -490,12 +509,15 @@ export class WindowBridge {
     // Claude's session files are lowercase; a case-sensitive file system needs the same spelling.
     const claude = given.toLowerCase();
     const { workspace, session, cwd } = this.claudeTarget(params);
-    const open = (await this.openClaudes([claude])).get(claude) ?? null;
+    const found = await this.openClaudes([claude]);
+    const open = found.open.get(claude) ?? null;
     if (open !== null) return { session: open };
+    const jobId = found.jobs.get(claude);
+    const command = jobId === undefined ? `claude --resume ${claude}` : `claude attach ${jobId}`;
     const { target, clear } = await this.claudePlacement(workspace, session, cwd);
     // The window selects the session at once; the typing follows in the background (a new
     // shell may take a while to be ready).
-    void this.typeCommand(target, `claude --resume ${claude}`, clear).catch((error) => console.error('Mindal: typing claude --resume failed:', error));
+    void this.typeCommand(target, command, clear).catch((error) => console.error(`Mindal: typing ${command} failed:`, error));
     return { session: target };
   }
 

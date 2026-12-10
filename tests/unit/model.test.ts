@@ -584,6 +584,11 @@ describe('bars', () => {
     expect(model.findClaudeSessions(id1).at(-1)).toBe(b.id);
     model.setBar({ session: b.id, items: [], claudeSession: id2 });
     expect(model.findClaudeSessions(id1).at(-1)).toBe(a.id);
+    // null clears it (a routed background report); the bar is set as usual.
+    model.setBar({ session: b.id, items, claudeSession: null });
+    expect(model.findClaudeSessions(id2)).toEqual([]);
+    expect(model.getSession(b.id)?.bar).toEqual(items);
+    model.setBar({ session: b.id, items: [], claudeSession: id2 });
     // Not in events or the wire shape.
     expect(JSON.stringify(model.getSession(a.id))).not.toContain(id1);
     expect(names()).not.toContain('claude');
