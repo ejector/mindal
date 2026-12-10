@@ -104,7 +104,7 @@ export function closeSessionQuestion(session: string, program: string): CloseQue
 export function closeWorkspaceQuestion(
   workspace: string,
   running: RunningProgram[],
-  sessionCount = running.length,
+  sessionCount: number,
 ): CloseQuestion {
   const message = `Close workspace "${workspace}"?`;
   if (running.length === 0) {
