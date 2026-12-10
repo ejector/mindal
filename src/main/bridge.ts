@@ -581,7 +581,7 @@ export class WindowBridge {
       });
       const keys = programs.map((p) => `${p.id}\0${p.program}`);
       // Asked already, and nothing runs but what the user confirmed (closed meanwhile: `close` finds nothing).
-      const confirmed = named;
+      const confirmed = named as Set<string> | null;
       if (confirmed !== null && keys.every((key) => confirmed.has(key))) return close();
       const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
       const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs, sessions.length));
