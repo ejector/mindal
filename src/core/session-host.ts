@@ -425,19 +425,13 @@ export class HostedSession {
 
   /**
    * Whether a command runs in the session now: an exec session's program while it runs; in a shell,
-   * a program in the PTY's foreground, or where the PTY cannot tell, a command line between OSC 133
-   * C and the next D or A (`runningProgram`). Shells that send A and D but no C for a line
-   * (PowerShell without PSReadLine, bash for a compound-only line) are decided by the foreground.
-   * False once the session has exited.
-   */
-  async commandActive(): Promise<boolean> {
-    return (await this.commandActivity()) === true;
-  }
-
-  /**
-   * `commandActive`, but null when the session cannot tell: the PTY cannot tell its foreground
-   * (Windows' ConPTY, `ps` failed) and no OSC 133 C is pending (a shell without the marks, cmd.exe,
-   * PowerShell without PSReadLine sends no C). The caller then decides from a fresh process table.
+   * a program in the PTY's foreground (read with the backend's short cache, `{ cached: true }`), or
+   * where the PTY cannot tell, a command line between OSC 133 C and the next D or A. Shells that send
+   * A and D but no C for a line (PowerShell without PSReadLine, bash for a compound-only line) are
+   * decided by the foreground. False once the session has exited; null when the session cannot
+   * tell: the PTY cannot tell its foreground (Windows' ConPTY, `ps` failed) and no OSC 133 C is
+   * pending (a shell without the marks, cmd.exe, PowerShell without PSReadLine sends no C). The
+   * caller then decides from a fresh process table.
    */
   async commandActivity(): Promise<boolean | null> {
     if (this._state !== 'running' || !this.pty) return false;
@@ -445,7 +439,7 @@ export class HostedSession {
     const pty = this.pty;
     let name: string | null | undefined;
     try {
-      name = await pty.foreground?.();
+      name = await pty.foreground?.({ cached: true });
     } catch {
       name = undefined;
     }

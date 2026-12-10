@@ -397,6 +397,17 @@ describe('backgroundClaudeJobs', () => {
     expect((await backgroundClaudeJobs(config, claudeProcessCheck(null, alive))).map((job) => job.pid)).toEqual([201, 202, 204]);
   });
 
+  it('reads the 500 newest session files by mtime when there are more', async () => {
+    const files: Record<string, string> = {};
+    // Old files of ended sessions first in name order; the live job's file is the newest.
+    for (let i = 0; i < 520; i++) files[`a${String(i).padStart(3, '0')}.json`] = JSON.stringify(bg(1000 + i, i % 50, { kind: 'interactive' }));
+    files['z.json'] = JSON.stringify(bg(4242, 1));
+    const config = configWith(files);
+    const old = new Date(Date.now() - 3_600_000);
+    for (let i = 0; i < 520; i++) utimesSync(join(config, 'sessions', `a${String(i).padStart(3, '0')}.json`), old, old);
+    expect(await backgroundClaudeJobs(config, () => true)).toEqual([{ pid: 4242, sessionId: uuid(1), jobId: '00000000' }]);
+  });
+
   it('the default liveness check: this process runs', async () => {
     expect(processAlive(process.pid)).toBe(true);
     const config = configWith({ 'a.json': JSON.stringify(bg(process.pid, 1)) });

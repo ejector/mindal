@@ -216,16 +216,22 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     model.setStatus({ session: id, state: 'idle' });
     model.setBar({ session: id, items: [] });
   };
+  const backend = options.backend ?? new NodePtyBackend();
   /**
-   * Any session's command start or end (OSC 133 C, D/A after C) forgets the cached process table:
-   * a `claude attach` started or ended there shows in the next read. Unchanged, reports keep the
+   * Any session's command start or end (OSC 133 C, D/A after C) forgets the cached process table
+   * and the backend's cached foreground table: a `claude attach` started or ended there shows in
+   * the next read. Unchanged, reports keep the
    * cached table; in a shell that sends no C (cmd.exe, PowerShell without PSReadLine) a new attach
    * may be seen up to the cache time late.
    */
-  const commandStarted = (): void => processTable.clear();
+  const commandStarted = (): void => {
+    processTable.clear();
+    backend.clearForegroundCache?.();
+  };
   const commandEnded = (id: SessionId): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
+    backend.clearForegroundCache?.();
     endRouted(id);
   };
   const forget = (id: SessionId): void => {
@@ -237,7 +243,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   let titleChange = false;
   const host = new SessionHost({
     ...options.host,
-    backend: options.backend ?? new NodePtyBackend(),
+    backend,
     shell: resolveShell(options.shellOverride),
     shellEnv: options.shellEnv,
     loginEnv,
@@ -472,6 +478,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     claudeAttachSessions: async (jobs) => {
       // One table for every job, also where a session cannot tell whether a command runs: the menu
       // reads no fresh table (`backgroundClaudeJobs` read this one just before).
+      const endsBefore = new Map(commandEnds);
       const table = await processTable.read();
       const roots = host.rootPids();
       const find = (t: ProcessEntry[], r: Map<SessionId, number>, job: { sessionId: string; jobId: string }) =>
@@ -480,7 +487,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       await Promise.all(
         jobs.map(async (job) => {
           const sessions =
-            table === null ? [] : await attachedNow(model, host, routeContext, table, (t) => find(t, roots, job), async () => find(table, roots, job));
+            table === null ? [] : await attachedNow(model, host, routeContext, endsBefore, table, (t) => find(t, roots, job), async () => find(table, roots, job));
           result.set(job.sessionId, sessions);
         }),
       );
@@ -635,16 +642,19 @@ async function attachedNow(
   model: Model,
   host: SessionHost,
   context: Pick<RouteContext, 'commandEnds'>,
+  endsBefore: ReadonlyMap<SessionId, number>,
   table: ProcessEntry[],
   find: (table: ProcessEntry[]) => SessionId[],
   decide: () => Promise<SessionId[] | null>,
 ): Promise<SessionId[]> {
   const candidates = find(table);
-  // A command that ends while its session is checked (OSC 133 D/A parsed during the await) drops
-  // the session: routed after the end, it would never be reset.
+  // A command that ended since `endsBefore` (taken before `table` was read: a read in flight can
+  // deliver a table from before a detach) or while its session is checked (OSC 133 D/A parsed
+  // during the await) drops the session: routed after the end, it would never be reset.
   const active = await Promise.all(
     candidates.map(async (id) => {
-      const ends = context.commandEnds.get(id) ?? 0;
+      const ends = endsBefore.get(id) ?? 0;
+      if ((context.commandEnds.get(id) ?? 0) !== ends) return false;
       if (model.getSession(id)?.state !== 'running') return false;
       const hosted = host.get(id);
       const activity = hosted ? await hosted.commandActivity() : false;
@@ -675,11 +685,12 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
     if (claudeSession === undefined && jobId === undefined) {
       throw new MindalError('invalid_params', 'claudeSession or jobId is required for a background report');
     }
+    const endsBefore = new Map(context.commandEnds);
     const table = await context.processTable.read();
     if (table === null) return { sessions: [] };
     const find = (t: ProcessEntry[], roots: Map<SessionId, number>) => attachedSessions(t, roots, claudeSession, jobId);
     const fresh = freshTableSessions(context.processTable, host, find);
-    const sessions = await attachedNow(model, host, context, table, (t) => find(t, host.rootPids()), fresh);
+    const sessions = await attachedNow(model, host, context, endsBefore, table, (t) => find(t, host.rootPids()), fresh);
     for (const id of sessions) context.routes.add(id);
     return { sessions };
   }
@@ -713,6 +724,16 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     return result;
   };
 
+  /**
+   * A setStatus/getBar/setBar of a hook or status line report carries the internal param `runId`
+   * (`MINDAL_RUN_ID`): one of another run (a claude started before Mindal restarted) is dropped,
+   * `{ skipped: true }` and no error, before its session is resolved.
+   */
+  const currentRun = (params: Params, apply: () => unknown): unknown => {
+    const runId = optionalText(params, 'runId');
+    return runId !== undefined && runId !== route.runId ? { skipped: true } : apply();
+  };
+
   const handlers: Record<string, (params: Params) => unknown> = {
     'app.ping': () => ({ pong: true }),
     'workspace.list': () => model.listWorkspaces(),
@@ -726,14 +747,15 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     'session.rename': (p) => model.renameSession(p),
     'session.move': (p) => model.moveSession(p),
     'session.close': (p) => model.closeSession(p),
-    'session.setStatus': (p) => applyReport(p, () => model.setStatus(p)),
+    'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => model.setStatus(p))),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
     // A routed report's Claude session belongs to the background job, not to the attach session,
     // and a Claude session the attach session recorded earlier (an interactive claude) is not open
     // there while `claude attach` runs: it is cleared.
-    'session.setBar': (p) => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p)),
-    'session.getBar': (p) => model.getBar(p),
+    'session.setBar': (p) =>
+      currentRun(p, () => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p))),
+    'session.getBar': (p) => currentRun(p, () => model.getBar(p)),
     'session.route': (p) => routeReport(model, host, route, p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);

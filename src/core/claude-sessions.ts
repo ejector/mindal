@@ -304,7 +304,7 @@ const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export function isClaudeJobId(value: unknown): value is string {
   return typeof value === 'string' && JOB_ID.test(value);
 }
-/** More session files than this are not read (each is a few hundred bytes). */
+/** More session files than this are not read (each is a few hundred bytes): the newest by mtime are. */
 const SESSION_FILE_LIMIT = 500;
 
 /** Whether a process runs (a process of another user counts: `EPERM`). */
@@ -338,9 +338,19 @@ export async function backgroundClaudeJobs(configDir: string, alive: (pid: numbe
   const dir = join(configDir, 'sessions');
   let names: string[];
   try {
-    names = (await fs.readdir(dir)).filter((name) => name.endsWith('.json')).slice(0, SESSION_FILE_LIMIT);
+    names = (await fs.readdir(dir)).filter((name) => name.endsWith('.json'));
   } catch {
     return [];
+  }
+  if (names.length > SESSION_FILE_LIMIT) {
+    // A running session's file is among the newest; a file that cannot be stat'ed goes last.
+    const stamped = await Promise.all(
+      names.map(async (name) => ({ name, mtimeMs: await fs.stat(join(dir, name)).then((st) => st.mtimeMs, () => -Infinity) })),
+    );
+    names = stamped
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, SESSION_FILE_LIMIT)
+      .map((file) => file.name);
   }
   const jobs = await Promise.all(
     names.map(async (name): Promise<BackgroundClaudeJob | null> => {

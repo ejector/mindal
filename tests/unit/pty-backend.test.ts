@@ -1,6 +1,6 @@
 // The pure part of the foreground check: which program runs in front of a shell, from `ps` rows.
 import { describe, expect, it } from 'vitest';
-import { foregroundOf, parseForegroundTable } from '../../src/core/pty-backend';
+import { cachedReader, foregroundOf, parseForegroundTable } from '../../src/core/pty-backend';
 
 const table = (lines: string[]) => parseForegroundTable(lines.join('\n'));
 
@@ -57,5 +57,47 @@ describe('foregroundOf', () => {
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 npm start']), 100, exists)).toBe('npm');
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 node ./server/index.js']), 100, exists)).toBe('node');
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 /usr/bin/node ./server/index.js']), 100, () => false)).toBe('node');
+  });
+});
+
+describe('cachedReader', () => {
+  it('reuses a read for the cache time, reads anew after it or a clear, and caches no failure', async () => {
+    let t = 0;
+    let reads = 0;
+    let value: number | undefined = 1;
+    const reader = cachedReader(async () => (reads++, value), 1000, () => t);
+    expect(await reader.read()).toBe(1);
+    value = 2;
+    t = 999;
+    expect(await reader.read()).toBe(1);
+    expect(reads).toBe(1);
+    t = 1000;
+    expect(await reader.read()).toBe(2);
+    value = 3;
+    reader.clear();
+    expect(await reader.read()).toBe(3);
+    expect(reads).toBe(3);
+    value = undefined;
+    reader.clear();
+    expect(await reader.read()).toBeUndefined();
+    value = 4;
+    expect(await reader.read()).toBe(4);
+    expect(reads).toBe(5);
+  });
+
+  it('does not cache a read that was in flight when the cache was cleared', async () => {
+    let release!: () => void;
+    let reads = 0;
+    const reader = cachedReader(async () => {
+      reads++;
+      if (reads === 1) await new Promise<void>((resolve) => (release = resolve));
+      return reads;
+    }, 1000);
+    const first = reader.read();
+    await Promise.resolve();
+    reader.clear();
+    release();
+    expect(await first).toBe(1);
+    expect(await reader.read()).toBe(2);
   });
 });

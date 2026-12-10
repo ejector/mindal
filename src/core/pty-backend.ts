@@ -60,13 +60,21 @@ export interface PtyProcess {
    * The name of the program in the PTY's foreground other than the process itself (the shell):
    * `null` when the shell is in the foreground (or has exited), `undefined` when this OS cannot
    * tell (Windows: ConPTY has no foreground process group) or the process table cannot be read.
+   * `cached`: a process table read up to `FOREGROUND_CACHE_MS` ago (by any session) may be used
+   * (background report routing, which runs per status line tick); without it the table is read
+   * anew (the close confirmation).
    */
-  foreground?(): Promise<string | null | undefined>;
+  foreground?(options?: { cached?: boolean }): Promise<string | null | undefined>;
 }
 
 export interface PtyBackend {
   /** Starts a process in a new PTY; throws when the PTY cannot be created. */
   spawn(options: PtySpawnOptions): PtyProcess;
+  /**
+   * Forgets the table `foreground({ cached: true })` reuses (the core calls it on every session's
+   * OSC 133 C and D/A: a program started or ended there shows in the next read).
+   */
+  clearForegroundCache?(): void;
 }
 
 const isWindows = process.platform === 'win32';
@@ -191,6 +199,38 @@ export function parseForegroundTable(psOutput: string): ForegroundRow[] {
  */
 const readForegroundRows = sharedPsReader('pid=,pgid=,tpgid=,comm=', parseForegroundTable);
 
+/** How long `foreground({ cached: true })` reuses a foreground table (from when its read finished). */
+export const FOREGROUND_CACHE_MS = 1000;
+
+/**
+ * Foreground rows with a short cache, shared by every PTY: a read that finished less than `cacheMs`
+ * ago, else a new read (shared with one in flight). `clear` forgets the table; a read in flight
+ * when it is called does not fill the cache. A failed read is not cached.
+ */
+export function cachedReader<T>(
+  read: () => Promise<T | undefined>,
+  cacheMs: number,
+  now: () => number = Date.now,
+): { read(): Promise<T | undefined>; clear(): void } {
+  let cached: { value: T; at: number } | null = null;
+  let generation = 0;
+  return {
+    async read() {
+      if (cached && now() - cached.at < cacheMs) return cached.value;
+      const started = generation;
+      const value = await read();
+      if (value !== undefined && started === generation) cached = { value, at: now() };
+      return value;
+    },
+    clear() {
+      generation++;
+      cached = null;
+    },
+  };
+}
+
+const cachedForegroundRows = cachedReader(readForegroundRows, FOREGROUND_CACHE_MS);
+
 /**
  * The program name shown for a `comm`, without a login shell's leading `-`: the basename of the
  * whole `comm` when it is an existing path (`isPath`; a macOS app's path may hold spaces), else of
@@ -267,10 +307,10 @@ class NodePtyProcess implements PtyProcess {
     return this.killRound;
   }
 
-  async foreground(): Promise<string | null | undefined> {
+  async foreground(options: { cached?: boolean } = {}): Promise<string | null | undefined> {
     if (isWindows) return undefined;
     if (this.exited) return null;
-    const rows = await readForegroundRows();
+    const rows = await (options.cached === true ? cachedForegroundRows.read() : readForegroundRows());
     if (rows === undefined) return undefined;
     // Exited while `ps` ran: its PID may belong to another process now.
     return this.exited ? null : foregroundOf(rows, this.pty.pid, existsSync);
@@ -319,5 +359,9 @@ export class NodePtyBackend implements PtyBackend {
       ...(options.inheritCursor ? { conptyInheritCursor: true } : {}),
     });
     return new NodePtyProcess(child);
+  }
+
+  clearForegroundCache(): void {
+    cachedForegroundRows.clear();
   }
 }

@@ -60,7 +60,7 @@ describe('routeReport', () => {
   it('routes a background report by its Claude session, without the guard or the session it names', async () => {
     const f = fake({ sessions: ['s_b', 's_c'] }, false);
     const env = { CLAUDE_JOB_DIR: JOB_DIR, MINDAL_SESSION_ID: 's_a', MINDAL_RUN_ID: 'stale' };
-    expect(await routeReport({ claudeSession: UUID, session: 's_a' }, f.options(env))).toEqual({ sessions: ['s_b', 's_c'], background: true });
+    expect(await routeReport({ claudeSession: UUID, session: 's_a' }, f.options(env))).toEqual({ sessions: ['s_b', 's_c'], background: true, params: { background: true } });
     expect(f.calls).toEqual([['session.route', { background: true, claudeSession: UUID, jobId: '9cb27d19' }]]);
     expect(f.guarded()).toBe(0);
     // Also without a session (a supervisor started outside Mindal). The installed hook and status
@@ -72,33 +72,37 @@ describe('routeReport', () => {
     const f = fake({ sessions: ['s_a'] }, true);
     const nested = 'aaaaaaaa-0000-0000-0000-000000000000';
     const env = { CLAUDE_JOB_DIR: JOB_DIR, MINDAL_SESSION_ID: 's_a', MINDAL_RUN_ID: 'r1' };
-    expect(await routeReport({ claudeSession: nested, session: 's_a' }, f.options(env))).toEqual({ sessions: [], background: false });
-    expect(await routeReport({ session: 's_a' }, f.options(env))).toEqual({ sessions: [], background: false });
+    expect(await routeReport({ claudeSession: nested, session: 's_a' }, f.options(env))).toEqual({ sessions: [], background: false, params: {} });
+    expect(await routeReport({ session: 's_a' }, f.options(env))).toEqual({ sessions: [], background: false, params: {} });
     expect(f.calls).toEqual([]);
     expect(f.guarded()).toBe(0);
   });
 
-  it('routes any other report to its session with the run id, after the guard', async () => {
-    const f = fake({ sessions: ['s_a'] });
+  it('gives any other report its session with the run id as a param, after the guard, without connecting', async () => {
+    const f = fake({ sessions: ['s_b'] });
     const env = { MINDAL_RUN_ID: 'r1' };
     const nested = 'aaaaaaaa-0000-0000-0000-000000000000';
-    expect(await routeReport({ claudeSession: nested, session: 's_a', workspace: 'w' }, f.options(env))).toEqual({ sessions: ['s_a'], background: false });
-    expect(f.calls).toEqual([['session.route', { session: 's_a', workspace: 'w', runId: 'r1' }]]);
+    expect(await routeReport({ claudeSession: nested, session: 's_a', workspace: 'w' }, f.options(env))).toEqual({
+      sessions: ['s_a'],
+      background: false,
+      params: { workspace: 'w', runId: 'r1' },
+    });
     expect(f.guarded()).toBe(1);
-    await routeReport({ session: 's_a' }, f.options({}));
-    expect(f.calls[1]).toEqual(['session.route', { session: 's_a' }]);
+    expect(await routeReport({ session: 's_a' }, f.options({}))).toEqual({ sessions: ['s_a'], background: false, params: {} });
+    expect(f.calls).toEqual([]);
   });
 
   it('goes nowhere without connecting when the guard stops it or there is no session', async () => {
     const stopped = fake(undefined, false);
-    expect(await routeReport({ session: 's_a' }, stopped.options({}))).toEqual({ sessions: [], background: false });
-    expect(await routeReport({ claudeSession: UUID }, stopped.options({}))).toEqual({ sessions: [], background: false });
+    expect(await routeReport({ session: 's_a' }, stopped.options({}))).toEqual({ sessions: [], background: false, params: {} });
+    expect(await routeReport({ claudeSession: UUID }, stopped.options({}))).toEqual({ sessions: [], background: false, params: {} });
     expect(stopped.calls).toEqual([]);
   });
 
-  it('takes only session ids from the answer', async () => {
+  it('takes only session ids from the answer of a background route', async () => {
+    const env = { CLAUDE_JOB_DIR: JOB_DIR };
     const f = fake({ sessions: ['s_a', 7, null] });
-    expect((await routeReport({ session: 's_a' }, f.options({}))).sessions).toEqual(['s_a']);
-    expect((await routeReport({ session: 's_a' }, fake('nope').options({}))).sessions).toEqual([]);
+    expect((await routeReport({ claudeSession: UUID }, f.options(env))).sessions).toEqual(['s_a']);
+    expect((await routeReport({ claudeSession: UUID }, fake('nope').options(env))).sessions).toEqual([]);
   });
 });

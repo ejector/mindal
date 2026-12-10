@@ -569,12 +569,11 @@ export const COMMANDS: Command[] = [
       if (routed.sessions.length === 0) return { json: { skipped: true }, text: null };
       // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
       const clearBar = ctx.args.state === 'idle' && !sessionEndKeepsBar(input);
-      const extra = routed.background ? { background: true } : {};
       let result: unknown = null;
       for (const session of routed.sessions) {
         await skipGoneRouted(routed.background, async () => {
-          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...extra });
-          if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...extra });
+          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...routed.params });
+          if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...routed.params });
         });
       }
       return silent(result);
@@ -680,18 +679,20 @@ export const COMMANDS: Command[] = [
       // A routed (background) report never records its Claude session on the attach session: the
       // attach session does not hold that conversation once the background job stops.
       const claudeSession = !routed.background && isObject(statusLine) ? statusLine.session_id : undefined;
-      const extra = routed.background ? { background: true } : {};
+      let reported = false;
       for (const target of routed.sessions) {
         await skipGoneRouted(routed.background, async () => {
           // The last report's windows: a window this report lacks is kept (estimated after its reset).
-          const bar = await ctx.call('session.getBar', { session: target });
+          const bar = await ctx.call('session.getBar', { session: target, ...routed.params });
+          if (isObject(bar) && bar.skipped === true) return; // a stale MINDAL_RUN_ID: dropped by the core
           const previous = isObject(bar) && isObject(bar.memo) ? bar.memo.limits : undefined;
           const limits = reportedLimits(statusLine, previous);
           const items = reportedBarItems(ctx.env, ctx.cwd, statusLine, Date.now() / 1000, limits);
-          await ctx.call('session.setBar', { session: target, items, memo: { limits }, claudeSession, ...extra });
+          await ctx.call('session.setBar', { session: target, items, memo: { limits }, claudeSession, ...routed.params });
+          reported = true;
         });
       }
-      return silent({ reported: true });
+      return silent({ reported });
     },
   },
   {

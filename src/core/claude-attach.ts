@@ -105,8 +105,12 @@ export function isClaudeCommandLine(commandLine: string): boolean {
  * path, `.exe`, the native installer's `…/claude/versions/<v>`) or a JS runtime (`node`, `bun`)
  * running Claude Code's script. Options before `attach` are skipped, with one value word for the
  * options that take one (`--model haiku`); any other word before `attach` (a prompt, another
- * subcommand) means it is not an attach client. After `attach`, the ref is the last word that is
- * neither an option nor a known option's value (`attach` takes one; an unknown option's value comes first).
+ * subcommand) means it is not an attach client. After `attach`, exactly one word may be neither
+ * an option nor a known option's value: the ref. More than one means a prompt (`ps` prints the
+ * arguments unquoted: `claude "attach 9cb27d19 to the ticket"` shows as `claude attach 9cb27d19 to
+ * the ticket`), as does an unknown option given its value as the next word (`--foo bar`; `--foo=bar`
+ * is fine). Known limit: on macOS/Linux `claude "attach 9cb27d19"` (a one-word prompt after
+ * `attach`) looks exactly like `claude attach 9cb27d19` and counts as an attach client.
  */
 export function parseClaudeAttach(commandLine: string): string | null {
   const words = splitCommandLine(commandLine.trim());
@@ -129,12 +133,14 @@ export function parseClaudeAttach(commandLine: string): string | null {
     if (VALUE_OPTIONS.has(word)) i++; // its value
   }
   if (i >= words.length) return null;
-  // `attach` takes one ref: the last such word wins over the value of an option not known here.
+  // `attach` takes one ref: a second positional word means the line is a prompt.
   let ref: string | null = null;
   for (i++; i < words.length; i++) {
     const word = words[i]!;
-    if (!word.startsWith('-')) ref = word;
-    else if (VALUE_OPTIONS.has(word)) i++;
+    if (!word.startsWith('-')) {
+      if (ref !== null) return null;
+      ref = word;
+    } else if (VALUE_OPTIONS.has(word)) i++;
   }
   return ref;
 }

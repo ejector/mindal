@@ -12,8 +12,9 @@
 //   A background report without `MINDAL_SESSION_ID` (a supervisor started outside Mindal) is
 //   routed too, but the hook and status line commands `mindal setup claude` installs never run the
 //   CLI without it (`[ -z "$MINDAL_SESSION_ID" ] || …`, R7): only a hand-written command reaches it.
-// - Any other report (no `CLAUDE_JOB_DIR`) keeps today's rules (the guard, `MINDAL_SESSION_ID`), and is dropped when its
-//   `MINDAL_RUN_ID` is not the running core's (a supervisor of an earlier run).
+// - Any other report (no `CLAUDE_JOB_DIR`) keeps today's rules (the guard, `MINDAL_SESSION_ID`), with
+//   no `session.route` round trip: its calls carry `MINDAL_RUN_ID` as the internal param `runId`, and
+//   the core drops them when it is not the running core's (a supervisor of an earlier run).
 import { isClaudeJobId } from '../core/claude-sessions';
 import { isObject } from '../core/protocol';
 import type { EnvVars } from '../core/shell-env';
@@ -65,27 +66,34 @@ export interface RoutedReport {
   sessions: string[];
   /** Whether they came from the background routing (the core then accepts the report only while routed). */
   background: boolean;
+  /**
+   * Params every setStatus/getBar/setBar call of the report adds to `session`: `background: true`,
+   * or the session's `workspace` and the internal `runId` (`MINDAL_RUN_ID`).
+   */
+  params: Record<string, unknown>;
 }
 
 /**
- * The sessions a report applies to (see the file comment). A report that is not background
- * with `CLAUDE_JOB_DIR` or without a session, or one the nested-claude guard stops, goes nowhere,
- * without connecting.
+ * The sessions a report applies to (see the file comment). Only a background report connects
+ * (`session.route`); any other gives its session as named, with `runId` in `params`. A report that
+ * is not background with `CLAUDE_JOB_DIR` or without a session, or one the nested-claude guard
+ * stops, goes nowhere.
  */
 export async function routeReport(target: ReportTarget, options: RouteOptions): Promise<RoutedReport> {
+  const nowhere: RoutedReport = { sessions: [], background: false, params: {} };
   const jobId = backgroundJobId(options.env, target.claudeSession);
   if (jobId !== null) {
     const result = await options.call('session.route', { background: true, claudeSession: target.claudeSession, jobId });
-    return { sessions: routedSessions(result), background: true };
+    return { sessions: routedSessions(result), background: true, params: { background: true } };
   }
   // Under the supervisor but not its own session (a nested claude): no Mindal session shows it.
-  if (options.env.CLAUDE_JOB_DIR) return { sessions: [], background: false };
-  if (!target.session) return { sessions: [], background: false };
-  if (!(options.guard ?? ((env) => hookShouldReport({ env })))(options.env)) return { sessions: [], background: false };
-  const params: Record<string, unknown> = { session: target.session };
+  if (options.env.CLAUDE_JOB_DIR) return nowhere;
+  if (!target.session) return nowhere;
+  if (!(options.guard ?? ((env) => hookShouldReport({ env })))(options.env)) return nowhere;
+  const params: Record<string, unknown> = {};
   if (target.workspace !== undefined) params.workspace = target.workspace;
   if (options.env.MINDAL_RUN_ID) params.runId = options.env.MINDAL_RUN_ID;
-  return { sessions: routedSessions(await options.call('session.route', params)), background: false };
+  return { sessions: [target.session], background: false, params };
 }
 
 function routedSessions(result: unknown): string[] {

@@ -37,8 +37,11 @@ class FakePty implements PtyProcess {
   kill(): void {
     this.exit(0);
   }
-  async foreground(): Promise<string | null | undefined> {
+  /** The options of the last `foreground()` call. */
+  foregroundOptions: { cached?: boolean } | undefined;
+  async foreground(options?: { cached?: boolean }): Promise<string | null | undefined> {
     this.foregroundCalls++;
+    this.foregroundOptions = options;
     if (this.foregroundGate) await this.foregroundGate;
     return this.foregroundName;
   }
@@ -52,6 +55,10 @@ class FakePty implements PtyProcess {
 
 class FakeBackend implements PtyBackend {
   readonly spawned: FakePty[] = [];
+  foregroundClears = 0;
+  clearForegroundCache(): void {
+    this.foregroundClears++;
+  }
   private nextPid = 1000;
   spawn(options: PtySpawnOptions): PtyProcess {
     const p = new FakePty(this.nextPid++, options);
@@ -70,9 +77,13 @@ class FakeTable implements ProcessTableReader {
   reads = 0;
   freshReads = 0;
   clears = 0;
+  /** While set, `read()` waits for it and then gives the rows it had when called (a read in flight). */
+  readGate: Promise<void> | null = null;
   async read(): Promise<ProcessEntry[] | null> {
     this.reads++;
-    return this.rows;
+    const rows = this.rows;
+    if (this.readGate) await this.readGate;
+    return rows;
   }
   async readFresh(): Promise<ProcessEntry[] | null> {
     this.freshReads++;
@@ -127,6 +138,21 @@ describe('session.route (not background)', () => {
     expect(await route(core, { session: first.id, background: false, claudeSession: UUID })).toEqual({ sessions: [first.id] });
   });
 
+  it('drops a setStatus/getBar/setBar whose run id is not the current one, before resolving its session', async () => {
+    const { core, first } = await setup();
+    const stale = { session: first.id, runId: 'deadbeefdeadbeef' };
+    expect(await core.dispatch('session.setStatus', { ...stale, state: 'working' })).toEqual({ skipped: true });
+    expect(await core.dispatch('session.setBar', { ...stale, items: [{ type: 'text', text: 'x' }] })).toEqual({ skipped: true });
+    expect(await core.dispatch('session.getBar', { ...stale })).toEqual({ skipped: true });
+    expect(await core.dispatch('session.setStatus', { session: 's_gone', runId: 'deadbeefdeadbeef', state: 'working' })).toEqual({ skipped: true });
+    expect(core.model.getSession(first.id)?.status.state).toBe('idle');
+    expect(core.model.getSession(first.id)?.bar).toEqual([]);
+    await core.dispatch('session.setStatus', { session: first.id, runId: core.runId, state: 'working' });
+    expect(core.model.getSession(first.id)?.status.state).toBe('working');
+    await expect(core.dispatch('session.setStatus', { session: 's_gone', runId: core.runId, state: 'working' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(core.dispatch('session.getBar', { session: first.id, runId: 5 })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
   it('keeps not_found and invalid_params for the current run', async () => {
     const { core } = await setup();
     await expect(route(core, { session: 's_gone', runId: core.runId })).rejects.toMatchObject({ code: 'not_found' });
@@ -161,6 +187,8 @@ describe('session.route (background)', () => {
     thirdPty.foregroundName = 'claude';
     const stale = { session: first.id, runId: 'deadbeefdeadbeef' };
     expect(await route(core, { ...stale, background: true, claudeSession: UUID, jobId: JOB })).toEqual({ sessions: [second.id] });
+    // Routing may use the backend's cached foreground table (one `ps` per status line tick at most).
+    expect(secondPty.foregroundOptions).toEqual({ cached: true });
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [second.id] });
     expect(await route(core, { background: true, claudeSession: UUID })).toEqual({ sessions: [second.id] });
 
@@ -267,6 +295,8 @@ describe('session.route (background)', () => {
     otherPty.print('\x1b]133;D;0\x07');
     await core.dispatch('session.read', { session: other.id });
     expect(table.clears).toBe(clears + 3);
+    // The backend's cached foreground table too.
+    expect(backend.foregroundClears).toBe(3);
     table.rows = table.freshRows;
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
     expect(table.freshReads).toBe(0);
@@ -457,5 +487,26 @@ describe('a routed session after its attach client ends (R9)', () => {
     firstPty.foregroundGate = null;
     firstPty.print('\x1b]133;C\x07');
     expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+  });
+
+  it('does not route a session by a table read before its command ended and a new command started', async () => {
+    const { core, table, first, firstPty } = await setup();
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.print('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
+    firstPty.foregroundName = 'claude';
+    let release!: () => void;
+    table.readGate = new Promise((resolve) => (release = resolve));
+    const routing = route(core, { background: true, jobId: JOB });
+    await expect.poll(() => table.reads).toBe(1);
+    // While the (old) table is read, the client detaches and an unrelated command starts.
+    table.rows = [shell];
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07');
+    firstPty.foregroundName = 'vim';
+    await core.dispatch('session.read', { session: first.id });
+    release();
+    expect(await routing).toEqual({ sessions: [] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true });
+    expect(status(core, first.id)).toBe('idle');
   });
 });
