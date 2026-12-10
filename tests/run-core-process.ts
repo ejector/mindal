@@ -54,6 +54,8 @@ export interface RunCoreOptions {
   home?: string;
   /** Variables removed from the environment besides the ones `sanitizedEnv()` drops. */
   unset?: (name: string) => boolean;
+  /** Variables added to the environment of run-core and its sessions (e.g. `HISTFILE`). */
+  env?: Record<string, string>;
 }
 
 /**
@@ -70,6 +72,7 @@ export async function startRunCore(root: string, options: RunCoreOptions = {}): 
   delete env.BASH_ENV;
   delete env.ENV;
   for (const name of Object.keys(env)) if (options.unset?.(name)) delete env[name];
+  Object.assign(env, options.env);
   const child: ChildProcess = spawn(process.execPath, [RUN_CORE], { env: { ...env, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc', PS1: '$ ' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString()));

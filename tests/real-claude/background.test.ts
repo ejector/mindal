@@ -49,9 +49,76 @@ async function claude(args: string[]) {
   return runProcess('claude', args, claudeCliEnv(), root);
 }
 
+/**
+ * Whether a Claude supervisor runs, from `claude daemon status`: exit 1 with "not running", or
+ * exit 0 with its `pid:`. Throws with the output on anything else.
+ */
 async function supervisorRunning(): Promise<boolean> {
   const result = await claude(['daemon', 'status']);
-  return !/not running/.test(result.stdout + result.stderr);
+  const output = result.stdout + result.stderr;
+  if (result.code === 1 && /^\s*(pid:\s*)?not running\b/m.test(output)) return false;
+  if (result.code === 0 && /^\s*pid:\s*\d+/m.test(output)) return true;
+  throw new Error(`unrecognized \`claude daemon status\` (exit ${result.code}):\n${output}`);
+}
+
+/** An entry of `claude agents --json` (the fields this test reads). */
+interface Agent {
+  pid: number;
+  id: string;
+  cwd: string;
+  kind: string;
+  status?: string;
+  state?: string;
+}
+
+/** `claude agents --json`, or the reason it has an unexpected shape. */
+async function agents(): Promise<Agent[] | string> {
+  const listed = await claude(['agents', '--json']);
+  console.log(`claude agents --json: ${listed.stdout.slice(0, 1000)}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(listed.stdout);
+  } catch {
+    return `unreadable \`claude agents --json\`: ${listed.stdout.slice(0, 200)} ${listed.stderr.slice(0, 200)}`;
+  }
+  const valid =
+    Array.isArray(parsed) &&
+    parsed.every(
+      (a: unknown) =>
+        typeof a === 'object' &&
+        a !== null &&
+        typeof (a as Agent).pid === 'number' &&
+        typeof (a as Agent).id === 'string' &&
+        typeof (a as Agent).cwd === 'string' &&
+        ((a as Agent).kind === 'background' || (a as Agent).kind === 'interactive') &&
+        ['status', 'state'].every((key) => !(key in a) || typeof (a as Record<string, unknown>)[key] === 'string'),
+    );
+  return valid ? (parsed as Agent[]) : `unexpected \`claude agents --json\` shape: ${listed.stdout.slice(0, 200)}`;
+}
+
+/** A background session that has not ended. */
+function liveBackground(agent: Agent): boolean {
+  return agent.kind === 'background' && !/^(stopped|exited|done|completed|failed|finished|killed)$/i.test(agent.state ?? agent.status ?? '');
+}
+
+/** Whether `cwd` is this test's temp folder or inside it. */
+function ours(cwd: string): boolean {
+  return cwd === root || cwd.startsWith(`${root}/`);
+}
+
+async function stopJob(job: string): Promise<void> {
+  const result = await claude(['stop', job]);
+  console.log(`claude stop ${job}: ${(result.stdout + result.stderr).trim()}`);
+}
+
+/** `supervisorRunning()` for cleanup: an unrecognized status counts as running (left alone). */
+async function supervisorMaybeRunning(): Promise<boolean> {
+  try {
+    return await supervisorRunning();
+  } catch (error) {
+    console.log(String(error));
+    return true;
+  }
 }
 
 async function cli(args: string[]) {
@@ -85,10 +152,20 @@ async function session(id: string): Promise<Session> {
   return found!;
 }
 
-/** Types `text`, then presses Enter as a separate key (a TUI takes a pasted newline as text). */
+/** How many times `text` is on `id`'s screen and history, whitespace ignored (lines wrap). */
+async function occurrences(id: string, text: string): Promise<number> {
+  const squeezed = text.replace(/\s+/g, '');
+  return (await read(id)).replace(/\s+/g, '').split(squeezed).length - 1;
+}
+
+/**
+ * Types `text`, waits until it is on the screen, then presses Enter as a separate key (a TUI
+ * takes a pasted newline as text).
+ */
 async function typeLine(id: string, text: string): Promise<void> {
+  const before = await occurrences(id, text);
   await cli(['session', 'write', id, text]);
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await vi.waitFor(async () => expect(await occurrences(id, text)).toBeGreaterThan(before), { timeout: 10_000, interval: 100 });
   await cli(['session', 'press', id, 'enter']);
 }
 
@@ -98,7 +175,12 @@ function collectEvents(): { status: Map<string, string[]>; bars: Map<string, Bar
   const bars = new Map<string, BarItem[][]>();
   events = spawn(process.execPath, [CLI, 'events'], { env: core!.env, stdio: ['ignore', 'pipe', 'ignore'] });
   createInterface({ input: events.stdout! }).on('line', (line) => {
-    const message = JSON.parse(line) as { event: string; data: Session };
+    let message: { event: string; data: Session };
+    try {
+      message = JSON.parse(line) as { event: string; data: Session };
+    } catch {
+      return; // not an event line
+    }
     if (message.event === 'session.status') status.set(message.data.id, [...(status.get(message.data.id) ?? []), message.data.status.state]);
     if (message.event === 'session.bar') bars.set(message.data.id, [...(bars.get(message.data.id) ?? []), message.data.bar]);
   });
@@ -108,33 +190,29 @@ function collectEvents(): { status: Map<string, string[]>; bars: Map<string, Bar
 afterAll(async () => {
   events?.kill();
   if (core) {
-    for (const job of started) {
-      const result = await claude(['stop', job]);
-      console.log(`claude stop ${job}: ${(result.stdout + result.stderr).trim()}`);
+    for (const job of started) await stopJob(job);
+    // `claude agents` starts a supervisor when none runs: list only while one does. A failure
+    // between `claude --bg` and its banner leaves a job not in `started`: find it by its cwd.
+    if (startedSupervisor && (await supervisorMaybeRunning())) {
+      const listed = await agents();
+      if (typeof listed === 'string') console.log(listed);
+      else for (const agent of listed) if (liveBackground(agent) && ours(agent.cwd) && !started.includes(agent.id)) await stopJob(agent.id);
     }
     // A supervisor started by `claude --bg` (transient) exits by itself once its sessions stop.
     const deadline = Date.now() + 10_000;
-    while (startedSupervisor && Date.now() < deadline && (await supervisorRunning())) await new Promise((resolve) => setTimeout(resolve, 500));
-    // `claude agents` starts a supervisor when none runs: list only while one does.
-    if (startedSupervisor && (await supervisorRunning())) {
-      const listed = await claude(['agents', '--json']);
-      console.log(`claude agents --json: ${listed.stdout.slice(0, 1000)}`);
-      let others: string[] = [];
-      try {
-        const agents = JSON.parse(listed.stdout) as { kind?: string; id?: string; state?: string; status?: string }[];
-        others = agents
-          .filter((a) => a.kind === 'background' && a.id !== undefined && !started.includes(a.id))
-          .filter((a) => !/^(stopped|exited|done|completed|failed|finished|killed)$/i.test(a.state ?? a.status ?? ''))
-          .map((a) => `${a.id} (${a.state ?? a.status ?? '?'})`);
-      } catch {
-        others = [`unreadable \`claude agents --json\`: ${listed.stdout.slice(0, 200)} ${listed.stderr.slice(0, 200)}`];
-      }
+    while (startedSupervisor && Date.now() < deadline && (await supervisorMaybeRunning())) await new Promise((resolve) => setTimeout(resolve, 500));
+    if (startedSupervisor && (await supervisorMaybeRunning())) {
+      const listed = await agents();
+      const others =
+        typeof listed === 'string'
+          ? [listed]
+          : listed.filter((a) => liveBackground(a) && !ours(a.cwd) && !started.includes(a.id)).map((a) => `${a.id} (${a.state ?? a.status ?? '?'})`);
       if (others.length === 0) {
         // `--any`: the supervisor `claude --bg` starts is transient, not an installed service.
         const result = await claude(['daemon', 'stop', '--any']);
         console.log(`claude daemon stop --any: ${(result.stdout + result.stderr).trim()}`);
       } else {
-        console.log(`Left the Claude supervisor running: other background sessions are listed: ${others.join(', ')}`);
+        console.log(`Left the Claude supervisor running: other background sessions are listed, or the list is unreadable: ${others.join(', ')}`);
       }
     } else if (startedSupervisor) {
       console.log('The Claude supervisor this test started has exited.');
@@ -149,7 +227,8 @@ describe.runIf(enabled && posix)('a background Claude session started from an ea
     root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-rc-')));
     const work = join(root, 'work');
     mkdirSync(work);
-    const options = { home: homedir(), unset: leaked };
+    // Sessions run interactive bash with the real HOME: keep their history out of ~/.bash_history.
+    const options = { home: homedir(), unset: leaked, env: { HISTFILE: join(root, 'bash_history') } };
     core = await startRunCore(root, options);
     if (await supervisorRunning()) {
       console.log('Skipped: a Claude supervisor already runs (`claude daemon status`); stop background sessions and `claude daemon stop` first.');
@@ -172,16 +251,18 @@ describe.runIf(enabled && posix)('a background Claude session started from an ea
     }
     await waitForScreen(a, /Claude Code v\d[\s\S]*❯/); // the prompt box
     await cli(['session', 'press', a, 'ctrl+c']);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await waitForScreen(a, /again to exit/i, 10_000);
     await cli(['session', 'press', a, 'ctrl+c']);
     await waitForScreen(a, /TRUSTDONE/);
 
+    // No supervisor ran before (checked above): the one `claude --bg` starts is this test's, from
+    // the moment it is typed, so a failure from here on still cleans it up.
+    startedSupervisor = true;
     await typeLine(a, `claude --bg --settings '${settingsFile}' --model haiku 'Say the word PONG in lowercase letters, nothing else.'`);
     const job = (await waitForScreen(a, /backgrounded · ([0-9a-f]{8})/))[1]!;
     started.push(job);
-    startedSupervisor = /Starting background service/.test(await read(a));
     expect(await supervisorRunning()).toBe(true);
-    console.log(`background session ${job}, supervisor started by this test: ${startedSupervisor}`);
+    console.log(`background session ${job}`);
 
     // Run 2 on the same data folder: the supervisor still carries run 1's MINDAL_* of session A.
     await core.stop();
