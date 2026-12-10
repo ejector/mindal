@@ -68,9 +68,19 @@ describe('routeReport', () => {
     expect(await routeReport({ claudeSession: UUID }, f.options({ CLAUDE_JOB_DIR: JOB_DIR }))).toMatchObject({ background: true });
   });
 
+  it('drops a nested claude inside a background session without the guard (it runs under the supervisor)', async () => {
+    const f = fake({ sessions: ['s_a'] }, true);
+    const nested = 'aaaaaaaa-0000-0000-0000-000000000000';
+    const env = { CLAUDE_JOB_DIR: JOB_DIR, MINDAL_SESSION_ID: 's_a', MINDAL_RUN_ID: 'r1' };
+    expect(await routeReport({ claudeSession: nested, session: 's_a' }, f.options(env))).toEqual({ sessions: [], background: false });
+    expect(await routeReport({ session: 's_a' }, f.options(env))).toEqual({ sessions: [], background: false });
+    expect(f.calls).toEqual([]);
+    expect(f.guarded()).toBe(0);
+  });
+
   it('routes any other report to its session with the run id, after the guard', async () => {
     const f = fake({ sessions: ['s_a'] });
-    const env = { CLAUDE_JOB_DIR: JOB_DIR, MINDAL_RUN_ID: 'r1' };
+    const env = { MINDAL_RUN_ID: 'r1' };
     const nested = 'aaaaaaaa-0000-0000-0000-000000000000';
     expect(await routeReport({ claudeSession: nested, session: 's_a', workspace: 'w' }, f.options(env))).toEqual({ sessions: ['s_a'], background: false });
     expect(f.calls).toEqual([['session.route', { session: 's_a', workspace: 'w', runId: 'r1' }]]);

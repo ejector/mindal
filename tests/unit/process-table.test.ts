@@ -148,6 +148,56 @@ describe('createProcessTableReader', () => {
     expect(await b).toEqual([{ pid: 5, ppid: 1, commandLine: 'x.exe' }]);
   });
 
+  it('readFresh takes only a read started within the fresh time, and concurrent ones share one run', async () => {
+    const { run, calls } = fakeRun();
+    let time = 0;
+    const reader = createProcessTableReader({ platform: 'win32', run, now: () => time, cacheMs: 1000, freshMs: 200 });
+    const a = reader.readFresh();
+    const b = reader.readFresh();
+    time = 150;
+    const c = reader.readFresh();
+    expect(calls).toHaveLength(1);
+    // A read in flight that started too early: one new read is queued behind it, shared.
+    time = 300;
+    const d = reader.readFresh();
+    const e = reader.readFresh();
+    expect(calls).toHaveLength(1);
+    calls[0]!.resolve('5\t1\told.exe\r\n');
+    expect(await a).toEqual([{ pid: 5, ppid: 1, commandLine: 'old.exe' }]);
+    expect(await b).toBe(await a);
+    expect(await c).toBe(await a);
+    await expect.poll(() => calls.length).toBe(2);
+    time = 900;
+    calls[1]!.resolve('6\t1\tnew.exe\r\n');
+    expect(await d).toEqual([{ pid: 6, ppid: 1, commandLine: 'new.exe' }]);
+    expect(await e).toBe(await d);
+    // It fills the cache for `read`; a cached table counts as fresh only within the fresh time from its start.
+    expect(await reader.read()).toBe(await d);
+    time = 500;
+    expect(await reader.readFresh()).toBe(await d);
+    time = 501;
+    const f = reader.readFresh();
+    expect(calls).toHaveLength(3);
+    calls[2]!.resolve('7\t1\tx.exe\r\n');
+    expect(await f).toEqual([{ pid: 7, ppid: 1, commandLine: 'x.exe' }]);
+  });
+
+  it('a queued readFresh takes a read started after it (e.g. after clear) instead of starting another', async () => {
+    const { run, calls } = fakeRun();
+    let time = 0;
+    const reader = createProcessTableReader({ platform: 'linux', run, now: () => time, freshMs: 200 });
+    void reader.read();
+    time = 500;
+    const fresh = reader.readFresh(); // queued behind the read started at 0
+    reader.clear();
+    const after = reader.read(); // starts at once
+    expect(calls).toHaveLength(2);
+    calls[0]!.resolve('1 0 old\n');
+    calls[1]!.resolve('2 0 new\n');
+    expect(await fresh).toBe(await after);
+    expect(calls).toHaveLength(2);
+  });
+
   it('clear forgets a cached failure', async () => {
     const { run, calls } = fakeRun();
     const reader = createProcessTableReader({ platform: 'linux', run, now: () => 0 });

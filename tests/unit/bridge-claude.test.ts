@@ -92,10 +92,14 @@ async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
   const backend = new FakeBackend();
   /** The process table the core reads (`claude attach` clients); empty until a test fills it. */
   const table: ProcessEntry[] = [];
-  /** `unreadable`: the process table cannot be read (`read` gives null). */
+  /** `unreadable`: the process table cannot be read (`read` and `readFresh` give null). */
   const tableState = { unreadable: false };
   const core = await startCore({
-    processTable: { read: async () => (tableState.unreadable ? null : table), clear: () => {} },
+    processTable: {
+      read: async () => (tableState.unreadable ? null : table),
+      readFresh: async () => (tableState.unreadable ? null : table),
+      clear: () => {},
+    },
     dataDir: join(root, 'data'),
     home,
     claudeConfigDir: config,

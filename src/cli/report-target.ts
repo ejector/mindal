@@ -6,11 +6,13 @@
 //   whose `<jobId>` is the first 8 characters of the report's Claude `session_id`, skips the
 //   nested-claude guard (the supervisor is no Mindal descendant) and goes to every session that runs
 //   `claude attach <ref>` of it (`session.route` with `background`). A nested claude started inside
-//   a background session inherits `CLAUDE_JOB_DIR` but has another session id: not background.
+//   a background session inherits `CLAUDE_JOB_DIR` but has another session id: not background, and
+//   dropped without the guard (it runs under the supervisor, never in a Mindal session: session envs
+//   never carry `CLAUDE_JOB_DIR`, and its `MINDAL_SESSION_ID` is the supervisor's).
 //   A background report without `MINDAL_SESSION_ID` (a supervisor started outside Mindal) is
 //   routed too, but the hook and status line commands `mindal setup claude` installs never run the
 //   CLI without it (`[ -z "$MINDAL_SESSION_ID" ] || …`, R7): only a hand-written command reaches it.
-// - Any other report keeps today's rules (the guard, `MINDAL_SESSION_ID`), and is dropped when its
+// - Any other report (no `CLAUDE_JOB_DIR`) keeps today's rules (the guard, `MINDAL_SESSION_ID`), and is dropped when its
 //   `MINDAL_RUN_ID` is not the running core's (a supervisor of an earlier run).
 import { isClaudeJobId } from '../core/claude-sessions';
 import { isObject } from '../core/protocol';
@@ -67,7 +69,8 @@ export interface RoutedReport {
 
 /**
  * The sessions a report applies to (see the file comment). A report that is not background
- * without a session, or one the nested-claude guard stops, goes nowhere, without connecting.
+ * with `CLAUDE_JOB_DIR` or without a session, or one the nested-claude guard stops, goes nowhere,
+ * without connecting.
  */
 export async function routeReport(target: ReportTarget, options: RouteOptions): Promise<RoutedReport> {
   const jobId = backgroundJobId(options.env, target.claudeSession);
@@ -75,6 +78,8 @@ export async function routeReport(target: ReportTarget, options: RouteOptions): 
     const result = await options.call('session.route', { background: true, claudeSession: target.claudeSession, jobId });
     return { sessions: routedSessions(result), background: true };
   }
+  // Under the supervisor but not its own session (a nested claude): no Mindal session shows it.
+  if (options.env.CLAUDE_JOB_DIR) return { sessions: [], background: false };
   if (!target.session) return { sessions: [], background: false };
   if (!(options.guard ?? ((env) => hookShouldReport({ env })))(options.env)) return { sessions: [], background: false };
   const params: Record<string, unknown> = { session: target.session };

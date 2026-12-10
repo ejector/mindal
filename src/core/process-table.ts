@@ -15,6 +15,12 @@ export interface ProcessEntry {
 /** How long a read is reused; default of `createProcessTableReader`. */
 export const PROCESS_TABLE_CACHE_MS = 1000;
 
+/**
+ * How old (counted from when its read started) a table `readFresh` still takes as fresh; default of
+ * `createProcessTableReader`. Lets reports that arrive together share one read.
+ */
+export const PROCESS_TABLE_FRESH_MS = 200;
+
 /** The PowerShell script that prints `pid<TAB>ppid<TAB>command line` per process, as UTF-8. */
 export const WINDOWS_PROCESS_SCRIPT =
   '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ' +
@@ -81,6 +87,8 @@ export interface ProcessTableReaderOptions {
   platform?: NodeJS.Platform;
   /** How long a read (or a failed one) is reused, counted from when it finished; default `PROCESS_TABLE_CACHE_MS`. */
   cacheMs?: number;
+  /** How old (from its start) a read `readFresh` still takes; default `PROCESS_TABLE_FRESH_MS`. */
+  freshMs?: number;
   /** The command runner (tests); default `execFile`. */
   run?: RunCommand;
   /** The clock in ms (tests); default `Date.now`. */
@@ -95,6 +103,14 @@ export interface ProcessTableReader {
    * or hanging `ps`/PowerShell is not restarted by every call.
    */
   read(): Promise<ProcessEntry[] | null>;
+  /**
+   * A table read after the call (or started at most the fresh time before it): the cached table or
+   * the read in flight when started that recently, else a new read. A read in flight that started
+   * earlier is not taken: one new read starts when it finishes, shared by every `readFresh` that
+   * arrives meanwhile, so concurrent fresh reads never run more than one extra command. Fills the
+   * cache like `read`.
+   */
+  readFresh(): Promise<ProcessEntry[] | null>;
   /** Forgets the cached table: the next `read` reads anew (a read in flight is not reused either). */
   clear(): void;
 }
@@ -103,29 +119,58 @@ export interface ProcessTableReader {
 export function createProcessTableReader(options: ProcessTableReaderOptions = {}): ProcessTableReader {
   const platform = options.platform ?? process.platform;
   const cacheMs = options.cacheMs ?? PROCESS_TABLE_CACHE_MS;
+  const freshMs = options.freshMs ?? PROCESS_TABLE_FRESH_MS;
   const run = options.run ?? runExecFile;
   const now = options.now ?? Date.now;
   const { file, args } = processTableCommand(platform);
   const timeoutMs = platform === 'win32' ? 10_000 : 2000;
-  let cached: { table: ProcessEntry[] | null; at: number } | null = null;
-  let inFlight: Promise<ProcessEntry[] | null> | null = null;
+  /** `at`: when its read finished (the cache time counts from it); `startedAt`: when it started. */
+  let cached: { table: ProcessEntry[] | null; at: number; startedAt: number } | null = null;
+  let inFlight: { promise: Promise<ProcessEntry[] | null>; startedAt: number } | null = null;
+  /** The latest read started (kept after it finishes) and its number. */
+  let latest: { promise: Promise<ProcessEntry[] | null>; seq: number } | null = null;
+  /** The fresh read queued behind a read in flight that started too early for `readFresh`. */
+  let queued: Promise<ProcessEntry[] | null> | null = null;
+  /** Reads started so far. */
+  let reads = 0;
   /** Bumped by `clear`: a read started before it does not fill the cache. */
   let generation = 0;
+
+  const start = (): Promise<ProcessEntry[] | null> => {
+    const started = generation;
+    const startedAt = now();
+    const seq = ++reads;
+    const promise: Promise<ProcessEntry[] | null> = run(file, args, timeoutMs).then(
+      (output) => parseProcessTableOutput(output, platform),
+      () => null,
+    ).then((table) => {
+      if (inFlight?.promise === promise) inFlight = null;
+      if (started === generation) cached = { table, at: now(), startedAt };
+      return table;
+    });
+    inFlight = { promise, startedAt };
+    latest = { promise, seq };
+    return promise;
+  };
 
   return {
     read() {
       if (cached && now() - cached.at < cacheMs) return Promise.resolve(cached.table);
-      if (inFlight) return inFlight;
-      const started = generation;
-      const current: Promise<ProcessEntry[] | null> = run(file, args, timeoutMs).then(
-        (output) => parseProcessTableOutput(output, platform),
-        () => null,
-      ).then((table) => {
-        if (inFlight === current) inFlight = null;
-        if (started === generation) cached = { table, at: now() };
-        return table;
+      if (inFlight) return inFlight.promise;
+      return start();
+    },
+    readFresh() {
+      const t = now();
+      if (cached && t - cached.startedAt <= freshMs) return Promise.resolve(cached.table);
+      if (inFlight && t - inFlight.startedAt <= freshMs) return inFlight.promise;
+      if (!inFlight) return start();
+      if (queued) return queued;
+      const before = reads;
+      const current = queued = inFlight.promise.then(() => {
+        if (queued === current) queued = null;
+        // A read that started after this request (e.g. after a `clear`) is fresh enough.
+        return latest !== null && latest.seq > before ? latest.promise : start();
       });
-      inFlight = current;
       return current;
     },
     clear() {
