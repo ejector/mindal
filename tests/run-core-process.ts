@@ -46,16 +46,30 @@ export interface RunCore {
   stop: () => Promise<void>;
 }
 
-/** Starts run-core with `<root>/data` and `<root>/home`; keep `root` short (socket path limit). */
-export async function startRunCore(root: string): Promise<RunCore> {
-  const home = join(root, 'home');
+export interface RunCoreOptions {
+  /**
+   * The `HOME` of run-core and its sessions instead of `<root>/home` (the real-claude test gives
+   * the real one: Claude's login lives there).
+   */
+  home?: string;
+  /** Variables removed from the environment besides the ones `sanitizedEnv()` drops. */
+  unset?: (name: string) => boolean;
+}
+
+/**
+ * Starts run-core with `<root>/data` and `<root>/home` (or `options.home`); keep `root` short
+ * (socket path limit). Starting it again on the same `root` restarts the same Mindal.
+ */
+export async function startRunCore(root: string, options: RunCoreOptions = {}): Promise<RunCore> {
+  const home = options.home ?? join(root, 'home');
   const dataDir = join(root, 'data');
-  mkdirSync(home, { recursive: true });
+  if (options.home === undefined) mkdirSync(home, { recursive: true });
   mkdirSync(dataDir, { recursive: true });
   const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir };
   delete env.ZDOTDIR;
   delete env.BASH_ENV;
   delete env.ENV;
+  for (const name of Object.keys(env)) if (options.unset?.(name)) delete env[name];
   const child: ChildProcess = spawn(process.execPath, [RUN_CORE], { env: { ...env, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc', PS1: '$ ' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
