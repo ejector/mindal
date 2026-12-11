@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
+import { defaultSettings } from '../../src/core/settings-table';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
@@ -126,10 +127,10 @@ describe('WindowBridge', () => {
   it('carries the app settings in the window state and forwards settings.changed when settings.yaml changes', async () => {
     const { bridge, events, core } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
-    expect(state.settings).toEqual({ values: { bar: { height: 28, 'font-size': 12, color: '#d4d4d4' } }, errors: [] });
+    expect(state.settings).toEqual({ values: defaultSettings(), errors: [] });
     writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n  font-size: 99\n');
     const expected = {
-      values: { bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
+      values: { ...defaultSettings(), bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
       errors: ['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used'],
     };
     // The last one: the file's creation at the start may still bring an earlier settings.changed.

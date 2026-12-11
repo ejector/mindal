@@ -15,6 +15,7 @@ import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withB
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
 import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
+import { showValue } from '../core/settings-table';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
@@ -316,6 +317,9 @@ async function skipGoneRouted(background: boolean, update: () => Promise<void>):
     if (background !== true || (code !== 'exited' && code !== 'not_found')) throw error;
   }
 }
+
+/** The width of the longest setting key, for the settings' listings. */
+const KEY_WIDTH = Math.max(...SETTINGS.map((spec) => spec.key.length));
 
 export const COMMANDS: Command[] = [
   {
@@ -744,7 +748,7 @@ export const COMMANDS: Command[] = [
       "Change one with 'mindal settings set <key> <value>'. Works without a running Mindal.",
       '',
       'Settings:',
-      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.comment} (default ${String(spec.default)})`),
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(KEY_WIDTH)} ${spec.comment} (default ${showValue(spec.default)})`),
     ],
     args: [],
     options: [],
@@ -766,9 +770,13 @@ export const COMMANDS: Command[] = [
       'is left as it is. Works without a running Mindal.',
       '',
       'Settings:',
-      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.range} (default ${String(spec.default)})`),
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(KEY_WIDTH)} ${spec.range} (default ${showValue(spec.default)})`),
       '',
-      "Example: mindal settings set bar.height 30; mindal settings set bar.color '#ffffff'",
+      'A true/false setting takes true or false; a list takes its words separated by commas',
+      "(blocked,done), and '' sets the empty list.",
+      '',
+      "Example: mindal settings set bar.height 30; mindal settings set bar.color '#ffffff';",
+      'mindal settings set notifications.statuses blocked,done; mindal settings set restore.enabled true',
     ],
     args: [
       { name: 'key', help: `the setting: ${SETTINGS.map((spec) => spec.key).join(', ')}` },
@@ -848,9 +856,8 @@ function fileMode(path: string): number | undefined {
 /** `mindal settings`' text: the path, each setting's value, default and range, the problems. */
 function settingsReport(path: string, missing: boolean, state: SettingsState): string {
   const lines = [`Settings: ${path}${missing ? ' (not there yet: the defaults)' : ''}`];
-  const width = Math.max(...SETTINGS.map((spec) => spec.key.length));
   for (const spec of SETTINGS) {
-    lines.push(`  ${`${spec.key}:`.padEnd(width + 1)} ${String(spec.get(state.values))}  (default ${String(spec.default)}, ${spec.range})`);
+    lines.push(`  ${`${spec.key}:`.padEnd(KEY_WIDTH + 1)} ${showValue(spec.get(state.values))}  (default ${showValue(spec.default)}, ${spec.range})`);
   }
   if (state.errors.length > 0) lines.push('Problems:', ...state.errors.map((e) => `  ${e}`));
   return lines.join('\n');

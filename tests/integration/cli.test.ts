@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MindalClient } from '../../src/cli/client';
-import type { EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
-import { DEFAULT_SETTINGS_TEXT } from '../../src/core/settings';
+import type { AppSettings, EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
+import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
+import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { sanitizedEnv } from '../test-env';
 
@@ -488,21 +489,59 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await ok(['settings'], { env: senv })).toBe(
       [
         `Settings: ${path} (not there yet: the defaults)`,
-        '  bar.height:    28  (default 28, 20–48 px)',
-        '  bar.font-size: 12  (default 12, 9–20 px)',
-        '  bar.color:     #d4d4d4  (default #d4d4d4, #rgb or #rrggbb)',
+        '  bar.height:             28  (default 28, 20–48 px)',
+        '  bar.font-size:          12  (default 12, 9–20 px)',
+        '  bar.color:              #d4d4d4  (default #d4d4d4, #rgb or #rrggbb)',
+        '  restore.enabled:        false  (default false, true or false)',
+        '  restore.commands:       [claude]  (default [claude], list of program names)',
+        '  notifications.statuses: []  (default [], list of blocked, done)',
+        '  notifications.sound:    false  (default false, true or false)',
+        `  terminal.font-family:   ${DEFAULT_TERMINAL_FONT_FAMILY}  (default ${DEFAULT_TERMINAL_FONT_FAMILY}, a font list)`,
+        '  terminal.font-size:     13  (default 13, 6–48 px)',
+        '  terminal.theme:         dark  (default dark, dark, light or a theme file)',
       ].join('\n'),
     );
     // `set` writes the default file with the one change.
     expect(await json(['settings', 'set', 'bar.font-size', '16'], { env: senv })).toEqual({
       path,
-      values: { bar: { height: 28, 'font-size': 16, color: '#d4d4d4' } },
+      values: { ...defaultSettings(), bar: { height: 28, 'font-size': 16, color: '#d4d4d4' } },
       errors: [],
     });
     expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT.replace('font-size: 12', 'font-size: 16'));
     expect(await ok(['settings', 'set', 'bar.color', '#FFFFFF'], { env: senv })).toBe(`bar.color set in ${path}`);
-    expect(await json(['settings'], { env: senv })).toEqual({ path, values: { bar: { height: 28, 'font-size': 16, color: '#ffffff' } }, errors: [] });
+    expect(await json(['settings'], { env: senv })).toEqual({
+      path,
+      values: { ...defaultSettings(), bar: { height: 28, 'font-size': 16, color: '#ffffff' } },
+      errors: [],
+    });
     expect(readFileSync(path, 'utf8')).toContain('# session bar text colour');
+
+    // Booleans, lists (comma-separated, '' for the empty list) and strings.
+    expect(await ok(['settings', 'set', 'notifications.statuses', 'blocked,done'], { env: senv })).toBe(`notifications.statuses set in ${path}`);
+    expect(readFileSync(path, 'utf8')).toContain('  statuses: [blocked, done] # notify when');
+    expect(await ok(['settings', 'set', 'restore.enabled', 'true'], { env: senv })).toBe(`restore.enabled set in ${path}`);
+    expect(await ok(['settings', 'set', 'restore.commands', ''], { env: senv })).toBe(`restore.commands set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.theme', 'light'], { env: senv })).toBe(`terminal.theme set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.font-family', 'JetBrains Mono, monospace'], { env: senv })).toBe(`terminal.font-family set in ${path}`);
+    const lists = await json<{ values: AppSettings }>(['settings'], { env: senv });
+    expect(lists.values.restore).toEqual({ enabled: true, commands: [] });
+    expect(lists.values.notifications).toEqual({ statuses: ['blocked', 'done'], sound: false });
+    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light' });
+    const shownLists = await ok(['settings'], { env: senv });
+    expect(shownLists).toContain('  notifications.statuses: [blocked, done]  (default [], list of blocked, done)');
+    expect(shownLists).toContain('  restore.commands:       []  (default [claude], list of program names)');
+    const badList = await cli(['settings', 'set', 'notifications.statuses', 'blocked,working'], { env: senv });
+    expect(badList).toMatchObject({
+      code: 2,
+      stderr: "mindal: notifications.statuses must be a list of blocked, done (like [blocked, done] or []): blocked,working\nRun 'mindal settings set --help' for usage.\n",
+    });
+    expect((await cli(['settings', 'set', 'restore.enabled', 'yes'], { env: senv })).code).toBe(2);
+    // The help lists every key with its default.
+    const help = await ok(['settings', 'set', '--help'], { env: senv });
+    for (const spec of SETTINGS) expect(help).toContain(`  ${spec.key.padEnd(22)} ${spec.range} (default ${showValue(spec.default)})`);
+    expect(help).toContain("'' sets the empty list");
+    const listHelp = await ok(['settings', '--help'], { env: senv });
+    for (const spec of SETTINGS) expect(listHelp).toContain(`  ${spec.key.padEnd(22)} ${spec.comment} (default ${showValue(spec.default)})`);
 
     // Refusals are usage errors and write nothing.
     const before = readFileSync(path, 'utf8');
@@ -510,7 +549,9 @@ describe('mindal CLI without a running Mindal', () => {
     expect(tall).toMatchObject({ code: 2, stdout: '', stderr: "mindal: bar.height must be a whole number from 20 to 48: 100\nRun 'mindal settings set --help' for usage.\n" });
     const unknown = await cli(['settings', 'set', 'bar.width', '3', '--json'], { env: senv });
     expect(unknown.code).toBe(2);
-    expect(JSON.parse(unknown.stdout)).toEqual({ error: { code: 'invalid_params', message: 'Unknown setting: bar.width (the settings are bar.height, bar.font-size, bar.color)' } });
+    expect(JSON.parse(unknown.stdout)).toEqual({
+      error: { code: 'invalid_params', message: `Unknown setting: bar.width (the settings are ${SETTINGS.map((spec) => spec.key).join(', ')})` },
+    });
     expect(readFileSync(path, 'utf8')).toBe(before);
 
     // A file that does not parse is left as it is.

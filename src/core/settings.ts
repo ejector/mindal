@@ -6,18 +6,36 @@
 // Host-free: plain Node and the `yaml` package.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { isAlias, isMap, isScalar, parseDocument, type Document } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, parse, parseDocument, type Document } from 'yaml';
 import { atomicWrite } from './atomic-write';
-import { defaultSettings, SETTINGS, type SettingSpec, type SettingValue } from './settings-table';
+import { defaultSettings, sameValue, SETTINGS, showValue, type SettingSpec, type SettingValue } from './settings-table';
 import { MindalError, type SettingsState } from './types';
 
 export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
 
 export const SETTINGS_FILE = 'settings.yaml';
 
-/** A value as YAML source: a number as is, a string double-quoted (`#` would start a comment). */
+/**
+ * A value as YAML source: a number or a boolean as is, a list as a flow sequence (`[a, b]`), a
+ * string quoted (`#` would start a comment): in single quotes when it holds double ones and
+ * nothing else that needs escaping, else in double quotes.
+ */
 function yamlSource(value: SettingValue): string {
-  return typeof value === 'number' ? String(value) : JSON.stringify(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return `[${value.map(listItemSource).join(', ')}]`;
+  if (value.includes('"') && !/['\\\x00-\x1f\x7f]/.test(value)) return `'${value}'`;
+  return JSON.stringify(value);
+}
+
+/** A list item as YAML source: plain when it reads back as the same string inside `[…]`, else double-quoted. */
+function listItemSource(item: string): string {
+  try {
+    const back: unknown = parse(`[${item}]`);
+    if (Array.isArray(back) && back.length === 1 && back[0] === item) return item;
+  } catch {
+    // Not plain YAML: quoted below.
+  }
+  return JSON.stringify(item);
 }
 
 /** The column the default file's comments start at (at least two spaces after the value). */
@@ -50,6 +68,18 @@ function yamlProblem(message: string): string {
 
 function parseYaml(text: string): Document.Parsed {
   return parseDocument(text, { prettyErrors: true, uniqueKeys: true });
+}
+
+/**
+ * A node's plain value for a setting's check: a scalar's value, a sequence as an array of its
+ * items' values, an alias as the node it names; anything else (a map) as the node itself, which
+ * no check takes.
+ */
+function plainValue(doc: Document.Parsed, node: unknown): unknown {
+  const target = isAlias(node) ? node.resolve(doc) : node;
+  if (isScalar(target)) return target.value;
+  if (isSeq(target)) return target.items.map((item) => plainValue(doc, item));
+  return target;
 }
 
 function keyName(key: unknown): string {
@@ -95,12 +125,10 @@ export function parseSettings(text: string): SettingsState {
         errors.push(`${SETTINGS_FILE}: unknown setting ${key}`);
         continue;
       }
-      // An alias (`font-size: *h`) reads as the anchored value.
-      const node = isAlias(item.value) ? item.value.resolve(doc) : item.value;
-      const raw = isScalar(node) ? node.value : node;
-      const value = spec.check(raw);
+      // An alias (`font-size: *h`) reads as the anchored value; a sequence as an array.
+      const value = spec.check(plainValue(doc, item.value));
       if (value === undefined) {
-        errors.push(`${SETTINGS_FILE}: ${key} must be ${spec.allowed}; ${String(spec.default)} is used`);
+        errors.push(`${SETTINGS_FILE}: ${key} must be ${spec.allowed}; ${showValue(spec.default)} is used`);
         continue;
       }
       spec.apply(values, value);
@@ -213,17 +241,18 @@ export function setSettingInText(text: string, key: string, valueText: string): 
   const emptyBody = body === undefined || body === null || (isScalar(body) && body.value === null);
   if (!emptyBody && !isMap(body)) throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${section} is not a map of settings; ${unchanged}`);
 
-  // A value already there: its source is replaced in the text, so everything around it (the
-  // comment's column too) stays as it was.
+  // A value already there (a scalar or a flow sequence): its source is replaced in the text, so
+  // everything around it (the comment's column too) stays as it was.
   const node: unknown = isMap(body) ? body.get(name, true) : undefined;
-  if (isScalar(node) && node.range) {
+  if ((isScalar(node) || (isSeq(node) && node.flow)) && node.range) {
     const [start, end] = node.range;
     const spliced = text.slice(0, start) + keepCommentColumn(yamlSource(value), end - start, text.slice(end));
     if (readsBack(spliced, spec, value)) return othersKept(text, spliced, spec, unchanged);
   }
   // `bar:` without settings: a map takes the empty value's place.
   if (emptyBody && isMap(root) && root.has(section)) doc.setIn([section], doc.createNode({}));
-  doc.setIn([section, name], value);
+  // A list is written as a flow sequence, like the default file's.
+  doc.setIn([section, name], Array.isArray(value) ? doc.createNode(value, { flow: true }) : value);
   const edited = doc.toString();
   if (!readsBack(edited, spec, value)) throw new MindalError('internal', `${SETTINGS_FILE}: ${key} could not be written; ${unchanged}`);
   return othersKept(text, edited, spec, unchanged);
@@ -237,7 +266,7 @@ export function setSettingInText(text: string, key: string, valueText: string): 
 function othersKept(text: string, edited: string, spec: SettingSpec, unchanged: string): string {
   const before = parseSettings(text).values;
   const after = parseSettings(edited).values;
-  const changed = SETTINGS.filter((other) => other !== spec && other.get(before) !== other.get(after));
+  const changed = SETTINGS.filter((other) => other !== spec && !sameValue(other.get(before), other.get(after)));
   if (changed.length > 0) {
     const keys = changed.map((other) => other.key).join(', ');
     throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${spec.key} shares its value with ${keys} (a YAML anchor); edit the file by hand; ${unchanged}`);
@@ -260,5 +289,6 @@ function keepCommentColumn(source: string, oldLength: number, rest: string): str
 function readsBack(text: string, spec: SettingSpec, value: SettingValue): boolean {
   const doc = parseYaml(text);
   if (doc.errors.length > 0) return false;
-  return spec.check(doc.getIn(spec.path)) === value;
+  const read = spec.check(plainValue(doc, doc.getIn(spec.path, true)));
+  return read !== undefined && sameValue(read, value);
 }

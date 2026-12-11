@@ -341,7 +341,8 @@ there is nothing to pass. Outside Mindal it runs only the user's command.
 ## Settings
 
 Mindal's app settings are in `settings.yaml` in its data folder (Mindal creates it with the
-defaults and comments at its first start). Where each bar setting lives: the bar's height, text
+defaults and comments at its first start; a file of an older Mindal without the newer keys gives
+them their defaults). Where each bar setting lives: the bar's height, text
 size and text colour are here (`mindal settings`); its meters and blocks are in the bar template
 (`bar.txt`, see above).
 
@@ -349,6 +350,9 @@ size and text colour are here (`mindal settings`); its meters and blocks are in 
 mindal settings                         # the file's path, each value with its default and range, problems
 mindal settings set bar.height 30       # changes one value, keeping the file's comments
 mindal settings set bar.color '#ffffff'
+mindal settings set restore.enabled true              # true or false
+mindal settings set notifications.statuses blocked,done   # a list: words separated by commas
+mindal settings set notifications.statuses ''         # the empty list
 ```
 
 | Key | Default | Value |
@@ -356,6 +360,13 @@ mindal settings set bar.color '#ffffff'
 | `bar.height` | 28 | the session bar's height, a whole number of px from 20 to 48 |
 | `bar.font-size` | 12 | the session bar's text size, a whole number of px from 9 to 20 |
 | `bar.color` | `#d4d4d4` | the colour of the bar's text without a colour of its own, `#rgb` or `#rrggbb`; dim text, separators and the level colours keep theirs |
+| `restore.enabled` | `false` | `true` types the commands that were running when Mindal quit into the sessions' new shells after a restart |
+| `restore.commands` | `[claude]` | the programs whose command lines are kept for that, a list of program names |
+| `notifications.statuses` | `[]` | the statuses that raise a system notification when a session not looked at reaches one: a list of `blocked`, `done` |
+| `notifications.sound` | `false` | `true` makes the notifications play a sound |
+| `terminal.font-family` | `Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` | the terminal's font list (CSS `font-family`) |
+| `terminal.font-size` | 13 | the terminal's text size, a whole number of px from 6 to 48 |
+| `terminal.theme` | `dark` | the terminal's colours: `dark`, `light`, or `<name>` for `themes/<name>.json` in the data folder |
 
 The open window applies a saved change at once; both commands work without a running Mindal.
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
@@ -365,8 +376,10 @@ the file. A hand edit with a problem shows a message at the bottom of the window
 `mindal settings` lists the problems: a wrong value gives that setting's default, broken YAML
 gives all the defaults, and an unknown key is only reported.
 `mindal settings --json` prints `{"path", "values", "errors"}`, with the values under the file's
-keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}}`.
-In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment.
+keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}, "restore": {"enabled": false,
+"commands": ["claude"]}, …}`.
+In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment. A list is
+a YAML sequence (`statuses: [blocked, done]`), `true`/`false` are written bare.
 
 ## Output and exit codes
 

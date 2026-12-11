@@ -131,6 +131,26 @@ export interface AppSettings {
     /** The colour of the session bar's text without a colour of its own: `#rgb` / `#rrggbb`, lower-case. */
     color: string;
   };
+  restore: {
+    /** Whether the commands saved when Mindal quit are typed into the new shells after a restart. */
+    enabled: boolean;
+    /** The programs whose command lines are saved (`claude`). */
+    commands: string[];
+  };
+  notifications: {
+    /** The statuses a session not looked at raises a system notification for. */
+    statuses: ('blocked' | 'done')[];
+    /** Whether a notification plays a sound. */
+    sound: boolean;
+  };
+  terminal: {
+    /** The terminal's font list (CSS `font-family`). */
+    'font-family': string;
+    /** The terminal's text size in CSS pixels (6–48). */
+    'font-size': number;
+    /** `dark`, `light` or the name of `<data folder>/themes/<name>.json`. */
+    theme: string;
+  };
 }
 
 /** The settings in use and the file's problems (each naming the file, the key and the value used). */
