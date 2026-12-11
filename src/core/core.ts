@@ -73,6 +73,11 @@ export interface CoreOptions {
   now?: () => Date;
   /** Delay of re-reading `settings.yaml` after it changed; default 100 ms. */
   settingsDebounceMs?: number;
+  /**
+   * Selects a session in the window (`session.select`): the app shows it, unfolding the sessions
+   * above it. Without it (run-core) `session.select` fails with `Mindal has no window`.
+   */
+  onSelect?: (session: SessionId) => void;
   /** Further SessionHost settings (readiness and kill timings in tests). */
   host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs' | 'platform'>>;
 }
@@ -385,7 +390,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   snapshotTimer.unref();
 
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext);
+  const dispatch = createDispatch(model, host, routeContext, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -708,7 +713,7 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
 }
 
 /** The protocol methods served by the core (the API server and the IPC bridge call this). */
-function createDispatch(model: Model, host: SessionHost, route: RouteContext): Dispatch {
+function createDispatch(model: Model, host: SessionHost, route: RouteContext, onSelect?: (session: SessionId) => void): Dispatch {
   /** A session's running process host; `exited` when it has exited. */
   const running = (session: Session): HostedSession => {
     const hosted = host.get(session.id);
@@ -760,6 +765,13 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     'session.move': (p) => model.moveSession(p),
     'session.close': (p) => model.closeSession(p),
     'session.fold': (p) => model.foldSession(p),
+    // The window selects the session (and shows itself when hidden); run-core has no window.
+    'session.select': (p) => {
+      const session = model.resolveSession(p);
+      if (!onSelect) throw new MindalError('internal', 'Mindal has no window');
+      onSelect(session.id);
+      return session;
+    },
     'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => model.setStatus(p))),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),

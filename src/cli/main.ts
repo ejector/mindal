@@ -561,6 +561,20 @@ export const COMMANDS: Command[] = [
     run: async (ctx) => silent(await ctx.call('session.close', sessionRef(ctx))),
   },
   {
+    noun: 'session',
+    verb: 'select',
+    summary: "Select a session in Mindal's window (shows a hidden window)",
+    details: [
+      "Selects the session in Mindal's window, unfolding the sessions above it, as if the user had",
+      'clicked it. A hidden or minimized window is shown without taking the focus from the app the',
+      'user works in. Fails (exit 1) when Mindal runs without a window.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.select', sessionRef(ctx))),
+  },
+  {
     noun: 'status',
     verb: 'set',
     summary: "Set a session's status (shown in the sidebar)",

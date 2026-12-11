@@ -346,6 +346,19 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
+// `mindal session select`: the sessions above it unfold and it is selected (the window's state
+// may learn of a new session after the request). Selected by an agent, not opened by the user:
+// its blocked/done counts as seen only while the window has the focus (`state.onChange`). The
+// terminal takes the keyboard unless the user is typing in a field (a rename): a hidden window
+// shown without the focus (`showInactive`) moves the page's focus to its first button.
+api.onSelect(({ session }) => {
+  void whenKnown(session).then(() => {
+    if (!state.session(session)) return;
+    actions.reveal(session);
+    state.select(session);
+    if (!(document.activeElement instanceof HTMLInputElement)) terminals.focus();
+  });
+});
 // The window's full-screen state: a message that arrives before the first answer wins over it.
 let windowStateKnown = false;
 api.onWindowState((message) => {

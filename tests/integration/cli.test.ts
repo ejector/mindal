@@ -185,6 +185,18 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'close', elsewhere.id]);
   });
 
+  it('fails session select without a window (exit 1), an unknown session with 3', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'select-ws', '--cwd', home]);
+    const session = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'pick']);
+    expect(await jsonError(['session', 'select', session.id])).toEqual({ exit: 1, code: 'internal', message: 'Mindal has no window' });
+    const plain = await cli(['session', 'select', 'pick', '--workspace', 'select-ws']);
+    expect(plain).toMatchObject({ code: 1, stdout: '' });
+    expect(plain.stderr).toContain('Mindal has no window');
+    expect((await jsonError(['session', 'select', 'none', '--workspace', 'select-ws'])).exit).toBe(3);
+    expect((await cli(['session', 'select'])).code).toBe(2);
+    await ok(['workspace', 'close', ws.id]);
+  });
+
   it('waits for an exec session to exit and prints its code', async () => {
     await ok(['workspace', 'new', 'exec-ws', '--cwd', home]);
     const id = await ok(['session', 'new', '--workspace', 'exec-ws', '--exec', "sh -c 'sleep 0.3; exit 3'"]);

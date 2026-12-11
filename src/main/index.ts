@@ -9,8 +9,10 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
+import { MindalError } from '../core/protocol';
+import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import type { PageMenu, PageMenuItem } from '../preload/messages';
+import { SELECT_CHANNEL, type PageMenu, type PageMenuItem, type SelectMessage } from '../preload/messages';
 import { appPage } from './app-page';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
@@ -73,6 +75,19 @@ function reveal(window: BrowserWindow): void {
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+}
+
+/**
+ * `mindal session select`: the window selects the session (unfolding the sessions above it). A
+ * hidden or minimized window is shown without the focus (`showInactive`), so an agent does not
+ * take it from the app the user works in.
+ */
+function selectInWindow(session: SessionId): void {
+  const window = mainWindow;
+  if (quitting || !window || window.isDestroyed()) throw new MindalError('internal', 'Mindal has no window');
+  if (!window.isVisible() || window.isMinimized()) window.showInactive();
+  const message: SelectMessage = { session };
+  window.webContents.send(SELECT_CHANNEL, message);
 }
 
 /** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
@@ -189,6 +204,7 @@ async function start(): Promise<void> {
       api: true,
       // The tests' shell (a command line used as is); the user's login shell otherwise.
       shellOverride: process.env.MINDAL_TEST_SHELL || undefined,
+      onSelect: selectInWindow,
       // Only once the socket is ours: a Mindal already serving this folder keeps its shim.
       beforeStart: () => {
         writeElectronCliShim(join(dataDir, 'bin'), dataDir);

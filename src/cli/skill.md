@@ -29,6 +29,7 @@ mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only inside its own workspace
 mindal session close <s>            # kills its processes
+mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
 

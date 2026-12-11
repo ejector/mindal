@@ -8,9 +8,11 @@ import {
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
+  SELECT_CHANNEL,
   WINDOW_STATE_CHANNEL,
   type InvokeReply,
   type OutputMessage,
+  type SelectMessage,
   type WindowStateMessage,
 } from './messages';
 
@@ -42,6 +44,10 @@ const api: MindalApi = {
   onWindowState: (listener) =>
     listen<WindowStateMessage>(WINDOW_STATE_CHANNEL, (state) => {
       if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') listener({ fullScreen: state.fullScreen });
+    }),
+  onSelect: (listener) =>
+    listen<SelectMessage>(SELECT_CHANNEL, (message) => {
+      if (message && typeof message === 'object' && typeof message.session === 'string') listener({ session: message.session });
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);

@@ -11,6 +11,17 @@ export const OUTPUT_CHANNEL = 'mindal:output';
 /** Renderer → main (`ipcRenderer.send`): `(session, chars)` of output the terminal has parsed. */
 export const ACK_CHANNEL = 'mindal:ack';
 
+/**
+ * Main → renderer: a `SelectMessage` (`mindal session select`): the window unfolds the sessions
+ * above the session and selects it.
+ */
+export const SELECT_CHANNEL = 'mindal:select';
+
+/** The session `SELECT_CHANNEL` asks the window to select. */
+export interface SelectMessage {
+  session: SessionId;
+}
+
 /** What the window sends for Enter (`session.input`): in a locked session it unlocks it and is not sent. */
 export const UNLOCK_KEY = '\r';
 

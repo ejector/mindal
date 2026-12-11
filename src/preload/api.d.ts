@@ -1,7 +1,7 @@
 // Shape of `window.mindal`, shared by the preload and the renderer.
 import type { EventMessage, SessionId } from '../core/types';
 import type { AppCommand } from './commands';
-import type { OutputMessage, WindowStateMessage } from './messages';
+import type { OutputMessage, SelectMessage, WindowStateMessage } from './messages';
 
 export interface MindalApi {
   readonly platform: string;
@@ -22,6 +22,8 @@ export interface MindalApi {
   onCommand(listener: (command: AppCommand) => void): () => void;
   /** The window entered or left full screen; returns the unsubscribe function. */
   onWindowState(listener: (state: WindowStateMessage) => void): () => void;
+  /** `mindal session select`: select this session (unfolding its parents); returns the unsubscribe function. */
+  onSelect(listener: (message: SelectMessage) => void): () => void;
   /** Tells main the terminal has parsed `chars` characters of a session's output (flow control). */
   ack(session: SessionId, chars: number): void;
   /** The path of a dropped file on disk; empty for a file that is not on disk. */
