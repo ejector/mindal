@@ -101,12 +101,13 @@ window draws under the selected session's terminal; plan in
 - Session tree: `parent` is the session it was started under (a live session of the same
   workspace) or null; separate from `owner` (the input lock). `createSession`'s `parent` (an ID)
   that is not a live session of the workspace gives a top-level session (a caller in another
-  workspace); `top: true` excludes `parent` (`invalid_params`). A child goes after its parent's
+  workspace), a `parent` that is not ID-shaped is a name looked up in the workspace (`not_found`
+  otherwise); `top: true` excludes `parent` (`invalid_params`). A child goes after its parent's
   last descendant, a top-level session at the end. `moveSession` moves the session's block (it
   and its descendants) among its siblings (`to` counts siblings, `before`/`after` must name a
   sibling, else `invalid_params`) and returns its display `position`. Closing a session moves its
-  children up to its parent in place (`session.updated` each, before `workspace.updated`; not
-  when the whole workspace closes). `foldSession` (`session.fold {session, folded}`, the
+  children up to its parent in place (`session.updated` each, before `workspace.updated`); a
+  closing workspace closes them with the parent they had. `foldSession` (`session.fold {session, folded}`, the
   window's fold arrow) sets `folded` (`session.updated` on a change, saved). `treeOrder(ids,
   parentOf)` puts a list in pre-order (also used when loading `state.json`).
 - Statuses: `working`, `blocked`, `done`, `error`, `idle`. `blocked`/`done` reset to `idle` when
@@ -864,7 +865,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the pointer's half into the final 1-based position `to` or null (itself, another workspace's
   session, the same place); the dragged item is dimmed (`.workspace.dragging` / `.session.dragging`; the sash has its own `.dragging`), a line shows the landing
   (`.drop-before` / `.drop-after`) and the cursor is "not allowed" where it cannot land. A drop
-  calls `workspace.move` / `session.move` with `to`; the window keeps no order of its own and
+  calls `workspace.move` with `to` / `session.move` with `before` / `after` the hovered row
+  (the Model refuses a row that is not a sibling); the window keeps no order of its own and
   re-renders on `workspaces.reordered` / `workspace.updated`. Esc or a drop outside the list
   fires `dragend` with no drop: nothing is called. Rows are never recreated during a drag.
 - **Sidebar context menu** (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`; native in

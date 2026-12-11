@@ -224,8 +224,9 @@ const actions = {
   moveWorkspace(id: WorkspaceId, to: number): void {
     void run('workspace.move', { workspace: id, to });
   },
-  moveSession(id: SessionId, to: number): void {
-    void run('session.move', { session: id, to });
+  /** Before or after the hovered session: the Model refuses one that is not a sibling. */
+  moveSession(id: SessionId, anchor: SessionId, after: boolean): void {
+    void run('session.move', { session: id, [after ? 'after' : 'before']: anchor });
   },
 };
 

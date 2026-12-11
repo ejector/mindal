@@ -36,8 +36,8 @@ A `--name` already used in the workspace is an error (as for `rename`): pick ano
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
-`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; `--to` is the final
-position after the move. Prefer `--before`/`--after` to `list` + `--to N`: the user or another
+`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; for `workspace move`
+`--to` is the final position after the move (for `session move` see the tree below). Prefer `--before`/`--after` to `list` + `--to N`: the user or another
 agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere). `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
@@ -47,8 +47,9 @@ Sessions form a tree in the sidebar: a session you create in your own workspace 
 your session (its `parent` in `--json`; null for a top-level session). `--parent <s>` shows it
 under another session of `--workspace`, `--top` makes it top-level (not both). `session move`
 moves a session with its children among its siblings (the sessions with the same parent):
-`--before`/`--after` must name a sibling, and for a child `--to N` is its place among its
-siblings, not its `position`.
+`--before`/`--after` must name a sibling, and `--to N` is always the place among the session's
+siblings (the top-level sessions for a top-level session), not its `position`: the two are equal
+only in a workspace without children.
 
 ## Run a command in a session
 

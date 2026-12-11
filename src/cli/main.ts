@@ -157,6 +157,11 @@ const MOVE_DETAILS = [
   'Give exactly one of --to, --before and --after. --to is the position the item has after the',
   'move (1 is the first). Prefer --before/--after to `list` + --to: the order can change between calls.',
 ];
+/** `session move`'s options: its `--to` counts the session's siblings, not its `position`. */
+const SESSION_MOVE_OPTIONS: OptionSpec[] = [
+  { name: 'to', value: 'N|last', help: 'the final 1-based place among its siblings (a whole number from 1, or `last`)' },
+  ...MOVE_OPTIONS.filter((option) => option.name !== 'to'),
+];
 
 /** The position part of a move request: `{to}`, `{before}` or `{after}`; a usage error for none, several or a bad `--to`. */
 function moveTarget(ctx: Context, help: string): Record<string, unknown> {
@@ -532,16 +537,18 @@ export const COMMANDS: Command[] = [
     verb: 'move',
     summary: 'Move a session to another place among its siblings',
     details: [
-      ...MOVE_DETAILS,
-      'A session moves among its siblings (the sessions with the same parent, or the top-level',
-      'sessions) and takes its descendants along. For a child, --to is its place among its',
-      "siblings, not the `position` that `session list --json` shows (the place in the workspace's",
-      'whole list). --before/--after must name a sibling (exit 2 otherwise); given by name, they',
-      'are looked up in the session\'s workspace (not_found otherwise).',
+      'Give exactly one of --to, --before and --after. A session moves among its siblings (the',
+      'sessions with the same parent; for a top-level session, the top-level sessions) and takes its',
+      'descendants along. --to is always its place among its siblings after the move (1 is the',
+      "first), not the `position` that `session list --json` shows (the place in the workspace's",
+      'whole list, children included): the two are equal only in a workspace without children.',
+      '--before/--after must name a sibling (exit 2 otherwise); given by name, they are looked up in',
+      "the session's workspace (not_found otherwise). Prefer --before/--after to `list` + --to: the",
+      'order can change between calls.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG],
-    options: [SESSION_WORKSPACE, ...MOVE_OPTIONS],
+    options: [SESSION_WORKSPACE, ...SESSION_MOVE_OPTIONS],
     run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...moveTarget(ctx, 'mindal session move') })),
   },
   {

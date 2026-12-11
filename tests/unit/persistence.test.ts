@@ -249,7 +249,7 @@ describe('Persistence session tree', () => {
     const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
     const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
     const a = model.createSession({ workspace: ws.id });
-    const child = model.createSession({ workspace: ws.id, parent: a.id });
+    model.createSession({ workspace: ws.id, parent: a.id });
     model.foldSession({ session: a.id, folded: true });
     const state = model.exportState();
     const { persistence } = makePersistence(() => state);
@@ -260,7 +260,6 @@ describe('Persistence session tree', () => {
       [a.id, false],
     ]);
     expect(persistence.load()).toEqual({ kind: 'loaded', state });
-    expect(child.parent).toBe(a.id);
   });
 });
 

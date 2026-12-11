@@ -915,6 +915,17 @@ describe('session tree', () => {
     expectError(() => model.createSession({ workspace: 'w', parent: 5 }), 'invalid_params');
   });
 
+  it('resolves a parent given by name in the workspace; an unknown name is not_found', () => {
+    const { model, make, shape } = tree();
+    const a = make('a');
+    const other = model.createWorkspace({ name: 'o' });
+    model.createSession({ workspace: other.id, name: 'far' });
+    expect(model.createSession({ workspace: 'w', name: 'a1', parent: 'a' }).parent).toBe(a);
+    expectError(() => model.createSession({ workspace: 'w', parent: 'none' }), 'not_found');
+    expectError(() => model.createSession({ workspace: 'w', parent: 'far' }), 'not_found');
+    expect(shape()).toBe('a .a1');
+  });
+
   it('moves a session with its descendants among its siblings; to counts siblings, position the display order', () => {
     const { model, events, make, shape } = tree();
     const a = make('a');
@@ -949,6 +960,8 @@ describe('session tree', () => {
     const a1x = make('a1x', a1);
     make('b');
     expectError(() => model.moveSession({ session: a1, to: 2 }), 'invalid_params');
+    // Top-level siblings leave the children out: b's position is 4, its place among siblings 2.
+    expect(() => model.moveSession({ session: 'b', workspace: 'w', to: 3 })).toThrow("to 3 is past the session's 2 siblings");
     expectError(() => model.moveSession({ session: a1, before: 'b', workspace: 'w' }), 'invalid_params');
     expectError(() => model.moveSession({ session: a1, after: a }), 'invalid_params');
     expectError(() => model.moveSession({ session: a1x, before: a1 }), 'invalid_params');
@@ -984,6 +997,8 @@ describe('session tree', () => {
     events.length = 0;
     model.closeWorkspace({ workspace: 'w' });
     expect(events.map((e) => e.event)).toEqual(['session.closed', 'session.closed', 'workspace.closed']);
+    // The child closes with the parent it had.
+    expect(events[1]!.data).toMatchObject({ name: 'a1', parent: a });
   });
 
   it('fold sets folded with session.updated only on a change, and checks its value', () => {
@@ -1002,7 +1017,7 @@ describe('session tree', () => {
   });
 
   it('exports and loads parent and folded', () => {
-    const { model, make, shape } = tree();
+    const { model, make } = tree();
     const a = make('a');
     make('a1', a);
     model.foldSession({ session: a, folded: true });
@@ -1017,7 +1032,6 @@ describe('session tree', () => {
       ['a', null, true],
       ['a1', a, false],
     ]);
-    expect(shape()).toBe('a .a1');
   });
 });
 

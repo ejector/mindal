@@ -39,9 +39,10 @@ export interface SidebarActions {
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
   renameWorkspace(id: WorkspaceId, name: string): Promise<void>;
-  /** Moves a workspace / a session of its workspace to the final 1-based position `to`. */
+  /** Moves a workspace to the final 1-based position `to`. */
   moveWorkspace(id: WorkspaceId, to: number): void;
-  moveSession(id: SessionId, to: number): void;
+  /** Moves a session just before / after `anchor`, a session of its workspace (a sibling, or refused). */
+  moveSession(id: SessionId, anchor: SessionId, after: boolean): void;
   /** Shows a context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
   contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null>;
   /** The recent Claude sessions of a workspace's or a session's folder (rejects on failure). */
@@ -238,7 +239,7 @@ export class Sidebar {
       this.clearDrag();
       if (!plan) return;
       if (drag.item.kind === 'workspace') this.actions.moveWorkspace(drag.item.id, plan.to);
-      else this.actions.moveSession(drag.item.id, plan.to);
+      else if (plan.anchor.kind === 'session') this.actions.moveSession(drag.item.id, plan.anchor.id, plan.after);
     });
     // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
     // On the document, so a dragend that bubbles past the list is caught too (a source removed
