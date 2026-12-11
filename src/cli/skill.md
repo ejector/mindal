@@ -141,7 +141,12 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
 
 - `{"type": "text", "text": "Max 5x "}`: the text as written, spaces kept;
 - `{"type": "meter", "value": 0.4, "width": 6}`: `value` 0–1 (clamped) as `▰▰▱▱▱▱`; `width` in
-  cells, 1–20, default 6;
+  cells, 1–20, default 6; `"style"` is `text` (the `▰▱` characters, the default: a meter without
+  `style`, also in `bar show --json`, is text) or `graphic`:
+  `{"type": "meter", "value": 0.4, "width": 6, "style": "graphic"}` draws a rounded bar of the
+  same length, filled to the value, in the window (`bar show` still prints `▰▰▱▱▱▱`); `color`,
+  `title`, `from`/`until` and `width` work on both styles, and `style` on another item is
+  dropped like any unknown key;
 - `{"type": "countdown", "to": 1798761600, "done": "—"}`: the time left until `to` (Unix
   seconds) in whole minutes as `1d 4h`, `2h 15m` or `15m` (`0m` under a minute), redrawn when the
   shown minute changes; `done` (default `—`) once the time is reached;
@@ -180,8 +185,8 @@ default; a `bar.txt` copied before a Mindal update keeps its own lines, so delet
 the new default's lines into it) to get a newer default. The template holds no code: only text
 and the blocks below, so a block that needs a new kind of data needs a Mindal update.
 
-One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
-starting with `#` and blank lines are ignored. The default:
+One line per plan kind, `kind: line`, and the settings `meters`, `meter width` and `meter
+style`; lines starting with `#` and blank lines are ignored. The default:
 
 ```text
 meters: used
@@ -235,9 +240,12 @@ with the default settings:
 - Settings, one line each anywhere in the file: `meters: used` or `meters: left` says what the
   meters (also `{context}`) and `{5h.percent}` / `{week.percent}` show: the part used, growing,
   or the part left, shrinking (`{5h.used}`, `{5h.left}` and `{context.left}` stay as they are);
-  `meter width: <1–20>` gives the cells per meter. Without a line: `used` and 10. A wrong value or
-  a second line of a setting shows as a red item and the default is used. They apply to the
-  template only: meters drawn with `bar set` keep their own `width` (default 6) and `value`.
+  `meter width: <1–20>` gives the cells per meter; `meter style: text` draws meters as `▰▱`
+  characters and `meter style: graphic` as rounded bars of the same length, filled to the value
+  (in the window only: `bar show`, and so the examples here, print `▰▱` for both). Without a
+  line: `used`, 10 and `text`. A wrong value or a second line of a setting shows as a red item
+  and the default is used. They apply to the template only: meters drawn with `bar set` keep
+  their own `width` (default 6), `style` (default `text`) and `value`.
   Meters and blocks live in the template; nothing in it changes the bar's height, text size or
   text colour: those are app settings (see Settings).
 - Meters have level colours, the same in both modes: with `meters: used`, yellow at 75% used or
@@ -321,6 +329,8 @@ Examples of edits to `bar.txt` (change the line of each kind the user wants, usu
   `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
 - Meters of the part left, 6 cells: change the setting lines to `meters: left` and
   `meter width: 6` → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
+- Meters drawn as bars: change the setting line to `meter style: graphic`; the window draws each
+  meter as a rounded bar, while `bar show` prints the same `▰▱` line as before.
 
 ### A status line of the user's own
 

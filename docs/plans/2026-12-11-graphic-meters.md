@@ -178,11 +178,11 @@ and the fill. `bar show` → `barText` → `▰▱`.
 - [x] `npm run typecheck`, `npm test`, `npm run test:e2e`; look at the screenshots
 
 ### Task 3: Describe meter styles in the help and the docs (user-facing)
-- [ ] `src/cli/main.ts` `bar set` details: the meter line names `"style": "graphic"` (a bar of the same length; default `text`, `▰▱`)
-- [ ] `src/cli/skill.md`: the meter item's `style` (default `text`; an item without it, also in `bar show --json`, is text; `graphic` draws a bar of the same length; `style` on another item is dropped like any unknown key; `color`, `title`, `from`/`until`, `width` work on both); the settings list and paragraph with `meter style`; that with `graphic` the window draws bars while `bar show` and the examples print `▰▱`
-- [ ] `README.md`: the template settings sentence names `meter style: graphic` (drawn bars; `bar show` still prints `▰▱`); the `bar set` row if it lists meter fields
-- [ ] `AGENTS.md`: link this plan in the plan list
-- [ ] `npm run typecheck`, `npm test` (`skill-bar.test.ts` checks the skill against the code)
+- [x] `src/cli/main.ts` `bar set` details: the meter line names `"style": "graphic"` (a bar of the same length; default `text`, `▰▱`)
+- [x] `src/cli/skill.md`: the meter item's `style` (default `text`; an item without it, also in `bar show --json`, is text; `graphic` draws a bar of the same length; `style` on another item is dropped like any unknown key; `color`, `title`, `from`/`until`, `width` work on both); the settings list and paragraph with `meter style`; that with `graphic` the window draws bars while `bar show` and the examples print `▰▱`
+- [x] `README.md`: the template settings sentence names `meter style: graphic` (drawn bars; `bar show` still prints `▰▱`); the `bar set` row if it lists meter fields
+- [x] `AGENTS.md`: link this plan in the plan list
+- [x] `npm run typecheck`, `npm test` (`skill-bar.test.ts` checks the skill against the code)
 
 ## Decisions
 
