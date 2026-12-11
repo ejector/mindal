@@ -30,7 +30,8 @@ function yamlSource(value: SettingValue): string {
 /** A list item as YAML source: plain when it reads back as the same string inside `[…]`, else double-quoted. */
 function listItemSource(item: string): string {
   try {
-    const back: unknown = parse(`[${item}]`);
+    // Silent: an item such as `!foo` (an unknown tag) would print a YAMLWarning to stderr.
+    const back: unknown = parse(`[${item}]`, { logLevel: 'silent' });
     if (Array.isArray(back) && back.length === 1 && back[0] === item) return item;
   } catch {
     // Not plain YAML: quoted below.
@@ -70,15 +71,25 @@ function parseYaml(text: string): Document.Parsed {
   return parseDocument(text, { prettyErrors: true, uniqueKeys: true });
 }
 
+/** What a sequence's item that is not a scalar reads as: no check takes it. */
+const NOT_A_SCALAR = Symbol('not a scalar');
+
 /**
  * A node's plain value for a setting's check: a scalar's value, a sequence as an array of its
- * items' values, an alias as the node it names; anything else (a map) as the node itself, which
- * no check takes.
+ * items' scalar values, an alias as the node it names; anything else (a map) as the node itself,
+ * which no check takes. Aliases are followed one level and a sequence's items are never expanded
+ * (an item that is not a scalar reads as `NOT_A_SCALAR`), so nested anchors (a "billion laughs"
+ * file) and a sequence that holds an alias to itself (`&a [*a]`) cost nothing.
  */
 function plainValue(doc: Document.Parsed, node: unknown): unknown {
   const target = isAlias(node) ? node.resolve(doc) : node;
   if (isScalar(target)) return target.value;
-  if (isSeq(target)) return target.items.map((item) => plainValue(doc, item));
+  if (isSeq(target)) {
+    return target.items.map((item) => {
+      const value = isAlias(item) ? item.resolve(doc) : item;
+      return isScalar(value) ? value.value : NOT_A_SCALAR;
+    });
+  }
   return target;
 }
 
@@ -227,7 +238,7 @@ export function settingSpec(key: string): SettingSpec {
 export function setSettingInText(text: string, key: string, valueText: string): string {
   const spec = settingSpec(key);
   const value = spec.fromText(valueText);
-  if (value === undefined) throw new MindalError('invalid_params', `${key} must be ${spec.allowed}: ${valueText}`);
+  if (value === undefined) throw new MindalError('invalid_params', `${key} must be ${spec.allowedText ?? spec.allowed}: ${valueText}`);
   const unchanged = `${SETTINGS_FILE} was not changed`;
   const doc = parseYaml(text);
   if (doc.errors.length > 0) {
@@ -253,7 +264,8 @@ export function setSettingInText(text: string, key: string, valueText: string): 
   if (emptyBody && isMap(root) && root.has(section)) doc.setIn([section], doc.createNode({}));
   // A list is written as a flow sequence, like the default file's.
   doc.setIn([section, name], Array.isArray(value) ? doc.createNode(value, { flow: true }) : value);
-  const edited = doc.toString();
+  // No padding inside brackets: `[blocked]`, as the default file and a spliced value write it.
+  const edited = doc.toString({ flowCollectionPadding: false });
   if (!readsBack(edited, spec, value)) throw new MindalError('internal', `${SETTINGS_FILE}: ${key} could not be written; ${unchanged}`);
   return othersKept(text, edited, spec, unchanged);
 }

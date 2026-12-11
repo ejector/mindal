@@ -351,7 +351,7 @@ mindal settings                         # the file's path, each value with its d
 mindal settings set bar.height 30       # changes one value, keeping the file's comments
 mindal settings set bar.color '#ffffff'
 mindal settings set restore.enabled true              # true or false
-mindal settings set notifications.statuses blocked,done   # a list: words separated by commas
+mindal settings set notifications.statuses blocked,done   # a list: words separated by commas (or '[blocked, done]')
 mindal settings set notifications.statuses ''         # the empty list
 ```
 

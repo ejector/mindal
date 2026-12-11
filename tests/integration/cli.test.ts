@@ -533,8 +533,17 @@ describe('mindal CLI without a running Mindal', () => {
     const badList = await cli(['settings', 'set', 'notifications.statuses', 'blocked,working'], { env: senv });
     expect(badList).toMatchObject({
       code: 2,
-      stderr: "mindal: notifications.statuses must be a list of blocked, done (like [blocked, done] or []): blocked,working\nRun 'mindal settings set --help' for usage.\n",
+      stderr: "mindal: notifications.statuses must be a list of blocked, done separated by commas (like blocked,done or ''): blocked,working\nRun 'mindal settings set --help' for usage.\n",
     });
+    // The file's bracket form works on the command line too; brackets never end up in an item.
+    expect(await ok(['settings', 'set', 'notifications.statuses', '[done]'], { env: senv })).toBe(`notifications.statuses set in ${path}`);
+    expect(await ok(['settings', 'set', 'restore.commands', '[claude, codex]'], { env: senv })).toBe(`restore.commands set in ${path}`);
+    const bracketed = await json<{ values: AppSettings }>(['settings'], { env: senv });
+    expect(bracketed.values.notifications.statuses).toEqual(['done']);
+    expect(bracketed.values.restore.commands).toEqual(['claude', 'codex']);
+    expect(await ok(['settings', 'set', 'restore.commands', '[]'], { env: senv })).toBe(`restore.commands set in ${path}`);
+    expect((await json<{ values: AppSettings }>(['settings'], { env: senv })).values.restore.commands).toEqual([]);
+    for (const bad of ['[claude', '#x', 'claude, -c']) expect((await cli(['settings', 'set', 'restore.commands', bad], { env: senv })).code).toBe(2);
     expect((await cli(['settings', 'set', 'restore.enabled', 'yes'], { env: senv })).code).toBe(2);
     // The help lists every key with its default.
     const help = await ok(['settings', 'set', '--help'], { env: senv });

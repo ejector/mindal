@@ -14,6 +14,8 @@ export interface SettingSpec {
   default: SettingValue;
   /** What the value may be, for messages: `a whole number from 20 to 48`. */
   allowed: string;
+  /** What the value may be on the command line, for `settings set`'s message, when it differs from `allowed`. */
+  allowedText?: string;
   /** The range in short, for `mindal settings`: `20–48 px`. */
   range: string;
   /** The comment after the key in the default file. */
@@ -108,39 +110,52 @@ function stringSetting(key: string, defaultValue: string, allowed: string, range
   return { ...base(key), default: defaultValue, allowed, range, comment, check, fromText: check };
 }
 
-/** A list item: a word without spaces or commas (on the command line a comma separates items). */
-const LIST_ITEM = /^[^\s,]+$/;
+/**
+ * A list item: a word without spaces, commas or brackets (on the command line a comma separates
+ * items and `[a, b]` is a list) that does not start with `#` or `-` (not a program name).
+ */
+const LIST_ITEM = /^(?![#-])[^\s,[\]]+$/;
+
+/** What a list's items are: any words (`what` names them), or only some (`choices`). */
+type ListItems = { what: string } | { choices: readonly string[] };
 
 /**
  * A list of words (a YAML sequence of strings); duplicates are dropped. With `choices`, every item
- * must be one of them. On the command line: words separated by commas, `''` for the empty list.
+ * must be one of them. On the command line: words separated by commas, or in brackets as in the
+ * file (`[a, b]`); `''` or `[]` for the empty list.
  */
-function listSetting(key: string, defaultValue: string[], what: string, comment: string, choices?: readonly string[]): SettingSpec {
+function listSetting(key: string, defaultValue: string[], comment: string, items: ListItems): SettingSpec {
+  const choices = 'choices' in items ? items.choices : undefined;
   const check = (value: unknown): string[] | undefined => {
     if (!Array.isArray(value)) return undefined;
-    const items: string[] = [];
+    const list: string[] = [];
     for (const item of value) {
       if (typeof item !== 'string' || !LIST_ITEM.test(item)) return undefined;
       if (choices !== undefined && !choices.includes(item)) return undefined;
-      if (!items.includes(item)) items.push(item);
+      if (!list.includes(item)) list.push(item);
     }
-    return items;
+    return list;
   };
-  const allowed = choices ? `a list of ${choices.join(', ')} (like [${choices.join(', ')}] or [])` : `a list of ${what} (like [${defaultValue.join(', ')}] or [])`;
+  const what = 'choices' in items ? items.choices.join(', ') : items.what;
+  const example = choices ?? defaultValue;
   return {
     ...base(key),
     default: defaultValue,
-    allowed,
-    range: choices ? `list of ${choices.join(', ')}` : `list of ${what}`,
+    allowed: `a list of ${what} (like [${example.join(', ')}] or [])`,
+    allowedText: `a list of ${what} separated by commas (like ${example.join(',')} or '')`,
+    range: `list of ${what}`,
     comment,
     check,
-    fromText: (text) =>
-      check(
-        text
+    fromText: (text) => {
+      const trimmed = text.trim();
+      const inner = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+      return check(
+        inner
           .split(',')
           .map((item) => item.trim())
           .filter((item) => item !== ''),
-      ),
+      );
+    },
   };
 }
 
@@ -156,8 +171,8 @@ export const SETTINGS: readonly SettingSpec[] = [
   integerSetting('bar.font-size', 9, 20, 'px', 12, 'session bar text, 9–20 px'),
   colorSetting('bar.color', '#d4d4d4', 'session bar text colour, #rgb or #rrggbb'),
   booleanSetting('restore.enabled', false, 'retype the saved commands after a restart, true or false'),
-  listSetting('restore.commands', ['claude'], 'program names', 'the programs restore.enabled retypes'),
-  listSetting('notifications.statuses', [], '', 'notify when a session becomes blocked or done: [blocked, done]', NOTIFY_STATUSES),
+  listSetting('restore.commands', ['claude'], 'the programs restore.enabled retypes', { what: 'program names' }),
+  listSetting('notifications.statuses', [], 'notify when a session becomes blocked or done: [blocked, done]', { choices: NOTIFY_STATUSES }),
   booleanSetting('notifications.sound', false, 'notifications play a sound, true or false'),
   stringSetting('terminal.font-family', DEFAULT_TERMINAL_FONT_FAMILY, 'a font list (CSS font-family)', 'a font list', 'terminal font list (CSS font-family)'),
   integerSetting('terminal.font-size', 6, 48, 'px', 13, 'terminal text, 6–48 px'),

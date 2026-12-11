@@ -222,7 +222,7 @@ describe('parseSettings', () => {
       'settings.yaml: terminal.theme must be dark, light or the name of a theme file in themes/ (letters, digits, _ and -); dark is used',
     ]);
     // Items that are not words: a number, a nested list, a map, a word with a space.
-    for (const list of ['[1]', '[[claude]]', '[{a: b}]', '["two words"]', '[null]']) {
+    for (const list of ['[1]', '[[claude]]', '[{a: b}]', '["two words"]', '[null]', '["[claude]"]', '["#x"]', '["-c"]']) {
       expect(parseSettings(`restore:\n  commands: ${list}\n`).errors).toHaveLength(1);
     }
   });
@@ -308,6 +308,10 @@ describe('setSettingInText', () => {
       ['notifications.statuses', 'blocked,done', ['blocked', 'done']],
       ['notifications.statuses', 'done', ['done']],
       ['notifications.statuses', '', []],
+      ['notifications.statuses', '[blocked, done]', ['blocked', 'done']],
+      ['notifications.statuses', ' [] ', []],
+      ['restore.commands', '[claude]', ['claude']],
+      ['restore.commands', '[claude,codex]', ['claude', 'codex']],
       ['notifications.sound', 'true', true],
       ['terminal.font-family', 'JetBrains Mono, "Fira Code", monospace', 'JetBrains Mono, "Fira Code", monospace'],
       ['terminal.font-family', "Bob's Mono", "Bob's Mono"],
@@ -331,10 +335,10 @@ describe('setSettingInText', () => {
     // A key missing from a 0.1.1 file is added under its section; the user's comments stay.
     const added = setSettingInText(TEXT_0_1_1, 'notifications.statuses', 'blocked');
     expect(added).toContain('# session bar height, 20–48 px');
-    expect(added).toContain('notifications:\n  statuses: [ blocked ]');
+    expect(added).toContain('notifications:\n  statuses: [blocked]');
     // Items that would read back as another type are quoted.
-    const odd = setSettingInText('', 'restore.commands', 'true,1,null,c#');
-    expect(parseSettings(odd).values.restore.commands).toEqual(['true', '1', 'null', 'c#']);
+    const odd = setSettingInText('', 'restore.commands', 'true,1,null,c#,!foo');
+    expect(parseSettings(odd).values.restore.commands).toEqual(['true', '1', 'null', 'c#', '!foo']);
     // A block sequence is replaced by a flow one.
     const block = setSettingInText('restore:\n  commands:\n    - claude\n    - aider\nbar:\n  height: 30 # mine\n', 'restore.commands', 'codex');
     expect(parseSettings(block).values).toEqual(withValues({ bar: { height: 30 }, restore: { commands: ['codex'] } }));
@@ -345,12 +349,41 @@ describe('setSettingInText', () => {
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.enabled', 'yes').message).toBe('restore.enabled must be true or false: yes');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'notifications.sound', 'True').code).toBe('invalid_params');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'notifications.statuses', 'blocked,working').message).toBe(
-      'notifications.statuses must be a list of blocked, done (like [blocked, done] or []): blocked,working',
+      "notifications.statuses must be a list of blocked, done separated by commas (like blocked,done or ''): blocked,working",
     );
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.commands', 'my tool').code).toBe('invalid_params');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.commands', 'x y').message).toBe(
+      "restore.commands must be a list of program names separated by commas (like claude or ''): x y",
+    );
+    // Not program names: brackets left inside an item, a leading # or -.
+    for (const bad of ['[claude', 'claude]', '[[claude]]', '#x', 'claude, -c']) {
+      expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.commands', bad).code).toBe('invalid_params');
+    }
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.font-family', '  ').code).toBe('invalid_params');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.theme', '../x').code).toBe('invalid_params');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.font-size', '49').code).toBe('invalid_params');
+  });
+
+  it('reads a list through one alias level and never expands nested ones', () => {
+    // An alias to a list, and items that are aliases to scalars, read as their values.
+    expect(parseSettings('x: &c [claude]\nrestore:\n  commands: *c\n').values.restore.commands).toEqual(['claude']);
+    expect(parseSettings('x: &c claude\nrestore:\n  commands: [*c, codex]\n').values.restore.commands).toEqual(['claude', 'codex']);
+    // A list that holds an alias to itself is a wrong value, not a stack overflow.
+    const cycle = parseSettings('restore:\n  commands: &a [*a]\n');
+    expect(cycle.values).toEqual(DEFAULTS);
+    expect(cycle.errors).toEqual(['settings.yaml: restore.commands must be a list of program names (like [claude] or []); [claude] is used']);
+    expect(parseSettings(setSettingInText('restore:\n  commands: &a [*a]\nbar:\n  height: 30\n', 'bar.height', '31')).values.bar.height).toBe(31);
+    expect(parseSettings(setSettingInText('restore:\n  commands: &a [*a]\n', 'restore.commands', 'claude')).values.restore.commands).toEqual(['claude']);
+    // Nested anchors (a "billion laughs" file) are read at once.
+    const lines = [`l0: &l0 [${Array(10).fill('a').join(', ')}]`];
+    for (let i = 1; i <= 8; i++) lines.push(`l${i}: &l${i} [${Array(10).fill(`*l${i - 1}`).join(', ')}]`);
+    const laughs = `${lines.join('\n')}\nrestore:\n  commands: *l8\n`;
+    const started = Date.now();
+    const state = parseSettings(laughs);
+    expect(state.values.restore.commands).toEqual(['claude']);
+    expect(state.errors).toContain('settings.yaml: restore.commands must be a list of program names (like [claude] or []); [claude] is used');
+    expect(parseSettings(setSettingInText(laughs, 'bar.height', '30')).values.bar.height).toBe(30);
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it('refuses a list shared with another setting through a YAML anchor', () => {
