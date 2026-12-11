@@ -794,7 +794,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `timeText`'s, a spacer an empty `inline-block` `span.bar-spacer`; a hex colour is the span's
   `style.color`). A meter span has `data-style` (`item.style ?? 'text'`); a graphic one keeps its
   `▰▱` text, invisible (`-webkit-text-fill-color: transparent`), so it is exactly as long as the
-  text meter of that width, and is an `inline-block` 6 px high with rounded ends, centred on the
+  text meter of that width, and is an `inline-block` 4 px high with rounded ends, centred on the
   digits' middle: its own background is the track (the meter's colour at 25 %, `color-mix`) and
   the fill, a `currentColor` gradient whose width leaves the inline CSS variable `--meter-empty`
   unfilled at the right (`(1 − value)·100 %`, at most `calc(100% - 2px)` above 0, so a value above

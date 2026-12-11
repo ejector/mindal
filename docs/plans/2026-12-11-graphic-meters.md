@@ -17,7 +17,7 @@ default.
   meter; with `text` its meters stay as they are now (no `style` field), so nothing changes for
   a user who does not set it.
 - The built-in template has the line `meter style: text`; its comment describes the setting.
-- A graphic meter: a track about 6 px high with rounded ends, centred on the line; the empty
+- A graphic meter: a track 4 px high with rounded ends, centred on the line; the empty
   part a faint track, the filled part the meter's colour (the line's colour, a level colour, a
   `color`); the fill is exact (42 % is 42 % of the length), a value above 0 always shows a sliver.
   Its length is the same as the `▰▱` meter of that width, so switching the style does not move
@@ -91,7 +91,7 @@ CSS over the same `▰▱` text (only when its `style` is `graphic`; the default
      line's height; the glyphs
      invisible (`-webkit-text-fill-color: transparent`, the `color` kept for `currentColor`), so
      the span keeps the exact length of the `▰▱` meter of that width in the same font and size.
-     The span's own box is the track, 6 px high, centred vertically, `border-radius: 3px`,
+     The span's own box is the track, 4 px high, centred vertically, `border-radius: 2px`,
      painted by two backgrounds: the track `color-mix(in srgb, currentColor 25%, transparent)`
      and over it the fill, a `currentColor` gradient sized `calc(100% - var(--meter-empty))`
      wide with no repeat, so the fill is exactly the value's part of the track and, clipped by the
@@ -199,3 +199,4 @@ and the fill. `bar show` → `barText` → `▰▱`.
 - `ARCHITECTURE.md` describes the window's graphic meter from Task 1 on, before Task 2 draws it. Proposed by: review (declined by main session). Why: all three tasks land in one pull request, so `main` never has the text without the drawing.
 - The graphic meter is painted with the span's own backgrounds (the track `color-mix(in srgb, currentColor 25%, transparent)`, the fill a `currentColor` gradient sized `calc(100% - var(--meter-empty))`, clipped by `border-radius: 3px`), not with `::before`/`::after` and `clip-path`; it is raised 1 px with `margin-bottom: 2px` under `vertical-align: middle`. Proposed by: implementer (Task 2). Why: the absolutely positioned pseudo elements (with `position: relative` on the span) and `opacity` paint in their own layer, which Chromium's `text-overflow: ellipsis` does not hide, so a cut meter was drawn past the `…` (seen in the narrow screenshot); backgrounds of a plain inline-block are hidden whole with it. The fill stays exact with a 2 px sliver and a round left end; the margin puts the track on the digits' middle, as the screenshot showed.
 - An unknown meter `style` is dropped (the meter is text) instead of `invalid_params`; `meter style` in `bar.txt` with a wrong value stays a red item. Proposed by: review, decided by the user. Why: a script for a newer Mindal with another style still draws `▰▱` here, as unknown keys already allow; in `bar.txt` the wrong value is the user's own typo, worth seeing.
+- The track is 4 px high, not 6 px. Proposed by: user. Why: 6 px looked too thick next to the text in the screenshots.

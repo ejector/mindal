@@ -674,12 +674,12 @@ body.sidebar-resizing * {
    the meter hidden whole. A hidden one (outside its from/until) stays hidden. */
 #session-bar .bar-meter[data-style='graphic']:not([hidden]) {
   display: inline-block;
-  height: 6px;
-  line-height: 6px;
+  height: 4px;
+  line-height: 4px;
   vertical-align: middle;
   /* Raises the box 1px, onto the digits' middle (as the ▰▱ glyphs' vertical-align). */
   margin-bottom: 2px;
-  border-radius: 3px;
+  border-radius: 2px;
   -webkit-text-fill-color: transparent;
   background:
     linear-gradient(currentColor, currentColor) 0 0 / calc(100% - var(--meter-empty, 100%)) 100% no-repeat,
