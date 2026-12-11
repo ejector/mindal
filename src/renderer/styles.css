@@ -679,7 +679,6 @@ body.sidebar-resizing * {
   vertical-align: middle;
   /* Raises the box 1px, onto the digits' middle (as the ▰▱ glyphs' vertical-align). */
   margin-bottom: 2px;
-  white-space: pre;
   border-radius: 3px;
   -webkit-text-fill-color: transparent;
   background:

@@ -552,8 +552,9 @@ test('the default line with meter style: graphic in a narrow window is cut at th
   await expect(bar.locator('.bar-spacer')).toHaveCSS('width', '0px');
   expect((await meter.boundingBox())!.x, 'the meter has not moved').toBeCloseTo(box.x, 0);
 
-  // Between the meter's start and the bar's content edge: the … is painted (below the meter's
-  // middle), and nothing of the meter is on its middle row.
+  // Between the meter's start and the bar's content edge: the … is painted (its dots sit on the
+  // baseline, below the meter's box, where no meter pixel can be), and nothing of the meter is on
+  // its middle row.
   const background = parseRgb(await bar.evaluate((element) => getComputedStyle(element).backgroundColor));
   const barBox = (await bar.boundingBox())!;
   const region = { x: Math.floor(box.x), y: barBox.y + 1, width: Math.floor(middle) - Math.floor(box.x), height: barBox.height - 1 };
@@ -564,8 +565,9 @@ test('the default line with meter style: graphic in a narrow window is cut at th
     for (let x = 0; x < pixels.width; x++) if (!near(pixels.data, (y * pixels.width + x) * 4, background, 12)) count++;
     return count;
   };
+  const belowMeter = Math.ceil((box.y + box.height - region.y) * ratio) + 1;
   let ellipsis = 0;
-  for (let y = 0; y < pixels.height; y++) ellipsis += painted(y);
+  for (let y = belowMeter; y < pixels.height; y++) ellipsis += painted(y);
   expect(ellipsis, 'the … is painted').toBeGreaterThan(0);
   const meterRow = Math.round((box.y + box.height / 2 - region.y) * ratio);
   await screenshot(window, 'session-bar-graphic-narrow');

@@ -87,19 +87,20 @@ CSS over the same `▰▱` text (only when its `style` is `graphic`; the default
      sliver); `100%` for value 0.
    - The span's text stays `▰▱` (`refresh()` and `text()` unchanged).
    - CSS for `#session-bar .bar-meter[data-style='graphic']`: `display: inline-block` (an atomic
-     box: a line too narrow for it cuts it whole at the `…`, the pseudo elements never run past
-     it) with `white-space: pre`, an explicit height and line-height that keep the line's height,
-     `position: relative`; the glyphs
+     box: a line too narrow for it cuts it whole at the `…`, nothing of it runs past it; the
+     `white-space: pre` of every bar span stays), an explicit height and line-height that keep the
+     line's height; the glyphs
      invisible (`-webkit-text-fill-color: transparent`, the `color` kept for `currentColor`), so
-     the span keeps the exact length of the `▰▱` meter of that width in the same font and size;
-     `::before` the track: absolutely positioned across the span's full width, 6 px high, centred
-     vertically, `border-radius: 3px`, `background: currentColor`, `opacity: 0.25`; `::after`
-     the fill: the same full-width box with the same radius, full opacity, cut from the right by
-     `clip-path: inset(0 var(--meter-empty) 0 0)`, so the fill is exactly the value's part of the
-     track and keeps the track's rounded left end (its right end straight, rounded only when
-     full); small values stay distinct (1 % ≠ 8 %). The level and item
-     colours already set the span's `color` (`data-color` or an inline hex), so both pseudo
-     elements follow them. Vertical centring is tuned by screenshot so the bar sits on the text's
+     the span keeps the exact length of the `▰▱` meter of that width in the same font and size.
+     The span's own box is the track, 6 px high, centred vertically, `border-radius: 3px`,
+     painted by two backgrounds: the track `color-mix(in srgb, currentColor 25%, transparent)`
+     and over it the fill, a `currentColor` gradient sized `calc(100% - var(--meter-empty))`
+     wide with no repeat, so the fill is exactly the value's part of the track and, clipped by the
+     rounded corners, keeps the track's rounded left end (its right end straight, rounded only
+     when full); small values stay distinct (1 % ≠ 8 %). No positioned pseudo elements or
+     `opacity`, which paint in their own layer past the `…`. The level and item colours already
+     set the span's `color` (`data-color` or an inline hex), so both backgrounds follow them.
+     Vertical centring is tuned by screenshot so the bar sits on the text's
      middle (as the `▰▱` glyphs do now).
    - The meter span keeps `role="meter"` and its `aria-value*` attributes.
 
@@ -171,8 +172,8 @@ and the fill. `bar show` → `barText` → `▰▱`.
 
 ### Task 2: Draw graphic meters in the window (user-facing)
 - [x] `src/renderer/session-bar.ts` `build()`: meter span `data-style` = `item.style ?? 'text'`; a graphic one gets the inline CSS variable `--meter-empty` = `<(1 − value)·100>%`, for a value above 0 at most `calc(100% - 2px)`, `100%` for 0; text, `role="meter"` and `aria-*` unchanged; the header comment
-- [x] `src/renderer/styles.css`: `#session-bar .bar-meter[data-style='graphic']` as `display: inline-block`, `white-space: pre`, explicit height/line-height that keep the line's height, `position: relative`, glyphs transparent (`-webkit-text-fill-color: transparent`, `color` kept); `::before` track (absolute, full width, 6 px high, centred, `border-radius: 3px`, `background: currentColor`, `opacity: 0.25`); `::after` fill (same box, full opacity, `clip-path: inset(0 var(--meter-empty) 0 0)`); tune vertical centring by screenshot against the text and the `▰▱` meter
-- [x] E2E `tests/e2e/session-bar.spec.ts`: `bar set` with a graphic meter (0.42, width 10, yellow), a meter without `style` (width 10), a graphic meter of 0, graphic meters of 0.01 and 0.08: equal widths (±1 px) of graphic and text; painted fill pixels (screenshot clip of the middle row, divided by `devicePixelRatio`, only pixels near the full colour) 42 % (±1 px) of the width; none for 0; 0.01 at least 2 px and less than 0.08; `mindalDebug.bar()` gives `▰▱` for all; screenshot `session-bar-graphic-meters`. A `bar.txt` with `meter style: graphic` and the default lines from `bar report` in a window narrow enough to cut the line: the bar's text ends with `…` and no meter pixels between the `…` and the padding edge; screenshot `session-bar-graphic-narrow`. Existing checks and screenshots unchanged
+- [x] `src/renderer/styles.css`: `#session-bar .bar-meter[data-style='graphic']` as `display: inline-block` (the `white-space: pre` of every bar span kept), explicit height/line-height that keep the line's height, glyphs transparent (`-webkit-text-fill-color: transparent`, `color` kept); the box is the track (6 px high, centred, `border-radius: 3px`), painted by backgrounds: the track `color-mix(in srgb, currentColor 25%, transparent)`, the fill a `currentColor` gradient sized `calc(100% - var(--meter-empty))`; tune vertical centring by screenshot against the text and the `▰▱` meter
+- [x] E2E `tests/e2e/session-bar.spec.ts`: `bar set` with a graphic meter (0.42, width 10, yellow), a meter without `style` (width 10), a graphic meter of 0, graphic meters of 0.01 and 0.08: equal widths (±1 px) of graphic and text; painted fill pixels (screenshot clip of the middle row, divided by `devicePixelRatio`, only pixels near the full colour) 42 % (±1 px) of the width; none for 0; 0.01 at least 2 px and less than 0.08; `mindalDebug.bar()` gives `▰▱` for all; screenshot `session-bar-graphic-meters`. A `bar.txt` with `meter style: graphic` and the default lines from `bar report` in a window narrow enough to cut the line: the `…` is painted (pixels below the meter's box between the meter's start and the padding edge) and no meter pixels on the meter's middle row there; screenshot `session-bar-graphic-narrow`. Existing checks and screenshots unchanged
 - [x] `ARCHITECTURE.md`: the window's drawing of a graphic meter, the E2E line for the new checks
 - [x] `npm run typecheck`, `npm test`, `npm run test:e2e`; look at the screenshots
 
@@ -191,9 +192,9 @@ and the fill. `bar show` → `barText` → `▰▱`.
 - With `meter style: text` the template writes no `style` on its meters. Proposed by: main session. Why: the items, `bar show --json` and the tests stay exactly as today for a user who does not set it.
 - The template's style is one setting line for all its meters, not a per-block suffix. Proposed by: main session. Why: it matches `meters` and `meter width`, and `|` in a block is already its colour.
 - A rounded track about 6 px high, filled smoothly. Proposed by: main session. Why: a 2–3 px line is barely visible in a 28 px bar, a full-height bar outweighs the text, and segments would only redraw `▰▱` and lose the exact fill.
-- The graphic meter's length comes from its own `▰▱` text made transparent, with the track and the fill drawn by `::before` / `::after` over it. Proposed by: architect. Why: the length equals the text meter's on every OS even where the glyphs come from a fallback font, `mindalDebug.bar()` keeps `▰▱`, and `refresh()` writing the text cannot remove the drawing.
+- The graphic meter's length comes from its own `▰▱` text made transparent, with the track and the fill drawn by `::before` / `::after` over it. Proposed by: architect. Why: the length equals the text meter's on every OS even where the glyphs come from a fallback font, `mindalDebug.bar()` keeps `▰▱`, and `refresh()` writing the text cannot remove the drawing. Superseded by the last decision (backgrounds instead of pseudo elements).
 - The graphic meter is an `inline-block`. Proposed by: architect. Why: a line too narrow for it is cut at the `…` with the meter hidden whole; on an inline span the pseudo elements would run past the `…`.
-- The fill is the full track box cut from the right by `clip-path` (exact part, 2 px minimum above 0), not a rounded dot of at least 6 px. Proposed by: user agent. Why: a 6 px minimum made 1 %–8 % look the same, the range watched most.
+- The fill is the full track box cut from the right by `clip-path` (exact part, 2 px minimum above 0), not a rounded dot of at least 6 px. Proposed by: user agent. Why: a 6 px minimum made 1 %–8 % look the same, the range watched most. Superseded by the last decision (backgrounds instead of pseudo elements).
 - `bar show` and the window's text for tests print a graphic meter as `▰▱`. Proposed by: main session. Why: plain text has no graphics, and the same text for both styles keeps scripts and the skill's examples valid.
 - The E2E measures painted pixels (divided by `devicePixelRatio`, only pixels near the full colour), not element boxes. Proposed by: architect. Why: Chromium keeps an ellipsis-hidden inline-block in layout past the edge, and the fill is a clip, not a box.
 - `ARCHITECTURE.md` describes the window's graphic meter from Task 1 on, before Task 2 draws it. Proposed by: review (declined by main session). Why: all three tasks land in one pull request, so `main` never has the text without the drawing.
