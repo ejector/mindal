@@ -47,7 +47,7 @@ const api: MindalApi = {
     }),
   onSelect: (listener) =>
     listen<SelectMessage>(SELECT_CHANNEL, (message) => {
-      if (message && typeof message === 'object' && typeof message.session === 'string') listener({ session: message.session });
+      if (message && typeof message === 'object' && typeof message.session === 'string') listener({ session: message.session, shown: message.shown === true });
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);

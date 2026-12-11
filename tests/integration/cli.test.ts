@@ -188,7 +188,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
   it('fails session select without a window (exit 1), an unknown session with 3', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'select-ws', '--cwd', home]);
     const session = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'pick']);
-    expect(await jsonError(['session', 'select', session.id])).toEqual({ exit: 1, code: 'internal', message: 'Mindal has no window' });
+    expect(await jsonError(['session', 'select', session.id])).toEqual({ exit: 1, code: 'no_window', message: 'Mindal has no window' });
     const plain = await cli(['session', 'select', 'pick', '--workspace', 'select-ws']);
     expect(plain).toMatchObject({ code: 1, stdout: '' });
     expect(plain.stderr).toContain('Mindal has no window');

@@ -20,6 +20,11 @@ export const SELECT_CHANNEL = 'mindal:select';
 /** The session `SELECT_CHANNEL` asks the window to select. */
 export interface SelectMessage {
   session: SessionId;
+  /**
+   * Main has just shown the hidden or minimized window (`showInactive`), which moved the page's
+   * focus to its first button: the terminal takes the keyboard back.
+   */
+  shown: boolean;
 }
 
 /** What the window sends for Enter (`session.input`): in a locked session it unlocks it and is not sent. */

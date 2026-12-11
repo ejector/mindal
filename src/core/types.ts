@@ -204,7 +204,7 @@ export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 // ---------------------------------------------------------------------------------------------
 // Errors
 
-export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'internal'] as const;
+export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'no_window', 'internal'] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export interface ErrorPayload {

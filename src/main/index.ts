@@ -56,9 +56,28 @@ let confirmingQuit = false;
 let quitting = false;
 /** The shutdown that ends with the exit, once started. */
 let exiting: Promise<void> | null = null;
+/** The main window's page for `mindal session select`: loaded or not, and the selection waiting for it. */
+let selectPage: { ready: boolean; pending: SelectMessage | null } = { ready: false, pending: null };
 
 function openWindow(): BrowserWindow {
-  return createMainWindow({ page, quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
+  const window = createMainWindow({ page, quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
+  // Whether the page can receive a selection: not while it loads (at start, a reload after a
+  // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:
+  // `main.ts` has no top-level await), the selection that waited is sent.
+  selectPage = { ready: false, pending: null };
+  const target = selectPage;
+  const contents = window.webContents;
+  contents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) target.ready = false;
+  });
+  contents.on('render-process-gone', () => (target.ready = false));
+  contents.on('did-finish-load', () => {
+    target.ready = true;
+    const message = target.pending;
+    target.pending = null;
+    if (message && !window.isDestroyed()) contents.send(SELECT_CHANNEL, message);
+  });
+  return window;
 }
 
 function showWindow(): void {
@@ -84,10 +103,13 @@ function reveal(window: BrowserWindow): void {
  */
 function selectInWindow(session: SessionId): void {
   const window = mainWindow;
-  if (quitting || !window || window.isDestroyed()) throw new MindalError('internal', 'Mindal has no window');
-  if (!window.isVisible() || window.isMinimized()) window.showInactive();
-  const message: SelectMessage = { session };
-  window.webContents.send(SELECT_CHANNEL, message);
+  if (quitting || !window || window.isDestroyed()) throw new MindalError('no_window', 'Mindal has no window');
+  const shown = !window.isVisible() || window.isMinimized();
+  if (shown) window.showInactive();
+  const message: SelectMessage = { session, shown };
+  // A page that is not ready gets the last selection once it has loaded.
+  if (selectPage.ready) window.webContents.send(SELECT_CHANNEL, message);
+  else selectPage.pending = message;
 }
 
 /** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */

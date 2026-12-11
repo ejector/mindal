@@ -768,7 +768,7 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext, on
     // The window selects the session (and shows itself when hidden); run-core has no window.
     'session.select': (p) => {
       const session = model.resolveSession(p);
-      if (!onSelect) throw new MindalError('internal', 'Mindal has no window');
+      if (!onSelect) throw new MindalError('no_window', 'Mindal has no window');
       onSelect(session.id);
       return session;
     },

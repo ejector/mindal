@@ -111,7 +111,7 @@ window draws under the selected session's terminal; plan in
   window's fold arrow) sets `folded` (`session.updated` on a change, saved). `session.select
   {session, workspace?}` (`mindal session select`) is the core's, not the Model's: it resolves
   the session and hands its ID to `CoreOptions.onSelect` (the window selects it, unfolding its
-  ancestors); without `onSelect` (run-core) it fails with `internal` `Mindal has no window`.
+  ancestors); without `onSelect` (run-core) it fails with `no_window` `Mindal has no window` (exit 1).
   `treeOrder(ids,
   parentOf)` puts a list in pre-order (also used when loading `state.json`).
 - Statuses: `working`, `blocked`, `done`, `error`, `idle`. `blocked`/`done` reset to `idle` when
@@ -560,8 +560,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the core with the API (`MINDAL_TEST_SHELL` as the shell override, like run-core) and writes
   the Electron shim in `beforeStart`, then registers the IPC handlers and opens the window. Its
   `onSelect` (`session.select`) shows a hidden or minimized window with `showInactive()` (no
-  focus taken from another app) and sends `mindal:select`; with no window (quitting) it fails
-  with `Mindal has no window`. A
+  focus taken from another app) and sends `mindal:select`; while the page is not ready (loading at
+  start, reloading after a crash or View → Reload, its renderer gone) the last selection waits and
+  is sent at the page's `did-finish-load`. With no window (quitting) it fails with `no_window`
+  `Mindal has no window`. A
   failed start (any of these steps) shows an error box, stops what already started and exits 1.
   `MINDAL_TEST_MAX_PENDING_CHARS` and `MINDAL_TEST_MAX_UNACKED_CHARS` lower the output
   flow-control limits (E2E tests force a resync with them). It installs the app menu
@@ -695,11 +697,14 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `(session, chars)` parsed); `mindal:command` (main → window: an `AppCommand` from the menu,
   `src/preload/commands.ts`); `mindal:window-state` (`WINDOW_STATE_CHANNEL`, main → window:
   `{fullScreen}` when the window enters or leaves full screen; the preload's `onWindowState`);
-  `mindal:select` (`SELECT_CHANNEL`, main → window: `{session}` from `mindal session select`;
-  the preload's `onSelect`: the renderer waits for the session to be known, unfolds its folded
-  ancestors (`session.fold false`), selects it and gives the terminal the keyboard unless a text
-  field has it (a window shown by `showInactive()` moves the page's focus to its first button);
-  selected by an agent, its blocked/done counts as seen only while the window has the focus).
+  `mindal:select` (`SELECT_CHANNEL`, main → window: `{session, shown}` from `mindal session
+  select`, `shown` when main has just shown the hidden or minimized window; the preload's
+  `onSelect`: the renderer waits for the session to be known (only the latest request is
+  applied), unfolds its folded ancestors (`session.fold false`) and selects it; the keyboard
+  follows the usual rule (the sidebar keeps it), except that with `shown` the terminal takes it
+  unless a text field has it (a window shown by `showInactive()` moves the page's focus to its
+  first button); selected by an agent, its blocked/done counts as seen only while the window has
+  the focus).
   One `WindowBridge` per window contents; a reload (a main-frame
   `did-start-navigation` to the app's page) or a crashed renderer resets it, its destruction
   disposes it. Only the app's page is answered: `mindal:invoke` and `mindal:ack` from a frame
@@ -1032,7 +1037,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   closed while waiting is `not_found`; `timeoutMs` (none if absent, at most 2147483647) gives
   `timeout`; the client closing the connection cancels the wait.
 - NDJSON: request `{id, method, params}` → `{id, result}` or `{id, error: {code, message}}`;
-  error codes `invalid_params`, `not_found`, `ambiguous`, `timeout`, `exited`, `internal`.
+  error codes `invalid_params`, `not_found`, `ambiguous`, `timeout`, `exited`, `no_window`
+  (`session.select` without a window), `internal`.
   Lines are split on newline bytes (UTF-8 safe); blank lines are skipped, an invalid JSON line
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection. A result of
@@ -1168,7 +1174,7 @@ result object (the items for `bar show`, `{reported}` for `bar report`, `{path, 
 `{"error": {"code", "message"}}` on stdout; without it errors go to stderr as
 `mindal: <message>` (usage errors add a pointer to `--help`). Error codes are the protocol's plus
 `not_running`; exit codes: `invalid_params` 2, `not_found` and `ambiguous` 3, `not_running` 4,
-everything else (`timeout`, `exited`, `internal`, a lost connection) 1. `src/cli/client.ts` finds the socket (`MINDAL_SOCKET`, else `<dataDir>/socket-path`
+everything else (`timeout`, `exited`, `no_window`, `internal`, a lost connection) 1. `src/cli/client.ts` finds the socket (`MINDAL_SOCKET`, else `<dataDir>/socket-path`
 with the data folder rule below; when nothing listens on `MINDAL_SOCKET`, e.g. a background
 Claude session's environment from an earlier run, `connectDiscovered` tries the path in
 `socket-path` once if it differs; a missing file, socket or a refused connection is

@@ -242,7 +242,7 @@ describe('exit codes', () => {
     expect(exitCodeFor('not_found')).toBe(3);
     expect(exitCodeFor('ambiguous')).toBe(3);
     expect(exitCodeFor('not_running')).toBe(4);
-    for (const code of ['timeout', 'exited', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
+    for (const code of ['timeout', 'exited', 'no_window', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
   });
 });
 

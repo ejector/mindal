@@ -86,7 +86,7 @@ describe('session.select', () => {
     const core = await setup();
     const shell = core.model.listSessions(undefined)[0]!;
     await expect(core.dispatch('session.select', { session: shell.id })).rejects.toMatchObject({
-      code: 'internal',
+      code: 'no_window',
       message: 'Mindal has no window',
     });
   });
