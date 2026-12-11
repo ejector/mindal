@@ -15,7 +15,10 @@ export type CommandName =
   | 'session.next'
   | 'session.previous'
   | 'session.number'
-  | 'session.nextAttention';
+  | 'session.nextAttention'
+  | 'view.zoomIn'
+  | 'view.zoomOut'
+  | 'view.zoomReset';
 
 /** A menu command; `number` (1–9) is the session's position in the selected workspace. */
 export interface AppCommand {
@@ -42,6 +45,11 @@ export const SHORTCUTS: readonly Shortcut[] = [
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(
     (n): Shortcut => ({ command: 'session.number', number: n, label: `Session ${n}`, mac: `Cmd+${n}`, other: `Alt+${n}` }),
   ),
+  // The terminals' text size (not the sidebar's or the session bar's). Off macOS these take
+  // Ctrl+=, Ctrl+- (readline's undo) and Ctrl+0 from the programs, as the specification asks.
+  { command: 'view.zoomIn', label: 'Zoom In', mac: 'Cmd+=', other: 'Ctrl+=' },
+  { command: 'view.zoomOut', label: 'Zoom Out', mac: 'Cmd+-', other: 'Ctrl+-' },
+  { command: 'view.zoomReset', label: 'Actual Size', mac: 'Cmd+0', other: 'Ctrl+0' },
 ];
 
 /** Copy and paste (menu roles acting on the terminal's selection and the clipboard). */

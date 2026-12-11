@@ -4,7 +4,7 @@
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { randomBytes } from 'node:crypto';
-import { realpathSync, watch, type FSWatcher } from 'node:fs';
+import { realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
@@ -22,7 +22,8 @@ import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeS
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
-import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
+import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
+import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
@@ -247,9 +248,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
+  /** The active terminal theme (`terminal.theme`), which main's terminals answer colour queries from. */
+  let terminalTheme: TerminalTheme = DARK_THEME;
   const host = new SessionHost({
     ...options.host,
     backend,
+    theme: () => terminalTheme,
     shell: resolveShell(options.shellOverride),
     shellEnv: options.shellEnv,
     loginEnv,
@@ -321,8 +325,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // Started after the steps above that may throw, and before the first read of the settings, so a
   // change saved while the core starts still reaches the Model. Nobody listens yet: the read sends
   // its settings.changed to no one.
-  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
-  model.setSettings(readSettings(dataDir));
+  // Each read resolves the theme and watches the theme file it names.
+  const applySettings = (): void => {
+    const state = readSettings(dataDir);
+    terminalTheme = state.terminalTheme;
+    model.setSettings(state);
+    settingsWatcher.watchTheme(themeFileName(state.values));
+  };
+  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
+  applySettings();
   const unsubscribe = model.subscribe(onEvent);
   try {
     if (loaded.kind === 'loaded') {
@@ -520,15 +531,19 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
  * `settings.yaml` is a symbolic link (into a dotfiles repository), the linked file's folder is
  * watched too: `settings set` and an editor change the linked file there. The link is followed
  * again after each change, so a link made (or pointed elsewhere) while Mindal runs is watched from
- * then on. A watch that fails (or cannot start) is reported and closed alone; the settings stay as
- * they are.
+ * then on. The active theme file (`watchTheme`, after each read) is watched the same way through
+ * its folder `themes/`; a `themes/` folder made later is noticed in the data folder. A watch that
+ * fails (or cannot start) is reported and closed alone; the settings stay as they are.
  */
-function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void } {
+function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void; watchTheme(file: string | null): void } {
   let timer: NodeJS.Timeout | undefined;
   let closed = false;
   let dataWatcher: FSWatcher | null = null;
   /** The linked file's folder, name and watcher (null when it failed) while `settings.yaml` links out of the data folder. */
   let linked: { folder: string; name: string; watcher: FSWatcher | null } | null = null;
+  /** The active theme file's name in `themes/` and its folder's watcher (null while the folder is missing or the watch failed). */
+  let theme: { name: string; watcher: FSWatcher | null } | null = null;
+  const themesFolder = join(dataDir, THEMES_FOLDER);
 
   const settled = (): void => {
     timer = undefined;
@@ -539,25 +554,26 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
       console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
     }
   };
-  const watchFolder = (folder: string, name: string): FSWatcher | null => {
+  const watchFolder = (folder: string, names: readonly string[]): FSWatcher | null => {
     try {
       const watcher = watch(folder, { persistent: false }, (_event, filename) => {
         // Some platforms give no file name: any change may be the settings then.
-        if (filename !== null && filename.toString() !== name) return;
+        if (filename !== null && !names.includes(filename.toString())) return;
         clearTimeout(timer);
         timer = setTimeout(settled, debounceMs);
         timer.unref();
       });
       watcher.on('error', (error) => {
-        // Only this watch stops: the data folder's (or the linked folder's) goes on.
-        console.error(`Mindal: watching ${join(folder, name)} stopped:`, error);
+        // Only this watch stops: the data folder's (or the linked or themes folder's) goes on.
+        console.error(`Mindal: watching ${join(folder, names[0]!)} stopped:`, error);
         watcher.close();
         if (dataWatcher === watcher) dataWatcher = null;
         if (linked?.watcher === watcher) linked.watcher = null;
+        if (theme?.watcher === watcher) theme.watcher = null;
       });
       return watcher;
     } catch (error) {
-      console.error(`Mindal: watching ${join(folder, name)} failed:`, error);
+      console.error(`Mindal: watching ${join(folder, names[0]!)} failed:`, error);
       return null;
     }
   };
@@ -578,10 +594,25 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
     const name = target === null ? null : basename(target);
     if (folder === (linked?.folder ?? null) && name === (linked?.name ?? null)) return;
     linked?.watcher?.close();
-    linked = folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, name) };
+    linked = folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, [name]) };
+  };
+  /** Watches `themes/` for this theme file (null: a built-in theme, nothing to watch); a missing folder is tried again at the next call. */
+  const watchTheme = (file: string | null): void => {
+    if (closed) return;
+    if (theme !== null && theme.name === file && theme.watcher !== null) return;
+    theme?.watcher?.close();
+    theme = null;
+    if (file === null) return;
+    let folderThere = false;
+    try {
+      folderThere = statSync(themesFolder).isDirectory();
+    } catch {
+      // Missing: the data folder's watch notices `themes/` when it is made.
+    }
+    theme = { name: file, watcher: folderThere ? watchFolder(themesFolder, [file]) : null };
   };
 
-  dataWatcher = watchFolder(dataDir, SETTINGS_FILE);
+  dataWatcher = watchFolder(dataDir, [SETTINGS_FILE, THEMES_FOLDER]);
   followLink();
   return {
     close: () => {
@@ -591,7 +622,10 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
       dataWatcher = null;
       linked?.watcher?.close();
       linked = null;
+      theme?.watcher?.close();
+      theme = null;
     },
+    watchTheme,
   };
 }
 

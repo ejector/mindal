@@ -14,7 +14,7 @@ import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBar
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
-import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
+import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath, withTerminalTheme } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
@@ -843,7 +843,7 @@ export const COMMANDS: Command[] = [
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
       // Through a symbolic link to the linked file, so the link stays.
       atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
-      const state = parseSettings(edited);
+      const state = withTerminalTheme(dataDir, parseSettings(edited));
       const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
       return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };
     },
@@ -879,7 +879,7 @@ export const COMMANDS: Command[] = [
 
 const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
 
-/** The settings file's text (null when there is none) and the settings it gives; a file that cannot be read is an error. */
+/** The settings file's text (null when there is none) and the settings it gives (the theme file read); a file that cannot be read is an error. */
 function readSettingsFile(dataDir: string): { text: string | null; state: SettingsState } {
   let text: string | null;
   try {
@@ -887,7 +887,7 @@ function readSettingsFile(dataDir: string): { text: string | null; state: Settin
   } catch (error) {
     throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
   }
-  return { text, state: parseSettings(text ?? '') };
+  return { text, state: withTerminalTheme(dataDir, parseSettings(text ?? '')) };
 }
 
 /** A file's permission bits, or undefined when it does not exist. */

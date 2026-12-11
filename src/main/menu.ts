@@ -95,6 +95,11 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         { id: 'view.reload', role: 'reload', accelerator: acceleratorFor(RELOAD_ACCELERATOR, platform) },
         { id: 'view.toggleDevTools', role: 'toggleDevTools', accelerator: acceleratorFor(DEVTOOLS_ACCELERATOR, platform) },
         { type: 'separator' },
+        // The terminals' text size (the window's own commands, not the page zoom roles).
+        item('view.zoomReset'),
+        item('view.zoomIn'),
+        item('view.zoomOut'),
+        { type: 'separator' },
         // F11 is Electron's default for the role off macOS: written out so that the installed
         // menu carries it and the page menu can show it.
         mac

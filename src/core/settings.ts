@@ -9,11 +9,14 @@ import { dirname, join, resolve } from 'node:path';
 import { isAlias, isMap, isScalar, isSeq, parse, parseDocument, type Document } from 'yaml';
 import { atomicWrite } from './atomic-write';
 import { defaultSettings, sameValue, SETTINGS, showValue, type SettingSpec, type SettingValue } from './settings-table';
-import { MindalError, type SettingsState } from './types';
+import { builtInTheme, DARK_THEME, parseThemeFile } from './terminal-theme';
+import { MindalError, type AppSettings, type SettingsState } from './types';
 
 export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
 
 export const SETTINGS_FILE = 'settings.yaml';
+/** The folder of the theme files `terminal.theme` names (`<data folder>/themes/<name>.json`). */
+export const THEMES_FOLDER = 'themes';
 
 /**
  * A value as YAML source: a number or a boolean as is, a list as a flow sequence (`[a, b]`), a
@@ -100,9 +103,16 @@ function keyName(key: unknown): string {
 /**
  * The settings in a file's text. Broken YAML, a root or section that is not a map, an unknown key
  * or a wrong value each give an error naming the file and the problem; a wrong value gives that
- * setting's default, broken YAML all the defaults. An empty file is all defaults.
+ * setting's default, broken YAML all the defaults. An empty file is all defaults. The terminal
+ * theme is the built-in one `terminal.theme` names, else `dark` (`withTerminalTheme` reads a theme
+ * file).
  */
 export function parseSettings(text: string): SettingsState {
+  const state = parseSettingsValues(text);
+  return { ...state, terminalTheme: { ...(builtInTheme(state.values.terminal.theme) ?? DARK_THEME) } };
+}
+
+function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'> {
   const values = defaultSettings();
   const errors: string[] = [];
   const doc = parseYaml(text);
@@ -153,7 +163,11 @@ export function parseSettings(text: string): SettingsState {
  * block the read) throws.
  */
 export function readSettingsText(dataDir: string): string | null {
-  const path = settingsPath(dataDir);
+  return readRegularFile(settingsPath(dataDir));
+}
+
+/** A regular file's text, or null when there is none; anything else (a FIFO, a folder) throws. */
+function readRegularFile(path: string): string | null {
   let fd: number;
   try {
     // Non-blocking: opening a FIFO without a writer would wait; the type is checked on the open file.
@@ -170,14 +184,47 @@ export function readSettingsText(dataDir: string): string | null {
   }
 }
 
-/** The settings in use: the file's, the defaults without a file, the defaults and an error when it cannot be read. */
+/** The settings in use: the file's, the defaults without a file, the defaults and an error when it cannot be read; the theme file read. */
 export function readSettings(dataDir: string): SettingsState {
+  let state: SettingsState;
   try {
     const text = readSettingsText(dataDir);
-    return text === null ? { values: defaultSettings(), errors: [] } : parseSettings(text);
+    state = parseSettings(text ?? '');
   } catch (error) {
-    return { values: defaultSettings(), errors: [`${SETTINGS_FILE}: ${(error as Error).message}; the defaults are used`] };
+    state = { ...parseSettings(''), errors: [`${SETTINGS_FILE}: ${(error as Error).message}; the defaults are used`] };
   }
+  return withTerminalTheme(dataDir, state);
+}
+
+/** The theme file `terminal.theme` names (`<name>.json` in `themes/`), or null for a built-in theme. */
+export function themeFileName(values: AppSettings): string | null {
+  return builtInTheme(values.terminal.theme) ? null : `${values.terminal.theme}.json`;
+}
+
+/**
+ * The settings with the theme file `terminal.theme` names read (a built-in theme needs none): its
+ * colours, or `dark` and a problem when the file is missing, unreadable or not a JSON object; the
+ * file's other problems (an unknown key, a wrong colour) join the errors.
+ */
+export function withTerminalTheme(dataDir: string, state: SettingsState): SettingsState {
+  const file = themeFileName(state.values);
+  if (file === null) return state;
+  const shown = `${THEMES_FOLDER}/${file}`;
+  const fallback = (problem: string): SettingsState => ({
+    ...state,
+    errors: [...state.errors, `${shown}: ${problem}; the dark theme is used`],
+    terminalTheme: { ...DARK_THEME },
+  });
+  let text: string | null;
+  try {
+    text = readRegularFile(join(dataDir, THEMES_FOLDER, file));
+  } catch (error) {
+    return fallback((error as Error).message);
+  }
+  if (text === null) return fallback(`not found (terminal.theme is ${state.values.terminal.theme})`);
+  const parsed = parseThemeFile(text);
+  if (parsed.theme === null) return fallback(parsed.errors.join(', '));
+  return { ...state, errors: [...state.errors, ...parsed.errors.map((e) => `${shown}: ${e}`)], terminalTheme: parsed.theme };
 }
 
 /** Writes the default file when there is none (the first start); true when it wrote it. */

@@ -1,6 +1,7 @@
 // The wire shapes of the model, event names, error codes and `MindalError`. Pure
 // TypeScript without Node APIs, so the renderer can use these types too; `protocol.ts` re-exports
 // everything here.
+import type { TerminalTheme } from './terminal-theme';
 
 // ---------------------------------------------------------------------------------------------
 // Model shapes (as they appear on the wire and in events)
@@ -165,6 +166,11 @@ export interface AppSettings {
 export interface SettingsState {
   values: AppSettings;
   errors: string[];
+  /**
+   * The colours `terminal.theme` names: a built-in theme, or its theme file's (`dark` when the
+   * file is missing or invalid, with the problem in `errors`).
+   */
+  terminalTheme: TerminalTheme;
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -31,6 +31,9 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(parseAccelerator('Alt+3')).toMatchObject({ alt: true, code: 'Digit3' });
     expect(parseAccelerator('Ctrl+Tab')).toMatchObject({ ctrl: true, code: 'Tab' });
     expect(parseAccelerator('F2')).toMatchObject({ ctrl: false, code: 'F2' });
+    expect(parseAccelerator('Cmd+=')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Equal' });
+    expect(parseAccelerator('Ctrl+-')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'Minus' });
+    expect(parseAccelerator('Ctrl+0')).toMatchObject({ ctrl: true, code: 'Digit0' });
   });
 
   it('needs exactly the same modifiers', () => {
@@ -72,8 +75,14 @@ describe('commandFor', () => {
     expect(mac(key('BracketLeft', { metaKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
     expect(mac(key('Digit4', { metaKey: true }))).toEqual({ command: 'session.number', number: 4 });
     expect(mac(key('KeyJ', { metaKey: true }))).toEqual({ command: 'session.nextAttention' });
+    // The terminal's text size.
+    expect(mac(key('Equal', { metaKey: true }, '='))).toEqual({ command: 'view.zoomIn' });
+    expect(mac(key('Minus', { metaKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+    expect(mac(key('Digit0', { metaKey: true }))).toEqual({ command: 'view.zoomReset' });
+    expect(mac(key('Equal', { metaKey: true, shiftKey: true }, '+'))).toBeNull();
     // The other platforms' keys are the program's on macOS.
     expect(mac(key('KeyT', { ctrlKey: true, shiftKey: true }))).toBeNull();
+    expect(mac(key('Equal', { ctrlKey: true }, '='))).toBeNull();
     expect(mac(key('Digit4', { altKey: true }))).toBeNull();
     // Copy and paste are menu roles, not window commands.
     expect(mac(key('KeyC', { metaKey: true }))).toBeNull();
@@ -89,6 +98,11 @@ describe('commandFor', () => {
       expect(other(key('Tab', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
       expect(other(key('Digit9', { altKey: true }))).toEqual({ command: 'session.number', number: 9 });
       expect(other(key('KeyJ', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.nextAttention' });
+      expect(other(key('Equal', { ctrlKey: true }, '='))).toEqual({ command: 'view.zoomIn' });
+      expect(other(key('Minus', { ctrlKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+      expect(other(key('Digit0', { ctrlKey: true }))).toEqual({ command: 'view.zoomReset' });
+      expect(other(key('Equal', { metaKey: true }, '='))).toBeNull();
+      expect(other(key('Digit0', { altKey: true }))).toBeNull();
       // Ctrl+<letter> belongs to the program.
       expect(other(key('KeyT', { ctrlKey: true }))).toBeNull();
       expect(other(key('KeyW', { ctrlKey: true }))).toBeNull();
@@ -112,6 +126,11 @@ describe('isAppShortcut', () => {
     expect(isAppShortcut(key('Tab', { ctrlKey: true }), 'linux')).toBe(true);
     expect(isAppShortcut(key('Digit1', { altKey: true }), 'win32')).toBe(true);
     expect(isAppShortcut(key('KeyR', { ctrlKey: true, shiftKey: true }), 'win32')).toBe(true);
+    // The zoom keys: xterm.js does not send them (Ctrl+- is readline's undo otherwise).
+    expect(isAppShortcut(key('Minus', { ctrlKey: true }, '-'), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Equal', { ctrlKey: true }, '='), 'win32')).toBe(true);
+    expect(isAppShortcut(key('Digit0', { ctrlKey: true }), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Minus', {}, '-'), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyC', { ctrlKey: true }), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyR', { ctrlKey: true }), 'linux')).toBe(false);
     expect(isAppShortcut(key('Tab'), 'linux')).toBe(false);
@@ -119,8 +138,8 @@ describe('isAppShortcut', () => {
   });
 
   it('covers every command and copy/paste on each platform', () => {
-    expect(appAccelerators('darwin')).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9']));
-    expect(appAccelerators('linux')).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9']));
+    expect(appAccelerators('darwin')).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9', 'Cmd+=', 'Cmd+-', 'Cmd+0']));
+    expect(appAccelerators('linux')).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0']));
   });
 });
 
@@ -139,6 +158,8 @@ describe('isAppCommand', () => {
     expect(isAppCommand({ command: 'session.new' })).toBe(true);
     expect(isAppCommand({ command: 'session.number', number: 3 })).toBe(true);
     expect(isAppCommand({ command: 'session.number' })).toBe(false);
+    expect(isAppCommand({ command: 'view.zoomIn' })).toBe(true);
+    expect(isAppCommand({ command: 'view.zoomReset', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);
     expect(isAppCommand({ command: 'session.new', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'app.quit' })).toBe(false);

@@ -115,8 +115,11 @@ src/
                         (`{blocks}` from the status line JSON, `|colour`, empty parts
                         dropped, `{spacer}` segments, mistakes as red items; no Node APIs)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
-                        terminal; the window's xterm.js swallows them (no Node APIs: the
-                        renderer imports it, and the theme colours from it)
+                        terminal, colours from the active theme; the window's xterm.js
+                        swallows them (no Node APIs: the renderer imports it)
+    terminal-theme.ts   the terminal themes: `dark`, `light`, theme files' JSON
+                        (`parseThemeFile`); `settings.ts` reads `<dataDir>/themes/<name>.json`
+                        (no Node APIs: the renderer imports it)
     claude-sessions.ts  the recent Claude Code sessions of a folder for the sidebar's resume
                         submenu: reads `<claude config dir>/projects/<folder>/*.jsonl`, never
                         writes (plain Node; `startCore`'s `claudeConfigDir`, `Core.claudeSessions`);
@@ -161,7 +164,8 @@ src/
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
-                        app-settings.ts (the app settings' CSS variables and message, no DOM),
+                        app-settings.ts (the app settings' CSS variables and message, the
+                        terminal zoom `TerminalZoom`, no DOM),
                         context-menu.ts (the sidebar's context menu items, the Claude sessions
                         submenu and the popup's state, no DOM),
                         popup-menu.ts (the page-drawn context menu's DOM),
@@ -275,7 +279,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
-  `terminalSize(session)` its cols and rows, `bar()` the session bar's text).
+  `terminalSize(session)` its cols and rows, `bar()` the session bar's text, `terminalLook(window,
+  session)` (`look(session)`) its font, text size and background).
+- Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
+  set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
+  (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`
+  (skipped on Windows).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the

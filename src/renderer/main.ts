@@ -14,7 +14,7 @@ import {
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
-import { settingsMessage, settingsProperties } from './app-settings';
+import { settingsMessage, settingsProperties, TerminalZoom } from './app-settings';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
@@ -22,7 +22,7 @@ import { Sidebar } from './sidebar';
 import { SessionBar } from './session-bar';
 import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
-import { TERMINAL_FONT_FAMILY, TerminalArea } from './terminal-view';
+import { DEFAULT_LOOK, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
 import { TitleBar } from './title-bar';
 import { foldedAncestors, shownAs, visibleSessions } from './tree';
@@ -36,7 +36,7 @@ sidebarElement.dataset.platform = api.platform;
 document.documentElement.style.setProperty('--titlebar-height', `${TITLE_BAR_HEIGHT}px`);
 document.documentElement.style.setProperty('--sidebar-bg', TITLE_BAR_COLOR);
 document.documentElement.style.setProperty('--traffic-light-gap', `${TRAFFIC_LIGHT_GAP}px`);
-document.documentElement.style.setProperty('--terminal-font', TERMINAL_FONT_FAMILY);
+document.documentElement.style.setProperty('--terminal-font', DEFAULT_LOOK.fontFamily);
 const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
@@ -66,15 +66,28 @@ function showError(error: unknown): void {
 
 /** Whether settings have been applied (an event that arrives before `app.state` wins over its answer). */
 let settingsKnown = false;
+/** The terminals' text size: `terminal.font-size` and the zoom (not saved). */
+const zoom = new TerminalZoom(DEFAULT_LOOK.fontSize);
+/** The terminals' font and theme from the settings. */
+let look = DEFAULT_LOOK;
+
+/** Gives every terminal the font and theme from the settings and the zoomed size. */
+function applyLook(): void {
+  terminals.setLook({ ...look, fontSize: zoom.size });
+}
 
 /**
  * Applies the app settings: the session bar's height, text size and colour (the terminal area's
- * ResizeObserver refits the shown terminal to the space the bar leaves). The file's problems show
- * at the bottom of the window; settings without problems take away a message about the file.
+ * ResizeObserver refits the shown terminal to the space the bar leaves), the terminals' font,
+ * size and theme (a new `terminal.font-size` ends the zoom). The file's problems show at the
+ * bottom of the window; settings without problems take away a message about the file.
  */
 function applySettings(settings: SettingsState): void {
   settingsKnown = true;
-  for (const [name, value] of settingsProperties(settings.values)) document.documentElement.style.setProperty(name, value);
+  for (const [name, value] of settingsProperties(settings)) document.documentElement.style.setProperty(name, value);
+  zoom.setBase(settings.values.terminal['font-size']);
+  look = { fontFamily: settings.values.terminal['font-family'], fontSize: zoom.size, theme: settings.terminalTheme };
+  applyLook();
   // The text size changes the items' widths without resizing the line: the spacers follow.
   sessionBar.layout();
   const message = settingsMessage(settings);
@@ -331,6 +344,13 @@ function runCommand(command: AppCommand): void {
       if (id !== null) actions.selectSession(id);
       break;
     }
+    case 'view.zoomIn':
+    case 'view.zoomOut':
+      if (zoom.step(command.command === 'view.zoomIn' ? 1 : -1)) applyLook();
+      break;
+    case 'view.zoomReset':
+      if (zoom.reset()) applyLook();
+      break;
     case 'session.nextAttention': {
       // Also a session under a folded one: its parents unfold.
       const id = nextAttention(state.flat(), state.selected);
@@ -407,6 +427,7 @@ Object.defineProperty(window, 'mindalDebug', {
     terminalSize: (session: SessionId): { cols: number; rows: number } | null => terminals.view(session)?.size ?? null,
     bar: (): string => sessionBar.text(),
     cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
+    look: (session: SessionId): { fontFamily: string; fontSize: number; background: string } | null => terminals.view(session)?.look ?? null,
   },
 });
 

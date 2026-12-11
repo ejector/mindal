@@ -641,6 +641,22 @@ describe('mindal CLI without a running Mindal', () => {
     expect(shown.stdout).toContain('Problems:\n  settings.yaml: All mapping items must start at the same column at line 3, column 1; the defaults are used');
   });
 
+  it('names a missing or broken theme file in settings set and settings', async () => {
+    const settingsDir = join(root, 'settings-theme');
+    const path = join(settingsDir, 'settings.yaml');
+    const senv = { MINDAL_DATA_DIR: settingsDir };
+    expect(await ok(['settings', 'set', 'terminal.theme', 'paper'], { env: senv })).toBe(
+      `terminal.theme set in ${path}\nthemes/paper.json: not found (terminal.theme is paper); the dark theme is used`,
+    );
+    mkdirSync(join(settingsDir, 'themes'));
+    writeFileSync(join(settingsDir, 'themes', 'paper.json'), '{"background": "#fff", "glow": "#000"}');
+    expect(await ok(['settings'], { env: senv })).toContain('Problems:\n  themes/paper.json: unknown key glow');
+    writeFileSync(join(settingsDir, 'themes', 'paper.json'), '{"background": "#fff"}');
+    expect(await json(['settings'], { env: senv })).toMatchObject({ errors: [] });
+    // A bad theme name is refused before anything is written.
+    expect((await cli(['settings', 'set', 'terminal.theme', '../x'], { env: senv })).code).toBe(2);
+  });
+
   it('settings set writes through a symbolic link, which stays a link', async () => {
     const settingsDir = join(root, 'settings-link');
     const dotfiles = join(root, 'dotfiles');

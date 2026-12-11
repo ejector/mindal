@@ -15,6 +15,7 @@ import type { Env, PtyBackend, PtyProcess } from './pty-backend';
 import { execPlan, shellIntegration, shellKind, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 import { answerColorQueries, type TerminalColors } from './terminal-queries';
+import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 // Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
 type HeadlessExports = typeof import('@xterm/headless');
@@ -83,6 +84,8 @@ export interface SessionHostOptions {
   /** Upper bound of exec readiness after the first output (see `EXEC_READY_MAX_MS`). */
   execReadyMaxMs?: number;
   platform?: NodeJS.Platform;
+  /** The active terminal theme (`terminal.theme`): colour queries are answered from it; default `dark`. */
+  theme?: () => TerminalTheme;
   events?: SessionHostEvents;
 }
 
@@ -189,7 +192,7 @@ export class HostedSession {
     // Replies to the program's queries (cursor position, device attributes, colours) come from here,
     // locked or not, shown or not; the window's xterm.js answers none (terminal-queries.ts).
     this.terminal.onData((data) => this.input(data));
-    this.colors = answerColorQueries(this.terminal.parser, (data) => this.input(data));
+    this.colors = answerColorQueries(this.terminal.parser, (data) => this.input(data), () => host.theme());
     // A closed session still parses output during the kill grace period: report nothing then.
     this.terminal.onTitleChange((title) => {
       if (!this.killRequested) host.report('onTitle', this.id, title);
@@ -684,6 +687,11 @@ export class SessionHost {
     this.promptSettleMs = options.promptSettleMs ?? PROMPT_SETTLE_MS;
     this.execReadyMaxMs = options.execReadyMaxMs ?? EXEC_READY_MAX_MS;
     this.home = options.home ?? homedir();
+  }
+
+  /** The active terminal theme, which colour queries are answered from. */
+  theme(): TerminalTheme {
+    return this.options.theme?.() ?? DARK_THEME;
   }
 
   /** Calls an event callback; an error it throws is reported and does not fail the caller. */

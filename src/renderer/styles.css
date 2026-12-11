@@ -7,7 +7,11 @@
   --sidebar-bg: #252526;
   /* macOS: the traffic lights' gap in the bar; main.ts sets it from TRAFFIC_LIGHT_GAP. */
   --traffic-light-gap: 78px;
+  /* The terminal theme's background (the terminal area's inset): main.ts sets it from the
+     settings (`terminal.theme`); this is the dark theme's. */
   --terminal-bg: #1e1e1e;
+  /* Text fields in the sidebar keep a dark background whatever the terminal theme. */
+  --input-bg: #1e1e1e;
   --border: #333;
   --text: #ccc;
   --text-dim: #8a8a8a;
@@ -523,7 +527,7 @@ body {
   min-width: 0;
   font: inherit;
   color: var(--text);
-  background: var(--terminal-bg);
+  background: var(--input-bg);
   border: 1px solid var(--accent);
   border-radius: 2px;
   padding: 0 3px;

@@ -9,6 +9,7 @@ import { splitShellWords } from './shell';
 import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
 import { isClaudeSessionId } from './claude-sessions';
 import { defaultSettings } from './settings-table';
+import { DARK_THEME } from './terminal-theme';
 import {
   MindalError,
   STATUS_STATES,
@@ -260,7 +261,7 @@ export class Model {
   private settings: SettingsState;
 
   constructor(options: ModelOptions = {}) {
-    this.settings = { values: defaultSettings(), errors: [] };
+    this.settings = { values: defaultSettings(), errors: [], terminalTheme: { ...DARK_THEME } };
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);

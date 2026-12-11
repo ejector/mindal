@@ -1,19 +1,16 @@
 // Replies to a program's terminal queries. Main's headless terminal answers every query: device
 // attributes (DA1, DA2), status and cursor position reports (DSR), mode and setting reports
 // (DECRQM, DECRQSS) on its own, and the colour queries (OSC 4, 10, 11, 12) through
-// `answerColorQueries`, with the window's colours. So a query gets its reply whether or not the
-// window shows the session and whether or not an agent locked it. The window's xterm.js swallows
-// the same queries (`swallowQueries`), so a shown session gets exactly one reply. Colours a
-// program set reach the window with its snapshot (`TerminalColors.windowSequences`).
+// `answerColorQueries`, with the active theme's colours (`terminal.theme`). So a query gets its
+// reply whether or not the window shows the session and whether or not an agent locked it. The
+// window's xterm.js swallows the same queries (`swallowQueries`), so a shown session gets exactly
+// one reply. Colours a program set reach the window with its snapshot
+// (`TerminalColors.windowSequences`).
 // No Node APIs and no xterm imports: the renderer imports this module too.
+import { ANSI_COLOR_KEYS, DARK_THEME, type TerminalTheme } from './terminal-theme';
 
-/** The window's terminal colours; main reports them for OSC 10/11/12 queries. */
-export const TERMINAL_THEME = {
-  background: '#1e1e1e',
-  foreground: '#cccccc',
-  cursor: '#cccccc',
-  selectionBackground: '#264f78',
-} as const;
+/** The `dark` theme's colours, the window's before themes were a setting (`DARK_THEME`). */
+export const TERMINAL_THEME = DARK_THEME;
 
 /** The part of an xterm.js (or @xterm/headless) parser this module uses. */
 export interface QueryParser {
@@ -52,13 +49,15 @@ function hexRgb(hex: string): Rgb {
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 }
 
-/** xterm.js's default 256-colour palette (the window's theme does not change it). */
-function defaultPalette(): Rgb[] {
-  const base = [
-    '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
-    '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
-  ];
-  const colors: Rgb[] = base.map(hexRgb);
+/** xterm.js's default 16 ANSI colours. */
+const XTERM_ANSI = [
+  '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
+  '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
+];
+
+/** The 256-colour palette of a theme: its ANSI colours (xterm.js's where it sets none), then xterm.js's cube and greys. */
+function defaultPalette(theme: TerminalTheme): Rgb[] {
+  const colors: Rgb[] = ANSI_COLOR_KEYS.map((key, i) => hexRgb(theme[key] ?? XTERM_ANSI[i]!));
   const steps = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
   for (let i = 0; i < 216; i++) colors.push([steps[Math.floor(i / 36) % 6]!, steps[Math.floor(i / 6) % 6]!, steps[i % 6]!]);
   for (let i = 0; i < 24; i++) {
@@ -68,8 +67,8 @@ function defaultPalette(): Rgb[] {
   return colors;
 }
 
-function defaultSpecial(): Rgb[] {
-  return [hexRgb(TERMINAL_THEME.foreground), hexRgb(TERMINAL_THEME.background), hexRgb(TERMINAL_THEME.cursor)];
+function defaultSpecial(theme: TerminalTheme): Rgb[] {
+  return [hexRgb(theme.foreground), hexRgb(theme.background), hexRgb(theme.cursor)];
 }
 
 /** An X11 colour spec as xterm.js parses it (`rgb:h/h/h` with 1-4 digits, `#RGB` … `#RRRRGGGGBBBB`), or undefined. */
@@ -107,23 +106,33 @@ export function rgbReply(color: Rgb): string {
 const ST = '\x1b\\';
 
 /**
- * A session's colours as the program sees them: the window's theme and xterm.js's palette, changed
- * by the program's own OSC 4/10/11/12 sets and restored by OSC 104/110/111/112.
+ * A session's colours as the program sees them: the active theme's (with xterm.js's palette where
+ * the theme sets no ANSI colours), changed by the program's own OSC 4/10/11/12 sets and restored by
+ * OSC 104/110/111/112. Only the program's sets are kept: a colour it never set follows the theme,
+ * also when the theme changes.
  */
 export class TerminalColors {
-  private readonly palette = defaultPalette();
-  private readonly special = defaultSpecial();
+  /** Palette colours the program set, by index. */
+  private readonly palette = new Map<number, Rgb>();
+  /** Foreground, background and cursor colours the program set, by `Special`. */
+  private readonly special = new Map<number, Rgb>();
+
+  /** `theme`: the active theme, asked for at each query. */
+  constructor(private readonly theme: () => TerminalTheme = () => DARK_THEME) {}
 
   /** OSC 4 `index;spec` pairs: sets each colour, or returns its report for a `?` spec. */
   indexed(data: string): string[] {
     const replies: string[] = [];
     const slots = data.split(';');
+    let defaults: Rgb[] | undefined;
     for (let i = 0; i + 1 < slots.length; i += 2) {
       const index = /^\d+$/.test(slots[i]!) ? Number(slots[i]) : -1;
       if (index < 0 || index > 255) continue;
       const spec = slots[i + 1]!;
-      if (spec === '?') replies.push(`\x1b]4;${index};${rgbReply(this.palette[index]!)}${ST}`);
-      else this.set(this.palette, index, spec);
+      if (spec === '?') {
+        defaults ??= defaultPalette(this.theme());
+        replies.push(`\x1b]4;${index};${rgbReply(this.palette.get(index) ?? defaults[index]!)}${ST}`);
+      } else this.set(this.palette, index, spec);
     }
     return replies;
   }
@@ -134,7 +143,7 @@ export class TerminalColors {
     data.split(';').forEach((spec, i) => {
       const which = first + i;
       if (which >= SPECIAL_COUNT) return;
-      if (spec === '?') replies.push(`\x1b]${10 + which};${rgbReply(this.special[which]!)}${ST}`);
+      if (spec === '?') replies.push(`\x1b]${10 + which};${rgbReply(this.special.get(which) ?? defaultSpecial(this.theme())[which]!)}${ST}`);
       else this.set(this.special, which, spec);
     });
     return replies;
@@ -142,36 +151,42 @@ export class TerminalColors {
 
   /** OSC 104: restores the listed palette colours, or all of them without a list. */
   restoreIndexed(data: string): void {
-    const defaults = defaultPalette();
-    const indexes = data === '' ? defaults.map((_, i) => i) : data.split(';').filter((s) => /^\d+$/.test(s)).map(Number);
-    for (const index of indexes) if (index <= 255) this.palette[index] = defaults[index]!;
+    if (data === '') {
+      this.palette.clear();
+      return;
+    }
+    for (const index of data.split(';').filter((s) => /^\d+$/.test(s)).map(Number)) this.palette.delete(index);
   }
 
   /** OSC 110/111/112: restores the foreground, background or cursor colour. */
   restoreDynamic(which: Special): void {
-    this.special[which] = defaultSpecial()[which]!;
+    this.special.delete(which);
   }
 
   /**
    * The sequences that give the window's terminal these colours: restores of every colour (OSC 104,
    * 110, 111, 112: a resynced window may hold older ones), then sets of the colours that differ from
-   * the defaults. A window snapshot starts with them, as addon-serialize writes no colours.
+   * the theme's. A window snapshot starts with them, as addon-serialize writes no colours.
    */
   windowSequences(): string {
     let out = `\x1b]104${ST}\x1b]110${ST}\x1b]111${ST}\x1b]112${ST}`;
-    const palette = defaultPalette();
-    const changed = this.palette.flatMap((color, i) => (sameRgb(color, palette[i]!) ? [] : [`${i};${rgbReply(color)}`]));
+    const theme = this.theme();
+    const palette = defaultPalette(theme);
+    const changed = [...this.palette]
+      .sort(([a], [b]) => a - b)
+      .flatMap(([i, color]) => (sameRgb(color, palette[i]!) ? [] : [`${i};${rgbReply(color)}`]));
     if (changed.length > 0) out += `\x1b]4;${changed.join(';')}${ST}`;
-    const special = defaultSpecial();
-    this.special.forEach((color, i) => {
-      if (!sameRgb(color, special[i]!)) out += `\x1b]${10 + i};${rgbReply(color)}${ST}`;
-    });
+    const special = defaultSpecial(theme);
+    for (let i = 0; i < SPECIAL_COUNT; i++) {
+      const color = this.special.get(i);
+      if (color && !sameRgb(color, special[i]!)) out += `\x1b]${10 + i};${rgbReply(color)}${ST}`;
+    }
     return out;
   }
 
-  private set(colors: Rgb[], index: number, spec: string): void {
+  private set(colors: Map<number, Rgb>, index: number, spec: string): void {
     const color = parseColorSpec(spec);
-    if (color) colors[index] = color;
+    if (color) colors.set(index, color);
   }
 }
 
@@ -183,11 +198,12 @@ function isColorQuery(ident: number, data: string): boolean {
 }
 
 /**
- * Main: answers the colour queries with the session's colours (`reply` writes to the program);
- * the headless terminal answers the other queries on its own (its `onData`).
+ * Main: answers the colour queries with the session's colours over the active theme (`theme`;
+ * `reply` writes to the program); the headless terminal answers the other queries on its own (its
+ * `onData`).
  */
-export function answerColorQueries(parser: QueryParser, reply: (data: string) => void): TerminalColors {
-  const colors = new TerminalColors();
+export function answerColorQueries(parser: QueryParser, reply: (data: string) => void, theme: () => TerminalTheme = () => DARK_THEME): TerminalColors {
+  const colors = new TerminalColors(theme);
   const send = (replies: string[]): boolean => {
     for (const data of replies) reply(data);
     return true;

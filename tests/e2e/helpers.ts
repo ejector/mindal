@@ -177,6 +177,19 @@ interface MindalDebug {
   terminalSize(session: string): { cols: number; rows: number } | null;
   /** The session bar's text ('' when hidden). */
   bar(): string;
+  /** The font, text size and background colour of the session's terminal (null when the window has not opened it). */
+  look(session: string): TerminalLook | null;
+}
+
+export interface TerminalLook {
+  fontFamily: string;
+  fontSize: number;
+  background: string;
+}
+
+/** The font, text size and background of the session's terminal in the window (null when not opened). */
+export function terminalLook(window: Page, session: string): Promise<TerminalLook | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.look(id), session);
 }
 
 /** The ID of the session selected in the window. */
