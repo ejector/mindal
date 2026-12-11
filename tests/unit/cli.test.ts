@@ -23,7 +23,7 @@ import {
   UsageError,
   type Parsed,
 } from '../../src/cli/main';
-import { barText } from '../../src/core/bar';
+import { barText, parseBarItems } from '../../src/core/bar';
 import type { Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
 
@@ -216,6 +216,14 @@ describe('parseArgs', () => {
     expect(write.kind === 'help' && write.text).toMatch(/does NOT press Enter/);
     const wait = parseArgs(['session', 'wait', '--help']);
     expect(wait.kind === 'help' && wait.text).toContain('(--status <list> | --exit)');
+  });
+
+  it('gives a graphic meter example in the bar set help that parses with its style', () => {
+    const help = parseArgs(['bar', 'set', '--help']);
+    const text = help.kind === 'help' ? help.text : '';
+    const item = /^\s*(\{"type": "meter"[^}]*"style": "graphic"\})/m.exec(text)?.[1];
+    expect(item).toBeDefined();
+    expect(parseBarItems([JSON.parse(item ?? '')])).toEqual([expect.objectContaining({ type: 'meter', style: 'graphic' })]);
   });
 
   it('rejects bad arguments with a usage error pointing to the right help', () => {

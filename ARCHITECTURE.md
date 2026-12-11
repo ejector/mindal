@@ -1050,10 +1050,10 @@ the session first: a question such as the folder trust prompt, or a shell prompt
 the user instead of waiting again; after `blocked` tell the user and wait for `working,done`), follow-up messages, `read`,
 `status set`, the session bar (the `bar` commands, the item format, the bar template with its
 kinds, blocks, colours, escapes and settings (`meter style: graphic` for drawn meters, `▰▱` in
-`bar show`), a check of an edit by feeding `bar report` a JSON, example edits, the recipe for a status line of the user's own; the app settings (`settings.yaml`,
-`mindal settings`, the keys, where each bar setting lives); `tests/unit/skill-bar.test.ts`
-checks its default template, block examples, example edits, graphic meter item and recipe
-against the code),
+`bar show`), a check of an edit by feeding `bar report` a JSON, example edits, the recipe for
+a status line of the user's own; the app settings (`settings.yaml`, `mindal settings`, the
+keys, where each bar setting lives); `tests/unit/skill-bar.test.ts` checks its default
+template, block examples, example edits, graphic meter item and recipe against the code),
 `--json` and exit codes. `setup claude` (`src/cli/setup-claude.ts`, works without
 a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
 

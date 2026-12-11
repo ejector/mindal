@@ -329,8 +329,9 @@ Examples of edits to `bar.txt` (change the line of each kind the user wants, usu
   `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
 - Meters of the part left, 6 cells: change the setting lines to `meters: left` and
   `meter width: 6` → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
-- Meters drawn as bars: change the setting line to `meter style: graphic`; the window draws each
-  meter as a rounded bar, while `bar show` prints the same `▰▱` line as before.
+- Meters drawn as bars: change the setting line to `meter style: graphic` (or add that line: a
+  `bar.txt` copied before this setting existed has none); the window draws each meter as a
+  rounded bar, while `bar show` prints the same `▰▱` line as before.
 
 ### A status line of the user's own
 
