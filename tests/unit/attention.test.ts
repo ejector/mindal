@@ -185,6 +185,23 @@ describe('AttentionWatch', () => {
     expect(attention.keptCount()).toBe(0);
   });
 
+  it('keeps the badge current when showing a notification throws', () => {
+    const badges: number[] = [];
+    const attention = new AttentionWatch<object>({
+      sessions: () => [session('s_1')],
+      workspaceName: () => 'main',
+      settings: () => settings(['blocked']),
+      look: () => away,
+      show: () => {
+        throw new Error('no notification server');
+      },
+      setBadge: (count) => badges.push(count),
+    });
+    attention.onEvent({ event: 'session.status', data: session('s_1', 'blocked') });
+    expect(attention.keptCount()).toBe(0);
+    expect(badges).toEqual([1]);
+  });
+
   it('keeps the badge at the number of blocked and done sessions, set when it changes', () => {
     const { attention, badges, status, setSettings } = watch([session('s_1', 'done'), session('s_2'), session('s_3')]);
     expect(badges).toEqual([1]);

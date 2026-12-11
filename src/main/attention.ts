@@ -93,7 +93,8 @@ export interface AttentionOptions<N> {
   look: () => LookState;
   /**
    * Shows a notification; returns its handle, which is kept referenced until `release` is called
-   * (its click, close or failure) or its session's status changes (it is outdated).
+   * (its click, close or failure) or its session's status changes (it is outdated). A throw
+   * counts as released.
    */
   show: (notice: Notice, release: () => void) => N;
   /** Sets the badge (0: none); called when the number changes. */
@@ -173,7 +174,12 @@ export class AttentionWatch<N> {
       released = true;
       if (handle !== undefined) set.delete(handle);
     };
-    handle = this.options.show(notice(session, this.options.workspaceName(session.workspace), settings), release);
+    try {
+      handle = this.options.show(notice(session, this.options.workspaceName(session.workspace), settings), release);
+    } catch {
+      // A notification that could not be shown is not kept; the badge still follows the status.
+      return;
+    }
     // A handle released while it was shown (a failure reported at once) is not kept.
     if (!released) set.add(handle);
   }

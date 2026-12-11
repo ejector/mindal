@@ -60,7 +60,7 @@ let quitting = false;
 let exiting: Promise<void> | null = null;
 /** The main window's page for `mindal session select`: loaded or not, and the selection waiting for it. */
 let selectPage: { ready: boolean; pending: SelectMessage | null } = { ready: false, pending: null };
-/** What the main window's page last reported it shows (`app.viewState`); reset when it (re)loads. */
+/** What the main window's page last reported it shows (`app.viewState`); reset when the page goes away. */
 let view: ViewState = { selected: null, focused: false };
 /** The notifications and the badge (once the core has started). */
 let attention: AttentionWatch<unknown> | null = null;
@@ -85,17 +85,22 @@ function openWindow(): BrowserWindow {
   selectPage = { ready: false, pending: null };
   const target = selectPage;
   const contents = window.webContents;
+  // When the page goes away (a navigation or its renderer gone), the user looks at no session
+  // until the new page reports what it shows (it may report before `did-finish-load`).
   contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) target.ready = false;
+    if (!details.isMainFrame || details.isSameDocument) return;
+    target.ready = false;
+    view = { selected: null, focused: false };
   });
-  contents.on('render-process-gone', () => (target.ready = false));
+  contents.on('render-process-gone', () => {
+    target.ready = false;
+    view = { selected: null, focused: false };
+  });
   contents.on('did-finish-load', () => {
     target.ready = true;
     const message = target.pending;
     target.pending = null;
     if (message && !window.isDestroyed()) contents.send(SELECT_CHANNEL, message);
-    // A new page reports what it shows; until then the user looks at no session.
-    view = { selected: null, focused: false };
     // A new page draws the Windows badge again.
     if (attention && process.platform === 'win32') setBadge(attention.badgeCount);
   });
@@ -171,7 +176,12 @@ function showNotification(notice: Notice, release: () => void): unknown {
   }
   const notification = new Notification({ title: notice.title, body: notice.body, silent: notice.silent });
   notification.on('click', click);
-  notification.on('close', release);
+  // On Windows `close` also comes when the toast times out (`timedOut`) or the app is hidden
+  // (`applicationHidden`), while the notification stays in the Action Center and can still be
+  // clicked: it stays referenced then.
+  notification.on('close', ({ reason }) => {
+    if (reason !== 'timedOut' && reason !== 'applicationHidden') release();
+  });
   notification.on('failed', release);
   notification.show();
   return notification;

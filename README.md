@@ -245,7 +245,7 @@ done while you are not looking at it: the window is hidden, minimized or not foc
 session is selected. Clicking it brings the window forward and opens the session. Notifications
 are silent unless `notifications.sound` is `true`. The dock (macOS), the taskbar button (Windows)
 or the launcher (Linux, where the desktop shows counts) carries the number of blocked and done
-sessions; opening a session clears its status, as ⌘J does.
+sessions; opening a session clears its status, as ⌘J (Ctrl+Shift+J) does.
 
 The OS decides whether the notifications show. Allow them in:
 

@@ -148,7 +148,8 @@ src/
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
-                        badge's number; `AttentionWatch`, no Electron values), menu.ts (app menu template, the page menu's description,
+                        badge's number; `AttentionWatch`, no Electron values),
+                        menu.ts (app menu template, the page menu's description,
                         item lookup, role actions, nativeTemplate(): page items as Electron's
                         template, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
