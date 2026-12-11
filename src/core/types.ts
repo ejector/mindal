@@ -36,6 +36,7 @@ export interface Workspace {
   id: WorkspaceId;
   name: string;
   cwd: string;
+  /** The sessions in display order: pre-order, each session followed by its descendants. */
   sessions: SessionId[];
 }
 
@@ -51,6 +52,13 @@ export interface Session {
   mode: SessionMode;
   exec: string | null;
   owner: 'user' | SessionId;
+  /**
+   * The session it was started under (a live session of the same workspace), or null for a
+   * top-level session. Separate from `owner`, which drives the input lock.
+   */
+  parent: SessionId | null;
+  /** Whether the sidebar hides its descendants (saved). */
+  folded: boolean;
   userInput: UserInput;
   state: SessionState;
   exitCode: number | null;

@@ -759,6 +759,7 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     'session.rename': (p) => model.renameSession(p),
     'session.move': (p) => model.moveSession(p),
     'session.close': (p) => model.closeSession(p),
+    'session.fold': (p) => model.foldSession(p),
     'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => model.setStatus(p))),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),

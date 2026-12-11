@@ -15,6 +15,8 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   mode: 'shell',
   exec: null,
   owner: 'user',
+  parent: null,
+  folded: false,
   userInput: 'unlocked',
   state: 'running',
   exitCode: null,

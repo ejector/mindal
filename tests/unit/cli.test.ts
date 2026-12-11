@@ -305,6 +305,8 @@ describe('formatting', () => {
       mode: 'exec',
       exec: 'false',
       owner: 'user',
+      parent: null,
+      folded: false,
       userInput: 'unlocked',
       state: 'exited',
       exitCode: 1,

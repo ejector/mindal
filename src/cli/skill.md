@@ -43,6 +43,13 @@ agent can reorder between your calls. A `--before`/`--after` session given by na
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. Close the sessions you no longer need.
 
+Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
+your session (its `parent` in `--json`; null for a top-level session). `--parent <s>` shows it
+under another session of `--workspace`, `--top` makes it top-level (not both). `session move`
+moves a session with its children among its siblings (the sessions with the same parent):
+`--before`/`--after` must name a sibling, and for a child `--to N` is its place among its
+siblings, not its `position`.
+
 ## Run a command in a session
 
 `session write` types text. It NEVER presses Enter: press it yourself.

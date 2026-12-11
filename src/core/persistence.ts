@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
-import { nameProblem, type ModelState, type SavedSession } from './model';
+import { nameProblem, treeOrder, type ModelState, type SavedSession } from './model';
 import { isObject, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
@@ -88,6 +88,9 @@ function parseSession(value: unknown, index: number): SavedSession {
   check(v.state === 'running' || v.state === 'exited', `${what}: state is invalid`);
   check(v.exitCode === null || (typeof v.exitCode === 'number' && Number.isInteger(v.exitCode)), `${what}: exitCode is invalid`);
   check(v.title === undefined || isString(v.title), `${what}: title is invalid`);
+  // `parent` and `folded` came with 0.2.0: a 0.1.1 file has neither (a top-level, unfolded session).
+  check(v.parent === undefined || v.parent === null || isSessionId(v.parent), `${what}: parent is invalid`);
+  check(v.folded === undefined || typeof v.folded === 'boolean', `${what}: folded is invalid`);
   return {
     id: v.id,
     workspace: v.workspace,
@@ -96,6 +99,8 @@ function parseSession(value: unknown, index: number): SavedSession {
     mode: v.mode,
     exec: v.exec,
     owner: v.owner,
+    parent: v.parent ?? null,
+    folded: v.folded ?? false,
     userInput: v.userInput,
     state: v.state,
     exitCode: v.exitCode,
@@ -107,7 +112,9 @@ function parseSession(value: unknown, index: number): SavedSession {
  * Checks a parsed `state.json` and returns the model state; throws (with the reason) when its
  * shape is wrong, it breaks a rule the Model keeps (ID shapes, names, absolute cwds, session
  * names unique per workspace) or it is inconsistent (sessions and workspaces must reference
- * each other).
+ * each other). A session's parent that is not a session listed before it in the same workspace
+ * is dropped (the session becomes top-level) rather than making the file corrupt, and each
+ * workspace's list is then put in pre-order (each session followed by its descendants).
  */
 export function parseSavedState(value: unknown): ModelState {
   check(isObject(value), 'the state is not an object');
@@ -141,6 +148,15 @@ export function parseSavedState(value: unknown): ModelState {
       check(!names.has(s.name), `workspace ${ws.id} has two sessions named ${JSON.stringify(s.name)}`);
       names.add(s.name);
     }
+  }
+  for (const ws of workspaces) {
+    const before = new Set<string>();
+    for (const id of ws.sessions) {
+      const s = sessionById.get(id)!;
+      if (s.parent !== null && !before.has(s.parent)) s.parent = null;
+      before.add(id);
+    }
+    ws.sessions = treeOrder(ws.sessions, (id) => sessionById.get(id)!.parent);
   }
   // Sessions in sidebar order (the workspaces' lists), whatever the order in the file.
   const ordered = workspaces.flatMap((ws) => ws.sessions.map((id) => sessionById.get(id)!));

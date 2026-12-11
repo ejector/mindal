@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Model, programName } from '../../src/core/model';
+import { Model, programName, treeOrder } from '../../src/core/model';
 import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type EventMessage, type ErrorCode } from '../../src/core/protocol';
 
@@ -190,6 +190,8 @@ describe('sessions', () => {
       mode: 'shell',
       exec: null,
       owner: 'user',
+      parent: null,
+      folded: false,
       userInput: 'unlocked',
       state: 'running',
       exitCode: null,
@@ -859,5 +861,176 @@ describe('moving workspaces and sessions', () => {
     fromOld.load(old);
     expect(fromOld.listWorkspaces().map((w) => w.name)).toEqual(['zulu', 'alpha']);
     expect(fromOld.listSessions().map((s) => s.name)).toEqual(['second', 'first']);
+  });
+});
+
+describe('session tree', () => {
+  /** A workspace `w` and helpers: `tree()` prints the order with depths (`a b.c` = b is a's child, c b's). */
+  function tree() {
+    const ctx = setup();
+    const ws = ctx.model.createWorkspace({ name: 'w', cwd: '/p/w' });
+    const make = (name: string, parent?: string): string => ctx.model.createSession({ workspace: 'w', name, ...(parent ? { parent } : {}) }).id;
+    const shape = (): string => {
+      const sessions = ctx.model.listSessions({ workspace: 'w' });
+      const byId = new Map(sessions.map((s) => [s.id, s]));
+      const depth = (id: string): number => {
+        const p = byId.get(id)!.parent;
+        return p === null ? 0 : depth(p) + 1;
+      };
+      return sessions.map((s) => `${'.'.repeat(depth(s.id))}${s.name}`).join(' ');
+    };
+    return { ...ctx, ws, make, shape };
+  }
+
+  it('creates a child after its parent\'s last descendant; parent null and folded false by default', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    make('b');
+    const a1 = make('a1', a);
+    make('a1x', a1);
+    events.length = 0;
+    const a2 = model.createSession({ workspace: 'w', name: 'a2', parent: a });
+    expect(a2).toMatchObject({ parent: a, folded: false });
+    expect(shape()).toBe('a .a1 ..a1x .a2 b');
+    expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+    expect(events[0]!.data).toMatchObject({ id: a2.id, parent: a });
+    expect(model.getSession(a)!.parent).toBeNull();
+  });
+
+  it('makes a top-level session for a parent that is closed, unknown or in another workspace; top excludes parent', () => {
+    const { model, make, shape } = tree();
+    const a = make('a');
+    const other = model.createWorkspace({ name: 'o' });
+    const foreign = model.createSession({ workspace: other.id }).id;
+    expect(model.createSession({ workspace: 'w', name: 'x', parent: foreign }).parent).toBeNull();
+    expect(model.createSession({ workspace: 'w', name: 'y', parent: 's_zzzz' }).parent).toBeNull();
+    const gone = make('gone');
+    model.closeSession({ session: gone });
+    expect(model.createSession({ workspace: 'w', name: 'z', parent: gone }).parent).toBeNull();
+    expect(model.createSession({ workspace: 'w', name: 't', top: true }).parent).toBeNull();
+    expect(model.createSession({ workspace: 'w', name: 'c', parent: a, top: false }).parent).toBe(a);
+    expect(shape()).toBe('a .c x y z t');
+    expectError(() => model.createSession({ workspace: 'w', parent: a, top: true }), 'invalid_params');
+    expectError(() => model.createSession({ workspace: 'w', top: 'yes' }), 'invalid_params');
+    expectError(() => model.createSession({ workspace: 'w', parent: 5 }), 'invalid_params');
+  });
+
+  it('moves a session with its descendants among its siblings; to counts siblings, position the display order', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    make('a1x', a1);
+    make('a2', a);
+    make('a3', a);
+    make('b');
+    events.length = 0;
+    expect(model.moveSession({ session: a1, to: 'last' })).toMatchObject({ name: 'a1', position: 4 });
+    expect(shape()).toBe('a .a2 .a3 .a1 ..a1x b');
+    expect(events.map((e) => e.event)).toEqual(['workspace.updated']);
+    expect((events[0]!.data as { sessions: string[] }).sessions).toEqual(model.getWorkspace(model.getSession(a)!.workspace)!.sessions);
+    model.moveSession({ session: a1, to: 1 });
+    expect(shape()).toBe('a .a1 ..a1x .a2 .a3 b');
+    model.moveSession({ session: a1, after: 'a2' });
+    expect(shape()).toBe('a .a2 .a1 ..a1x .a3 b');
+    model.moveSession({ session: 'a3', workspace: 'w', before: 'a2' });
+    expect(shape()).toBe('a .a3 .a2 .a1 ..a1x b');
+    // A top-level move takes the whole block along.
+    expect(model.moveSession({ session: a, to: 2 })).toMatchObject({ position: 2 });
+    expect(shape()).toBe('b a .a3 .a2 .a1 ..a1x');
+    events.length = 0;
+    expect(model.moveSession({ session: a, to: 'last' }).position).toBe(2);
+    expect(events).toEqual([]);
+  });
+
+  it('rejects a move whose anchor is not a sibling or whose to is past the siblings', () => {
+    const { model, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    const a1x = make('a1x', a1);
+    make('b');
+    expectError(() => model.moveSession({ session: a1, to: 2 }), 'invalid_params');
+    expectError(() => model.moveSession({ session: a1, before: 'b', workspace: 'w' }), 'invalid_params');
+    expectError(() => model.moveSession({ session: a1, after: a }), 'invalid_params');
+    expectError(() => model.moveSession({ session: a1x, before: a1 }), 'invalid_params');
+    expectError(() => model.moveSession({ session: a, after: a1x }), 'invalid_params');
+    expect(shape()).toBe('a .a1 ..a1x b');
+  });
+
+  it('closing a parent moves its children up to its parent in place, with session.updated for each', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    const a1x = make('a1x', a1);
+    const a1y = make('a1y', a1);
+    make('a2', a);
+    make('b');
+    events.length = 0;
+    model.closeSession({ session: a1 });
+    expect(shape()).toBe('a .a1x .a1y .a2 b');
+    expect(events.map((e) => e.event)).toEqual(['session.closed', 'session.updated', 'session.updated', 'workspace.updated']);
+    expect(events[1]!.data).toMatchObject({ id: a1x, parent: a });
+    expect(events[2]!.data).toMatchObject({ id: a1y, parent: a });
+    model.closeSession({ session: a });
+    expect(shape()).toBe('a1x a1y a2 b');
+    // A new child of a re-parented session still goes after its block.
+    make('n', a1x);
+    expect(shape()).toBe('a1x .n a1y a2 b');
+  });
+
+  it('closing a workspace closes parents and children without re-parenting events', () => {
+    const { model, events, make } = tree();
+    const a = make('a');
+    make('a1', a);
+    events.length = 0;
+    model.closeWorkspace({ workspace: 'w' });
+    expect(events.map((e) => e.event)).toEqual(['session.closed', 'session.closed', 'workspace.closed']);
+  });
+
+  it('fold sets folded with session.updated only on a change, and checks its value', () => {
+    const { model, events, make } = tree();
+    const a = make('a');
+    make('a1', a);
+    events.length = 0;
+    expect(model.foldSession({ session: a, folded: true })).toMatchObject({ id: a, folded: true });
+    expect(model.foldSession({ session: 'a', workspace: 'w', folded: true }).folded).toBe(true);
+    expect(events.map((e) => e.event)).toEqual(['session.updated']);
+    expect(events[0]!.data).toMatchObject({ id: a, folded: true });
+    expect(model.foldSession({ session: a, folded: false }).folded).toBe(false);
+    expectError(() => model.foldSession({ session: a }), 'invalid_params');
+    expectError(() => model.foldSession({ session: a, folded: 'yes' }), 'invalid_params');
+    expectError(() => model.foldSession({ session: 's_zzzz', folded: true }), 'not_found');
+  });
+
+  it('exports and loads parent and folded', () => {
+    const { model, make, shape } = tree();
+    const a = make('a');
+    make('a1', a);
+    model.foldSession({ session: a, folded: true });
+    const state = parseSavedState(JSON.parse(JSON.stringify({ version: 1, ...model.exportState() })));
+    expect(state.sessions.map((s) => [s.name, s.parent, s.folded])).toEqual([
+      ['a', null, true],
+      ['a1', a, false],
+    ]);
+    const loaded = new Model({ defaultCwd: HOME });
+    loaded.load(state);
+    expect(loaded.listSessions().map((s) => [s.name, s.parent, s.folded])).toEqual([
+      ['a', null, true],
+      ['a1', a, false],
+    ]);
+    expect(shape()).toBe('a .a1');
+  });
+});
+
+describe('treeOrder', () => {
+  it('puts each session before its descendants, siblings in list order; unknown parents make top-level sessions', () => {
+    const parents: Record<string, string | null> = { a: null, b: null, a1: 'a', a2: 'a', a1x: 'a1', o: 'gone' };
+    const parentOf = (id: string): string | null => parents[id] ?? null;
+    expect(treeOrder(['a1x', 'b', 'a2', 'a', 'o', 'a1'], parentOf)).toEqual(['b', 'a', 'a2', 'a1', 'a1x', 'o']);
+    expect(treeOrder([], parentOf)).toEqual([]);
+  });
+
+  it('appends sessions on a parent cycle at the end instead of losing them', () => {
+    const parents: Record<string, string> = { x: 'y', y: 'x' };
+    expect(treeOrder(['t', 'x', 'y'], (id) => parents[id] ?? null)).toEqual(['t', 'x', 'y']);
   });
 });

@@ -131,6 +131,60 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(child).toMatchObject({ owner: parent.id, userInput: 'locked', name: 'shell-2', cwd: join(home, 'sub') });
   });
 
+  it('builds a session tree: the calling session as parent, --parent, --top, sibling moves, fold over the API', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'tree-ws', '--cwd', home]);
+    const a = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'a']);
+    expect(a).toMatchObject({ parent: null, folded: false });
+    await ok(['session', 'new', '--workspace', 'tree-ws', '--name', 'b']);
+    // Called from inside a: a child, shown after a's block (before b).
+    const a1 = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'a1'], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(a1).toMatchObject({ parent: a.id, owner: a.id });
+    // From inside a1, --parent names another parent of the workspace (by name), the owner stays the caller.
+    const a2 = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'a2', '--parent', 'a'], { env: { MINDAL_SESSION_ID: a1.id } });
+    expect(a2).toMatchObject({ parent: a.id, owner: a1.id });
+    const a1x = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'a1x', '--parent', a1.id]);
+    expect(a1x).toMatchObject({ parent: a1.id, owner: 'user' });
+    // --top: a top-level session even from inside a session.
+    const top = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'top', '--top'], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(top).toMatchObject({ parent: null, owner: a.id });
+    // A caller in another workspace gives a top-level session.
+    const elsewhere = await json<Workspace>(['workspace', 'new', 'tree-other', '--cwd', home]);
+    const foreign = await json<Session>(['session', 'new', '--workspace', elsewhere.id], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(foreign).toMatchObject({ parent: null, owner: a.id });
+
+    const listed = async () =>
+      (await json<Array<Session & { position: number }>>(['session', 'list', '--workspace', 'tree-ws'])).map((s) => `${s.name}:${s.position}:${s.parent === null ? '-' : s.parent === a.id ? 'a' : 'a1'}`);
+    expect(await listed()).toEqual(['a:1:-', 'a1:2:a', 'a1x:3:a1', 'a2:4:a', 'b:5:-', 'top:6:-']);
+    // The text list is unchanged.
+    expect(await ok(['session', 'list', '--workspace', 'tree-ws'])).toMatch(/^ID\s+WORKSPACE\s+NAME/m);
+
+    // --to counts among the siblings; the session moves with its descendants.
+    expect(await json<{ position: number }>(['session', 'move', a1.id, '--to', 'last'])).toMatchObject({ position: 3 });
+    expect(await listed()).toEqual(['a:1:-', 'a2:2:a', 'a1:3:a', 'a1x:4:a1', 'b:5:-', 'top:6:-']);
+    await ok(['session', 'move', 'a', '--workspace', 'tree-ws', '--after', 'b']);
+    expect(await listed()).toEqual(['b:1:-', 'a:2:-', 'a2:3:a', 'a1:4:a', 'a1x:5:a1', 'top:6:-']);
+    // Not a sibling, or past the siblings: exit 2.
+    expect(await jsonError(['session', 'move', a1.id, '--before', 'b', '--workspace', 'tree-ws'])).toMatchObject({ exit: 2, message: expect.stringContaining('not a sibling') });
+    expect((await jsonError(['session', 'move', a1.id, '--to', '3'])).exit).toBe(2);
+
+    // --parent with --top: exit 2; an unknown parent or one of another workspace: exit 3.
+    expect((await jsonError(['session', 'new', '--workspace', 'tree-ws', '--parent', 'a', '--top'])).exit).toBe(2);
+    expect((await jsonError(['session', 'new', '--workspace', 'tree-ws', '--parent', 'none'])).exit).toBe(3);
+    expect((await jsonError(['session', 'new', '--workspace', 'tree-ws', '--parent', foreign.id])).exit).toBe(3);
+
+    // Fold (the window's arrow) goes through the same API; closing a parent keeps its children.
+    const client = await MindalClient.connect(core!.socket);
+    try {
+      expect(await client.call('session.fold', { session: a.id, folded: true })).toMatchObject({ folded: true });
+    } finally {
+      client.close();
+    }
+    expect((await json<Session>(['session', 'close', a.id])).id).toBe(a.id);
+    expect(await listed()).toEqual(['b:1:-', 'a2:2:-', 'a1:3:-', 'a1x:4:a1', 'top:5:-']);
+    await ok(['workspace', 'close', ws.id]);
+    await ok(['workspace', 'close', elsewhere.id]);
+  });
+
   it('waits for an exec session to exit and prints its code', async () => {
     await ok(['workspace', 'new', 'exec-ws', '--cwd', home]);
     const id = await ok(['session', 'new', '--workspace', 'exec-ws', '--exec', "sh -c 'sleep 0.3; exit 3'"]);
@@ -591,6 +645,8 @@ describe('mindal CLI without a running Mindal', () => {
 
   it('exits 2 for bad arguments before looking for Mindal', async () => {
     expect((await cli(['session', 'read'], { env })).code).toBe(2);
+    expect(await cli(['session', 'new', '--workspace', 'x', '--parent', 's_abcd', '--top'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--parent or --top') });
+    expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
     expect((await cli(['nope'], { env })).code).toBe(2);
   });
 });

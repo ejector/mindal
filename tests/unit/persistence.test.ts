@@ -161,6 +161,10 @@ describe('Persistence state', () => {
       { ...good, sessions: [{ ...good.sessions[0], name: '  ' }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], cwd: 'relative/dir' }, good.sessions[1]] },
       { ...good, sessions: [good.sessions[0], { ...good.sessions[1], name: good.sessions[0].name }] },
+      // The tree's fields: a parent must look like a session ID, folded must be a boolean.
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], parent: '../x' }] },
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], parent: 5 }] },
+      { ...good, sessions: [{ ...good.sessions[0], folded: 'yes' }, good.sessions[1]] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -184,6 +188,79 @@ describe('Persistence state', () => {
     const parsed = parseSavedState(raw);
     expect(parsed.sessions.map((s) => s.id)).toEqual(state.sessions.map((s) => s.id));
     expect(parsed.retiredIds).toEqual([]);
+  });
+});
+
+describe('Persistence session tree', () => {
+  const saved = (id: string, workspace: string, extra: Record<string, unknown> = {}) => ({
+    id, workspace, name: `n-${id}`, cwd: '/w', mode: 'shell', exec: null, owner: 'user', userInput: 'unlocked', state: 'running', exitCode: null, title: '', ...extra,
+  });
+
+  it('loads a 0.1.1 state.json (no parent, no folded) unchanged: top-level, unfolded, in its order', () => {
+    const file = {
+      version: 1,
+      workspaces: [{ id: 'ws_aaaa', name: 'w', cwd: '/w', sessions: ['s_bbbb', 's_aaaa', 's_cccc'] }],
+      sessions: [saved('s_aaaa', 'ws_aaaa', { owner: 's_bbbb', userInput: 'locked' }), saved('s_bbbb', 'ws_aaaa'), saved('s_cccc', 'ws_aaaa')],
+      retiredIds: ['s_dddd'],
+    };
+    const state = parseSavedState(file);
+    expect(state.workspaces[0]!.sessions).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
+    expect(state.sessions.map((s) => [s.id, s.parent, s.folded, s.owner])).toEqual([
+      ['s_bbbb', null, false, 'user'],
+      ['s_aaaa', null, false, 's_bbbb'],
+      ['s_cccc', null, false, 'user'],
+    ]);
+    const model = new Model({ defaultCwd: '/w' });
+    model.load(state);
+    expect(model.listSessions().map((s) => s.id)).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
+  });
+
+  it('drops a parent that is unknown, in another workspace or after the child, and re-sorts into pre-order', () => {
+    const file = {
+      version: 1,
+      workspaces: [
+        { id: 'ws_aaaa', name: 'w', cwd: '/w', sessions: ['s_aaaa', 's_bbbb', 's_a1a1', 's_cccc', 's_dddd', 's_eeee'] },
+        { id: 'ws_bbbb', name: 'o', cwd: '/w', sessions: ['s_ffff'] },
+      ],
+      sessions: [
+        saved('s_aaaa', 'ws_aaaa', { folded: true }),
+        saved('s_bbbb', 'ws_aaaa'),
+        saved('s_a1a1', 'ws_aaaa', { parent: 's_aaaa' }), // kept: moves up under s_aaaa
+        saved('s_cccc', 'ws_aaaa', { parent: 's_zzzz' }), // unknown parent
+        saved('s_dddd', 'ws_aaaa', { parent: 's_eeee' }), // parent after the child
+        saved('s_eeee', 'ws_aaaa', { parent: 's_ffff' }), // parent in another workspace
+        saved('s_ffff', 'ws_bbbb', { parent: null, folded: false }),
+      ],
+    };
+    const state = parseSavedState(file);
+    expect(state.workspaces[0]!.sessions).toEqual(['s_aaaa', 's_a1a1', 's_bbbb', 's_cccc', 's_dddd', 's_eeee']);
+    expect(state.sessions.map((s) => [s.id, s.parent, s.folded])).toEqual([
+      ['s_aaaa', null, true],
+      ['s_a1a1', 's_aaaa', false],
+      ['s_bbbb', null, false],
+      ['s_cccc', null, false],
+      ['s_dddd', null, false],
+      ['s_eeee', null, false],
+      ['s_ffff', null, false],
+    ]);
+  });
+
+  it('saves parent and folded and reads them back', () => {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    const child = model.createSession({ workspace: ws.id, parent: a.id });
+    model.foldSession({ session: a.id, folded: true });
+    const state = model.exportState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.sessions.map((s: { parent: unknown; folded: unknown }) => [s.parent, s.folded])).toEqual([
+      [null, true],
+      [a.id, false],
+    ]);
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+    expect(child.parent).toBe(a.id);
   });
 });
 

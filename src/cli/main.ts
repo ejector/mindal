@@ -389,10 +389,14 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'new',
     summary: 'Create a session and print its ID',
+    usage: 'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command>] [--parent <s> | --top] [--json]',
     details: [
       'The session runs your login shell, or the program of --exec instead of a shell.',
       'Created from inside a Mindal session, the new session belongs to the calling session',
       'and its keyboard input is locked until the user unlocks it.',
+      'It is shown under its parent: by default the calling session when that is in the same',
+      'workspace (else it is a top-level session); --parent names another parent in --workspace,',
+      '--top makes a top-level session. Give at most one of --parent and --top.',
     ],
     args: [],
     options: [
@@ -400,16 +404,28 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
+      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session)' },
+      { name: 'top', help: 'make a top-level session, also when called from inside a session' },
     ],
     run: async (ctx) => {
+      const help = 'mindal session new';
       const params: Record<string, unknown> = { workspace: ctx.options.workspace };
       const name = stringOption(ctx, 'name');
       const cwd = stringOption(ctx, 'cwd');
       const exec = stringOption(ctx, 'exec');
+      const parent = stringOption(ctx, 'parent');
+      const top = ctx.options.top === true;
+      if (parent !== undefined && top) throw new UsageError('Give either --parent or --top, not both', help);
+      if (parent === '') throw new UsageError('--parent needs a session', help);
       if (name !== undefined) params.name = name;
       if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
       if (exec !== undefined) params.exec = exec;
       if (ctx.env.MINDAL_SESSION_ID) params.owner = ctx.env.MINDAL_SESSION_ID;
+      if (top) params.top = true;
+      else if (parent !== undefined) {
+        // Looked up in --workspace: an unknown parent, or one of another workspace, is not found (exit 3).
+        params.parent = ((await ctx.call('session.get', { session: parent, workspace: ctx.options.workspace })) as Session).id;
+      } else if (ctx.env.MINDAL_SESSION_ID) params.parent = ctx.env.MINDAL_SESSION_ID;
       const session = (await ctx.call('session.create', params)) as Session;
       return { json: session, text: session.id };
     },
@@ -514,8 +530,16 @@ export const COMMANDS: Command[] = [
   {
     noun: 'session',
     verb: 'move',
-    summary: "Move a session to another place in its workspace's list",
-    details: [...MOVE_DETAILS, 'A session moves only inside its own workspace; --before/--after given by name are looked up there (not_found otherwise).', ...SESSION_REF_DETAILS],
+    summary: 'Move a session to another place among its siblings',
+    details: [
+      ...MOVE_DETAILS,
+      'A session moves among its siblings (the sessions with the same parent, or the top-level',
+      'sessions) and takes its descendants along. For a child, --to is its place among its',
+      "siblings, not the `position` that `session list --json` shows (the place in the workspace's",
+      'whole list). --before/--after must name a sibling (exit 2 otherwise); given by name, they',
+      'are looked up in the session\'s workspace (not_found otherwise).',
+      ...SESSION_REF_DETAILS,
+    ],
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE, ...MOVE_OPTIONS],
     run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...moveTarget(ctx, 'mindal session move') })),

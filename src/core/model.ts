@@ -181,6 +181,34 @@ function moveTarget(
 }
 
 /**
+ * `ids` in pre-order: each session followed by its descendants, siblings in their order in `ids`.
+ * A session whose parent is null or not in `ids` is top-level. Sessions on a parent cycle (never
+ * made by the Model) are appended at the end in their order.
+ */
+export function treeOrder(ids: readonly SessionId[], parentOf: (id: SessionId) => SessionId | null): SessionId[] {
+  const present = new Set(ids);
+  const children = new Map<SessionId | null, SessionId[]>();
+  for (const id of ids) {
+    const parent = parentOf(id);
+    const key = parent !== null && present.has(parent) && parent !== id ? parent : null;
+    const list = children.get(key);
+    if (list) list.push(id);
+    else children.set(key, [id]);
+  }
+  const order: SessionId[] = [];
+  const visited = new Set<SessionId>();
+  const visit = (id: SessionId): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    order.push(id);
+    for (const child of children.get(id) ?? []) visit(child);
+  };
+  for (const id of children.get(null) ?? []) visit(id);
+  for (const id of ids) visit(id);
+  return order;
+}
+
+/**
  * The program name of an exec command line: the basename of its first word, skipping leading
  * `VAR=value` assignments, without a Windows executable extension (`sh -c '…'` → `sh`). The words
  * are split as `execPlan` splits them for the same platform, so the name matches the program it checks.
@@ -419,13 +447,23 @@ export class Model {
   }
 
   /**
-   * `{workspace, name?, cwd?, exec?, owner?}`. A given name already used in the workspace is
-   * rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the program's
-   * basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller session
-   * if it exists, else `user`; input locked iff the owner is not the user.
+   * `{workspace, name?, cwd?, exec?, owner?, parent? | top?}`. A given name already used in the
+   * workspace is rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the
+   * program's basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller
+   * session if it exists, else `user`; input locked iff the owner is not the user.
+   * `parent` (a session ID) makes it that session's child when it is a live session of the same
+   * workspace, else (closed, another workspace: a caller elsewhere) a top-level session; `top: true`
+   * makes a top-level session and excludes `parent`. A child goes after its parent's last
+   * descendant, a top-level session at the end.
    */
   createSession(params: Params): Session {
     const ws = this.findWorkspace(params?.workspace);
+    const parentParam = optionalString(params, 'parent');
+    const top = params?.top;
+    if (top !== undefined && top !== null && typeof top !== 'boolean') throw new MindalError('invalid_params', 'top must be a boolean');
+    if (top === true && parentParam !== undefined) throw new MindalError('invalid_params', 'Give either parent or top, not both');
+    const parentSession = parentParam === undefined ? undefined : this.sessions.get(parentParam);
+    const parent = parentSession && parentSession.workspace === ws.id ? parentSession.id : null;
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
     const givenName = optionalName(params);
@@ -452,6 +490,8 @@ export class Model {
       mode: exec ? 'exec' : 'shell',
       exec,
       owner,
+      parent,
+      folded: false,
       userInput: owner === 'user' ? 'unlocked' : 'locked',
       state: 'running',
       exitCode: null,
@@ -461,10 +501,29 @@ export class Model {
     };
     this.sessions.set(id, session);
     this.reported.set(id, null);
-    ws.sessions.push(id);
+    if (parent === null) ws.sessions.push(id);
+    else ws.sessions.splice(this.blockEnd(ws, parent), 0, id);
     this.emitEvent('session.created', session);
     this.emitEvent('workspace.updated', ws);
     return clone(session);
+  }
+
+  /** The index in `ws.sessions` just past the session's block (it and its descendants). */
+  private blockEnd(ws: Workspace, id: SessionId): number {
+    const start = ws.sessions.indexOf(id);
+    let end = start + 1;
+    while (end < ws.sessions.length && this.isDescendant(ws.sessions[end]!, id)) end++;
+    return end;
+  }
+
+  /** Whether `id` is below `ancestor` in the tree. */
+  private isDescendant(id: SessionId, ancestor: SessionId): boolean {
+    const seen = new Set<SessionId>();
+    for (let p = this.sessions.get(id)?.parent ?? null; p !== null && !seen.has(p); p = this.sessions.get(p)?.parent ?? null) {
+      if (p === ancestor) return true;
+      seen.add(p);
+    }
+    return false;
   }
 
   private uniqueName(ws: Workspace, base: string, except?: SessionId): string {
@@ -491,25 +550,37 @@ export class Model {
   }
 
   /**
-   * `{session, workspace?, to? | before? | after?}`: as `moveWorkspace`, within the session's
-   * workspace; `before` / `after` must be sessions of that workspace. Emits `workspace.updated`
-   * (its `sessions` in the new order) unless the session stays where it is.
+   * `{session, workspace?, to? | before? | after?}`: as `moveWorkspace`, among the session's
+   * siblings (the sessions of its parent, or the top-level sessions of its workspace): `to` is the
+   * final 1-based place among them, `before` / `after` must name a sibling. The session moves with
+   * its descendants. Emits `workspace.updated` (its `sessions` in the new order) unless nothing
+   * moves. Returns the session with its `position` in the workspace's display order.
    */
   moveSession(params: Params): Session & { position: number } {
     const s = this.findSession(params);
     const ws = this.workspaces.get(s.workspace)!;
-    const target = moveTarget(ws.sessions, s.id, params ?? {}, 'session', (ref) => {
+    const isSibling = (id: SessionId): boolean => this.sessions.get(id)!.parent === s.parent;
+    const siblings = ws.sessions.filter(isSibling);
+    const target = moveTarget(siblings, s.id, params ?? {}, 'session', (ref) => {
       const byId = this.sessions.get(ref);
       if (byId && byId.workspace !== s.workspace) {
         throw new MindalError('invalid_params', `Session ${byId.id} is not in workspace ${ws.name}`);
       }
-      return this.findSession({ session: ref, workspace: s.workspace }).id;
+      const anchor = this.findSession({ session: ref, workspace: s.workspace });
+      if (anchor.id !== s.id && anchor.parent !== s.parent) {
+        throw new MindalError('invalid_params', `Session ${anchor.name} (${anchor.id}) is not a sibling of ${s.name}: a session moves only among the sessions of its parent`);
+      }
+      return anchor.id;
     });
-    if (target.moved) {
-      ws.sessions = target.order;
+    // The siblings take their new order in their own slots; each block follows its session.
+    let next = 0;
+    const permuted = ws.sessions.map((id) => (isSibling(id) ? target.order[next++]! : id));
+    const order = treeOrder(permuted, (id) => this.sessions.get(id)!.parent);
+    if (order.some((id, i) => id !== ws.sessions[i])) {
+      ws.sessions = order;
       this.emitEvent('workspace.updated', ws);
     }
-    return { ...clone(s), position: target.position };
+    return { ...clone(s), position: ws.sessions.indexOf(s.id) + 1 };
   }
 
   /** `{session, workspace?}`: removes the session (`session.closed`, then `workspace.updated`). */
@@ -518,9 +589,17 @@ export class Model {
     return this.removeSession(s.id, true);
   }
 
+  /**
+   * Removes a session. Its children move up to its parent (or the top level) and keep their place:
+   * their blocks stay where they are, which keeps the order a pre-order. With `updateWorkspace`
+   * (not when the whole workspace closes) each child gets `session.updated`, then the workspace
+   * `workspace.updated`.
+   */
   private removeSession(id: SessionId, updateWorkspace: boolean): Session {
     const s = this.sessionById(id);
     const ws = this.workspaces.get(s.workspace);
+    const children = [...this.sessions.values()].filter((c) => c.parent === id);
+    for (const child of children) child.parent = s.parent;
     this.sessions.delete(id);
     this.reported.delete(id);
     this.barMemos.delete(id);
@@ -528,7 +607,20 @@ export class Model {
     this.retired.add(id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
     this.emitEvent('session.closed', s);
+    if (updateWorkspace) for (const child of children) this.emitEvent('session.updated', child);
     if (ws && updateWorkspace) this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  /** `{session, workspace?, folded}`: whether the sidebar hides the session's descendants (`session.updated` on a change). */
+  foldSession(params: Params): Session {
+    const s = this.findSession(params);
+    const folded = params?.folded;
+    if (typeof folded !== 'boolean') throw new MindalError('invalid_params', 'folded must be true or false');
+    if (s.folded !== folded) {
+      s.folded = folded;
+      this.emitEvent('session.updated', s);
+    }
     return clone(s);
   }
 
