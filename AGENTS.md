@@ -105,9 +105,12 @@ src/
     pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
     shell.ts            default shell per OS, login args, integration injection
     shell-env.ts        login-shell environment capture, env sanitizing
-    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133 and OSC 7), bundled as text;
-                        index.ts installs them into a folder
+    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133, OSC 633 E with the command
+                        line, OSC 7), bundled as text; index.ts installs them into a folder
     session-host.ts     PTY + headless terminal per session
+    restore.ts          the command lines a restart types again: keptLine (restore.commands,
+                        chained lines, `claude -p`, subcommands), the Claude id a `claude` line
+                        names, claudeResumeLine (prompt out, `--resume <id>` in); no Node APIs
     keys.ts             key names → byte sequences
     bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
                         of a meter, a countdown and the line (no Node APIs: the renderer

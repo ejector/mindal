@@ -18,6 +18,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
+import { claudeLineId, keptLine, programOf } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
@@ -193,7 +194,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
   }
   // The settings are read once the watcher runs (below): until then the Model holds the defaults.
-  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });
+  // A session's restore line and Claude session id send no event: their changes schedule the save.
+  const model = new Model({
+    defaultCwd: home,
+    now: () => Math.floor(now().getTime() / 1000),
+    onSavedChange: () => persistence.scheduleSave(),
+  });
   const persistence = new Persistence({
     dataDir,
     getState: () => model.exportState(),
@@ -230,15 +236,24 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * the next read. Unchanged, reports keep the
    * cached table; in a shell that sends no C (cmd.exe, PowerShell without PSReadLine) a new attach
    * may be seen up to the cache time late.
+   * A started line that `restore.commands` keeps (OSC 633 E) becomes the session's restore line,
+   * with the folder it runs in; a `claude` line also sets the session's Claude session id to the
+   * one it names (none: cleared until its status line reports one). Its end clears the line.
    */
-  const commandStarted = (): void => {
+  const commandStarted = (id: SessionId, line: string | null): void => {
     processTable.clear();
     backend.clearForegroundCache?.();
+    const session = model.getSession(id);
+    if (!session) return;
+    const kept = line === null ? null : keptLine(line, model.getSettings().values.restore.commands);
+    model.setRestoreLine(id, kept === null ? null : { line: kept, cwd: session.cwd });
+    if (kept !== null && programOf(kept) === 'claude') model.setClaudeSession(id, claudeLineId(kept));
   };
   const commandEnded = (id: SessionId): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
+    model.setRestoreLine(id, null);
     endRouted(id);
   };
   const forget = (id: SessionId): void => {

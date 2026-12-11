@@ -4,9 +4,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { atomicWrite, atomicWriteAsync } from './atomic-write';
+import { isClaudeSessionId } from './claude-sessions';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
-import { nameProblem, treeOrder, type ModelState, type SavedSession } from './model';
+import { nameProblem, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
 import { isObject, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
@@ -72,6 +73,11 @@ function parseWorkspace(value: unknown, index: number): Workspace {
   return { id, name, cwd, sessions: [...sessions] };
 }
 
+function parseRestoreLine(value: unknown, what: string): RestoreLine {
+  check(isObject(value) && isString(value.line) && value.line !== '' && isCwd(value.cwd), `${what}: restoreLine is invalid`);
+  return { line: value.line, cwd: value.cwd };
+}
+
 function parseSession(value: unknown, index: number): SavedSession {
   check(isObject(value), `sessions[${index}] is not an object`);
   const v = value;
@@ -91,7 +97,10 @@ function parseSession(value: unknown, index: number): SavedSession {
   // `parent` and `folded` came with 0.2.0: a 0.1.1 file has neither (a top-level, unfolded session).
   check(v.parent === undefined || v.parent === null || isSessionId(v.parent), `${what}: parent is invalid`);
   check(v.folded === undefined || typeof v.folded === 'boolean', `${what}: folded is invalid`);
-  return {
+  // The restore line and the Claude session id came with 0.2.0 too, and only a session that has one saves it.
+  const restoreLine = v.restoreLine === undefined ? undefined : parseRestoreLine(v.restoreLine, what);
+  check(v.claudeSession === undefined || isClaudeSessionId(v.claudeSession), `${what}: claudeSession is invalid`);
+  const saved: SavedSession = {
     id: v.id,
     workspace: v.workspace,
     name: v.name,
@@ -106,6 +115,9 @@ function parseSession(value: unknown, index: number): SavedSession {
     exitCode: v.exitCode,
     title: v.title ?? '',
   };
+  if (restoreLine !== undefined) saved.restoreLine = restoreLine;
+  if (v.claudeSession !== undefined) saved.claudeSession = v.claudeSession;
+  return saved;
 }
 
 /**

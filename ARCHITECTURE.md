@@ -77,8 +77,9 @@ window draws under the selected session's terminal; plan in
 | Terminal theme | `src/core/terminal-theme.ts` | `TerminalTheme` (background, foreground, cursor, selection, optional `cursorAccent`, `selectionForeground` and 16 ANSI colours), the built-in `DARK_THEME` (Mindal's colours before themes were a setting) and `LIGHT_THEME` (VS Code's Light+ terminal colours and palette), `builtInTheme`, `themeColor`, `relativeLuminance` and `parseThemeFile` (xterm.js theme keys; `#rgb`/`#rrggbb`; unknown keys and wrong colours as problems, the rest kept; the keys left out and the wrong ones come from the file's base: `"base": "dark"`/`"light"`, else `light` for a background with a relative luminance above 0.5 and `dark` otherwise, which the problem names; no JSON object: no theme). No Node APIs: the renderer and `terminal-queries.ts` import it | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
-| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/7 integration scripts and their injection | **implemented** |
-| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts`, `src/core/terminal-queries.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133, replies to terminal queries, exit | **implemented** |
+| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
+| SessionHost | `src/core/session-host.ts`, `src/core/keys.ts`, `src/core/terminal-queries.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133/633 E, replies to terminal queries, exit | **implemented** |
+| Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>` dropped, `--resume <id>` added; `claude attach …` unchanged), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) | **implemented** (the startup that types the line: Task 8 of the 0.2.0 plan) |
 | Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim and `setup claude`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
@@ -194,8 +195,11 @@ window draws under the selected session's terminal; plan in
   `claudeSession` (a UUID string: sets; absent leaves it as is; anything else is ignored); it is
   in neither `skill.md` nor the CLI help. `mindal bar report` sends `statusLine.session_id` with
   it on every report, also when the template renders no items. It is separate from `memo`, so
-  `bar clear`, `bar set` and an empty render never drop it; it is not saved, not in the wire
-  shape or events, and goes when the session closes or its process exits.
+  `bar clear`, `bar set` and an empty render never drop it; it is not in the wire shape or
+  events, and goes when the session closes or its process exits. It is saved in `state.json`
+  (`SavedSession.claudeSession`, see "Restore lines") and loaded back; a kept `claude` line that
+  starts sets it to the id the line names (`claudeLineId`; none: cleared until Claude reports
+  one) through `Model.setClaudeSession`, and `claudeSessionOf(id)` reads it.
   `findClaudeSessions(claudeId)` (every Mindal session holding that
   Claude id, the most recently reported last) is what the bridge asks. A Claude session counts
   as open in a Mindal session only while a program runs there (`core.runningPrograms`), so a
@@ -229,7 +233,7 @@ window draws under the selected session's terminal; plan in
 - **SessionHost** (`SessionHost` → one `HostedSession` per session): a headless terminal
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
-  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C (a command line starts) → `onCommandStart`, OSC 133 D or A after a C (a command line ended) → `onCommandEnd` (the core
+  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C (a command line starts) → `onCommandStart(id, line)` with the line of the OSC 633 E right before it (VS Code's `E;<line>[;<nonce>]`, unescaped by `parseOsc633Line`: `\\` → `\`, `\xNN` → that character; null without one; an E is forgotten at the next A), OSC 133 D or A after a C (a command line ended) → `onCommandEnd` (the core
   forwards them to the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns. `rootPids()` gives the PTY
   root pid of every running session (`PtyProcess.pid`, `HostedSession.pid`) and
@@ -268,9 +272,18 @@ window draws under the selected session's terminal; plan in
   or a script, leave the shell alone). Every script emits OSC 133 `A` (prompt start), `B`
   (prompt end; not fish), `C` (command output start), `D;<exit>` (command end) and OSC 7
   (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
-  user's startup files and at every prompt. PowerShell sends `C` only when PSReadLine is loaded:
-  as VS Code does, it wraps `PSConsoleHostReadLine` to write `C` after the line is read and
-  before it runs. fish and PowerShell are unverified.
+  user's startup files and at every prompt. Right before `C` each sends OSC 633 `E;<line>`, the
+  command line, escaped as VS Code does (`\` → `\\`, `;` → `\x3b`, bytes below 0x20 → `\xNN`):
+  zsh preexec's `$1` (the line as typed, also with `hist_ignore_space`); bash, in the DEBUG
+  trap, the history's last entry (`history 1`, number and `*` stripped, `HISTTIMEFORMAT` empty)
+  when its number changed since the prompt (the line added an entry), else `$BASH_COMMAND` (only
+  the simple command that runs, aliases expanded: a line kept out of the history by
+  `ignorespace`/`ignoreboth`/`ignoredups` or with history off; `history 1` would give the line
+  before), as VS Code's bash integration does; fish `fish_preexec`'s `$argv[1]`; PowerShell the
+  line PSReadLine returned. PowerShell sends `E` and `C` only when PSReadLine is loaded:
+  as VS Code does, it wraps `PSConsoleHostReadLine` to write them after the line is read and
+  before it runs. A bash whose own DEBUG trap stays (e.g. bash-preexec) sends neither `E` nor
+  `C`. fish and PowerShell are unverified.
 - **Readiness** (what `write` waits for): the first OSC 133 `A` since the process started (from
   any shell, injected or not) followed by 150 ms without output (zsh turns bracketed paste on
   after drawing the prompt, so `write` must not pick the paste mode right at `A`); otherwise a
@@ -347,7 +360,12 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown.
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
-  `setExited`; `onCommandStart` and `onCommandEnd` of every session clear the process table's
+  `setExited`; `onCommandStart` with a line `keptLine` keeps for `restore.commands` →
+  `setRestoreLine(id, {line, cwd})` (the session's cwd then: the folder it runs in; any other
+  start clears it) and, for a `claude` line, `setClaudeSession(id, claudeLineId(line))`;
+  `onCommandEnd` → `setRestoreLine(id, null)` (see "Restore lines"). The Model's
+  `onSavedChange` (a restore line or Claude session id changed; neither sends an event) schedules
+  the state save. `onCommandStart` and `onCommandEnd` of every session clear the process table's
   cache (a `claude attach` started or ended there shows in the next read); `onCommandEnd` takes
   the session out of the core's `routes` map (below), and for a
   session a routed background report was applied to (the core's `routed` map) sets it `idle`
@@ -1252,7 +1270,7 @@ its own files there too.
 
 ## Persistence and restore
 
-- `state.json` = `{version: 1, workspaces, sessions (without status and bar), retiredIds}`, written
+- `state.json` = `{version: 1, workspaces, sessions (without status and bar; with `restoreLine` and `claudeSession` when set), retiredIds}`, written
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
   statuses, bars and titles (titles are written with the next other change), debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
@@ -1280,6 +1298,17 @@ its own files there too.
   the event loop (own temp file `<id>.snap.<pid>-<n>.tmp` per write, fsync, rename) on shutdown,
   on demand and every 30 s for sessions with new output; deleted when the session closes (also
   when it closes while its snapshot is being written).
+- Restore lines: each running session may hold the command line a restart types again
+  (`Model.restoreLines`, `SavedSession.restoreLine = {line, cwd}`), and its Claude session id
+  (`SavedSession.claudeSession`); both are only in `state.json`, never in the wire shape or
+  events, and saved when they change (`onSavedChange`). A line is kept from its OSC 133 C (with
+  the OSC 633 E line, when `keptLine` keeps it for `restore.commands`; the setting is read at
+  each start) to its end (D, or A after C); `setExited` and a close drop both. Lines are kept
+  whether `restore.enabled` is on or not: the startup decides. Exiting Mindal does not end them:
+  the shutdown saves the state before it kills the shells, and a killed session reports nothing.
+  Loading checks them (`restoreLine` an object with a non-empty `line` and an absolute `cwd`,
+  `claudeSession` a UUID; else the file is corrupt; absent in a 0.1.1 file). `Model.load` keeps
+  them; `restoreLineOf(id)` and `claudeSessionOf(id)` read them.
 - Restore per session: a new headless terminal gets the snapshot, `ESC[0m`, then
   `\r\n── restarted · <YYYY-MM-DD HH:mm> ──\r\n` (local time). Shell sessions that were running
   get a new shell in their last cwd (home fallback), title cleared. On Windows a process started

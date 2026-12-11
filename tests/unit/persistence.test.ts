@@ -165,6 +165,11 @@ describe('Persistence state', () => {
       { ...good, sessions: [good.sessions[0], { ...good.sessions[1], parent: '../x' }] },
       { ...good, sessions: [good.sessions[0], { ...good.sessions[1], parent: 5 }] },
       { ...good, sessions: [{ ...good.sessions[0], folded: 'yes' }, good.sessions[1]] },
+      // The restore fields: a line and an absolute folder, a Claude session UUID.
+      { ...good, sessions: [{ ...good.sessions[0], restoreLine: 'claude' }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: '', cwd: '/w' } }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: 'claude', cwd: 'w' } }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], claudeSession: 'nope' }, good.sessions[1]] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -260,6 +265,29 @@ describe('Persistence session tree', () => {
       [a.id, false],
     ]);
     expect(persistence.load()).toEqual({ kind: 'loaded', state });
+  });
+});
+
+describe('Persistence restore lines', () => {
+  it('saves a restore line and a Claude session id and reads them back; a file without them has none', () => {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    const b = model.createSession({ workspace: ws.id });
+    const id = '11111111-2222-4333-8444-555555555555';
+    model.setRestoreLine(a.id, { line: 'claude --model opus "x"', cwd: '/w/p' });
+    model.setClaudeSession(a.id, id);
+    const state = model.exportState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.sessions[0]).toMatchObject({ restoreLine: { line: 'claude --model opus "x"', cwd: '/w/p' }, claudeSession: id });
+    expect(Object.keys(raw.sessions[1])).not.toContain('restoreLine');
+    expect(Object.keys(raw.sessions[1])).not.toContain('claudeSession');
+    const loaded = persistence.load();
+    expect(loaded).toEqual({ kind: 'loaded', state });
+    if (loaded.kind !== 'loaded') return;
+    expect(loaded.state.sessions.find((s) => s.id === b.id)).not.toHaveProperty('restoreLine');
   });
 });
 

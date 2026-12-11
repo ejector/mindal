@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError } from '../../src/core/protocol';
-import { parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
+import { parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -166,7 +166,7 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onCommandStart).not.toHaveBeenCalled();
     p.output('\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ');
     await s.flush();
-    expect(events.onCommandStart).toHaveBeenCalledWith('s_aaaa');
+    expect(events.onCommandStart).toHaveBeenCalledWith('s_aaaa', null);
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
     expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa');
     p.output('\x1b]133;C\x07\x1b]133;A\x07$ ');
@@ -179,6 +179,35 @@ describe('SessionHost (fake PTY)', () => {
     await s.flush();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
     expect(events.onCommandStart).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports the command line of an OSC 633 E with the C after it, unescaped; a C without one has none', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b]133;A\x07$ \x1b]133;B\x07');
+    p.output('\x1b]633;E;claude --model opus "a\\x3b b\\\\c"\x07\x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus "a; b\\c"');
+    p.output('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+    // An E whose C never came is forgotten at the next prompt.
+    p.output('\x1b]133;D;0\x07\x1b]633;E;stale\x07\x1b]133;A\x07$ \x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+    // VS Code's nonce after the line is ignored; other OSC 633 messages change nothing.
+    p.output('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;E;ls -l;nonce1\x07\x1b]633;P;Cwd=/x\x07\x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'ls -l');
+  });
+
+  it("parseOsc633Line unescapes VS Code's escapes", () => {
+    expect(parseOsc633Line('E;a\\\\b\\x3bc\\x0ad\\x1B')).toBe('a\\b;c\nd\x1b');
+    expect(parseOsc633Line('E;')).toBe('');
+    expect(parseOsc633Line('E;x;nonce')).toBe('x');
+    expect(parseOsc633Line('A')).toBeNull();
+    expect(parseOsc633Line('P;Cwd=/x')).toBeNull();
   });
 
   it("answers the program's terminal queries itself, once each, by writing to the PTY", async () => {

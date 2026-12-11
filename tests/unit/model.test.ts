@@ -600,6 +600,72 @@ describe('bars', () => {
     expect(model.findClaudeSessions(id2).at(-1)).toBeUndefined();
   });
 
+  it('keeps a restore line and the Claude session id outside the wire shape, saves them, and tells onSavedChange', () => {
+    const changed: string[] = [];
+    const model = new Model({ defaultCwd: HOME, now: () => 1, onSavedChange: (id) => changed.push(id) });
+    const events: EventMessage[] = [];
+    model.subscribe((e) => events.push(e));
+    model.createWorkspace({ name: 'w' });
+    const a = model.createSession({ workspace: 'w' });
+    const b = model.createSession({ workspace: 'w' });
+    const id1 = '11111111-2222-4333-8444-555555555555';
+    const id2 = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    events.length = 0;
+    model.setRestoreLine(a.id, { line: 'claude --model opus', cwd: '/p' });
+    model.setRestoreLine(a.id, { line: 'claude --model opus', cwd: '/p' }); // the same: no change
+    model.setClaudeSession(a.id, id1);
+    model.setClaudeSession(a.id, id1);
+    expect(changed).toEqual([a.id, a.id]);
+    expect(model.restoreLineOf(a.id)).toEqual({ line: 'claude --model opus', cwd: '/p' });
+    expect(model.claudeSessionOf(a.id)).toBe(id1);
+    expect(model.restoreLineOf(b.id)).toBeNull();
+    expect(model.claudeSessionOf(b.id)).toBeNull();
+    // Not in events or the wire shape; in the saved state of the sessions that have them.
+    expect(events).toEqual([]);
+    expect(JSON.stringify(model.getSession(a.id))).not.toContain('claude --model');
+    expect(JSON.stringify(model.listSessions())).not.toContain(id1);
+    const state = model.exportState();
+    expect(state.sessions[0]).toMatchObject({ id: a.id, restoreLine: { line: 'claude --model opus', cwd: '/p' }, claudeSession: id1 });
+    expect(state.sessions[1]).not.toHaveProperty('restoreLine');
+    expect(state.sessions[1]).not.toHaveProperty('claudeSession');
+    // A changed Claude id from a status line report (setBar) tells onSavedChange; the same one does not.
+    changed.length = 0;
+    model.setBar({ session: a.id, items: [], claudeSession: id1 });
+    expect(changed).toEqual([]);
+    model.setBar({ session: a.id, items: [], claudeSession: id2 });
+    expect(changed).toEqual([a.id]);
+    model.setClaudeSession(a.id, null);
+    model.setClaudeSession(a.id, 'not-a-uuid');
+    expect(model.claudeSessionOf(a.id)).toBeNull();
+    expect(changed).toEqual([a.id, a.id]);
+    // Loaded back with the state, still outside the wire shape.
+    model.setClaudeSession(a.id, id2);
+    const loaded = new Model({ defaultCwd: HOME });
+    loaded.load(parseSavedState({ version: 1, ...model.exportState() }));
+    expect(loaded.restoreLineOf(a.id)).toEqual({ line: 'claude --model opus', cwd: '/p' });
+    expect(loaded.claudeSessionOf(a.id)).toBe(id2);
+    expect(loaded.getSession(a.id)).not.toHaveProperty('restoreLine');
+    expect(loaded.getSession(a.id)).not.toHaveProperty('claudeSession');
+    // Cleared when the line ends, when the session exits (both) and when it closes.
+    changed.length = 0;
+    model.setRestoreLine(a.id, null);
+    model.setRestoreLine(a.id, null);
+    expect(changed).toEqual([a.id]);
+    model.setRestoreLine(a.id, { line: 'claude', cwd: '/p' });
+    model.setExited(a.id, 0);
+    expect(model.restoreLineOf(a.id)).toBeNull();
+    expect(model.claudeSessionOf(a.id)).toBeNull();
+    model.setRestoreLine(a.id, { line: 'claude', cwd: '/p' }); // an exited session keeps none
+    model.setClaudeSession(a.id, id1);
+    expect(model.restoreLineOf(a.id)).toBeNull();
+    expect(model.claudeSessionOf(a.id)).toBeNull();
+    model.setRestoreLine(b.id, { line: 'claude', cwd: '/p' });
+    model.closeSession({ session: b.id });
+    expect(model.restoreLineOf(b.id)).toBeNull();
+    model.setRestoreLine('s_none', { line: 'claude', cwd: '/p' }); // unknown: ignored
+    expect(model.exportState().sessions.some((s) => 'restoreLine' in s)).toBe(false);
+  });
+
   it('setBar rejects invalid items without changing the bar', () => {
     const { model, events } = setup();
     model.createWorkspace({ name: 'w' });

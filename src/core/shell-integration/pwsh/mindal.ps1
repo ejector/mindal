@@ -1,8 +1,9 @@
 # Mindal shell integration for PowerShell (pwsh and Windows PowerShell). Mindal starts the shell
 # with `-NoExit -Command` loading this file after the user's profiles. Adds OSC 133 prompt marks
 # (A prompt start, B command start, C command runs (with PSReadLine only), D;<exit code> command
-# end), OSC 7 with the current folder, and puts the folder with the `mindal` CLI first on PATH
-# after the profiles and at every prompt.
+# end), OSC 633 E with the command line before C (as VS Code's shell integration sends it; with
+# PSReadLine only), OSC 7 with the current folder, and puts the folder with the `mindal` CLI first
+# on PATH after the profiles and at every prompt.
 if (-not $global:__MindalLoaded) {
     $global:__MindalLoaded = $true
     $global:__MindalLastHistoryId = $null
@@ -16,6 +17,15 @@ if (-not $global:__MindalLoaded) {
         }
     }
     __MindalFixPath
+
+    # An OSC 633 value, escaped as VS Code does: \ → \\, ; → \x3b, characters below 0x20 → \xNN.
+    function global:__MindalEscape([string]$value) {
+        [regex]::Replace($value, '[\x00-\x1f\\;]', {
+            param($match)
+            $code = [int][char]$match.Value
+            if ($code -eq 92) { '\\' } else { '\x{0:x2}' -f $code }
+        })
+    }
 
     function global:prompt {
         $ok = $global:?
@@ -42,13 +52,14 @@ if (-not $global:__MindalLoaded) {
         return "$out$text$esc]133;B$bel"
     }
 
-    # C (a command line runs) once PSReadLine has read the line and before it runs, as VS Code
-    # does. Without PSReadLine no C is sent.
+    # E (the line) and C (a command line runs) once PSReadLine has read the line and before it
+    # runs, as VS Code does. Without PSReadLine neither is sent.
     if (Get-Module -Name PSReadLine) {
         $global:__MindalOriginalReadLine = $function:PSConsoleHostReadLine
         function global:PSConsoleHostReadLine {
             $line = $global:__MindalOriginalReadLine.Invoke()
-            [Console]::Write("$([char]27)]133;C$([char]7)")
+            $escaped = __MindalEscape ([string]$line)
+            [Console]::Write("$([char]27)]633;E;$escaped$([char]7)$([char]27)]133;C$([char]7)")
             $line
         }
     }

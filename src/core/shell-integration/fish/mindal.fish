@@ -1,7 +1,8 @@
 # Mindal shell integration for fish, installed as fish/vendor_conf.d/mindal.fish in a folder
 # that Mindal puts first on XDG_DATA_DIRS. Adds OSC 133 prompt marks (A prompt start, C command
-# output start, D;<exit code> command end; no B), OSC 7 with the current folder, and puts the
-# folder with the `mindal` CLI first on PATH once the user's config has run and at every prompt.
+# output start, D;<exit code> command end; no B), OSC 633 E with the command line before C (as VS
+# Code's shell integration sends it), OSC 7 with the current folder, and puts the folder with the
+# `mindal` CLI first on PATH once the user's config has run and at every prompt.
 
 # Put XDG_DATA_DIRS back so programs started from the session do not see Mindal's folder.
 if set -q MINDAL_USER_XDG_DATA_DIRS
@@ -28,8 +29,25 @@ if status is-interactive; and not set -q __mindal_loaded
         end
     end
 
+    # An OSC 633 value, escaped as VS Code does: \ → \\, ; → \x3b, bytes below 0x20 → \xNN.
+    function __mindal_escape
+        set -l lines
+        for line in (string split -- \n $argv[1])
+            set line (string replace --all -- '\\' '\\\\' $line | string replace --all -- ';' '\\x3b')
+            if string match -qr '[\x01-\x1f]' -- $line
+                # Not 10: the lines are split at newlines already.
+                for code in (seq 1 9) (seq 11 31)
+                    set -l hex (printf '%02x' $code)
+                    set line (string replace --all -- (printf "\\x$hex") "\\x$hex" $line)
+                end
+            end
+            set -a lines $line
+        end
+        string join -- '\\x0a' $lines
+    end
+
     function __mindal_preexec --on-event fish_preexec
-        printf '\e]133;C\a'
+        printf '\e]633;E;%s\a\e]133;C\a' (__mindal_escape $argv[1])
     end
 
     function __mindal_postexec --on-event fish_postexec

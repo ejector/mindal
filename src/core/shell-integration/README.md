@@ -1,7 +1,9 @@
 # Shell integration scripts
 
-Loaded into shell sessions so Mindal knows when the prompt is ready (OSC 133 `A`), follows the
-current folder (OSC 7) and keeps the `mindal` CLI first on PATH after the user's startup files.
+Loaded into shell sessions so Mindal knows when the prompt is ready (OSC 133 `A`), when a command
+line runs and ends (OSC 133 `C`, `D`) and what that line is (OSC 633 `E`, escaped as VS Code
+does), follows the current folder (OSC 7) and keeps the `mindal` CLI first on PATH after the
+user's startup files.
 `index.ts` bundles them as text; `installShellIntegration(dir)` writes them to a folder and
 `shellIntegration()` in `../shell.ts` changes a shell's arguments and environment to load them:
 

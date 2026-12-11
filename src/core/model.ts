@@ -28,8 +28,24 @@ import {
 
 export type Params = Record<string, unknown> | undefined;
 
-/** A session as it is saved: everything but its status and its bar (neither is persisted). */
-export type SavedSession = Omit<Session, 'status' | 'bar'>;
+/**
+ * A command line kept for a restart (`restore.commands`): the line as typed and the folder it was
+ * started in.
+ */
+export interface RestoreLine {
+  line: string;
+  cwd: string;
+}
+
+/**
+ * A session as it is saved: everything but its status and its bar (neither is persisted), with
+ * what a restart needs that is not in the wire shape: the kept command line running in it and the
+ * Claude Code session id it last reported (or its `claude` line named).
+ */
+export type SavedSession = Omit<Session, 'status' | 'bar'> & {
+  restoreLine?: RestoreLine;
+  claudeSession?: string;
+};
 
 /** The model's persistent state: what `state.json` holds. */
 export interface ModelState {
@@ -48,6 +64,11 @@ export interface ModelOptions {
   now?: () => number;
   /** IDs used by earlier, already closed workspaces and sessions: never handed out again. */
   retiredIds?: Iterable<string>;
+  /**
+   * Called when a saved field that sends no event changed (a session's restore line or Claude
+   * session id): the core schedules a state save.
+   */
+  onSavedChange?: (id: SessionId) => void;
   /**
    * Called when an event listener throws. The error never reaches the operation's caller nor
    * stops the other listeners; defaults to `console.error`.
@@ -240,11 +261,18 @@ export class Model {
    */
   private readonly barMemos = new Map<SessionId, unknown>();
   /**
-   * The Claude Code session id each Mindal session last reported through `setBar`'s `claudeSession`
-   * (insertion order = report order). Not in the wire shape, events or `state.json`; unrelated to
+   * The Claude Code session id each Mindal session last reported through `setBar`'s `claudeSession`,
+   * or that the `claude` line it runs named (`setClaudeSession`; insertion order = report order).
+   * Not in the wire shape or events; saved in `state.json` (a restart resumes it); unrelated to
    * `memo`, so clearing the bar never drops it.
    */
   private readonly claudeSessions = new Map<SessionId, string>();
+  /**
+   * The command line running in each session that a restart types again (`restore.commands`),
+   * from its start to its end. Not in the wire shape or events; saved in `state.json`.
+   */
+  private readonly restoreLines = new Map<SessionId, RestoreLine>();
+  private readonly onSavedChange: (id: SessionId) => void;
   /**
    * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
    * never name a new session. Grows by one short ID per close (about 14 bytes of `state.json`,
@@ -265,6 +293,7 @@ export class Model {
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
+    this.onSavedChange = options.onSavedChange ?? (() => undefined);
     this.onListenerError =
       options.onListenerError ?? ((error, message) => console.error(`Model: a ${message.event} listener failed:`, error));
   }
@@ -288,22 +317,35 @@ export class Model {
 
   /**
    * Fills an empty model with a saved state (restore at startup), without events. Every session
-   * starts with the status `idle` and an empty bar. The state must be consistent (see `parseSavedState`).
+   * starts with the status `idle` and an empty bar, and keeps its saved restore line and Claude
+   * session id. The state must be consistent (see `parseSavedState`).
    */
   load(state: ModelState): void {
     if (this.workspaces.size > 0 || this.sessions.size > 0) throw new Error('Model.load needs an empty model');
     for (const id of state.retiredIds) this.retired.add(id);
     const at = this.now();
     for (const ws of state.workspaces) this.workspaces.set(ws.id, clone(ws));
-    for (const saved of state.sessions) {
+    for (const { restoreLine, claudeSession, ...saved } of state.sessions) {
       this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at }, bar: [] });
       this.reported.set(saved.id, null);
+      if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
+      if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
     }
   }
 
-  /** The persistent state: workspaces and sessions (without statuses and bars) in order, and the retired IDs. */
+  /**
+   * The persistent state: workspaces and sessions (without statuses and bars, with their restore
+   * lines and Claude session ids when they have them) in order, and the retired IDs.
+   */
   exportState(): ModelState {
-    const sessions = this.listSessions().map(({ status: _status, bar: _bar, ...saved }) => saved);
+    const sessions = this.listSessions().map(({ status: _status, bar: _bar, ...rest }) => {
+      const saved: SavedSession = rest;
+      const restoreLine = this.restoreLines.get(saved.id);
+      const claudeSession = this.claudeSessions.get(saved.id);
+      if (restoreLine) saved.restoreLine = { ...restoreLine };
+      if (claudeSession) saved.claudeSession = claudeSession;
+      return saved;
+    });
     return { workspaces: this.listWorkspaces(), sessions, retiredIds: this.retiredIds() };
   }
 
@@ -617,6 +659,7 @@ export class Model {
     this.reported.delete(id);
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
+    this.restoreLines.delete(id);
     this.retired.add(id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
     this.emitEvent('session.closed', s);
@@ -721,16 +764,55 @@ export class Model {
     if (memo === undefined || items.length === 0) this.barMemos.delete(s.id);
     else this.barMemos.set(s.id, memo);
     // Internal param of `bar report`: a valid UUID sets, null clears, anything else (or absent) leaves as is.
-    if (params?.claudeSession === null) this.claudeSessions.delete(s.id);
-    else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') {
-      this.claudeSessions.delete(s.id);
-      this.claudeSessions.set(s.id, params.claudeSession);
-    }
+    if (params?.claudeSession === null) this.setClaudeSession(s.id, null);
+    else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') this.setClaudeSession(s.id, params.claudeSession);
     if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
       s.bar = items;
       this.emitEvent('session.bar', s);
     }
     return clone(s);
+  }
+
+  /**
+   * Sets (a UUID, the latest report: it moves to the end of the report order) or clears (null) the
+   * Claude Code session id of a running session; `onSavedChange` when it changed.
+   */
+  setClaudeSession(id: SessionId, claudeId: string | null): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const before = this.claudeSessions.get(id);
+    this.claudeSessions.delete(id);
+    if (claudeId !== null && isClaudeSessionId(claudeId) && s.state !== 'exited') this.claudeSessions.set(id, claudeId);
+    if (this.claudeSessions.get(id) !== before) this.onSavedChange(id);
+  }
+
+  /** The Claude Code session id a session last reported or its `claude` line named, or null. */
+  claudeSessionOf(id: SessionId): string | null {
+    return this.claudeSessions.get(id) ?? null;
+  }
+
+  /**
+   * Sets (a kept command line started) or clears (it ended) the line a restart types again into a
+   * running session; `onSavedChange` when it changed.
+   */
+  setRestoreLine(id: SessionId, restoreLine: RestoreLine | null): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const before = this.restoreLines.get(id);
+    if (restoreLine === null || s.state === 'exited') {
+      if (!before) return;
+      this.restoreLines.delete(id);
+    } else {
+      if (before && before.line === restoreLine.line && before.cwd === restoreLine.cwd) return;
+      this.restoreLines.set(id, { line: restoreLine.line, cwd: restoreLine.cwd });
+    }
+    this.onSavedChange(id);
+  }
+
+  /** The command line a restart would type again into a session, or null. */
+  restoreLineOf(id: SessionId): RestoreLine | null {
+    const line = this.restoreLines.get(id);
+    return line ? { ...line } : null;
   }
 
   /** Every Mindal session that holds this Claude session id, the most recently reported last. */
@@ -780,9 +862,10 @@ export class Model {
   setExited(id: SessionId, exitCode: number | null): void {
     const s = this.sessions.get(id);
     if (!s || s.state === 'exited') return;
-    // The program that drew the bar is gone with the process.
+    // The program that drew the bar is gone with the process, and nothing runs to restart.
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
+    this.restoreLines.delete(id);
     if (s.bar.length > 0) {
       s.bar = [];
       this.emitEvent('session.bar', s);

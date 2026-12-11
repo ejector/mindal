@@ -1,7 +1,8 @@
 // Per session: a PTY plus a headless terminal that receives every chunk of output.
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
 // backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
-// OSC 133 (prompt marks: readiness for `write`) and the replies to the program's terminal queries.
+// OSC 133 (prompt marks: readiness for `write`), OSC 633 E (the command line a C runs) and the
+// replies to the program's terminal queries.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -48,8 +49,11 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
-  /** A command line starts: OSC 133 C. */
-  onCommandStart?(id: SessionId): void;
+  /**
+   * A command line starts: OSC 133 C, with the line the shell sent in an OSC 633 E right before it
+   * (null when it sent none).
+   */
+  onCommandStart?(id: SessionId, line: string | null): void;
   /** A command line ended: OSC 133 D or A after a C (the shell shows its prompt again). */
   onCommandEnd?(id: SessionId): void;
 }
@@ -138,6 +142,16 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
   return path;
 }
 
+/**
+ * The value of an OSC 633 E (`E;<line>`, or VS Code's `E;<line>;<nonce>`) unescaped as VS Code
+ * does (`\\` → `\`, `\xNN` → that character), or null for another OSC 633 message.
+ */
+export function parseOsc633Line(data: string): string | null {
+  if (!data.startsWith('E;')) return null;
+  const value = data.slice(2).split(';', 1)[0]!;
+  return value.replace(/\\(\\|x([0-9a-f]{2}))/gi, (_match, op: string, hex?: string) => (hex ? String.fromCharCode(parseInt(hex, 16)) : op));
+}
+
 /** One session: PTY + headless terminal. */
 export class HostedSession {
   readonly id: SessionId;
@@ -173,6 +187,8 @@ export class HostedSession {
   private commandRunning = false;
   /** An OSC 133 C arrived at least once: the shell marks its command lines. */
   private sawCommandStart = false;
+  /** The command line of an OSC 633 E, until the C it belongs to (or the next A). */
+  private pendingLine: string | null = null;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
@@ -204,13 +220,21 @@ export class HostedSession {
     });
     // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
     // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
-    // C: a command line runs, until D (it ended) or the next A.
+    // C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
+    // OSC 633 E right before the C.
+    this.terminal.parser.registerOscHandler(633, (data) => {
+      const line = parseOsc633Line(data);
+      if (line !== null) this.pendingLine = line;
+      return true;
+    });
     this.terminal.parser.registerOscHandler(133, (data) => {
       const mark = data.split(';', 1)[0];
+      const line = this.pendingLine;
+      if (mark === 'A' || mark === 'C') this.pendingLine = null;
       if (mark === 'C') {
         this.commandRunning = true;
         this.sawCommandStart = true;
-        if (!this.killRequested) host.report('onCommandStart', this.id);
+        if (!this.killRequested) host.report('onCommandStart', this.id, line);
       } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
         this.commandRunning = false;
         if (!this.killRequested) host.report('onCommandEnd', this.id);

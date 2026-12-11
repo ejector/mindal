@@ -45,6 +45,28 @@ describe('installShellIntegration', () => {
   });
 });
 
+describe('the command line (OSC 633 E)', () => {
+  it('every script sends the line, escaped, right before OSC 133 C', () => {
+    for (const relative of ['zsh/mindal.zsh', 'bash/mindal.bash', 'fish/fish/vendor_conf.d/mindal.fish', 'pwsh/mindal.ps1']) {
+      const script = SHELL_INTEGRATION_FILES[relative]!;
+      expect(script, relative).toMatch(/633;E;[^\n]*133;C/);
+      expect(script, relative).toMatch(/x3b/); // `;` escaped as VS Code does
+    }
+  });
+
+  it("zsh sends preexec's line; bash the history entry only when the line added one, else $BASH_COMMAND", () => {
+    expect(SHELL_INTEGRATION_FILES['zsh/mindal.zsh']).toMatch(/__mindal_escape "\$1"/);
+    const bash = SHELL_INTEGRATION_FILES['bash/mindal.bash']!;
+    expect(bash).toMatch(/builtin history 1/);
+    expect(bash).toMatch(/local line=\$BASH_COMMAND/);
+    expect(bash).toMatch(/if \[ "\$__mindal_hist_num" != "\$__mindal_prompt_hist" \]; then line=\$__mindal_hist_text; fi/);
+    // bash 3.2: no `${var@Q}`, no associative arrays, no `declare -n`.
+    expect(bash).not.toMatch(/@Q\}|declare -A|declare -n|local -n/);
+    expect(SHELL_INTEGRATION_FILES['fish/fish/vendor_conf.d/mindal.fish']).toMatch(/__mindal_escape \$argv\[1\]/);
+    expect(SHELL_INTEGRATION_FILES['pwsh/mindal.ps1']).toMatch(/__MindalEscape \(\[string\]\$line\)/);
+  });
+});
+
 describe('shellKind', () => {
   it('recognizes the supported shells by file name', () => {
     expect(shellKind('/bin/zsh')).toBe('zsh');

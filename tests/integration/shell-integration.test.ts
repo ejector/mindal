@@ -33,10 +33,13 @@ installShellIntegration(integrationDir);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const cwdEvents: string[] = [];
+/** The command lines of the OSC 133 C marks (OSC 633 E), in order. */
+const commandLines: Array<string | null> = [];
 let host: SessionHost | undefined;
 
 function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): SessionHost {
   cwdEvents.length = 0;
+  commandLines.length = 0;
   host = new SessionHost({
     backend: new NodePtyBackend(),
     shell,
@@ -46,7 +49,10 @@ function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): Se
     binDir,
     shellIntegrationDir: integrationDir,
     killGraceMs: 500,
-    events: { onCwd: (_id, cwd) => cwdEvents.push(cwd) },
+    events: {
+      onCwd: (_id, cwd) => cwdEvents.push(cwd),
+      onCommandStart: (_id, line) => commandLines.push(line),
+    },
   });
   return host;
 }
@@ -127,6 +133,27 @@ describe.runIf(posix)('bash with shell integration', () => {
     await run(s, `sh -c 'exit 3'`); // a lone `( … )` does not trigger bash's DEBUG trap
     await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;3\x07'));
     expect(out.text()).toContain('\x1b]133;C\x07');
+  });
+
+  it('reports each command line as typed (OSC 633 E); a line kept out of the history reports the command that runs', async () => {
+    const rc = makeHome('bash-lines-home', {
+      '.bashrc': "PS1='$ '\nHISTCONTROL=ignorespace\nclaude() { :; }\nalias ll='echo listed'\n",
+    });
+    const s = makeHost({ file: '/bin/bash', args: [] }, { ...sanitizedEnv(), HOME: rc }).start(shellSession());
+    await s.whenReady();
+    await run(s, 'claude --model opus "do the task"');
+    await vi.waitFor(() => expect(commandLines).toEqual(['claude --model opus "do the task"']));
+    // ignorespace: `history 1` would still show the claude line.
+    await run(s, ' echo hidden');
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe('echo hidden'));
+    await run(s, `echo 'a;b\\c' && echo "x y"`);
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe(`echo 'a;b\\c' && echo "x y"`));
+    await run(s, 'll');
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe('ll'));
+    // The same line again (no ignoredups here): a new history entry, reported again.
+    await run(s, 'll');
+    await vi.waitFor(() => expect(commandLines).toHaveLength(5));
+    expect(commandLines.at(-1)).toBe('ll');
   });
 
   it('a write into a running program (cat) goes through at once', async () => {
@@ -213,6 +240,18 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
     expect(out.text()).toContain('\x1b]133;A\x07');
     await s.press('enter');
     await waitForLine(s, (l) => l === '42');
+  });
+
+  it('reports each command line as typed (OSC 633 E), also one the history keeps out', async () => {
+    const { env } = zshEnv('zsh-lines', { '.zshrc': "PS1='%# '\nsetopt hist_ignore_space\nclaude() { :; }\n" });
+    const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    await s.whenReady();
+    await run(s, 'claude --model opus "do the task"');
+    await vi.waitFor(() => expect(commandLines).toEqual(['claude --model opus "do the task"']));
+    await run(s, ' echo hidden');
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe(' echo hidden'));
+    await run(s, `echo 'a;b\\c' && echo "x y"`);
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe(`echo 'a;b\\c' && echo "x y"`));
   });
 
   it('multi-line write does not run before Enter (bracketed paste)', async () => {
