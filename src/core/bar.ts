@@ -133,10 +133,9 @@ function parseItem(value: unknown, index: number): BarItem {
         const width = Math.round(requiredNumber(value, 'width', what));
         meter.width = clamp(width, MIN_METER_WIDTH, MAX_METER_WIDTH);
       }
-      if (value.style !== undefined && value.style !== null) {
-        if (typeof value.style !== 'string' || !(BAR_METER_STYLES as readonly string[]).includes(value.style)) {
-          fail(what, `style must be one of: ${BAR_METER_STYLES.join(', ')}`);
-        }
+      // An unknown style is dropped like an unknown key: a meter from a newer program is drawn
+      // as `▰▱` rather than refused.
+      if (typeof value.style === 'string' && (BAR_METER_STYLES as readonly string[]).includes(value.style)) {
         meter.style = value.style as BarMeterStyle;
       }
       return withStyle(meter, style);
@@ -170,7 +169,7 @@ function parseItem(value: unknown, index: number): BarItem {
  * `title` 500); a colour is a name or a hex colour (stored lower-case); `from`, `until`, `to` and
  * `at` are numbers (`from ≥ until` is accepted: the item never shows); a meter's `value` is
  * clamped to 0–1, its `width` rounded and clamped to 1–20 and its `style` (`text` or `graphic`)
- * kept only when given; a `repeat` is rounded and clamped to 60 – 31 536 000 seconds; a time's
+ * kept only when given (any other value is dropped: the meter is text); a `repeat` is rounded and clamped to 60 – 31 536 000 seconds; a time's
  * `day` is `auto` or `never`; unknown keys are dropped (a newer program still draws on an older
  * Mindal). Anything else throws `invalid_params` naming the item (`items[2]: …`).
  */

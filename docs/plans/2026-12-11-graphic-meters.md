@@ -10,7 +10,7 @@ default.
 ### Requirements
 - A meter item gets an optional field `style`: `"text"` (`▰▱`, as before) or `"graphic"` (a
   drawn bar). Without `style` a meter is text, as before, also for `mindal bar set`. Any other
-  value is `invalid_params` naming the item.
+  value is dropped, like an unknown key: the meter is text.
 - The template gets a setting `meter style: text | graphic` (default `text`) for every meter it
   draws (`{5h}`, `{5h.meter}`, `{week…}`, `{context}`). A wrong value or a second line is a red
   item, as for the other settings. With `graphic` the template writes `style: "graphic"` on each
@@ -31,7 +31,7 @@ default.
 - Animation of the fill, other shapes (thin line, segments), a width in pixels.
 
 ### Acceptance criteria
-- `parseBarItems` keeps `style` when given, rejects an unknown one, leaves it out when absent.
+- `parseBarItems` keeps `style` when given, leaves it out when absent or unknown.
 - The default template draws meters exactly as before (no `style`); `meter style: graphic` draws
   `style: "graphic"`; `meter style: round` is a red item and the default is used.
 - In the window a graphic meter is a track with a fill whose width is the value's part of the
@@ -58,8 +58,7 @@ CSS over the same `▰▱` text (only when its `style` is `graphic`; the default
 2. **Items** (`src/core/bar.ts`)
    - `DEFAULT_METER_STYLE: BarMeterStyle = 'text'`.
    - `parseItem`'s meter case: `style` absent/null → not set; a string in `BAR_METER_STYLES` →
-     kept; anything else → `fail(what, 'style must be one of: text, graphic')` (`invalid_params`,
-     `items[N]: …`).
+     kept; anything else dropped (the meter is text; see the last decision).
    - `meterText`, `barItemText`, `barText`: unchanged — both styles give `▰▱` as text
      (`mindal bar show`, the window's text).
    - `parseBarItems`' doc comment names `style`.
@@ -132,7 +131,7 @@ and the fill. `bar show` → `barText` → `▰▱`.
 
 ### Tests
 - Unit `tests/unit/bar.test.ts`: `style` kept for both values, absent stays absent, `"round"` and
-  `1` rejected with `items[0]: style must be one of: text, graphic`; `barText` of a graphic meter
+  `1` dropped; `barText` of a graphic meter
   is `▰▱`.
 - Unit `tests/unit/bar-template.test.ts`: existing expectations unchanged (no `style`);
   `meter style: text` gives the same items; `meter style: graphic` gives `style: 'graphic'` on
@@ -199,4 +198,4 @@ and the fill. `bar show` → `barText` → `▰▱`.
 - The E2E measures painted pixels (divided by `devicePixelRatio`, only pixels near the full colour), not element boxes. Proposed by: architect. Why: Chromium keeps an ellipsis-hidden inline-block in layout past the edge, and the fill is a clip, not a box.
 - `ARCHITECTURE.md` describes the window's graphic meter from Task 1 on, before Task 2 draws it. Proposed by: review (declined by main session). Why: all three tasks land in one pull request, so `main` never has the text without the drawing.
 - The graphic meter is painted with the span's own backgrounds (the track `color-mix(in srgb, currentColor 25%, transparent)`, the fill a `currentColor` gradient sized `calc(100% - var(--meter-empty))`, clipped by `border-radius: 3px`), not with `::before`/`::after` and `clip-path`; it is raised 1 px with `margin-bottom: 2px` under `vertical-align: middle`. Proposed by: implementer (Task 2). Why: the absolutely positioned pseudo elements (with `position: relative` on the span) and `opacity` paint in their own layer, which Chromium's `text-overflow: ellipsis` does not hide, so a cut meter was drawn past the `…` (seen in the narrow screenshot); backgrounds of a plain inline-block are hidden whole with it. The fill stays exact with a 2 px sliver and a round left end; the margin puts the track on the digits' middle, as the screenshot showed.
-- Not done: an unknown meter `style` value falling back to `text` (so a script for a newer Mindal with another style still draws `▰▱` here) instead of `invalid_params`. Proposed by: review. Why: the specification states that any other value is `invalid_params` naming the item, as the user agreed; `day` behaves the same way.
+- An unknown meter `style` is dropped (the meter is text) instead of `invalid_params`; `meter style` in `bar.txt` with a wrong value stays a red item. Proposed by: review, decided by the user. Why: a script for a newer Mindal with another style still draws `▰▱` here, as unknown keys already allow; in `bar.txt` the wrong value is the user's own typo, worth seeing.

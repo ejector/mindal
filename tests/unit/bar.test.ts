@@ -48,7 +48,7 @@ describe('parseBarItems', () => {
     expect(parseBarItems([{ type: 'meter', value: 0.5, width: 0 }, { type: 'meter', value: 0.5, width: 99 }, { type: 'meter', value: 0.5, width: 4.6 }]).map((i) => (i as { width: number }).width)).toEqual([1, 20, 5]);
   });
 
-  it("keeps a meter's style when given, leaves it out when absent, rejects an unknown one", () => {
+  it("keeps a meter's style when given, leaves it out when absent or unknown", () => {
     expect(
       parseBarItems([
         { type: 'meter', value: 0.4, style: 'text' },
@@ -56,6 +56,10 @@ describe('parseBarItems', () => {
         { type: 'meter', value: 0.4 },
         { type: 'meter', value: 0.4, style: null },
         { type: 'text', text: 'a', style: 'graphic' },
+        // An unknown style (a newer program's, or a mistake) is dropped: the meter is text.
+        { type: 'meter', value: 0.4, style: 'round' },
+        { type: 'meter', value: 0.4, style: 'Graphic' },
+        { type: 'meter', value: 0.4, style: 1 },
       ]),
     ).toEqual([
       { type: 'meter', value: 0.4, style: 'text' },
@@ -63,10 +67,11 @@ describe('parseBarItems', () => {
       { type: 'meter', value: 0.4 },
       { type: 'meter', value: 0.4 },
       { type: 'text', text: 'a' },
+      { type: 'meter', value: 0.4 },
+      { type: 'meter', value: 0.4 },
+      { type: 'meter', value: 0.4 },
     ]);
     expect(DEFAULT_METER_STYLE).toBe('text');
-    expect(problem([{ type: 'meter', value: 0.4, style: 'round' }])).toBe('items[0]: style must be one of: text, graphic');
-    expect(problem([{ type: 'meter', value: 0.4, style: 1 }])).toBe('items[0]: style must be one of: text, graphic');
   });
 
   it('removes C0 and C1 control characters from text, titles and done', () => {

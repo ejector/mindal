@@ -145,8 +145,8 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
   `style`, also in `bar show --json`, is text) or `graphic`:
   `{"type": "meter", "value": 0.4, "width": 6, "style": "graphic"}` draws a rounded bar of the
   same length, filled to the value, in the window (`bar show` still prints `▰▰▱▱▱▱`); `color`,
-  `title`, `from`/`until` and `width` work on both styles, and `style` on another item is
-  dropped like any unknown key;
+  `title`, `from`/`until` and `width` work on both styles; an unknown `style` is dropped (the
+  meter is text), and so is `style` on another item, like any unknown key;
 - `{"type": "countdown", "to": 1798761600, "done": "—"}`: the time left until `to` (Unix
   seconds) in whole minutes as `1d 4h`, `2h 15m` or `15m` (`0m` under a minute), redrawn when the
   shown minute changes; `done` (default `—`) once the time is reached;

@@ -200,7 +200,8 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await jsonError(['bar', 'set', id, '--items', 'nope'])).toMatchObject({ exit: 2, code: 'invalid_params' });
     expect(await ok(['bar', 'show', id])).toBe('API');
 
-    // A graphic meter: `bar show` prints it as ▰▱, --json keeps its style; an unknown style is exit 2.
+    // A graphic meter: `bar show` prints it as ▰▱, --json keeps its style; an unknown style is
+    // dropped (the meter is text).
     const graphic = [
       { type: 'meter', value: 0.42, width: 10, style: 'graphic', color: 'yellow' },
       { type: 'text', text: ' ' },
@@ -209,14 +210,9 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await ok(['bar', 'set', id, '--items', JSON.stringify(graphic)])).toBe('');
     expect(await ok(['bar', 'show', id])).toBe('▰▰▰▰▱▱▱▱▱▱ ▰▰▱▱');
     expect(await json<unknown[]>(['bar', 'show', id])).toEqual(graphic);
-    const round = await cli(['bar', 'set', id, '--items', '[{"type": "text", "text": "ok"}, {"type": "meter", "value": 0.4, "style": "round"}]']);
-    expect(round).toMatchObject({ code: 2, stdout: '', stderr: 'mindal: items[1]: style must be one of: text, graphic\n' });
-    expect(await jsonError(['bar', 'set', id, '--items', '[{"type": "meter", "value": 0.4, "style": "round"}]'])).toMatchObject({
-      exit: 2,
-      code: 'invalid_params',
-      message: 'items[0]: style must be one of: text, graphic',
-    });
-    expect(await ok(['bar', 'show', id])).toBe('▰▰▰▰▱▱▱▱▱▱ ▰▰▱▱');
+    expect(await ok(['bar', 'set', id, '--items', '[{"type": "text", "text": "ok "}, {"type": "meter", "value": 0.5, "width": 4, "style": "round"}]'])).toBe('');
+    expect(await ok(['bar', 'show', id])).toBe('ok ▰▰▱▱');
+    expect(await json<unknown[]>(['bar', 'show', id])).toEqual([{ type: 'text', text: 'ok ' }, { type: 'meter', value: 0.5, width: 4 }]);
 
     // Nothing shown now (every item past its until): (empty), and --json still has the items.
     await ok(['bar', 'set', id, '--items', '[{"type": "meter", "value": 0.5, "until": 1}, {"type": "separator"}]']);
