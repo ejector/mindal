@@ -664,6 +664,28 @@ body.sidebar-resizing * {
   vertical-align: 1px;
 }
 
+/* A graphic meter (`style: 'graphic'`): its ▰▱ text stays, invisible, so the box is exactly as
+   long as the text meter of that width. The box is the track: 6px high with rounded ends, centred
+   on the text's middle (the line keeps its height), the meter's colour faint; over it the fill, a
+   background of the full colour whose width leaves `--meter-empty` (set by SessionBar) unfilled
+   at the right, clipped by the rounded corners (its left end round, its right end straight). An
+   inline-block painted with backgrounds alone (no positioned pseudo elements or opacity, which
+   would paint in their own layer past the `…`): a line too narrow for it is cut at the `…` with
+   the meter hidden whole. A hidden one (outside its from/until) stays hidden. */
+#session-bar .bar-meter[data-style='graphic']:not([hidden]) {
+  display: inline-block;
+  height: 4px;
+  line-height: 4px;
+  vertical-align: middle;
+  /* Raises the box 1px, onto the digits' middle (as the ▰▱ glyphs' vertical-align). */
+  margin-bottom: 2px;
+  border-radius: 2px;
+  -webkit-text-fill-color: transparent;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / calc(100% - var(--meter-empty, 100%)) 100% no-repeat,
+    color-mix(in srgb, currentColor 25%, transparent);
+}
+
 #session-bar .bar-countdown,
 #session-bar .bar-time {
   font-variant-numeric: tabular-nums;

@@ -4,6 +4,7 @@
 //   # a comment
 //   meters: used
 //   meter width: 10
+//   meter style: text
 //   subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
 //   api: {spacer}{plan} │ {model} {effort} │ {cost}
 //
@@ -20,8 +21,8 @@
 // problem; the rest is drawn.
 // The template has no code: nothing in it can run.
 // No Node APIs: the renderer and the CLI may import this module.
-import { MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isLayoutItem, isRecord, weekdayClock } from './bar';
-import { BAR_COLORS, isBarColor, type BarColor, type BarItem, type BarTimeDay } from './types';
+import { DEFAULT_METER_STYLE, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TIME, MAX_BAR_TITLE, MAX_METER_WIDTH, MIN_METER_WIDTH, clamp, isLayoutItem, isRecord, weekdayClock } from './bar';
+import { BAR_COLORS, BAR_METER_STYLES, isBarColor, type BarColor, type BarItem, type BarMeterStyle, type BarTimeDay } from './types';
 
 /** The plan kinds a template line may be for. */
 export const BAR_TEMPLATE_KINDS = ['subscription', 'extra', 'api', 'cloud', 'free'] as const;
@@ -56,15 +57,23 @@ export const BAR_TEMPLATE_BLOCKS = [
 const BAR_METER_MODES = ['used', 'left'] as const;
 type BarMeterMode = (typeof BAR_METER_MODES)[number];
 
-/** The template's settings: lines `meters: used | left` and `meter width: <1–20>`. */
+/** The template's settings: lines `meters: used | left`, `meter width: <1–20>` and `meter style: text | graphic`. */
 interface BarTemplateSettings {
   meters: BarMeterMode;
   meterWidth: number;
+  meterStyle: BarMeterStyle;
 }
 
 /** A template meter's width in cells unless `meter width` says otherwise. */
 export const DEFAULT_TEMPLATE_METER_WIDTH = 10;
-const DEFAULT_BAR_TEMPLATE_SETTINGS: BarTemplateSettings = { meters: 'used', meterWidth: DEFAULT_TEMPLATE_METER_WIDTH };
+const DEFAULT_BAR_TEMPLATE_SETTINGS: BarTemplateSettings = { meters: 'used', meterWidth: DEFAULT_TEMPLATE_METER_WIDTH, meterStyle: DEFAULT_METER_STYLE };
+
+/** A template meter of `value` (0–1) by the settings: their width, and `style: 'graphic'` only with `meter style: graphic`. */
+function settingsMeter(value: number, settings: BarTemplateSettings): BarItem & { type: 'meter' } {
+  const meter: BarItem & { type: 'meter' } = { type: 'meter', value, width: settings.meterWidth };
+  if (settings.meterStyle === 'graphic') meter.style = 'graphic';
+  return meter;
+}
 
 /** The plan as the template needs it (`ClaudePlan` of `src/cli/claude-plan.ts` is one). */
 export interface BarTemplatePlan {
@@ -230,7 +239,7 @@ function percentShown(usedPercent: number, meters: BarMeterMode): number {
 function meterItem(usedPercent: number, settings: BarTemplateSettings, level: boolean, color: BarColor | undefined, title: string, shown?: Shown): BarItem {
   const used = clamp(usedPercent, 0, 100);
   const part = settings.meters === 'used' ? used : 100 - used;
-  const meter: BarItem & { type: 'meter' } = { type: 'meter', value: part / 100, width: settings.meterWidth };
+  const meter = settingsMeter(part / 100, settings);
   return styled(meter, color ?? (level ? levelColor(Math.round(used)) : undefined), title, shown);
 }
 
@@ -377,7 +386,7 @@ function contextBlock(part: string | undefined, color: BarColor | undefined, ctx
   const used = ctx.settings.meters === 'used';
   const title = `Context: ${used ? 100 - shownLeft : shownLeft}% ${ctx.settings.meters}`;
   // The level colour follows the percent the tooltip shows: 100 − the rounded part left.
-  const meter: BarItem & { type: 'meter' } = { type: 'meter', value: (used ? 100 - left : left) / 100, width: ctx.settings.meterWidth };
+  const meter = settingsMeter((used ? 100 - left : left) / 100, ctx.settings);
   return [styled(meter, color ?? levelColor(100 - shownLeft), title)];
 }
 
@@ -745,7 +754,7 @@ interface ParsedTemplate {
 }
 
 /** Setting keys, recognized on any line before the plan-kind check. */
-const SETTING_KEYS = ['meters', 'meter width'] as const;
+const SETTING_KEYS = ['meters', 'meter width', 'meter style'] as const;
 type SettingKey = (typeof SETTING_KEYS)[number];
 
 /** Reads a setting's value into `settings`; a mistake's red item when the value is wrong. */
@@ -757,6 +766,16 @@ function readSetting(key: SettingKey, value: string, where: string, settings: Ba
       return undefined;
     }
     return barErrorItem(`${where}: meters ${quoted}?`, `meters must be ${BAR_METER_MODES.map((mode) => `"${mode}"`).join(' or ')}; the default "${DEFAULT_BAR_TEMPLATE_SETTINGS.meters}" is used`);
+  }
+  if (key === 'meter style') {
+    if ((BAR_METER_STYLES as readonly string[]).includes(value)) {
+      settings.meterStyle = value as BarMeterStyle;
+      return undefined;
+    }
+    return barErrorItem(
+      `${where}: meter style ${quoted}?`,
+      `meter style must be ${BAR_METER_STYLES.map((style) => `"${style}"`).join(' or ')}; the default "${DEFAULT_BAR_TEMPLATE_SETTINGS.meterStyle}" is used`,
+    );
   }
   const width = /^\d+$/.test(value) ? Number(value) : NaN;
   if (width >= MIN_METER_WIDTH && width <= MAX_METER_WIDTH) {
@@ -865,7 +884,7 @@ export function withBarErrors(errors: readonly BarItem[], items: readonly BarIte
  * The bar items for `data` from a template's `text` at `now` (Unix seconds). The plan's line is
  * `extra` (with extra usage on) or `subscription`, `free` or else `subscription`, `cloud` or else
  * `api`, `api`; without one, `{plan}`. An empty line means no bar for that plan. The settings
- * (`meters`, `meter width`) apply to the template's meters and percentages. Mistakes in the
+ * (`meters`, `meter width`, `meter style`) apply to the template's meters and percentages. Mistakes in the
  * template become red items in front of the line; the bar has at most `MAX_BAR_ITEMS` items.
  */
 export function renderBarTemplate(text: string, data: BarTemplateData, now: number, options: BarTemplateOptions = {}): BarItem[] {

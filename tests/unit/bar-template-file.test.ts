@@ -34,7 +34,7 @@ describe('readBarTemplate', () => {
     expect(DEFAULT_BAR_TEMPLATE).toContain('#rgb or #rrggbb');
     // The settings with their defaults, before the plan lines.
     // A Windows checkout may give the file CRLF line ends.
-    expect(DEFAULT_BAR_TEMPLATE.replace(/\r\n/g, '\n')).toMatch(/^meters: used\nmeter width: 10\n\nsubscription: /m);
+    expect(DEFAULT_BAR_TEMPLATE.replace(/\r\n/g, '\n')).toMatch(/^meters: used\nmeter width: 10\nmeter style: text\n\nsubscription: /m);
   });
 
   it("uses the user's file", () => {

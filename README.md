@@ -111,7 +111,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session inside its workspace |
 | `mindal session close <s>` | close a session (its processes are stopped) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
-| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; `mindal bar set --help` lists their fields) |
+| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
 | `mindal bar clear <s>` | clear a session's bar |
 | `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |
@@ -201,9 +201,10 @@ empty space taking the line's free width: the default lines start with one, whic
 line at the right edge; drop it to put the line at the left, or put one between groups to push
 them apart, …), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left`
 for meters of the part left (shrinking, with the same colours: yellow at 25 % left, red at
-10 %) and `meter width: 6` for shorter meters. Claude Code shows the edit after its next
-message. Deleting `bar.txt` brings back the default (a `bar.txt` copied before an update keeps
-its own lines). `mindal skill show` describes the format, and
+10 %), `meter width: 6` for shorter meters and `meter style: graphic` for meters drawn as
+rounded bars instead of `▰▱` characters (`mindal bar show` still prints `▰▱`). Claude Code
+shows the edit after its next message. Deleting `bar.txt` brings back the default (a `bar.txt`
+copied before an update keeps its own lines). `mindal skill show` describes the format, and
 Claude Code in a Mindal session can change the line when you ask it to.
 
 Where each bar setting lives: the bar's height, text size and text colour are app settings in
