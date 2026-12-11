@@ -2,7 +2,7 @@
 // Filled from `app.state` and kept current by Model events. No DOM here (unit-tested).
 import type { EventMessage, Session, SessionId, Workspace, WorkspaceId } from '../core/types';
 import type { WindowState } from '../preload/messages';
-import { visibleSessions } from './tree';
+import { shownAs, visibleSessions } from './tree';
 
 export class AppState {
   private workspaces = new Map<WorkspaceId, Workspace>();
@@ -92,7 +92,10 @@ export class AppState {
     this.fixSelection();
   }
 
-  /** Removes a session; a selected one passes the selection to the session that takes its place. */
+  /**
+   * Removes a session; a selected one passes the selection to the session that takes its place,
+   * or, when that one is hidden under a folded session, to the visible row it is under.
+   */
   private removeSession(id: SessionId): void {
     if (!this.sessions.has(id)) return;
     const before = this.flat();
@@ -101,7 +104,7 @@ export class AppState {
     if (this._selected === id) {
       const after = before.filter((s) => s.id !== id);
       const next = after[Math.min(Math.max(index, 0), after.length - 1)];
-      this._selected = next?.id ?? null;
+      this._selected = next ? shownAs(this.sessionsOf(next.workspace), next.id) : null;
       if (next) this._selectedWorkspace = next.workspace;
     }
   }

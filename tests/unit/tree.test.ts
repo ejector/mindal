@@ -58,6 +58,16 @@ describe('treeRows', () => {
     const rows = treeRows([session('x', 'gone'), session('y', 'z'), session('z', null)]);
     expect(rows.map((r) => r.depth)).toEqual([0, 0, 0]);
     expect(rows.map((r) => r.hasChildren)).toEqual([false, false, false]);
+    expect(rows.map((r) => r.parent)).toEqual([null, null, null]);
+    // Every helper uses the same tree: y has no ancestors, a folded z hides nothing.
+    const listed = [session('y', 'z'), session('z', null, { folded: true })];
+    expect(ancestors(listed, 'y')).toEqual([]);
+    expect(foldedAncestors(listed, 'y')).toEqual([]);
+    expect(shownAs(listed, 'y')).toBe('y');
+    expect(descendants(listed, 'z')).toEqual([]);
+  });
+  it('gives each row its parent row\'s session', () => {
+    expect(treeRows(tree()).map((r) => r.parent)).toEqual([null, 'a', 'b', 'a', null]);
   });
   it('shows a hidden blocked or done descendant on a folded row, blocked first', () => {
     const shown = (folded: string[], extra: Record<string, Partial<Session>>) =>

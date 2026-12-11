@@ -756,11 +756,15 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   session ID across renders, which only change their text, classes and order, so a click is
   never lost to a row rebuilt by a title change.
   The session tree (`tree.ts`, DOM-free): from a workspace's sessions in display order,
-  `treeRows()` gives each row's depth, whether it has children, whether a folded ancestor hides
+  `treeRows()` gives each row's parent row (a session whose parent is not listed before it is
+  top-level), depth, whether it has children, whether a folded ancestor hides
   it, and the status it shows (a folded row shows a hidden `blocked`/`done` descendant's,
   `blocked` before `done`, the first in display order on a tie); `visibleSessions`,
   `ancestors`, `descendants`, `foldedAncestors` and `shownAs` (the visible row a hidden session
-  is under) serve the keyboard, the drag and the shortcuts. A session row is indented 14 px a
+  is under) serve the keyboard, the drag and the shortcuts, all over that same tree. A hidden
+  selected session (closing the selected row passes the selection to the visible row the next
+  session is under, but an API client may fold its parent) marks the visible row it is under as
+  selected. A session row is indented 14 px a
   level (`--depth`), a session with children has a fold arrow (`.fold`, ▾ / ▸, absolutely
   placed in the indent so rows without one keep their layout, `aria-expanded` on the row); a
   hidden row gets the `hidden` attribute. The arrow calls `session.fold` (the Model saves it
@@ -878,9 +882,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `application/x-mindal-row` and no `text/plain`, plus a document-level capture guard that
   refuses every drag that is not a file drag or a sidebar drag over the list, so a drop on the
   terminal inserts nothing. `planDrop()` (DOM-free) turns the dragged item, the hovered row and
-  the pointer's half into the final 1-based position `to` among the siblings or null (itself, a
-  session that is not a sibling, the same place); the line goes after a sibling's last visible
-  descendant when the session lands after that sibling's block; the dragged item is dimmed (`.workspace.dragging` / `.session.dragging`; the sash has its own `.dragging`), a line shows the landing
+  the pointer's half into the final 1-based position `to` among the siblings, the sibling it
+  lands next to and the row the line goes on, or null (itself or its descendants, a session
+  that is not a sibling, the same place); the line goes after a sibling's last visible
+  descendant when the session lands after that sibling's block, and the lower half of that
+  last row is a target too (after the sibling); the dragged item is dimmed (`.workspace.dragging` / `.session.dragging`; the sash has its own `.dragging`), a line shows the landing
   (`.drop-before` / `.drop-after`) and the cursor is "not allowed" where it cannot land. A drop
   calls `workspace.move` with `to` / `session.move` with `before` / `after` the hovered row
   (the Model refuses a row that is not a sibling); the window keeps no order of its own and

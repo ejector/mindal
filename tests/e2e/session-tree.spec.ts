@@ -173,32 +173,96 @@ test('Left and Right fold, unfold and walk the tree in the focused sidebar; a fo
   await expect.poll(() => selectedSession(window)).toBe(ids.child);
   await window.keyboard.press('ArrowRight'); // to grandchild
   await expect.poll(() => selectedSession(window)).toBe(ids.grandchild);
+  await window.keyboard.press('ArrowRight'); // a leaf: nothing
   await window.keyboard.press('ArrowLeft'); // a leaf: to its parent
   await expect.poll(() => selectedSession(window)).toBe(ids.child);
+  expect(await shownNames(window)).toEqual(['shell', 'A', 'child', 'grandchild', 'second', 'loner']);
+  await window.keyboard.press('ArrowLeft'); // folds child
+  await expect.poll(() => shownNames(window)).toEqual(['shell', 'A', 'child', 'second', 'loner']);
+  await window.keyboard.press('ArrowLeft'); // already folded: to its parent
+  await expect.poll(() => selectedSession(window)).toBe(ids.A);
+  expect(await shownNames(window)).toEqual(['shell', 'A', 'child', 'second', 'loner']);
 
   // Folding A with the arrow while its grandchild is selected selects A.
+  await sessionRow(window, 'child').locator('.fold').click();
+  await expect(sessionRow(window, 'grandchild')).toBeVisible();
   await sessionRow(window, 'grandchild').click();
   await sessionRow(window, 'A').locator('.fold').click();
   await expect.poll(() => selectedSession(window)).toBe(ids.A);
   await expect(sessionRow(window, 'A')).toHaveClass(/selected/);
 });
 
+test('closing the selected row after a folded session selects the folded row, not a hidden one', async () => {
+  const { launch, ids } = await setup();
+  const { window, dataDir } = launch;
+  await sessionRow(window, 'A').locator('.fold').click();
+  await expect.poll(() => shownNames(window)).toEqual(['shell', 'A', 'loner']);
+  await sessionRow(window, 'loner').click();
+  expect((await mindal(dataDir, ['session', 'close', ids.loner!])).code).toBe(0);
+  await expect(sessionRow(window, 'loner')).toHaveCount(0);
+  await expect.poll(() => selectedSession(window)).toBe(ids.A);
+  await expect(sessionRow(window, 'A')).toHaveClass(/selected/);
+});
+
+/**
+ * Starts dragging `from` with the mouse and holds it over `to` at `fraction` of its height (the
+ * drag stays open: `drop()` releases it).
+ */
+async function dragOver(window: Page, from: Locator, to: Locator, fraction: number): Promise<void> {
+  const a = (await from.boundingBox())!;
+  await window.mouse.move(a.x + 60, a.y + a.height / 2);
+  await window.mouse.down();
+  const b = (await to.boundingBox())!;
+  const y = b.y + b.height * fraction;
+  await window.mouse.move(b.x + 60, y, { steps: 5 });
+  // Playwright's emulated drag sends dragover only on moves after the drag started: a few more
+  // inside the target row.
+  await window.mouse.move(b.x + 62, y, { steps: 2 });
+}
+
 test('dragging a session reorders it among its siblings only, with its children', async () => {
   const { launch } = await setup();
   const { window, dataDir } = launch;
   const names = async () => (await sessions(dataDir)).map((s) => s.name);
+  const lines = window.locator('.session.drop-before, .session.drop-after');
   // second onto child's upper half: before child, among A's children.
   const child = sessionRow(window, 'child');
   await sessionRow(window, 'second').dragTo(child, { targetPosition: { x: 60, y: (await child.boundingBox())!.height * 0.2 } });
   await expect.poll(names).toEqual(['shell', 'A', 'second', 'child', 'grandchild', 'loner']);
   await expect.poll(() => shownNames(window)).toEqual(['shell', 'A', 'second', 'child', 'grandchild', 'loner']);
-  // A top-level row and a child of another parent are no targets for second: nothing moves.
-  const loner = sessionRow(window, 'loner');
-  await sessionRow(window, 'second').dragTo(loner, { targetPosition: { x: 60, y: (await loner.boundingBox())!.height * 0.8 } });
-  const grandchild = sessionRow(window, 'grandchild');
-  await sessionRow(window, 'second').dragTo(grandchild, { targetPosition: { x: 60, y: (await grandchild.boundingBox())!.height * 0.8 } });
-  // A, dragged below loner, takes its children along.
-  await sessionRow(window, 'A').dragTo(loner, { targetPosition: { x: 60, y: (await loner.boundingBox())!.height * 0.8 } });
-  await expect.poll(names).toEqual(['shell', 'loner', 'A', 'second', 'child', 'grandchild']);
-  await expect.poll(() => shownNames(window)).toEqual(['shell', 'loner', 'A', 'second', 'child', 'grandchild']);
+
+  // A top-level row and the upper half of a row inside a sibling's block are no targets for
+  // second: no line, and nothing moves.
+  for (const [target, fraction] of [['loner', 0.8], ['grandchild', 0.2]] as const) {
+    await dragOver(window, sessionRow(window, 'second'), sessionRow(window, target), fraction);
+    await expect(sessionRow(window, 'second')).toHaveClass(/dragging/);
+    await expect(lines).toHaveCount(0);
+    await window.mouse.up();
+    await expect(window.locator('.session.dragging')).toHaveCount(0);
+    await expect.poll(names).toEqual(['shell', 'A', 'second', 'child', 'grandchild', 'loner']);
+  }
+
+  // The lower half of grandchild, the last row of child's block: after child, the line under grandchild.
+  await dragOver(window, sessionRow(window, 'second'), sessionRow(window, 'grandchild'), 0.8);
+  await expect(sessionRow(window, 'grandchild')).toHaveClass(/drop-after/);
+  await expect(lines).toHaveCount(1);
+  await window.mouse.up();
+  await expect.poll(names).toEqual(['shell', 'A', 'child', 'grandchild', 'second', 'loner']);
+
+  // shell onto A's lower half: the line goes under second, A's last visible row; shell lands after A's block.
+  await dragOver(window, sessionRow(window, 'shell'), sessionRow(window, 'A'), 0.8);
+  await expect(sessionRow(window, 'second')).toHaveClass(/drop-after/);
+  await expect(lines).toHaveCount(1);
+  await window.mouse.up();
+  await expect.poll(names).toEqual(['A', 'child', 'grandchild', 'second', 'shell', 'loner']);
+
+  // A, dragged below loner, is dimmed with its descendants and takes them along.
+  await dragOver(window, sessionRow(window, 'A'), sessionRow(window, 'loner'), 0.8);
+  await expect(window.locator('.session.dragging')).toHaveCount(4);
+  await expect(sessionRow(window, 'loner')).toHaveClass(/drop-after/);
+  await screenshot(window, 'session-tree-drag');
+  await window.mouse.up();
+  await expect.poll(names).toEqual(['shell', 'loner', 'A', 'child', 'grandchild', 'second']);
+  await expect.poll(() => shownNames(window)).toEqual(['shell', 'loner', 'A', 'child', 'grandchild', 'second']);
+  await expect(window.locator('.session.dragging')).toHaveCount(0);
 });

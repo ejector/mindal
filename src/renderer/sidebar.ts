@@ -10,7 +10,8 @@
 // Tree: a session started under another one shows under it, indented by its depth (`tree.ts`); a
 // session with children has a fold arrow (`session.fold`, saved by the Model). A folded session
 // hides its descendants and shows the status of a hidden blocked/done one. Folding a session
-// whose descendant is selected selects the folded session.
+// whose descendant is selected selects the folded session; a hidden selected session (folded by
+// an API client) marks the visible row it is under as selected.
 //
 // Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
 // Up/Down then move through workspaces and the visible sessions (a session is selected as it is
@@ -24,7 +25,8 @@
 // document-level guard refuses every drag that is neither a file drag nor a sidebar drag over
 // the list; it stays here, next to the drag state it needs). The dragged item
 // is dimmed, a line shows where it lands (`drop-before` / `drop-after`; after a sibling's last
-// visible descendant when it lands after the sibling's block), and the "not allowed"
+// visible descendant when it lands after the sibling's block, where the lower half of that row
+// lands it too), and the "not allowed"
 // cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
 import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
@@ -175,26 +177,13 @@ export class Sidebar {
     return item.kind === 'workspace' ? this.workspaceItems.get(item.id)?.group : this.sessionItems.get(item.id)?.row;
   }
 
-  /** The rows a session's drag dims and the drop line may go on: its own and its descendants'. */
-  private blockRows(id: SessionId, visibleOnly: boolean): HTMLElement[] {
+  /** The rows a session's drag dims: its own and its descendants'. */
+  private blockRows(id: SessionId): HTMLElement[] {
     const session = this.state.session(id);
     if (!session) return [];
-    const sessions = this.state.sessionsOf(session.workspace);
-    const hidden = new Set(
-      treeRows(sessions)
-        .filter((row) => row.hidden)
-        .map((row) => row.session.id),
-    );
-    return [id, ...descendants(sessions, id)]
-      .filter((s) => !(visibleOnly && hidden.has(s)))
+    return [id, ...descendants(this.state.sessionsOf(session.workspace), id)]
       .map((s) => this.sessionItems.get(s)?.row)
       .filter((row): row is HTMLDivElement => row !== undefined);
-  }
-
-  /** The row the drop line goes on: after a session's block, its last visible row. */
-  private indicatorOf(plan: DropPlan): HTMLElement | undefined {
-    if (plan.anchor.kind === 'workspace' || !plan.after) return this.elementOf(plan.anchor);
-    return this.blockRows(plan.anchor.id, true).at(-1);
   }
 
   private clearDrag(): void {
@@ -219,7 +208,7 @@ export class Sidebar {
     const rect = element.getBoundingClientRect();
     const workspaces = this.state.workspaceList().map((w) => ({
       id: w.id,
-      sessions: this.state.sessionsOf(w.id).map((s) => ({ id: s.id, parent: s.parent })),
+      sessions: treeRows(this.state.sessionsOf(w.id)).map((row) => ({ id: row.session.id, parent: row.parent, hidden: row.hidden })),
     }));
     // A session drag hovering a workspace row's group finds no session row: no plan.
     const over = { kind: drag.item.kind, id } as DragItem;
@@ -244,7 +233,7 @@ export class Sidebar {
       }
       event.dataTransfer.setData(ROW_MIME, id);
       event.dataTransfer.effectAllowed = 'move';
-      const elements = item.kind === 'session' ? this.blockRows(item.id, false) : [element];
+      const elements = item.kind === 'session' ? this.blockRows(item.id) : [element];
       this.drag = { item, elements };
       // After the browser took the drag image, so the image itself is not dimmed.
       setTimeout(() => {
@@ -255,7 +244,7 @@ export class Sidebar {
       const drag = this.drag;
       if (!drag || !event.dataTransfer) return;
       const plan = this.planFor(event);
-      const anchor = plan ? this.indicatorOf(plan) : undefined;
+      const anchor = plan ? this.elementOf(plan.indicator) : undefined;
       if (this.indicator !== anchor) this.clearIndicator();
       if (!plan || !anchor) {
         event.dataTransfer.dropEffect = 'none';
@@ -381,7 +370,7 @@ export class Sidebar {
     if (!row) return;
     if (!right) {
       if (row.hasChildren && !session.folded) this.setFolded(session.id, true);
-      else if (session.parent !== null && this.state.session(session.parent)) this.moveCursor({ kind: 'session', id: session.parent });
+      else if (row.parent !== null) this.moveCursor({ kind: 'session', id: row.parent });
     } else if (row.hasChildren) {
       const child = rows[index + 1];
       if (session.folded) this.setFolded(session.id, false);
@@ -422,9 +411,13 @@ export class Sidebar {
     const groups = workspaces.map((ws) => {
       liveWorkspaces.add(ws.id);
       const item = this.renderWorkspace(ws, isCursor('workspace', ws.id));
-      const rows = treeRows(this.state.sessionsOf(ws.id)).map((row) => {
+      const sessions = this.state.sessionsOf(ws.id);
+      // A hidden selected session marks the visible row it is under.
+      const selected = this.state.selected;
+      const shownSelected = selected !== null && sessions.some((s) => s.id === selected) ? shownAs(sessions, selected) : null;
+      const rows = treeRows(sessions).map((row) => {
         liveSessions.add(row.session.id);
-        return this.renderSession(row, isCursor('session', row.session.id));
+        return this.renderSession(row, isCursor('session', row.session.id), row.session.id === shownSelected);
       });
       arrange(item.group, [item.row, ...rows]);
       return item.group;
@@ -469,7 +462,7 @@ export class Sidebar {
     return item;
   }
 
-  private renderSession(tree: TreeRow, cursor: boolean): HTMLElement {
+  private renderSession(tree: TreeRow, cursor: boolean, selected: boolean): HTMLElement {
     const session = tree.session;
     let item = this.sessionItems.get(session.id);
     if (!item) {
@@ -520,7 +513,6 @@ export class Sidebar {
     row.classList.toggle('cursor', cursor);
     if (row.dataset.state !== session.state) row.dataset.state = session.state;
     row.classList.toggle('exited', session.state === 'exited');
-    const selected = session.id === this.state.selected;
     row.classList.toggle('selected', selected);
     if (selected) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');

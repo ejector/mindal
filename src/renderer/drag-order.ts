@@ -3,7 +3,9 @@
 // take, and the row the drop indicator goes on. A workspace is dragged as a whole group: hovering
 // any row inside a group targets that group's workspace. A session lands only among its siblings
 // (the sessions of its parent, or the top-level sessions of its workspace), with its descendants;
-// `to` is then its place among them.
+// `to` is then its place among them. Landing after a sibling's block draws the line under the
+// block's last visible row, and the lower half of that row (a descendant of the sibling) is a
+// target too: after the sibling.
 import type { SessionId, WorkspaceId } from '../core/types';
 
 /** The mime type of a sidebar drag (no `text/plain`: a drop on the terminal inserts nothing). */
@@ -11,10 +13,11 @@ export const ROW_MIME = 'application/x-mindal-row';
 
 export type DragItem = { kind: 'workspace'; id: WorkspaceId } | { kind: 'session'; id: SessionId };
 
-/** A session in the sidebar's order: its ID and its parent's (null: top level). */
+/** A session in the sidebar's order: its ID, its parent's (null: top level) and whether a folded ancestor hides it. */
 export interface OrderedSession {
   id: SessionId;
   parent: SessionId | null;
+  hidden?: boolean;
 }
 
 /** The sidebar's order: workspaces with their sessions in display order. */
@@ -26,16 +29,33 @@ export interface OrderedWorkspace {
 export interface DropPlan {
   /** The final 1-based position inside the list (workspaces) or among the session's siblings. */
   to: number;
-  /** The item the indicator goes on, and which side of it. */
+  /** The item the dragged one lands next to, and which side of it. */
   anchor: DragItem;
   after: boolean;
+  /** The row the drop line goes on (at `after`'s side): the anchor, or after a session's block its last visible row. */
+  indicator: DragItem;
+}
+
+/** The last visible row of a session's block (itself and its descendants; `sessions` in display order). */
+function lastVisibleOfBlock(sessions: readonly OrderedSession[], id: SessionId): SessionId {
+  const start = sessions.findIndex((s) => s.id === id);
+  const inBlock = new Set([id]);
+  let last = id;
+  for (let i = start + 1; i < sessions.length; i++) {
+    const s = sessions[i]!;
+    if (s.parent === null || !inBlock.has(s.parent)) break;
+    inBlock.add(s.id);
+    if (!s.hidden) last = s.id;
+  }
+  return last;
 }
 
 /**
  * `hovered` is the row under the pointer, `lowerHalf` whether the pointer is in its lower half.
- * Null where the row cannot land: on itself, on a session that is not its sibling (another
- * workspace's, a child's), on a row of the other kind (for a session drag), or where it already
- * stands.
+ * A session hovering the lower half of the last visible row of a sibling's block lands after that
+ * sibling. Null where the row cannot land: on itself or its descendants, on any other session that
+ * is not its sibling (another workspace's, its parent's), on a row of the other kind (for a
+ * session drag), or where it already stands.
  */
 export function planDrop(
   workspaces: readonly OrderedWorkspace[],
@@ -45,17 +65,31 @@ export function planDrop(
 ): DropPlan | null {
   let ids: readonly string[];
   let anchor: DragItem;
+  let indicator: DragItem;
   if (dragged.kind === 'workspace') {
     ids = workspaces.map((w) => w.id);
     if (hovered.kind !== 'workspace') return null;
     anchor = hovered;
+    indicator = hovered;
   } else {
     if (hovered.kind !== 'session') return null;
     const own = workspaces.find((w) => w.sessions.some((s) => s.id === dragged.id));
     const parent = own?.sessions.find((s) => s.id === dragged.id)?.parent;
     if (!own || parent === undefined) return null;
     ids = own.sessions.filter((s) => s.parent === parent).map((s) => s.id);
-    anchor = hovered;
+    // The hovered row itself, or the sibling whose block it is in (its nearest ancestor among the siblings).
+    const parents = new Map(own.sessions.map((s) => [s.id, s.parent]));
+    // (At most one step per session: a malformed parent loop ends too.)
+    let sibling: SessionId | null = hovered.id;
+    for (let steps = 0; sibling !== null && !ids.includes(sibling); steps++) {
+      sibling = steps < own.sessions.length ? (parents.get(sibling) ?? null) : null;
+    }
+    if (sibling === null || sibling === dragged.id) return null; // itself, its descendants, no sibling's block
+    const last = lastVisibleOfBlock(own.sessions, sibling);
+    // Inside a sibling's block only the lower half of its last visible row is a target.
+    if (sibling !== hovered.id && !(lowerHalf && hovered.id === last)) return null;
+    anchor = { kind: 'session', id: sibling };
+    indicator = { kind: 'session', id: lowerHalf ? last : sibling };
   }
   const from = ids.indexOf(dragged.id);
   const target = ids.indexOf(anchor.id);
@@ -63,5 +97,5 @@ export function planDrop(
   const slot = lowerHalf ? target + 1 : target;
   const final = slot > from ? slot - 1 : slot;
   if (final === from) return null;
-  return { to: final + 1, anchor, after: lowerHalf };
+  return { to: final + 1, anchor, after: lowerHalf, indicator };
 }

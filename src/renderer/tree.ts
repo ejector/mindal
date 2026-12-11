@@ -3,10 +3,14 @@
 // whether it has children, whether a folded ancestor hides it, and the status its row shows (a
 // folded row shows a hidden blocked/done descendant's, blocked before done). Also the visible
 // rows, a session's ancestors and descendants, and the visible row a hidden session is under.
+// Every helper uses the tree `treeRows` builds: a session whose parent is not listed before it is a
+// top-level session everywhere.
 import type { Session, SessionId, SessionStatus } from '../core/types';
 
 export interface TreeRow {
   session: Session;
+  /** The parent row's session (null: top level, also when `session.parent` is not listed before it). */
+  parent: SessionId | null;
   /** 0 for a top-level session. */
   depth: number;
   hasChildren: boolean;
@@ -46,6 +50,7 @@ export function treeRows(sessions: readonly Session[]): TreeRow[] {
     index.set(session.id, rows.length);
     rows.push({
       session,
+      parent: parent ? parent.session.id : null,
       depth: parent ? parent.depth + 1 : 0,
       hasChildren: false,
       hidden: parent ? parent.hidden || parent.session.folded : false,
@@ -74,15 +79,10 @@ export function visibleSessions(sessions: readonly Session[]): Session[] {
 
 /** The IDs of a session's ancestors among `sessions`, nearest first (empty for a top-level or unknown session). */
 export function ancestors(sessions: readonly Session[], id: SessionId): SessionId[] {
-  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const parents = new Map(treeRows(sessions).map((row) => [row.session.id, row.parent]));
   const result: SessionId[] = [];
-  let parent = byId.get(id)?.parent ?? null;
-  while (parent !== null && !result.includes(parent)) {
-    const session = byId.get(parent);
-    if (!session) break;
-    result.push(parent);
-    parent = session.parent;
-  }
+  // A row's parent is always an earlier row, so the walk ends.
+  for (let parent = parents.get(id) ?? null; parent !== null; parent = parents.get(parent) ?? null) result.push(parent);
   return result;
 }
 
