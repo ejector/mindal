@@ -76,6 +76,8 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   // The sidebar's context menu reads Claude's session folder: never the real one.
   env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
+  // Notifications are recorded in main, never shown (`globalThis.mindalTestNotifications`).
+  env.MINDAL_TEST_NOTIFICATIONS = '1';
   env.MINDAL_TEST_SHELL = testShell();
   env.BASH_SILENCE_DEPRECATION_WARNING = '1'; // macOS's bash 3.2 notice
   return { ...env, ...extra };

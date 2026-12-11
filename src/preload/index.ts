@@ -5,12 +5,14 @@ import type { MindalApi } from './api';
 import { COMMAND_CHANNEL, isAppCommand, type AppCommand } from './commands';
 import {
   ACK_CHANNEL,
+  BADGE_CHANNEL,
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
   SELECT_CHANNEL,
   terminalBackgroundArg,
   WINDOW_STATE_CHANNEL,
+  type BadgeMessage,
   type InvokeReply,
   type OutputMessage,
   type SelectMessage,
@@ -50,6 +52,12 @@ const api: MindalApi = {
   onSelect: (listener) =>
     listen<SelectMessage>(SELECT_CHANNEL, (message) => {
       if (message && typeof message === 'object' && typeof message.session === 'string') listener({ session: message.session, shown: message.shown === true });
+    }),
+  onBadge: (listener) =>
+    listen<BadgeMessage>(BADGE_CHANNEL, (message) => {
+      if (message && typeof message === 'object' && typeof message.count === 'number' && typeof message.text === 'string') {
+        listener({ count: message.count, text: message.text });
+      }
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);

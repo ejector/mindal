@@ -71,7 +71,8 @@ Tests must never touch the real user setup:
   starts reports into the running Mindal.
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
-- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and writes
+- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and
+  `MINDAL_TEST_NOTIFICATIONS=1` (main records notifications instead of showing them), and writes
   screenshots to `test-results/screenshots/`.
 
 ## Commands
@@ -146,7 +147,8 @@ src/
                         app-page.ts (the window's only page, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
-                        values), menu.ts (app menu template, the page menu's description,
+                        values), attention.ts (when a notification shows, its text, the
+                        badge's number; `AttentionWatch`, no Electron values), menu.ts (app menu template, the page menu's description,
                         item lookup, role actions, nativeTemplate(): page items as Electron's
                         template, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
@@ -161,6 +163,7 @@ src/
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
                         drop.ts (dropped files' paths quoted for the shell, no DOM),
+                        badge-image.ts (the Windows taskbar badge drawn on a canvas),
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
@@ -262,7 +265,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
-  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`); the menu
+  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -316,6 +319,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
   (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
   `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
+- Notifications E2E (`tests/e2e/notifications.spec.ts`): `launchApp()` sets
+  `MINDAL_TEST_NOTIFICATIONS=1`, so no test shows a real notification; read
+  `globalThis.mindalTestNotifications` and `globalThis.mindalTestBadge` and click with
+  `globalThis.mindalTestClicks[i]()` through `app.evaluate`. A settings change applies when the
+  core sees the file change: wait for its effect (the badge) before the next step. Playwright keeps
+  the page focused (`document.hasFocus()`) even in a hidden window, so the window marks its selected
+  session seen there; use an unselected session where a status must stay.
 - Close confirmation and context menu E2E (`tests/e2e/close-confirm.spec.ts`): launched with
   `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
   (it records the questions). `MINDAL_TEST_PAGE_MENU=1` makes the page draw the sidebar's context

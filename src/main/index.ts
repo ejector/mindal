@@ -7,14 +7,15 @@
 // Quitting saves the history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { MindalError } from '../core/protocol';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import { SELECT_CHANNEL, type PageMenu, type PageMenuItem, type SelectMessage } from '../preload/messages';
+import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type PageMenuItem, type SelectMessage } from '../preload/messages';
 import { appPage } from './app-page';
+import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
@@ -59,6 +60,17 @@ let quitting = false;
 let exiting: Promise<void> | null = null;
 /** The main window's page for `mindal session select`: loaded or not, and the selection waiting for it. */
 let selectPage: { ready: boolean; pending: SelectMessage | null } = { ready: false, pending: null };
+/** What the main window's page last reported it shows (`app.viewState`); reset when it (re)loads. */
+let view: ViewState = { selected: null, focused: false };
+/** The notifications and the badge (once the core has started). */
+let attention: AttentionWatch<unknown> | null = null;
+/**
+ * `MINDAL_TEST_NOTIFICATIONS=1` (tests): notifications are recorded in
+ * `globalThis.mindalTestNotifications` instead of shown, `globalThis.mindalTestClicks[i]()` clicks
+ * the `i`th one (the same handler as a real click), and the badge's number is kept in
+ * `globalThis.mindalTestBadge` too (Linux CI has no notification daemon; tests show nothing).
+ */
+const testNotifications = process.env.MINDAL_TEST_NOTIFICATIONS === '1';
 
 function openWindow(): BrowserWindow {
   const window = createMainWindow({
@@ -82,6 +94,10 @@ function openWindow(): BrowserWindow {
     const message = target.pending;
     target.pending = null;
     if (message && !window.isDestroyed()) contents.send(SELECT_CHANNEL, message);
+    // A new page reports what it shows; until then the user looks at no session.
+    view = { selected: null, focused: false };
+    // A new page draws the Windows badge again.
+    if (attention && process.platform === 'win32') setBadge(attention.badgeCount);
   });
   return window;
 }
@@ -112,10 +128,75 @@ function selectInWindow(session: SessionId): void {
   if (quitting || !window || window.isDestroyed()) throw new MindalError('no_window', 'Mindal has no window');
   const shown = !window.isVisible() || window.isMinimized();
   if (shown) window.showInactive();
-  const message: SelectMessage = { session, shown };
-  // A page that is not ready gets the last selection once it has loaded.
+  sendSelect(window, { session, shown });
+}
+
+/** Sends a selection to the window's page; a page that is not ready gets the last one once it has loaded. */
+function sendSelect(window: BrowserWindow, message: SelectMessage): void {
   if (selectPage.ready) window.webContents.send(SELECT_CHANNEL, message);
   else selectPage.pending = message;
+}
+
+/** A notification's click: the window is shown and focused and selects the session. */
+function openFromNotification(session: SessionId): void {
+  showWindow();
+  const window = mainWindow;
+  if (quitting || !window || window.isDestroyed() || !core?.model.getSession(session)) return;
+  // The user asked for the session: the terminal takes the keyboard.
+  sendSelect(window, { session, shown: true });
+}
+
+/** What the user looks at: the main window shown and focused, and the session its page shows. */
+function look(): LookState {
+  const window = mainWindow;
+  const visible = !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  return { selected: view.selected, focused: visible && view.focused && window.isFocused(), visible };
+}
+
+/** Shows a system notification (recorded instead under `MINDAL_TEST_NOTIFICATIONS=1`). */
+function showNotification(notice: Notice, release: () => void): unknown {
+  const click = (): void => {
+    release();
+    openFromNotification(notice.session);
+  };
+  if (testNotifications) {
+    const test = globalThis as { mindalTestNotifications?: Notice[]; mindalTestClicks?: (() => void)[] };
+    (test.mindalTestNotifications ??= []).push({ ...notice });
+    (test.mindalTestClicks ??= []).push(click);
+    return notice;
+  }
+  if (!Notification.isSupported()) {
+    release();
+    return notice;
+  }
+  const notification = new Notification({ title: notice.title, body: notice.body, silent: notice.silent });
+  notification.on('click', click);
+  notification.on('close', release);
+  notification.on('failed', release);
+  notification.show();
+  return notification;
+}
+
+/**
+ * The badge: the dock's (macOS) or the launcher's (Linux, where the desktop supports a count)
+ * number; on Windows the taskbar button's overlay icon, which the page draws.
+ */
+function setBadge(count: number): void {
+  if (testNotifications) (globalThis as { mindalTestBadge?: number }).mindalTestBadge = count;
+  if (process.platform !== 'win32') {
+    app.setBadgeCount(count);
+    return;
+  }
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (count === 0) window.setOverlayIcon(null, '');
+  else if (selectPage.ready) window.webContents.send(BADGE_CHANNEL, { count, text: badgeText(count) } satisfies BadgeMessage);
+}
+
+/** The badge the page drew: shown when it is still the badge's number. */
+function showBadgeImage(count: number, image: string, window: BrowserWindow | null): void {
+  if (process.platform !== 'win32' || !window || window !== mainWindow || window.isDestroyed() || attention?.badgeCount !== count) return;
+  window.setOverlayIcon(nativeImage.createFromDataURL(image), badgeDescription(count));
 }
 
 /** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
@@ -252,6 +333,10 @@ async function start(): Promise<void> {
       windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
       popupMenu,
       confirmClose,
+      onViewState: (next, window) => {
+        if (window && window === mainWindow) view = next;
+      },
+      badgeImage: showBadgeImage,
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
@@ -266,6 +351,17 @@ async function start(): Promise<void> {
       mainWindow.setBackgroundColor(message.data.terminalTheme.background);
     });
     mainWindow = openWindow();
+    const started = core;
+    attention = new AttentionWatch({
+      sessions: () => started.model.listSessions(),
+      workspaceName: (id) => started.model.getWorkspace(id)?.name,
+      settings: () => started.model.getSettings().values,
+      look,
+      show: showNotification,
+      setBadge,
+    });
+    const watch = attention;
+    core.model.subscribe((message) => watch.onEvent(message));
     tray = createTray({ show: showWindow, quit: () => app.quit() });
   } catch (error) {
     await failStart(error);

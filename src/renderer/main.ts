@@ -15,6 +15,7 @@ import {
   type WindowStateMessage,
 } from '../preload/messages';
 import { settingsMessage, settingsProperties, TerminalZoom } from './app-settings';
+import { drawBadge } from './badge-image';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
@@ -316,8 +317,28 @@ state.onChange(() => {
   // A newly shown session takes the keyboard, unless the user is working in the sidebar.
   if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();
   markShownSeen(false);
+  reportView();
 });
-window.addEventListener('focus', () => markShownSeen(false));
+window.addEventListener('focus', () => {
+  markShownSeen(false);
+  reportView();
+});
+window.addEventListener('blur', () => reportView());
+
+/** The view main last heard of (`app.viewState`), as text: sent again only when it changes. */
+let reportedView = '';
+
+/**
+ * Tells main which session the window shows and whether it has the focus: a session's status
+ * raises a notification only while the user does not look at it.
+ */
+function reportView(): void {
+  const view = { selected: state.selected, focused: document.hasFocus() };
+  const text = JSON.stringify(view);
+  if (text === reportedView) return;
+  reportedView = text;
+  void api.invoke('app.viewState', view).catch(() => (reportedView = ''));
+}
 
 /** A command from the app menu (its shortcuts). */
 function runCommand(command: AppCommand): void {
@@ -386,6 +407,8 @@ api.onSelect(({ session, shown }) => {
     if (shown && !(document.activeElement instanceof HTMLInputElement)) terminals.focus();
   });
 });
+// Windows: the taskbar badge's overlay icon is drawn here.
+api.onBadge(({ count, text }) => void api.invoke('app.badgeImage', { count, image: drawBadge(text) }).catch(() => {}));
 // The window's full-screen state: a message that arrives before the first answer wins over it.
 let windowStateKnown = false;
 api.onWindowState((message) => {

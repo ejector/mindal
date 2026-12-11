@@ -484,6 +484,35 @@ describe('WindowBridge', () => {
     expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
   });
 
+  it('passes on what the window shows and the badge it drew', async () => {
+    const views: unknown[] = [];
+    const images: Array<[number, string]> = [];
+    const { bridge, session } = await setup({ onViewState: (view) => views.push(view), badgeImage: (count, image) => images.push([count, image]) });
+    expect(await bridge.invoke('app.viewState', { selected: session.id, focused: true })).toEqual({ ok: true });
+    await bridge.invoke('app.viewState', { selected: null, focused: false });
+    expect(views).toEqual([
+      { selected: session.id, focused: true },
+      { selected: null, focused: false },
+    ]);
+    for (const params of [{ selected: 3, focused: true }, { selected: null }, undefined]) {
+      await expect(bridge.invoke('app.viewState', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(await bridge.invoke('app.badgeImage', { count: 3, image: png })).toEqual({ ok: true });
+    expect(images).toEqual([[3, png]]);
+    for (const params of [
+      { count: 0, image: png },
+      { count: 1.5, image: png },
+      { count: 2, image: 'data:image/jpeg;base64,AAAA' },
+      { count: 2, image: `data:image/png;base64,${'A'.repeat(300 * 1024)}` },
+    ]) {
+      await expect(bridge.invoke('app.badgeImage', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(images).toHaveLength(1);
+    // Without the options: accepted, nothing happens.
+    expect(await (await setup()).bridge.invoke('app.viewState', { selected: null, focused: true })).toEqual({ ok: true });
+  });
+
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {
     const { core, backend, bridge, events, session, pty } = await setup();
     const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;

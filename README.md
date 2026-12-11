@@ -237,6 +237,24 @@ folder: a JSON object of `#rrggbb` colours (`background`, `foreground`, `cursor`
 background takes the rest from `light`, any other from `dark`. For example
 `{"base": "light", "background": "#fdf6e3", "foreground": "#586e75"}`.
 
+### Notifications
+
+With `notifications.statuses` set (`mindal settings set notifications.statuses blocked,done`),
+Mindal shows a system notification each time a session becomes blocked (`Waiting for you`) or
+done while you are not looking at it: the window is hidden, minimized or not focused, or another
+session is selected. Clicking it brings the window forward and opens the session. Notifications
+are silent unless `notifications.sound` is `true`. The dock (macOS), the taskbar button (Windows)
+or the launcher (Linux, where the desktop shows counts) carries the number of blocked and done
+sessions; opening a session clears its status, as ⌘J does.
+
+The OS decides whether the notifications show. Allow them in:
+
+- macOS: System Settings → Notifications → Mindal (macOS asks the first time a notification is
+  shown; an app built from source shows up as Electron).
+- Windows: Settings → System → Notifications → Mindal, and Focus assist / Do not disturb off.
+- Linux: the desktop's notification settings (GNOME: Settings → Notifications → Mindal); a
+  notification daemon must be running.
+
 ## Keyboard shortcuts
 
 | Action | macOS | Windows and Linux |

@@ -27,6 +27,18 @@ export interface SelectMessage {
   shown: boolean;
 }
 
+/**
+ * Main → renderer (Windows): a `BadgeMessage`. The page draws the badge and returns it as a PNG
+ * data URL (`app.badgeImage`), which main shows as the taskbar button's overlay icon.
+ */
+export const BADGE_CHANNEL = 'mindal:badge';
+
+/** The badge `BADGE_CHANNEL` asks the page to draw: the count and its text (`9+` above 9). */
+export interface BadgeMessage {
+  count: number;
+  text: string;
+}
+
 /** What the window sends for Enter (`session.input`): in a locked session it unlocks it and is not sent. */
 export const UNLOCK_KEY = '\r';
 
