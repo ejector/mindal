@@ -25,6 +25,7 @@ import { AppState } from './state';
 import { TERMINAL_FONT_FAMILY, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
 import { TitleBar } from './title-bar';
+import { foldedAncestors, shownAs, visibleSessions } from './tree';
 
 const api = window.mindal;
 const sidebarElement = document.getElementById('sidebar')!;
@@ -228,6 +229,16 @@ const actions = {
   moveSession(id: SessionId, anchor: SessionId, after: boolean): void {
     void run('session.move', { session: id, [after ? 'after' : 'before']: anchor });
   },
+  /** The fold arrow (and Left/Right in the sidebar): the Model saves it and tells every window. */
+  foldSession(id: SessionId, folded: boolean): void {
+    void run('session.fold', { session: id, folded });
+  },
+  /** Unfolds the folded sessions above a session, so its row shows. */
+  reveal(id: SessionId): void {
+    const session = state.session(id);
+    if (!session) return;
+    for (const ancestor of foldedAncestors(state.sessionsOf(session.workspace), id)) actions.foldSession(ancestor, false);
+  },
 };
 
 /** Settles once the window's state has the session (its event may come after the answer), or after 2 s. */
@@ -307,19 +318,25 @@ function runCommand(command: AppCommand): void {
       break;
     case 'session.next':
     case 'session.previous': {
-      const id = stepSession(state.flat(), state.selected, command.command === 'session.next' ? 1 : -1);
+      // Over the rows the sidebar shows; a hidden selected session steps from its visible row.
+      const selected = state.selected === null ? undefined : state.session(state.selected);
+      const from = selected ? shownAs(state.sessionsOf(selected.workspace), selected.id) : null;
+      const id = stepSession(state.visibleFlat(), from, command.command === 'session.next' ? 1 : -1);
       if (id !== null) actions.selectSession(id);
       break;
     }
     case 'session.number': {
       const workspace = state.selectedWorkspace;
-      const id = workspace === null ? null : sessionByNumber(state.sessionsOf(workspace), command.number ?? 0);
+      const id = workspace === null ? null : sessionByNumber(visibleSessions(state.sessionsOf(workspace)), command.number ?? 0);
       if (id !== null) actions.selectSession(id);
       break;
     }
     case 'session.nextAttention': {
+      // Also a session under a folded one: its parents unfold.
       const id = nextAttention(state.flat(), state.selected);
-      if (id !== null) actions.selectSession(id);
+      if (id === null) break;
+      actions.reveal(id);
+      actions.selectSession(id);
       break;
     }
   }

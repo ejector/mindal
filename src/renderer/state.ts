@@ -2,6 +2,7 @@
 // Filled from `app.state` and kept current by Model events. No DOM here (unit-tested).
 import type { EventMessage, Session, SessionId, Workspace, WorkspaceId } from '../core/types';
 import type { WindowState } from '../preload/messages';
+import { visibleSessions } from './tree';
 
 export class AppState {
   private workspaces = new Map<WorkspaceId, Workspace>();
@@ -174,5 +175,10 @@ export class AppState {
   /** Every session in sidebar order. */
   flat(): Session[] {
     return this.workspaceOrder.flatMap((id) => this.sessionsOf(id));
+  }
+
+  /** Every session the sidebar shows (none under a folded session), in sidebar order. */
+  visibleFlat(): Session[] {
+    return this.workspaceOrder.flatMap((id) => visibleSessions(this.sessionsOf(id)));
   }
 }

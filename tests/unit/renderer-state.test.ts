@@ -161,6 +161,22 @@ describe('AppState', () => {
     state.load({ workspaces: [ws('ws_b', ['s_3'])], sessions: [session('s_3', 'ws_b')] });
     expect(state.selected).toBe('s_3');
   });
+
+  it('lists the visible sessions: none under a folded session', () => {
+    const state = new AppState();
+    state.load({
+      workspaces: [ws('ws_a', ['s_1', 's_2', 's_3']), ws('ws_b', ['s_4', 's_5'])],
+      sessions: [
+        session('s_1', 'ws_a', { folded: true }),
+        session('s_2', 'ws_a', { parent: 's_1' }),
+        session('s_3', 'ws_a'),
+        session('s_4', 'ws_b'),
+        session('s_5', 'ws_b', { parent: 's_4' }),
+      ],
+    });
+    expect(state.visibleFlat().map((s) => s.id)).toEqual(['s_1', 's_3', 's_4', 's_5']);
+    expect(state.flat().map((s) => s.id)).toEqual(['s_1', 's_2', 's_3', 's_4', 's_5']);
+  });
 });
 
 const batch = (firstSeq: number, lastSeq: number, data = `${firstSeq}-${lastSeq}`): OutputBatch => ({

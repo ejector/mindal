@@ -339,9 +339,31 @@ body {
   white-space: nowrap;
 }
 
+/* A session's depth in the tree (`--depth`, 0 for a top-level session) indents it by 14 px a level. */
 .session {
-  padding: 3px 6px 3px 24px;
+  padding: 3px 6px 3px calc(24px + var(--depth, 0) * 14px);
   border-left: 2px solid transparent;
+}
+
+/* Under a folded session (`.session` sets its own display, which beats the attribute's). */
+.session[hidden] {
+  display: none;
+}
+
+/* The fold arrow sits in the indent, left of the name, so rows without one keep their layout. */
+#sidebar .session .fold {
+  position: absolute;
+  left: calc(5px + var(--depth, 0) * 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+#sidebar .session .fold[hidden] {
+  display: none;
 }
 
 .session-text {
