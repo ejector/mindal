@@ -10,7 +10,14 @@
 // now. A spacer is an empty inline-block whose width `layout()` sets from the line's free width
 // (the line keeps its inline layout, so a too-long line is still cut at the right with `…`). See
 // `src/core/bar.ts`.
-import { barItemText, barShown, itemVisible, joinBarParts, nextBarChange } from '../core/bar';
+import {
+  barItemText,
+  barShown,
+  DEFAULT_METER_STYLE,
+  itemVisible,
+  joinBarParts,
+  nextBarChange,
+} from '../core/bar';
 import type { BarItem } from '../core/types';
 
 /** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
@@ -123,7 +130,7 @@ export class SessionBar {
         span.setAttribute('aria-valuemax', '100');
         span.setAttribute('aria-valuenow', String(Math.round(item.value * 100)));
         if (item.title !== undefined) span.setAttribute('aria-label', item.title);
-        span.dataset.style = item.style ?? 'text';
+        span.dataset.style = item.style ?? DEFAULT_METER_STYLE;
         if (item.style === 'graphic') span.style.setProperty('--meter-empty', meterEmpty(item.value));
       }
       return { span, item };

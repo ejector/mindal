@@ -787,37 +787,37 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   locked (except Enter, focus reports and mouse reports) flashes it; it goes away when the session's
   `session.updated` event says `unlocked`. Main decides what is dropped; the line only shows it.
 - **Session bar** (`session-bar.ts`): the `<footer id="session-bar">` under the terminal area
-  draws the selected session's `bar` (`state.onChange` → `SessionBar.show`, before the terminal
-  is shown, so a new view fits to the height the line leaves it) in one inline line: a
-  `span` per item, back to back (`data-color`, the tooltip as `title`; text keeps its spaces, a
-  separator is a dim `│`, a meter `▰▱` in the terminal's font, a countdown `formatRemaining`'s
-  text, a time `timeText`'s, a spacer an empty `inline-block` `span.bar-spacer`; a hex colour is
-  the span's `style.color`). A meter span has `data-style` (`item.style ?? 'text'`); a graphic
-  one keeps its `▰▱` text, invisible (`-webkit-text-fill-color: transparent`), so it is exactly
-  as long as the text meter of that width, and is an `inline-block` 6 px high with rounded ends,
-  centred on the digits' middle: its own background is the track (the meter's colour at 25 %,
-  `color-mix`) and the fill, a `currentColor` gradient whose width leaves the inline CSS
-  variable `--meter-empty` unfilled at the right (`(1 − value)·100 %`, at most
-  `calc(100% - 2px)` above 0, so a value above 0 shows a 2 px sliver; `100%` for 0), clipped
-  round at the left by the corners. It is painted with backgrounds alone (positioned pseudo
-  elements or `opacity` would paint in their own layer past the `…`), so a line too narrow for
-  it is cut at the `…` with the meter hidden whole. `SessionBar.layout()` gives the spacers their widths: each set to 0,
-  the free width (the content width minus the drawn items' width, from the first and the last
-  shown span's rectangles) shared equally and floored, never negative, so a too-long line is
-  still cut at the right with `…` (`nowrap`, `text-overflow: ellipsis`; a flex line would lose
-  it) and the spacers shrink to nothing first. It runs after a rebuild and after a redraw that
-  changed a span's text or visibility (not on every `show`: it forces a layout), from a
-  `ResizeObserver` on the line (window and sidebar resizes), once `document.fonts.ready`, and
-  from `applySettings` (the text size changes the widths without resizing the line); nothing is
-  measured while the line is hidden. `text()` (`mindalDebug.bar()`) reads the shown spans and
-  joins them with `barText`'s spacer rule (`joinBarParts` in `src/core/bar.ts`). It is rebuilt only when
-  the items change; spans outside their `from`/`until` are `hidden`, and one timer, armed for
-  `nextBarChange` (+10 ms, at most an hour ahead), rewrites the countdowns' and times' text and
-  the spans' visibility, then arms the next. An empty bar hides the line (no height), and so
-  does a bar with no item but separators and spacers shown at the moment (`barShown`), until one is;
-  the terminal area's `ResizeObserver` refits the shown terminal when it comes or goes. While it
-  is shown `body.has-session-bar` lifts the error message above it (by `--session-bar-height`). A
-  click on the line does not take the keyboard focus.
+  draws the selected session's `bar` (`state.onChange` → `SessionBar.show`, before the terminal is
+  shown, so a new view fits to the height the line leaves it) in one inline line: a `span` per
+  item, back to back (`data-color`, the tooltip as `title`; text keeps its spaces, a separator is
+  a dim `│`, a meter `▰▱` in the terminal's font, a countdown `formatRemaining`'s text, a time
+  `timeText`'s, a spacer an empty `inline-block` `span.bar-spacer`; a hex colour is the span's
+  `style.color`). A meter span has `data-style` (`item.style ?? 'text'`); a graphic one keeps its
+  `▰▱` text, invisible (`-webkit-text-fill-color: transparent`), so it is exactly as long as the
+  text meter of that width, and is an `inline-block` 6 px high with rounded ends, centred on the
+  digits' middle: its own background is the track (the meter's colour at 25 %, `color-mix`) and
+  the fill, a `currentColor` gradient whose width leaves the inline CSS variable `--meter-empty`
+  unfilled at the right (`(1 − value)·100 %`, at most `calc(100% - 2px)` above 0, so a value above
+  0 shows a 2 px sliver; `100%` for 0), clipped round at the left by the corners. It is painted
+  with backgrounds alone (positioned pseudo elements or `opacity` would paint in their own layer
+  past the `…`), so a line too narrow for it is cut at the `…` with the meter hidden whole.
+  `SessionBar.layout()` gives the spacers their widths: each set to 0, the free width (the content
+  width minus the drawn items' width, from the first and the last shown span's rectangles) shared
+  equally and floored, never negative, so a too-long line is still cut at the right with `…`
+  (`nowrap`, `text-overflow: ellipsis`; a flex line would lose it) and the spacers shrink to
+  nothing first. It runs after a rebuild and after a redraw that changed a span's text or
+  visibility (not on every `show`: it forces a layout), from a `ResizeObserver` on the line
+  (window and sidebar resizes), once `document.fonts.ready`, and from `applySettings` (the text
+  size changes the widths without resizing the line); nothing is measured while the line is
+  hidden. `text()` (`mindalDebug.bar()`) reads the shown spans and joins them with `barText`'s
+  spacer rule (`joinBarParts` in `src/core/bar.ts`). It is rebuilt only when the items change;
+  spans outside their `from`/`until` are `hidden`, and one timer, armed for `nextBarChange` (+10
+  ms, at most an hour ahead), rewrites the countdowns' and times' text and the spans' visibility,
+  then arms the next. An empty bar hides the line (no height), and so does a bar with no item but
+  separators and spacers shown at the moment (`barShown`), until one is; the terminal area's
+  `ResizeObserver` refits the shown terminal when it comes or goes. While it is shown
+  `body.has-session-bar` lifts the error message above it (by `--session-bar-height`). A click on
+  the line does not take the keyboard focus.
 - **App settings** (`main.ts`, `app-settings.ts`): the settings from `app.state` and each
   `settings.changed` (one that arrives before the `app.state` answer wins over it) set
   `--session-bar-height`, `--session-bar-font-size` and `--session-bar-color` on `:root`; the
