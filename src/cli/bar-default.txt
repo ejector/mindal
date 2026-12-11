@@ -6,6 +6,7 @@
 #   meters: used | left   what meters and {5h.percent} show: the part used (grows) or the
 #                         part left (shrinks); also the {context} meter
 #   meter width: 1-20     cells per meter
+#   meter style: text | graphic   meters as ▰▱ characters or as a drawn bar
 #
 # One line per plan kind, `kind: line`:
 #   subscription  Pro, Max, Team, Enterprise, ...
@@ -50,6 +51,7 @@
 
 meters: used
 meter width: 10
+meter style: text
 
 subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
 extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}

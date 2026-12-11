@@ -442,6 +442,50 @@ describe('template settings', () => {
     expect(line(`meter width: 1\n${sub('{5h.meter}')}`)).toBe('▰');
   });
 
+  it('meter style: text draws the meters as without it, with no style field', () => {
+    const blocks = sub('{5h} │ {week.meter} │ {context}');
+    const plain = render(blocks, FULL);
+    expect(render(`meter style: text\n${blocks}`, FULL)).toEqual(plain);
+    const meters = plain.filter((item) => item.type === 'meter');
+    expect(meters).toHaveLength(5);
+    for (const meter of meters) expect(meter).not.toHaveProperty('style');
+    // The default template says `meter style: text`: its meters carry no style either.
+    for (const item of render(DEFAULT_BAR_TEMPLATE, FULL)) expect(item).not.toHaveProperty('style');
+  });
+
+  it('meter style: graphic puts style graphic on every meter, the estimates and the context too', () => {
+    const blocks = sub('{5h} │ {week.meter} │ {context}');
+    const plain = render(blocks, FULL);
+    const graphic = render(`meters: left\nmeter width: 6\nmeter style: graphic\n${blocks}`, FULL);
+    const meters = graphic.filter((item) => item.type === 'meter');
+    // 5h and week: the reported meter and the estimate after the reset; the context meter.
+    expect(meters).toHaveLength(5);
+    for (const meter of meters) expect(meter).toMatchObject({ style: 'graphic', width: 6 });
+    expect(meters[0]).toMatchObject({ value: 0.58, until: FIVE_HOUR_RESET });
+    expect(meters[1]).toMatchObject({ value: 1, from: FIVE_HOUR_RESET });
+    // Only the meters change: the other items are those of the text style.
+    const graphicDefault = render(`meter style: graphic\n${blocks}`, FULL);
+    expect(graphicDefault).toEqual(plain.map((item) => (item.type === 'meter' ? { ...item, style: 'graphic' } : item)));
+    expect(barText(graphicDefault, NOW)).toBe(barText(plain, NOW));
+    expect(reds(graphic)).toEqual([]);
+  });
+
+  it('shows a wrong meter style or a second meter style line as a red item, the default text used', () => {
+    const bad = render(`meter style: round\n${sub('{5h.meter}')}`, FULL);
+    expect(reds(bad)).toEqual([{ text: 'bar.txt:1: meter style "round"?', title: 'meter style must be "text" or "graphic"; the default "text" is used' }]);
+    for (const item of bad) expect(item).not.toHaveProperty('style');
+    expect(barText(bad, NOW)).toBe('bar.txt:1: meter style "round"? │ ▰▰▰▰▱▱▱▱▱▱');
+    for (const value of ['', 'Graphic', 'ui']) {
+      expect(reds(render(`meter style: ${value}\n${sub('{plan}')}`, {})), value).toEqual([expect.objectContaining({ text: `bar.txt:1: meter style "${value}"?` })]);
+    }
+    const twice = render(`meter style: graphic\nmeter style: text\n${sub('{5h.meter}')}`, FULL);
+    expect(reds(twice)).toEqual([{ text: 'bar.txt:2: second "meter style" line', title: 'Only the first "meter style" line (line 1) is used' }]);
+    expect(twice.filter((item) => item.type === 'meter')).toEqual([
+      expect.objectContaining({ style: 'graphic' }),
+      expect.objectContaining({ style: 'graphic' }),
+    ]);
+  });
+
   it('shows a wrong setting as a red item whatever the plan, the default used', () => {
     const bad = render(`meters: both\nmeter width: 0\n${sub('{5h.meter}')}\napi: {plan}`, FULL);
     expect(reds(bad)).toEqual([

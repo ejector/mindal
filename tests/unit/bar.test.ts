@@ -1,7 +1,7 @@
 // Bar items (`src/core/bar.ts`): checking and normalizing items from any program, and the text
 // of a meter, a countdown and the whole line.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { barItemText, barShown, barText, countdownTarget, formatRemaining, itemVisible, meterText, nextBarChange, parseBarItems, timeTarget, timeText } from '../../src/core/bar';
+import { barItemText, barShown, barText, countdownTarget, DEFAULT_METER_STYLE, formatRemaining, itemVisible, meterText, nextBarChange, parseBarItems, timeTarget, timeText } from '../../src/core/bar';
 import { MindalError, type BarItem } from '../../src/core/types';
 
 function problem(value: unknown): string {
@@ -46,6 +46,27 @@ describe('parseBarItems', () => {
       { type: 'meter', value: 0 },
     ]);
     expect(parseBarItems([{ type: 'meter', value: 0.5, width: 0 }, { type: 'meter', value: 0.5, width: 99 }, { type: 'meter', value: 0.5, width: 4.6 }]).map((i) => (i as { width: number }).width)).toEqual([1, 20, 5]);
+  });
+
+  it("keeps a meter's style when given, leaves it out when absent, rejects an unknown one", () => {
+    expect(
+      parseBarItems([
+        { type: 'meter', value: 0.4, style: 'text' },
+        { type: 'meter', value: 0.4, width: 10, style: 'graphic', color: 'yellow' },
+        { type: 'meter', value: 0.4 },
+        { type: 'meter', value: 0.4, style: null },
+        { type: 'text', text: 'a', style: 'graphic' },
+      ]),
+    ).toEqual([
+      { type: 'meter', value: 0.4, style: 'text' },
+      { type: 'meter', value: 0.4, width: 10, style: 'graphic', color: 'yellow' },
+      { type: 'meter', value: 0.4 },
+      { type: 'meter', value: 0.4 },
+      { type: 'text', text: 'a' },
+    ]);
+    expect(DEFAULT_METER_STYLE).toBe('text');
+    expect(problem([{ type: 'meter', value: 0.4, style: 'round' }])).toBe('items[0]: style must be one of: text, graphic');
+    expect(problem([{ type: 'meter', value: 0.4, style: 1 }])).toBe('items[0]: style must be one of: text, graphic');
   });
 
   it('removes C0 and C1 control characters from text, titles and done', () => {
@@ -197,6 +218,8 @@ describe('barItemText and barText', () => {
     expect(barItemText({ type: 'spacer' }, now)).toBe('');
     expect(barItemText({ type: 'meter', value: 0.5 }, now)).toBe('▰▰▰▱▱▱');
     expect(barItemText({ type: 'meter', value: 0.5, width: 2 }, now)).toBe('▰▱');
+    expect(barItemText({ type: 'meter', value: 0.5, style: 'graphic' }, now)).toBe('▰▰▰▱▱▱');
+    expect(barItemText({ type: 'meter', value: 0.5, style: 'text' }, now)).toBe('▰▰▰▱▱▱');
     expect(barItemText({ type: 'countdown', to: now + 2 * 3600 + 15 * 60 }, now)).toBe('2h 15m');
     expect(barItemText({ type: 'countdown', to: now }, now)).toBe('—');
     expect(barItemText({ type: 'countdown', to: now - 10, done: 'reset' }, now)).toBe('reset');
@@ -214,6 +237,7 @@ describe('barItemText and barText', () => {
     ];
     expect(barText(items, now)).toBe('Max 5x │ 5h ▰▰▰▰▱▱ 3d 4h');
     expect(barText([], now)).toBe('');
+    expect(barText([{ type: 'meter', value: 0.42, width: 10, style: 'graphic' }, { type: 'text', text: ' 42%' }], now)).toBe('▰▰▰▰▱▱▱▱▱▱ 42%');
   });
 });
 

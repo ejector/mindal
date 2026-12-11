@@ -80,6 +80,10 @@ export function isBarColor(value: unknown): value is BarColor {
 export const BAR_TIME_DAYS = ['auto', 'never'] as const;
 export type BarTimeDay = (typeof BAR_TIME_DAYS)[number];
 
+/** How the window draws a meter: with `▰▱` characters (`text`, the default) or as a rounded bar (`graphic`). */
+export const BAR_METER_STYLES = ['text', 'graphic'] as const;
+export type BarMeterStyle = (typeof BAR_METER_STYLES)[number];
+
 /**
  * The fields every drawn item may carry: `color`, `title` (the tooltip), and the times (Unix
  * seconds) between which it is shown: from `from` (missing: always before) until just before
@@ -97,7 +101,9 @@ export interface BarItemStyle {
  * One item of a session's bar, the line the window draws under the selected session's terminal.
  * Items are drawn back to back on one line; only those shown at the time (`from ≤ now < until`).
  * - `text`: the text as it is, spaces kept.
- * - `meter`: a part 0–1 drawn with `▰▱` in `width` cells (1–20, default 6).
+ * - `meter`: a part 0–1 in `width` cells (1–20, default 6), drawn with `▰▱` (`style` `text`, the
+ *   default) or as a rounded bar of the same length filled to the part (`graphic`); as text
+ *   (`mindal bar show`) both are `▰▱`.
  * - `countdown`: the time left to `to` (Unix seconds) in whole minutes (`2h 15m`, `0m` under a
  *   minute), redrawn when the shown minute changes; `done` (default `—`) once it is reached. With
  *   `repeat` (seconds, 60 – one year) it never is: past `to` it counts to the next
@@ -112,7 +118,7 @@ export interface BarItemStyle {
  */
 export type BarItem =
   | ({ type: 'text'; text: string } & BarItemStyle)
-  | ({ type: 'meter'; value: number; width?: number } & BarItemStyle)
+  | ({ type: 'meter'; value: number; width?: number; style?: BarMeterStyle } & BarItemStyle)
   | ({ type: 'countdown'; to: number; done?: string; repeat?: number } & BarItemStyle)
   | ({ type: 'time'; at: number; day?: BarTimeDay; repeat?: number } & BarItemStyle)
   | { type: 'separator' }

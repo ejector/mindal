@@ -186,6 +186,7 @@ starting with `#` and blank lines are ignored. The default:
 ```text
 meters: used
 meter width: 10
+meter style: text
 subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
 extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}
 api: {spacer}{plan} │ {model} {effort} │ {cost}

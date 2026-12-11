@@ -3,7 +3,7 @@
 // program (the Model calls it); the text helpers give the line as plain text (`mindal bar show`)
 // and the pieces the window draws.
 // No Node APIs: the renderer and the CLI import this module.
-import { BAR_COLORS, BAR_TIME_DAYS, isBarColor, MindalError, type BarColor, type BarItem, type BarItemStyle, type BarTimeDay } from './types';
+import { BAR_COLORS, BAR_METER_STYLES, BAR_TIME_DAYS, isBarColor, MindalError, type BarColor, type BarItem, type BarItemStyle, type BarMeterStyle, type BarTimeDay } from './types';
 
 /** Most items in a bar. */
 export const MAX_BAR_ITEMS = 64;
@@ -17,6 +17,8 @@ export const MAX_BAR_MEMO_BYTES = 4096;
 export const DEFAULT_METER_WIDTH = 6;
 export const MIN_METER_WIDTH = 1;
 export const MAX_METER_WIDTH = 20;
+/** How a meter without `style` is drawn: with `▰▱` characters. */
+export const DEFAULT_METER_STYLE: BarMeterStyle = 'text';
 /** The largest Unix time (seconds, either sign) a `Date` holds: `at`, `to`, `from` and `until` stay within it. */
 export const MAX_BAR_TIME = 8.64e12;
 /** What a countdown shows once its time is reached, unless it says otherwise. */
@@ -131,6 +133,12 @@ function parseItem(value: unknown, index: number): BarItem {
         const width = Math.round(requiredNumber(value, 'width', what));
         meter.width = clamp(width, MIN_METER_WIDTH, MAX_METER_WIDTH);
       }
+      if (value.style !== undefined && value.style !== null) {
+        if (typeof value.style !== 'string' || !(BAR_METER_STYLES as readonly string[]).includes(value.style)) {
+          fail(what, `style must be one of: ${BAR_METER_STYLES.join(', ')}`);
+        }
+        meter.style = value.style as BarMeterStyle;
+      }
       return withStyle(meter, style);
     }
     case 'time': {
@@ -161,7 +169,8 @@ function parseItem(value: unknown, index: number): BarItem {
  * `type`; strings lose their C0/C1 control characters (text and `done` at most 200 characters,
  * `title` 500); a colour is a name or a hex colour (stored lower-case); `from`, `until`, `to` and
  * `at` are numbers (`from ≥ until` is accepted: the item never shows); a meter's `value` is
- * clamped to 0–1 and its `width` rounded and clamped to 1–20; a `repeat` is rounded and clamped to
+ * clamped to 0–1, its `width` rounded and clamped to 1–20 and its `style` (`text` or `graphic`)
+ * kept only when given; a `repeat` is rounded and clamped to
  * 60 – 31 536 000 seconds; a time's `day` is `auto` or `never`; unknown keys are dropped (a newer
  * program still draws on an older Mindal). Anything else throws `invalid_params` naming the item
  * (`items[2]: …`).
@@ -172,7 +181,7 @@ export function parseBarItems(value: unknown): BarItem[] {
   return value.map(parseItem);
 }
 
-/** A meter's text: `▰` for the part `value` (0–1) of `width` cells, at least one when above 0, `▱` for the rest. */
+/** A meter's text, whatever its `style`: `▰` for the part `value` (0–1) of `width` cells, at least one when above 0, `▱` for the rest. */
 export function meterText(value: number, width: number = DEFAULT_METER_WIDTH): string {
   const cells = Math.max(0, Math.round(width));
   const part = clamp(value, 0, 1);
