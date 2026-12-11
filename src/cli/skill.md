@@ -390,6 +390,19 @@ keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}, "restore": {
 In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment. A list is
 a YAML sequence (`statuses: [blocked, done]`), `true`/`false` are written bare.
 
+A theme file (`<data folder>/themes/<name>.json`, used with `terminal.theme <name>`) is a JSON
+object of colours, each `"#rgb"` or `"#rrggbb"`: `background`, `foreground`, `cursor`,
+`cursorAccent`, `selectionBackground`, `selectionForeground` and the 16 ANSI colours `black`,
+`red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `brightBlack`, `brightRed`,
+`brightGreen`, `brightYellow`, `brightBlue`, `brightMagenta`, `brightCyan`, `brightWhite`, and
+`base`: `"dark"` or `"light"`, the built-in theme the colours it leaves out (or gets wrong) come
+from. Without `base`, a light `background` gives `light` and anything else `dark`. Edits apply at
+once.
+
+```json
+{ "base": "light", "background": "#fdf6e3", "foreground": "#586e75", "red": "#dc322f" }
+```
+
 ## Output and exit codes
 
 Every command takes `--json` (the result as JSON; errors as `{"error": {"code", "message"}}`)

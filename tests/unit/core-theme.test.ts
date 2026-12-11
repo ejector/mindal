@@ -1,7 +1,7 @@
 // The terminal theme in the core: `terminal.theme` resolved when the settings are read, its theme
 // file (`<data folder>/themes/<name>.json`) watched, and main's terminals answering colour queries
 // from the active theme. Over a core with a fake PTY backend.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +79,15 @@ async function setup(settings: string, themes: Record<string, string> = {}): Pro
   return { core, dataDir, ptys };
 }
 
+/** Counts the settings.changed events from now on: the settings were read again. */
+function settingsReads(core: Core): () => number {
+  let reads = 0;
+  core.model.subscribe((message) => {
+    if (message.event === 'settings.changed') reads++;
+  });
+  return () => reads;
+}
+
 /** The background colour the session's terminal reports for an OSC 11 query. */
 async function reportedBackground(pty: FakePty): Promise<string> {
   const before = pty.written.length;
@@ -120,11 +129,39 @@ describe('the terminal theme in the core', () => {
       errors: ['themes/paper.json: not found (terminal.theme is paper); the dark theme is used'],
       terminalTheme: DARK_THEME,
     });
+    const reads = settingsReads(core);
     mkdirSync(join(dataDir, 'themes'));
-    // The folder is watched once the data folder's watch saw it made.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // The folder is watched once the data folder's watch saw it made (the settings are read again).
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(0), { timeout: 5000 });
     writeFileSync(join(dataDir, 'themes', 'paper.json'), '{"background": "#fafafa"}');
     await vi.waitFor(() => expect(core.settings()).toMatchObject({ errors: [], terminalTheme: { background: '#fafafa' } }), { timeout: 5000 });
+  });
+
+  it('follows the theme file in a themes/ folder removed and made again', async () => {
+    const { core, dataDir } = await setup('terminal:\n  theme: paper\n', { 'paper.json': '{"background": "#010101"}' });
+    expect(core.settings().terminalTheme.background).toBe('#010101');
+    rmSync(join(dataDir, 'themes'), { recursive: true });
+    await vi.waitFor(() => expect(core.settings().errors).toEqual([expect.stringMatching(/^themes\/paper\.json: not found/)]), { timeout: 5000 });
+    const reads = settingsReads(core);
+    mkdirSync(join(dataDir, 'themes'));
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(0), { timeout: 5000 });
+    writeFileSync(join(dataDir, 'themes', 'paper.json'), '{"background": "#030303"}');
+    await vi.waitFor(() => expect(core.settings()).toMatchObject({ errors: [], terminalTheme: { background: '#030303' } }), { timeout: 5000 });
+    writeFileSync(join(dataDir, 'themes', 'paper.json'), '{"background": "#040404"}');
+    await vi.waitFor(() => expect(core.settings().terminalTheme.background).toBe('#040404'), { timeout: 5000 });
+  });
+
+  it.skipIf(process.platform === 'win32')('follows a theme file that is a symbolic link into another folder', async () => {
+    const { core, dataDir } = await setup('terminal:\n  theme: dark\n', { 'other.json': '{}' });
+    const dotfiles = join(dataDir, '..', 'dotfiles');
+    mkdirSync(dotfiles);
+    writeFileSync(join(dotfiles, 'paper.json'), '{"background": "#050505"}');
+    symlinkSync(join(dotfiles, 'paper.json'), join(dataDir, 'themes', 'paper.json'));
+    writeFileSync(join(dataDir, 'settings.yaml'), 'terminal:\n  theme: paper\n');
+    await vi.waitFor(() => expect(core.settings().terminalTheme.background).toBe('#050505'), { timeout: 5000 });
+    // An edit of the linked file (in its own folder) applies at once.
+    writeFileSync(join(dotfiles, 'paper.json'), '{"background": "#060606"}');
+    await vi.waitFor(() => expect(core.settings().terminalTheme.background).toBe('#060606'), { timeout: 5000 });
   });
 
   it('watches the theme file a changed terminal.theme names, not the one before', async () => {

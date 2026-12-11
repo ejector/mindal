@@ -162,6 +162,9 @@ function listSetting(key: string, defaultValue: string[], comment: string, items
 /** The terminal's font list by default (the one Mindal used before it was a setting). */
 export const DEFAULT_TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
 
+/** `terminal.font-size`: its limits (the zoom keeps within them too) and default, in CSS pixels. */
+export const TERMINAL_FONT_SIZE = { min: 6, max: 48, default: 13 } as const;
+
 /** The statuses `notifications.statuses` may list. */
 export const NOTIFY_STATUSES = ['blocked', 'done'] as const;
 
@@ -175,7 +178,14 @@ export const SETTINGS: readonly SettingSpec[] = [
   listSetting('notifications.statuses', [], 'notify when a session becomes blocked or done: [blocked, done]', { choices: NOTIFY_STATUSES }),
   booleanSetting('notifications.sound', false, 'notifications play a sound, true or false'),
   stringSetting('terminal.font-family', DEFAULT_TERMINAL_FONT_FAMILY, 'a font list (CSS font-family)', 'a font list', 'terminal font list (CSS font-family)'),
-  integerSetting('terminal.font-size', 6, 48, 'px', 13, 'terminal text, 6–48 px'),
+  integerSetting(
+    'terminal.font-size',
+    TERMINAL_FONT_SIZE.min,
+    TERMINAL_FONT_SIZE.max,
+    'px',
+    TERMINAL_FONT_SIZE.default,
+    `terminal text, ${TERMINAL_FONT_SIZE.min}–${TERMINAL_FONT_SIZE.max} px`,
+  ),
   stringSetting(
     'terminal.theme',
     'dark',

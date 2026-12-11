@@ -5,6 +5,8 @@ import type { OutputMessage, SelectMessage, WindowStateMessage } from './message
 
 export interface MindalApi {
   readonly platform: string;
+  /** The terminal theme's background when the window was made (`#rrggbb`), or null; `app.state` brings the current one. */
+  readonly terminalBackground: string | null;
   /**
    * Runs a method in main: the core's methods (as the agent API) and the window's own
    * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,

@@ -3,7 +3,7 @@
 // set, as sequences for the window's snapshot.
 import * as headlessModule from '@xterm/headless';
 import { describe, expect, it } from 'vitest';
-import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries, TERMINAL_THEME } from '../../src/core/terminal-queries';
+import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries } from '../../src/core/terminal-queries';
 import { DARK_THEME, LIGHT_THEME, type TerminalTheme } from '../../src/core/terminal-theme';
 
 type HeadlessExports = typeof import('@xterm/headless');
@@ -155,6 +155,5 @@ describe('terminal queries', () => {
     expect(parseColorSpec('red')).toBeUndefined();
     expect(parseColorSpec('#12345')).toBeUndefined();
     expect(rgbReply([0x1e, 0, 0xff])).toBe('rgb:1e1e/0000/ffff');
-    expect(TERMINAL_THEME).toBe(DARK_THEME);
   });
 });

@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { MindalError } from '../core/protocol';
+import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
 import { SELECT_CHANNEL, type PageMenu, type PageMenuItem, type SelectMessage } from '../preload/messages';
@@ -60,7 +61,12 @@ let exiting: Promise<void> | null = null;
 let selectPage: { ready: boolean; pending: SelectMessage | null } = { ready: false, pending: null };
 
 function openWindow(): BrowserWindow {
-  const window = createMainWindow({ page, quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
+  const window = createMainWindow({
+    page,
+    quitting: () => quitting,
+    onSessionEnd: () => void shutdownAndExit(),
+    terminalBackground: core?.settings().terminalTheme.background ?? DARK_THEME.background,
+  });
   // Whether the page can receive a selection: not while it loads (at start, a reload after a
   // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:
   // `main.ts` has no top-level await), the selection that waited is sent.
@@ -254,6 +260,11 @@ async function start(): Promise<void> {
     // The unpackaged app has Electron's dock icon otherwise. `icon-mac.png` follows Apple's icon
     // grid (padding and shadow), so the icon is as large as the other apps' icons.
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(resourcePath('icon-mac.png'));
+    // The window's background follows the terminal theme (what a reload shows before the page paints).
+    core.model.subscribe((message) => {
+      if (message.event !== 'settings.changed' || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.setBackgroundColor(message.data.terminalTheme.background);
+    });
     mainWindow = openWindow();
     tray = createTray({ show: showWindow, quit: () => app.quit() });
   } catch (error) {

@@ -9,6 +9,7 @@ import {
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
   SELECT_CHANNEL,
+  terminalBackgroundArg,
   WINDOW_STATE_CHANNEL,
   type InvokeReply,
   type OutputMessage,
@@ -26,6 +27,7 @@ function listen<T>(channel: string, listener: (message: T) => void): () => void 
 
 const api: MindalApi = {
   platform: process.platform,
+  terminalBackground: terminalBackgroundArg(process.argv),
   async invoke<T>(method: string, params?: Record<string, unknown>): Promise<T> {
     const reply = (await ipcRenderer.invoke(INVOKE_CHANNEL, method, params)) as InvokeReply;
     if ('error' in reply) {

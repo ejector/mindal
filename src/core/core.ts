@@ -532,8 +532,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
  * watched too: `settings set` and an editor change the linked file there. The link is followed
  * again after each change, so a link made (or pointed elsewhere) while Mindal runs is watched from
  * then on. The active theme file (`watchTheme`, after each read) is watched the same way through
- * its folder `themes/`; a `themes/` folder made later is noticed in the data folder. A watch that
- * fails (or cannot start) is reported and closed alone; the settings stay as they are.
+ * its folder `themes/`, and through the linked file's folder when it is a symbolic link; a
+ * `themes/` folder made (or removed and made again) later is noticed in the data folder, and its
+ * watch moves to the new folder. A watch that fails (or cannot start) is reported and closed
+ * alone; the settings stay as they are.
  */
 function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void; watchTheme(file: string | null): void } {
   let timer: NodeJS.Timeout | undefined;
@@ -541,8 +543,19 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
   let dataWatcher: FSWatcher | null = null;
   /** The linked file's folder, name and watcher (null when it failed) while `settings.yaml` links out of the data folder. */
   let linked: { folder: string; name: string; watcher: FSWatcher | null } | null = null;
-  /** The active theme file's name in `themes/` and its folder's watcher (null while the folder is missing or the watch failed). */
-  let theme: { name: string; watcher: FSWatcher | null } | null = null;
+  /**
+   * The active theme file: its name in `themes/`, the folder's identity (`dev:ino`, null while it
+   * is missing) and watcher (null while the folder is missing or the watch failed), and the linked
+   * file's folder, name and watcher while the theme file is a symbolic link.
+   */
+  let theme: {
+    name: string;
+    folderId: string | null;
+    watcher: FSWatcher | null;
+    linked: { folder: string; name: string; watcher: FSWatcher | null } | null;
+  } | null = null;
+  /** Set when the data folder's watch reports `themes`: the folder may be another one now. */
+  let themesFolderChanged = false;
   const themesFolder = join(dataDir, THEMES_FOLDER);
 
   const settled = (): void => {
@@ -554,11 +567,13 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
       console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
     }
   };
-  const watchFolder = (folder: string, names: readonly string[]): FSWatcher | null => {
+  const watchFolder = (folder: string, names: readonly string[], seen?: (name: string | null) => void): FSWatcher | null => {
     try {
       const watcher = watch(folder, { persistent: false }, (_event, filename) => {
         // Some platforms give no file name: any change may be the settings then.
-        if (filename !== null && !names.includes(filename.toString())) return;
+        const name = filename === null ? null : filename.toString();
+        if (name !== null && !names.includes(name)) return;
+        seen?.(name);
         clearTimeout(timer);
         timer = setTimeout(settled, debounceMs);
         timer.unref();
@@ -570,6 +585,7 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
         if (dataWatcher === watcher) dataWatcher = null;
         if (linked?.watcher === watcher) linked.watcher = null;
         if (theme?.watcher === watcher) theme.watcher = null;
+        if (theme?.linked?.watcher === watcher) theme.linked.watcher = null;
       });
       return watcher;
     } catch (error) {
@@ -596,23 +612,74 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
     linked?.watcher?.close();
     linked = folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, [name]) };
   };
-  /** Watches `themes/` for this theme file (null: a built-in theme, nothing to watch); a missing folder is tried again at the next call. */
-  const watchTheme = (file: string | null): void => {
-    if (closed) return;
-    if (theme !== null && theme.name === file && theme.watcher !== null) return;
-    theme?.watcher?.close();
-    theme = null;
-    if (file === null) return;
-    let folderThere = false;
+  /** The identity (`dev:ino`) of the `themes/` folder, or null while there is none. */
+  const themesFolderId = (): string | null => {
     try {
-      folderThere = statSync(themesFolder).isDirectory();
+      const stat = statSync(themesFolder);
+      return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : null;
     } catch {
       // Missing: the data folder's watch notices `themes/` when it is made.
+      return null;
     }
-    theme = { name: file, watcher: folderThere ? watchFolder(themesFolder, [file]) : null };
+  };
+  /** The file a theme file links to (followed to its end), or null when it is no link. */
+  const themeLinkTarget = (file: string): string | null => {
+    const path = join(themesFolder, file);
+    try {
+      const resolved = linkTarget(path);
+      // A missing file comes back as given, not resolved (the folder's path may hold a link).
+      return resolved === path || resolved === join(realpathSync(themesFolder), file) ? null : resolved;
+    } catch (error) {
+      console.error(`Mindal: following the ${THEMES_FOLDER}/${file} link failed:`, error);
+      return null;
+    }
+  };
+  const closeTheme = (): void => {
+    theme?.watcher?.close();
+    theme?.linked?.watcher?.close();
+    theme = null;
+  };
+  /**
+   * Watches `themes/` for this theme file (null: a built-in theme, nothing to watch), and the
+   * linked file's folder when it is a symbolic link. The watches are made again when the folder is
+   * another one (removed and made again), the link points elsewhere, or a watch is gone; a missing
+   * folder is tried again at the next call.
+   */
+  const watchTheme = (file: string | null): void => {
+    if (closed) return;
+    const folderChanged = themesFolderChanged;
+    themesFolderChanged = false;
+    if (file === null) {
+      closeTheme();
+      return;
+    }
+    const folderId = themesFolderId();
+    const target = folderId === null ? null : themeLinkTarget(file);
+    const folder = target === null ? null : dirname(target);
+    const name = target === null ? null : basename(target);
+    if (
+      theme !== null &&
+      !folderChanged &&
+      theme.name === file &&
+      theme.folderId === folderId &&
+      theme.watcher !== null &&
+      (theme.linked?.folder ?? null) === folder &&
+      (theme.linked?.name ?? null) === name
+    ) {
+      return;
+    }
+    closeTheme();
+    theme = {
+      name: file,
+      folderId,
+      watcher: folderId === null ? null : watchFolder(themesFolder, [file]),
+      linked: folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, [name]) },
+    };
   };
 
-  dataWatcher = watchFolder(dataDir, [SETTINGS_FILE, THEMES_FOLDER]);
+  dataWatcher = watchFolder(dataDir, [SETTINGS_FILE, THEMES_FOLDER], (name) => {
+    if (name === null || name === THEMES_FOLDER) themesFolderChanged = true;
+  });
   followLink();
   return {
     close: () => {
@@ -622,8 +689,7 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
       dataWatcher = null;
       linked?.watcher?.close();
       linked = null;
-      theme?.watcher?.close();
-      theme = null;
+      closeTheme();
     },
     watchTheme,
   };

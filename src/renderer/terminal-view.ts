@@ -10,11 +10,12 @@
 // report per two rows scrolled (`WheelRows`). While the sidebar is dragged, column changes are
 // paced (`ColumnPacer`): at most one per 100 ms, the final size at once when the drag ends.
 // Every view takes the terminal's look (font, size, theme) from the settings at once
-// (`TerminalArea.setLook`): the shown one refits then, a hidden one when it is shown.
+// (`TerminalArea.setLook`): the shown one refits then, a hidden one when it is shown; a new theme
+// brings a new snapshot, so the colours the program set stay on top of it.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
-import { DEFAULT_TERMINAL_FONT_FAMILY } from '../core/settings-table';
+import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
 import { swallowQueries } from '../core/terminal-queries';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
@@ -28,7 +29,7 @@ import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
 
 /** The look before the settings are known: their defaults. */
-export const DEFAULT_LOOK: TerminalLook = { fontFamily: DEFAULT_TERMINAL_FONT_FAMILY, fontSize: 13, theme: DARK_THEME };
+export const DEFAULT_LOOK: TerminalLook = { fontFamily: DEFAULT_TERMINAL_FONT_FAMILY, fontSize: TERMINAL_FONT_SIZE.default, theme: DARK_THEME };
 
 export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
@@ -93,6 +94,8 @@ export class TerminalView {
   }
   /** Set while the terminal takes a snapshot's size, which main's terminal already has. */
   private takingSnapshotSize = false;
+  /** A theme change dropped the colours the program set while hidden: a new snapshot brings them back when shown. */
+  private colorsDropped = false;
 
   constructor(
     readonly session: SessionId,
@@ -220,6 +223,7 @@ export class TerminalView {
   /** Fetches a snapshot of the session and writes it into a clean terminal, then the output after it. */
   async attach(): Promise<void> {
     const run = ++this.attachRun;
+    this.colorsDropped = false;
     this.gate.begin();
     let snapshot: SnapshotResult;
     try {
@@ -282,7 +286,9 @@ export class TerminalView {
   /**
    * Takes a new font, text size or theme; the cell size changes with the font, so a shown terminal
    * refits at once (and again after the next frame, once the renderer has measured the new
-   * cells); a hidden one refits when it is shown.
+   * cells); a hidden one refits when it is shown. A new theme drops the colours the program set
+   * (OSC 4/10/11/12): a new snapshot, whose sequences set them again on top of the theme, comes at
+   * once for a shown terminal and when it is shown for a hidden one.
    */
   setLook(look: TerminalLook): void {
     if (this.disposed) return;
@@ -290,9 +296,12 @@ export class TerminalView {
     if (options.fontFamily !== look.fontFamily) options.fontFamily = look.fontFamily;
     if (options.fontSize !== look.fontSize) options.fontSize = look.fontSize;
     // Only a new theme: xterm.js's colours the program set (OSC 4/10/11/12) go with a theme change.
-    if (JSON.stringify(options.theme) !== JSON.stringify(look.theme)) options.theme = { ...look.theme };
+    const newTheme = JSON.stringify(options.theme) !== JSON.stringify(look.theme);
+    if (newTheme) options.theme = { ...look.theme };
     this.fit(false);
     requestAnimationFrame(() => this.fit(false));
+    if (newTheme && this.visible) void this.attach();
+    else if (newTheme) this.colorsDropped = true;
   }
 
   /** The look in use (diagnostics and E2E tests). */
@@ -305,6 +314,7 @@ export class TerminalView {
   show(): void {
     this.element.hidden = false;
     this.fit(false);
+    if (this.colorsDropped) void this.attach();
   }
 
   focus(): void {

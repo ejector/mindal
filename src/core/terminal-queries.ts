@@ -9,9 +9,6 @@
 // No Node APIs and no xterm imports: the renderer imports this module too.
 import { ANSI_COLOR_KEYS, DARK_THEME, type TerminalTheme } from './terminal-theme';
 
-/** The `dark` theme's colours, the window's before themes were a setting (`DARK_THEME`). */
-export const TERMINAL_THEME = DARK_THEME;
-
 /** The part of an xterm.js (or @xterm/headless) parser this module uses. */
 export interface QueryParser {
   registerCsiHandler(

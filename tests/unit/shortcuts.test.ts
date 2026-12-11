@@ -33,6 +33,8 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(parseAccelerator('F2')).toMatchObject({ ctrl: false, code: 'F2' });
     expect(parseAccelerator('Cmd+=')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Equal' });
     expect(parseAccelerator('Ctrl+-')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'Minus' });
+    expect(parseAccelerator('Cmd+numadd')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'NumpadAdd' });
+    expect(parseAccelerator('Ctrl+numsub')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'NumpadSubtract' });
     expect(parseAccelerator('Ctrl+0')).toMatchObject({ ctrl: true, code: 'Digit0' });
   });
 
@@ -79,7 +81,11 @@ describe('commandFor', () => {
     expect(mac(key('Equal', { metaKey: true }, '='))).toEqual({ command: 'view.zoomIn' });
     expect(mac(key('Minus', { metaKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
     expect(mac(key('Digit0', { metaKey: true }))).toEqual({ command: 'view.zoomReset' });
-    expect(mac(key('Equal', { metaKey: true, shiftKey: true }, '+'))).toBeNull();
+    // "Cmd +" as users press it (Shift+=), and the keypad's + and -, as in VS Code.
+    expect(mac(key('Equal', { metaKey: true, shiftKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+    expect(mac(key('NumpadAdd', { metaKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+    expect(mac(key('NumpadSubtract', { metaKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+    expect(mac(key('Minus', { metaKey: true, shiftKey: true }, '_'))).toBeNull();
     // The other platforms' keys are the program's on macOS.
     expect(mac(key('KeyT', { ctrlKey: true, shiftKey: true }))).toBeNull();
     expect(mac(key('Equal', { ctrlKey: true }, '='))).toBeNull();
@@ -101,6 +107,10 @@ describe('commandFor', () => {
       expect(other(key('Equal', { ctrlKey: true }, '='))).toEqual({ command: 'view.zoomIn' });
       expect(other(key('Minus', { ctrlKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
       expect(other(key('Digit0', { ctrlKey: true }))).toEqual({ command: 'view.zoomReset' });
+      expect(other(key('Equal', { ctrlKey: true, shiftKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+      expect(other(key('NumpadAdd', { ctrlKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+      expect(other(key('NumpadSubtract', { ctrlKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+      expect(other(key('NumpadAdd', {}, '+'))).toBeNull();
       expect(other(key('Equal', { metaKey: true }, '='))).toBeNull();
       expect(other(key('Digit0', { altKey: true }))).toBeNull();
       // Ctrl+<letter> belongs to the program.
@@ -130,6 +140,10 @@ describe('isAppShortcut', () => {
     expect(isAppShortcut(key('Minus', { ctrlKey: true }, '-'), 'linux')).toBe(true);
     expect(isAppShortcut(key('Equal', { ctrlKey: true }, '='), 'win32')).toBe(true);
     expect(isAppShortcut(key('Digit0', { ctrlKey: true }), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Equal', { ctrlKey: true, shiftKey: true }, '+'), 'linux')).toBe(true);
+    expect(isAppShortcut(key('NumpadAdd', { ctrlKey: true }, '+'), 'win32')).toBe(true);
+    expect(isAppShortcut(key('NumpadSubtract', { ctrlKey: true }, '-'), 'linux')).toBe(true);
+    expect(isAppShortcut(key('NumpadAdd', {}, '+'), 'linux')).toBe(false);
     expect(isAppShortcut(key('Minus', {}, '-'), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyC', { ctrlKey: true }), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyR', { ctrlKey: true }), 'linux')).toBe(false);

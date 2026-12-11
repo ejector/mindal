@@ -1,12 +1,13 @@
 // The app settings (`settings.yaml`) as the window applies them: the CSS variables they set on
 // `:root`, the terminal's look (font, size with the zoom, theme) and the message their problems
 // show. No DOM.
+import { TERMINAL_FONT_SIZE } from '../core/settings-table';
 import type { TerminalTheme } from '../core/terminal-theme';
 import type { SettingsState } from '../core/types';
 
 /** The terminal's text size limits (`terminal.font-size` and the zoom), in CSS pixels. */
-export const MIN_TERMINAL_FONT_SIZE = 6;
-export const MAX_TERMINAL_FONT_SIZE = 48;
+export const MIN_TERMINAL_FONT_SIZE = TERMINAL_FONT_SIZE.min;
+export const MAX_TERMINAL_FONT_SIZE = TERMINAL_FONT_SIZE.max;
 
 /** The CSS variables (`--name`, value) the settings set on `:root`. */
 export function settingsProperties(state: SettingsState): [string, string][] {

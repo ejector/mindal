@@ -230,6 +230,13 @@ gives that setting's default. `mindal settings` prints the values in use and the
 problems; `mindal settings set bar.height 30` (or `bar.color '#ffffff'`) changes one value and
 keeps the file's comments; both work without a running Mindal.
 
+`terminal.theme` is `dark`, `light` or the name of a theme file `themes/<name>.json` in the data
+folder: a JSON object of `#rrggbb` colours (`background`, `foreground`, `cursor`,
+`selectionBackground`, the 16 ANSI colour names such as `red` and `brightWhite`) and an optional
+`base` (`"dark"` or `"light"`) that gives the colours the file leaves out; without it a light
+background takes the rest from `light`, any other from `dark`. For example
+`{"base": "light", "background": "#fdf6e3", "foreground": "#586e75"}`.
+
 ## Keyboard shortcuts
 
 | Action | macOS | Windows and Linux |

@@ -81,7 +81,10 @@ export function builtInTheme(name: string): TerminalTheme | undefined {
   return Object.hasOwn(BUILT_IN_THEMES, name) ? BUILT_IN_THEMES[name] : undefined;
 }
 
-/** The keys a theme file may hold. */
+/** A theme file's `base`: the built-in theme its missing and wrong colours come from. */
+export type ThemeBase = 'dark' | 'light';
+
+/** The colour keys a theme file may hold (besides `base`). */
 const THEME_KEYS: readonly string[] = ['background', 'foreground', 'cursor', 'cursorAccent', 'selectionBackground', 'selectionForeground', ...ANSI_COLOR_KEYS];
 
 /** A colour as a theme keeps it: `#rgb` / `#rrggbb` (any case) as `#rrggbb` lower-case, else undefined. */
@@ -93,44 +96,61 @@ export function themeColor(value: unknown): string | undefined {
   return undefined;
 }
 
+/** The relative luminance (WCAG, 0 black … 1 white) of a `#rrggbb` colour. */
+export function relativeLuminance(hex: string): number {
+  const n = parseInt(hex.slice(1), 16);
+  const channel = (c: number): number => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel((n >> 16) & 0xff) + 0.7152 * channel((n >> 8) & 0xff) + 0.0722 * channel(n & 0xff);
+}
+
 /**
  * A theme file's colours (`text`: its JSON). `theme` is null when the file is no JSON object (the
  * caller uses `dark`). Otherwise each known key with a colour is used; an unknown key or a wrong
- * colour is a problem in `errors` (as `<key>: …`), and that colour keeps its default. A key the
- * file leaves out: the background, the text and the selection are `dark`'s, the cursor is the
- * text's colour, an ANSI colour xterm.js's.
+ * colour is a problem in `errors` (as `<key>: …`). The colours the file leaves out or gets wrong
+ * come from its base: `"base": "dark"` or `"base": "light"`, else `light` when the file's
+ * background is light (relative luminance above 0.5) and `dark` otherwise. The cursor the file
+ * leaves out is its text's colour.
  */
-export function parseThemeFile(text: string): { theme: TerminalTheme | null; errors: string[] } {
+export function parseThemeFile(text: string): { theme: TerminalTheme | null; base: ThemeBase; errors: string[] } {
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch (error) {
-    return { theme: null, errors: [`not valid JSON (${(error as Error).message})`] };
+    return { theme: null, base: 'dark', errors: [`not valid JSON (${(error as Error).message})`] };
   }
   if (json === null || typeof json !== 'object' || Array.isArray(json)) {
-    return { theme: null, errors: ['the file must be a JSON object of colours (like {"background": "#ffffff"})'] };
+    return { theme: null, base: 'dark', errors: ['the file must be a JSON object of colours (like {"background": "#ffffff"})'] };
   }
-  const errors: string[] = [];
+  const problems: (string | { wrong: string })[] = [];
   const colors: Record<string, string> = {};
+  let named: ThemeBase | undefined;
   for (const [key, value] of Object.entries(json as Record<string, unknown>)) {
+    if (key === 'base') {
+      if (value === 'dark' || value === 'light') named = value;
+      else problems.push({ wrong: 'base' });
+      continue;
+    }
     if (!THEME_KEYS.includes(key)) {
-      errors.push(`unknown key ${key}`);
+      problems.push(`unknown key ${key}`);
       continue;
     }
     const color = themeColor(value);
     if (color === undefined) {
-      errors.push(`${key} must be a hex colour "#rgb" or "#rrggbb"; its default is used`);
+      problems.push({ wrong: key });
       continue;
     }
     colors[key] = color;
   }
-  const foreground = colors.foreground ?? DARK_THEME.foreground;
-  const theme: TerminalTheme = {
-    ...colors,
-    background: colors.background ?? DARK_THEME.background,
-    foreground,
-    cursor: colors.cursor ?? foreground,
-    selectionBackground: colors.selectionBackground ?? DARK_THEME.selectionBackground,
-  };
-  return { theme, errors };
+  const base: ThemeBase = named ?? (colors.background !== undefined && relativeLuminance(colors.background) > 0.5 ? 'light' : 'dark');
+  const errors = problems.map((p) => {
+    if (typeof p === 'string') return p;
+    if (p.wrong === 'base') return `base must be "dark" or "light"; the ${base} theme is the base`;
+    return `${p.wrong} must be a hex colour "#rgb" or "#rrggbb"; the ${base} theme's is used`;
+  });
+  const fallback = base === 'light' ? LIGHT_THEME : DARK_THEME;
+  const theme: TerminalTheme = { ...fallback, ...colors, cursor: colors.cursor ?? colors.foreground ?? fallback.cursor };
+  return { theme, base, errors };
 }

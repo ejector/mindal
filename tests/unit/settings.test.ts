@@ -272,7 +272,7 @@ describe('the terminal theme', () => {
     expect(readSettings(dir)).toEqual({
       values: withValues({ terminal: { theme: 'paper' } }),
       errors: [],
-      terminalTheme: { background: '#ffffff', foreground: '#000000', cursor: '#000000', selectionBackground: DARK_THEME.selectionBackground, red: '#aa0000' },
+      terminalTheme: { ...LIGHT_THEME, background: '#ffffff', foreground: '#000000', cursor: '#000000', red: '#aa0000' },
     });
     writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff",');
     const broken = readSettings(dir);
@@ -281,7 +281,7 @@ describe('the terminal theme', () => {
     writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff", "glow": "#000", "blue": "blue"}');
     expect(readSettings(dir)).toMatchObject({
       terminalTheme: { background: '#ffffff' },
-      errors: ['themes/paper.json: unknown key glow', 'themes/paper.json: blue must be a hex colour "#rgb" or "#rrggbb"; its default is used'],
+      errors: ['themes/paper.json: unknown key glow', 'themes/paper.json: blue must be a hex colour "#rgb" or "#rrggbb"; the light theme\'s is used'],
     });
     // Problems of settings.yaml come first.
     writeFileSync(settingsPath(dir), 'terminal:\n  theme: paper\n  font-size: 99\n');

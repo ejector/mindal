@@ -112,6 +112,18 @@ export type PageMenuItem =
 /** An item of a submenu: an item or a separator (a submenu holds no submenu). */
 export type PageMenuLeaf = Exclude<PageMenuItem, { kind: 'submenu' }>;
 
+/**
+ * The renderer's command-line switch that carries the terminal theme's background when the window
+ * is made (`--mindal-terminal-bg=#rrggbb`): the page paints it before `app.state` answers.
+ */
+export const TERMINAL_BG_SWITCH = '--mindal-terminal-bg=';
+
+/** The background a `TERMINAL_BG_SWITCH` in `argv` names (`#rrggbb`), or null. */
+export function terminalBackgroundArg(argv: readonly string[]): string | null {
+  const value = argv.find((arg) => arg.startsWith(TERMINAL_BG_SWITCH))?.slice(TERMINAL_BG_SWITCH.length);
+  return value !== undefined && /^#[0-9a-f]{6}$/i.test(value) ? value : null;
+}
+
 /** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */
 export const WINDOW_STATE_CHANNEL = 'mindal:window-state';
 

@@ -37,6 +37,8 @@ document.documentElement.style.setProperty('--titlebar-height', `${TITLE_BAR_HEI
 document.documentElement.style.setProperty('--sidebar-bg', TITLE_BAR_COLOR);
 document.documentElement.style.setProperty('--traffic-light-gap', `${TRAFFIC_LIGHT_GAP}px`);
 document.documentElement.style.setProperty('--terminal-font', DEFAULT_LOOK.fontFamily);
+// The theme's background as main knew it when it made the window, until the settings arrive.
+if (api.terminalBackground !== null) document.documentElement.style.setProperty('--terminal-bg', api.terminalBackground);
 const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
