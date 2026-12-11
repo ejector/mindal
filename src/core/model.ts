@@ -7,7 +7,7 @@ import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import { splitShellWords } from './shell';
 import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
-import { isClaudeSessionId } from './claude-sessions';
+import { isClaudeSessionId } from './claude-id';
 import { defaultSettings } from './settings-table';
 import { DARK_THEME } from './terminal-theme';
 import {

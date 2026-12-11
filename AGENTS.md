@@ -106,11 +106,13 @@ src/
     shell.ts            default shell per OS, login args, integration injection
     shell-env.ts        login-shell environment capture, env sanitizing
     shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133, OSC 633 E with the command
-                        line, OSC 7), bundled as text; index.ts installs them into a folder
+                        line and the session's nonce, OSC 7), bundled as text; index.ts
+                        installs them into a folder
     session-host.ts     PTY + headless terminal per session
     restore.ts          the command lines a restart types again: keptLine (restore.commands,
-                        chained lines, `claude -p`, subcommands), the Claude id a `claude` line
-                        names, claudeResumeLine (prompt out, `--resume <id>` in); no Node APIs
+                        chained lines, `claude -p`, `--cloud`, redirections, subcommands), the
+                        Claude id a `claude` line names, claudeResumeLine (prompt out,
+                        `--resume <id>` in); no Node APIs
     keys.ts             key names → byte sequences
     bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
                         of a meter, a countdown and the line (no Node APIs: the renderer
@@ -129,6 +131,7 @@ src/
                         writes (plain Node; `startCore`'s `claudeConfigDir`, `Core.claudeSessions`);
                         the running background Claude sessions from `<config>/sessions/*.json`
                         (`backgroundClaudeJobs`, `Core.backgroundClaudeJobs`)
+    claude-id.ts        isClaudeSessionId: a Claude session id is a UUID (no Node APIs)
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
                         a background Claude session (`session.route`; no I/O)
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),

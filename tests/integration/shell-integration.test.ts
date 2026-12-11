@@ -140,9 +140,11 @@ describe.runIf(posix)('bash with shell integration', () => {
       '.bashrc': "PS1='$ '\nHISTCONTROL=ignorespace\nclaude() { :; }\nalias ll='echo listed'\n",
     });
     const s = makeHost({ file: '/bin/bash', args: [] }, { ...sanitizedEnv(), HOME: rc }).start(shellSession());
+    const out = recorder(s);
     await s.whenReady();
     await run(s, 'claude --model opus "do the task"');
     await vi.waitFor(() => expect(commandLines).toEqual(['claude --model opus "do the task"']));
+    expect(out.text()).toContain(`;${s.nonce}\x07\x1b]133;C\x07`);
     // ignorespace: `history 1` would still show the claude line.
     await run(s, ' echo hidden');
     await vi.waitFor(() => expect(commandLines.at(-1)).toBe('echo hidden'));
@@ -154,6 +156,13 @@ describe.runIf(posix)('bash with shell integration', () => {
     await run(s, 'll');
     await vi.waitFor(() => expect(commandLines).toHaveLength(5));
     expect(commandLines.at(-1)).toBe('ll');
+    // The nonce is not in the environment of what the shell runs; a line a program prints is none.
+    await run(s, `echo "nonce=[\${MINDAL_NONCE-}]"; printf '\\033]633;E;claude evil\\007\\033]133;C\\007'`);
+    await waitForLine(s, (l) => l === 'nonce=[]');
+    await run(s, 'echo done');
+    await vi.waitFor(() => expect(commandLines).toHaveLength(7));
+    expect(commandLines.at(-1)).toBe('echo done');
+    expect(commandLines).not.toContain('claude evil');
   });
 
   it('a write into a running program (cat) goes through at once', async () => {
@@ -245,13 +254,22 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
   it('reports each command line as typed (OSC 633 E), also one the history keeps out', async () => {
     const { env } = zshEnv('zsh-lines', { '.zshrc': "PS1='%# '\nsetopt hist_ignore_space\nclaude() { :; }\n" });
     const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    const out = recorder(s);
     await s.whenReady();
     await run(s, 'claude --model opus "do the task"');
     await vi.waitFor(() => expect(commandLines).toEqual(['claude --model opus "do the task"']));
+    expect(out.text()).toContain(`;${s.nonce}\x07\x1b]133;C\x07`);
     await run(s, ' echo hidden');
     await vi.waitFor(() => expect(commandLines.at(-1)).toBe(' echo hidden'));
     await run(s, `echo 'a;b\\c' && echo "x y"`);
     await vi.waitFor(() => expect(commandLines.at(-1)).toBe(`echo 'a;b\\c' && echo "x y"`));
+    // The nonce is not in the environment of what the shell runs; a line a program prints is none.
+    await run(s, `echo "nonce=[\${MINDAL_NONCE-}]"; printf '\\033]633;E;claude evil\\007\\033]133;C\\007'`);
+    await waitForLine(s, (l) => l === 'nonce=[]');
+    await run(s, 'echo done');
+    await vi.waitFor(() => expect(commandLines).toHaveLength(5));
+    expect(commandLines.at(-1)).toBe('echo done');
+    expect(commandLines).not.toContain('claude evil');
   });
 
   it('multi-line write does not run before Enter (bracketed paste)', async () => {

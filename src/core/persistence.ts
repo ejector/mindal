@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { atomicWrite, atomicWriteAsync } from './atomic-write';
-import { isClaudeSessionId } from './claude-sessions';
+import { isClaudeSessionId } from './claude-id';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
 import { nameProblem, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';

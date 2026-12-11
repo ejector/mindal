@@ -1,9 +1,10 @@
 // Per session: a PTY plus a headless terminal that receives every chunk of output.
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
 // backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
-// OSC 133 (prompt marks: readiness for `write`), OSC 633 E (the command line a C runs) and the
-// replies to the program's terminal queries.
+// OSC 133 (prompt marks: readiness for `write`), OSC 633 E (the command line a C runs, taken only
+// with the session's nonce) and the replies to the program's terminal queries.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
+import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as headlessModule from '@xterm/headless';
@@ -50,12 +51,15 @@ export interface SessionHostEvents {
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
   /**
-   * A command line starts: OSC 133 C, with the line the shell sent in an OSC 633 E right before it
-   * (null when it sent none).
+   * A command line starts: OSC 133 C while no command line runs, with the line the shell sent in an
+   * OSC 633 E with the session's nonce right before it (null when it sent none).
    */
   onCommandStart?(id: SessionId, line: string | null): void;
-  /** A command line ended: OSC 133 D or A after a C (the shell shows its prompt again). */
-  onCommandEnd?(id: SessionId): void;
+  /**
+   * A command line ended: OSC 133 D (with its exit code, null when it carries none) or A after a C
+   * (the shell shows its prompt again; null).
+   */
+  onCommandEnd?(id: SessionId, exitCode: number | null): void;
 }
 
 export interface SessionHostOptions {
@@ -143,13 +147,21 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
 }
 
 /**
- * The value of an OSC 633 E (`E;<line>`, or VS Code's `E;<line>;<nonce>`) unescaped as VS Code
- * does (`\\` → `\`, `\xNN` → that character), or null for another OSC 633 message.
+ * An OSC 633 E (`E;<line>;<nonce>`, as VS Code's shell integration sends it): the line unescaped
+ * as VS Code does (`\\` → `\`, `\xNN` → that character) and the nonce (null when none follows the
+ * line); null for another OSC 633 message.
  */
-export function parseOsc633Line(data: string): string | null {
+export function parseOsc633Line(data: string): { line: string; nonce: string | null } | null {
   if (!data.startsWith('E;')) return null;
-  const value = data.slice(2).split(';', 1)[0]!;
-  return value.replace(/\\(\\|x([0-9a-f]{2}))/gi, (_match, op: string, hex?: string) => (hex ? String.fromCharCode(parseInt(hex, 16)) : op));
+  const [value = '', nonce] = data.slice(2).split(';', 2);
+  const line = value.replace(/\\(\\|x([0-9a-f]{2}))/gi, (_match, op: string, hex?: string) => (hex ? String.fromCharCode(parseInt(hex, 16)) : op));
+  return { line, nonce: nonce ?? null };
+}
+
+/** The exit code of an OSC 133 D (`D;<code>`), or null when it carries none. */
+function commandEndCode(data: string): number | null {
+  const code = data.split(';')[1];
+  return code !== undefined && /^-?\d+$/.test(code) ? Number(code) : null;
 }
 
 /** One session: PTY + headless terminal. */
@@ -191,6 +203,12 @@ export class HostedSession {
   private pendingLine: string | null = null;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
+  /**
+   * The secret the shell integration sends after the line of an OSC 633 E (`MINDAL_NONCE`, which
+   * the script reads and unsets): an E without it was printed by a program, not the shell, and is
+   * ignored, as in VS Code.
+   */
+  readonly nonce: string = randomUUID();
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
   private inputChain: Promise<void> = Promise.resolve();
 
@@ -220,11 +238,12 @@ export class HostedSession {
     });
     // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
     // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
-    // C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
-    // OSC 633 E right before the C.
+    // C: a command line runs, until D (it ended) or the next A; a C while one runs is a program's
+    // output, not the shell's, and starts nothing. The shell sends the line in an OSC 633 E with
+    // the session's nonce right before the C; an E without it is ignored.
     this.terminal.parser.registerOscHandler(633, (data) => {
-      const line = parseOsc633Line(data);
-      if (line !== null) this.pendingLine = line;
+      const e = parseOsc633Line(data);
+      if (e !== null && e.nonce === this.nonce) this.pendingLine = e.line;
       return true;
     });
     this.terminal.parser.registerOscHandler(133, (data) => {
@@ -232,12 +251,14 @@ export class HostedSession {
       const line = this.pendingLine;
       if (mark === 'A' || mark === 'C') this.pendingLine = null;
       if (mark === 'C') {
-        this.commandRunning = true;
-        this.sawCommandStart = true;
-        if (!this.killRequested) host.report('onCommandStart', this.id, line);
+        if (!this.commandRunning) {
+          this.commandRunning = true;
+          this.sawCommandStart = true;
+          if (!this.killRequested) host.report('onCommandStart', this.id, line);
+        }
       } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
         this.commandRunning = false;
-        if (!this.killRequested) host.report('onCommandEnd', this.id);
+        if (!this.killRequested) host.report('onCommandEnd', this.id, mark === 'D' ? commandEndCode(data) : null);
       }
       if (mark === 'A' && !this._ready) {
         this.promptSeen = true;
@@ -826,6 +847,8 @@ export class SessionHost {
     } else if (this.options.shellIntegrationDir) {
       const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform);
       ({ file, args, env: spawnEnv } = integrated);
+      // The scripts send it with each command line (OSC 633 E) and unset it before anything runs.
+      if (integrated.injected) spawnEnv = { ...spawnEnv, MINDAL_NONCE: session.nonce };
       readiness = { quietMs: integrated.injected ? this.integratedReadyQuietMs : this.readyQuietMs, fromStart: false };
     } else {
       ({ file, args } = this.options.shell);

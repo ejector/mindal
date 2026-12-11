@@ -35,6 +35,12 @@ describe('isChained', () => {
       expect(isChained(line), line).toBe(false);
     }
   });
+
+  it('takes a backslash before a line break as a line continuation, not a new command', () => {
+    for (const line of ['claude \\\n--model opus', 'claude \\\r\n--model opus', 'claude "a\\\nb"']) {
+      expect(isChained(line), JSON.stringify(line)).toBe(false);
+    }
+  });
 });
 
 describe('keptLine', () => {
@@ -55,6 +61,21 @@ describe('keptLine', () => {
     expect(keptLine('claude | tee log', commands)).toBeNull();
     expect(keptLine('claude &', commands)).toBeNull();
     expect(keptLine('claude', [])).toBeNull();
+  });
+
+  it('drops a claude line with a redirection, quoted ones aside; another program keeps it', () => {
+    for (const line of ['claude --debug > log', 'claude 2>&1', 'claude &> log', 'claude >& log', 'claude < prompt.txt', 'claude --model opus >>log', 'claude 2>/dev/null']) {
+      expect(keptLine(line, commands), line).toBeNull();
+    }
+    expect(keptLine('claude "a > b" \\<x', commands)).toBe('claude "a > b" \\<x');
+    expect(keptLine('htop > log', commands)).toBe('htop > log');
+  });
+
+  it('drops claude --cloud (a cloud session, no local conversation)', () => {
+    expect(keptLine('claude --cloud', commands)).toBeNull();
+    expect(keptLine('claude --cloud "fix the bug"', commands)).toBeNull();
+    expect(keptLine('claude --model opus --cloud=abc', commands)).toBeNull();
+    expect(keptLine('claude -- --cloud', commands)).toBe('claude -- --cloud');
   });
 
   it('drops claude -p/--print anywhere among the options, also in a cluster', () => {
@@ -129,6 +150,24 @@ describe('claudeResumeLine', () => {
     expect(claudeResumeLine(`claude --resume=${OTHER}`, ID)).toBe(`claude --resume ${ID}`);
     expect(claudeResumeLine(`claude --session-id ${OTHER} --verbose task`, ID)).toBe(`claude --verbose --resume ${ID}`);
     expect(claudeResumeLine(`claude -r --model opus`, ID)).toBe(`claude --model opus --resume ${ID}`);
+  });
+
+  it('drops --from-pr [value] and --teleport [session], which pick the conversation too', () => {
+    expect(claudeResumeLine('claude --from-pr 42', ID)).toBe(`claude --resume ${ID}`);
+    expect(claudeResumeLine('claude --from-pr --model opus', ID)).toBe(`claude --model opus --resume ${ID}`);
+    expect(claudeResumeLine('claude --from-pr=https://x/pr/1 --verbose', ID)).toBe(`claude --verbose --resume ${ID}`);
+    expect(claudeResumeLine('claude --teleport abc --model opus', ID)).toBe(`claude --model opus --resume ${ID}`);
+    expect(claudeResumeLine('claude --teleport', ID)).toBe(`claude --resume ${ID}`);
+  });
+
+  it('removes line continuations (a backslash before a line break) outside single quotes', () => {
+    expect(claudeResumeLine('claude \\\n--model opus "task"', ID)).toBe(`claude --model opus --resume ${ID}`);
+    expect(claudeResumeLine('claude \\\r\n  --model opus \\\n  task', ID)).toBe(`claude --model opus --resume ${ID}`);
+    expect(claudeResumeLine('claude --model "op\\\nus" task', ID)).toBe(`claude --model "opus" --resume ${ID}`);
+    expect(claudeResumeLine('claude --mo\\\ndel opus task', ID)).toBe(`claude --model opus --resume ${ID}`);
+    expect(claudeLineId(`claude \\\n--resume ${ID}`)).toBe(ID);
+    // In single quotes a backslash is literal.
+    expect(claudeResumeLine("claude --name 'a\\\nb' task", ID)).toBe(`claude --name 'a\\\nb' --resume ${ID}`);
   });
 
   it('takes dropped flags out of a short-option cluster', () => {

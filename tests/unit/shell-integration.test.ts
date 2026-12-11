@@ -54,6 +54,20 @@ describe('the command line (OSC 633 E)', () => {
     }
   });
 
+  it("every shell reads the session's nonce, unsets it and sends it after the line", () => {
+    const reads: Record<string, string> = {
+      'zsh/.zshenv': 'zsh/mindal.zsh',
+      'bash/mindal.bash': 'bash/mindal.bash',
+      'fish/fish/vendor_conf.d/mindal.fish': 'fish/fish/vendor_conf.d/mindal.fish',
+      'pwsh/mindal.ps1': 'pwsh/mindal.ps1',
+    };
+    for (const [reader, sender] of Object.entries(reads)) {
+      expect(SHELL_INTEGRATION_FILES[reader], reader).toMatch(/__mindal_?nonce\s*=\s*\$(env:)?MINDAL_NONCE|set -g __mindal_nonce \$MINDAL_NONCE/i);
+      expect(SHELL_INTEGRATION_FILES[reader], reader).toMatch(/unset MINDAL_NONCE|set -e MINDAL_NONCE|Remove-Item Env:MINDAL_NONCE/);
+      expect(SHELL_INTEGRATION_FILES[sender], sender).toMatch(/633;E;[^\n]*nonce/i);
+    }
+  });
+
   it("zsh sends preexec's line; bash the history entry only when the line added one, else $BASH_COMMAND", () => {
     expect(SHELL_INTEGRATION_FILES['zsh/mindal.zsh']).toMatch(/__mindal_escape "\$1"/);
     const bash = SHELL_INTEGRATION_FILES['bash/mindal.bash']!;

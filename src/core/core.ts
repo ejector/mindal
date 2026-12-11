@@ -36,6 +36,11 @@ export const SETTINGS_DEBOUNCE_MS = 100;
 export const ROUTED_CHECK_MS = 2_000;
 /** Snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
 const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
+/**
+ * Exit codes of a command line a signal from outside ended (128 + SIGHUP, SIGKILL, SIGTERM): its
+ * restore line is kept. Not 130 (SIGINT): that is the user's Ctrl+C.
+ */
+export const KILLED_EXIT_CODES: ReadonlySet<number> = new Set([129, 137, 143]);
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -221,6 +226,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const routed = new Map<SessionId, RoutedEntry>();
   /** Command ends (OSC 133) seen per session: a check that awaited across one is out of date. */
   const commandEnds = new Map<SessionId, number>();
+  /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
+  let stopping = false;
   /** Resets a routed session (its command ended); the caller clears the process-table cache. */
   const endRouted = (id: SessionId): void => {
     routes.delete(id);
@@ -238,22 +245,25 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * may be seen up to the cache time late.
    * A started line that `restore.commands` keeps (OSC 633 E) becomes the session's restore line,
    * with the folder it runs in; a `claude` line also sets the session's Claude session id to the
-   * one it names (none: cleared until its status line reports one). Its end clears the line.
+   * one it names (none: cleared until its status line reports one). Its end clears the line,
+   * unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
+   * signals the programs and Mindal at once). Once the shutdown starts, restore lines no longer
+   * change: the line that comes back is the one running when the user quit.
    */
   const commandStarted = (id: SessionId, line: string | null): void => {
     processTable.clear();
     backend.clearForegroundCache?.();
     const session = model.getSession(id);
-    if (!session) return;
+    if (!session || stopping) return;
     const kept = line === null ? null : keptLine(line, model.getSettings().values.restore.commands);
     model.setRestoreLine(id, kept === null ? null : { line: kept, cwd: session.cwd });
     if (kept !== null && programOf(kept) === 'claude') model.setClaudeSession(id, claudeLineId(kept));
   };
-  const commandEnded = (id: SessionId): void => {
+  const commandEnded = (id: SessionId, exitCode: number | null): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
-    model.setRestoreLine(id, null);
+    if (!stopping && (exitCode === null || !KILLED_EXIT_CODES.has(exitCode))) model.setRestoreLine(id, null);
     endRouted(id);
   };
   const forget = (id: SessionId): void => {
@@ -476,6 +486,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
 
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (): Promise<void> => {
+    stopping = true;
     shutdownPromise ??= (async () => {
       clearInterval(snapshotTimer);
       clearInterval(routedTimer);

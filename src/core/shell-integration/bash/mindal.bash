@@ -1,9 +1,12 @@
 # Mindal shell integration for bash. Mindal starts bash with `--rcfile` pointing here instead of
 # `-l`, so this file first loads the user's startup files the way bash would have, then adds
 # OSC 133 prompt marks (A prompt start, B command start, C command output start, D;<exit code>
-# command end), OSC 633 E with the command line before C (as VS Code's shell integration sends it),
-# OSC 7 with the current folder, and puts the folder with the `mindal` CLI first on PATH after the
-# user's startup files ran. Works with bash 3.2 (macOS) and later.
+# command end), OSC 633 E with the command line and the session's nonce before C (as VS Code's
+# shell integration sends it), OSC 7 with the current folder, and puts the folder with the `mindal`
+# CLI first on PATH after the user's startup files ran. Works with bash 3.2 (macOS) and later.
+# The nonce (MINDAL_NONCE) is read and unset before anything else runs, so no program sees it.
+if [ -n "${MINDAL_NONCE-}" ]; then __mindal_nonce=$MINDAL_NONCE; fi
+unset MINDAL_NONCE
 __mindal_login=${MINDAL_SHELL_LOGIN-}
 __mindal_noprofile=${MINDAL_SHELL_NOPROFILE-}
 __mindal_norc=${MINDAL_SHELL_NORC-}
@@ -143,7 +146,7 @@ if [ -z "${__mindal_loaded-}" ]; then
         __mindal_history
         if [ "$__mindal_hist_num" != "$__mindal_prompt_hist" ]; then line=$__mindal_hist_text; fi
         __mindal_escape "$line"
-        printf '\033]633;E;%s\007\033]133;C\007' "$__mindal_reply"
+        printf '\033]633;E;%s;%s\007\033]133;C\007' "$__mindal_reply" "${__mindal_nonce-}"
       fi
     fi
   }

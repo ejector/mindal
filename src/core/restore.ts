@@ -2,6 +2,7 @@
 // how a `claude` line is typed again: `--resume <id>` in place of its prompt and session options.
 // The shell integration reports each line (OSC 633 E); the core keeps a kept line per session.
 // No Node APIs.
+import { isClaudeSessionId } from './claude-id';
 
 /** A shell word: as typed (`raw`) and with its quotes and escapes removed (`value`). */
 interface Word {
@@ -13,19 +14,29 @@ interface Line {
   words: Word[];
   /** An unquoted `;`, `&`, `|`, `&&`, `||` or newline joins commands. */
   chained: boolean;
+  /** An unquoted `<` or `>` redirects input or output (`> log`, `2>&1`, `&>log`, `<<EOF`). */
+  redirected: boolean;
 }
 
 const SPACE = /[ \t]/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
+/** The length of a line break at `line[i]` (`\n` or `\r\n`), else 0. */
+function lineBreakAt(line: string, i: number): number {
+  if (line[i] === '\n') return 1;
+  return line[i] === '\r' && line[i + 1] === '\n' ? 2 : 0;
+}
+
 /**
  * Splits a command line into shell words the way POSIX shells quote (single and double quotes,
- * `$'…'`, backslashes), up to an unquoted `#` that starts a word (a comment). An unquoted control
- * operator makes the line chained; a redirection with `&` (`2>&1`, `&>`) does not.
+ * `$'…'`, backslashes; a backslash before a line break outside single quotes is a line
+ * continuation and goes away), up to an unquoted `#` that starts a word (a comment). An unquoted
+ * control operator makes the line chained; a redirection with `&` (`2>&1`, `&>`) does not.
  */
 function parseLine(line: string): Line {
   const words: Word[] = [];
   let chained = false;
+  let redirected = false;
   let raw = '';
   let value = '';
   let inWord = false;
@@ -54,18 +65,31 @@ function parseLine(line: string): Line {
       i = j;
     } else if (c === '"') {
       let j = i + 1;
+      let rawText = '"';
       let text = '';
       while (j < line.length && line[j] !== '"') {
-        if (line[j] === '\\' && j + 1 < line.length && '$`"\\\n'.includes(line[j + 1]!)) {
+        const continuation = line[j] === '\\' ? lineBreakAt(line, j + 1) : 0;
+        if (continuation > 0) {
+          j += 1 + continuation;
+        } else if (line[j] === '\\' && j + 1 < line.length && '$`"\\'.includes(line[j + 1]!)) {
+          rawText += line.slice(j, j + 2);
           text += line[j + 1];
           j += 2;
-        } else text += line[j++];
+        } else {
+          rawText += line[j];
+          text += line[j++];
+        }
       }
-      raw += line.slice(i, j + 1);
+      raw += rawText + (j < line.length ? '"' : '');
       value += text;
       inWord = true;
       i = j;
     } else if (c === '\\') {
+      const continuation = lineBreakAt(line, i + 1);
+      if (continuation > 0) {
+        i += continuation;
+        continue;
+      }
       raw += line.slice(i, i + 2);
       value += line[i + 1] ?? '';
       inWord = true;
@@ -81,6 +105,7 @@ function parseLine(line: string): Line {
       // `>&`, `<&` and `&>` redirect; any other `&` runs a command in the background or joins two.
       const before = raw.at(-1);
       if (before === '>' || before === '<' || line[i + 1] === '>') {
+        redirected = true;
         raw += c;
         value += c;
         inWord = true;
@@ -89,13 +114,14 @@ function parseLine(line: string): Line {
         end();
       }
     } else {
+      if (c === '<' || c === '>') redirected = true;
       raw += c;
       value += c;
       inWord = true;
     }
   }
   end();
-  return { words, chained };
+  return { words, chained, redirected };
 }
 
 /** The index of the program's word: the first one that is not a `VAR=value` assignment (-1: none). */
@@ -216,8 +242,14 @@ const CLAUDE_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'upgrade',
 ]);
 
-/** Options a resumed line drops: they pick or name the conversation, which `--resume <id>` does. */
-const DROPPED_OPTIONS: ReadonlySet<string> = new Set(['--continue', '--resume', '--fork-session', '--session-id']);
+/**
+ * Options a resumed line drops: they pick or name the conversation (a PR's, a teleported one),
+ * which `--resume <id>` does.
+ */
+const DROPPED_OPTIONS: ReadonlySet<string> = new Set(['--continue', '--resume', '--fork-session', '--session-id', '--from-pr', '--teleport']);
+
+/** Options whose line is not kept: they run the conversation elsewhere (a cloud session), not in a local file. */
+const UNKEPT_OPTIONS: ReadonlySet<string> = new Set(['--print', '--cloud']);
 
 /** One parsed argument of a `claude` line. */
 type ClaudeArg =
@@ -328,24 +360,27 @@ function claudeArgs(line: string): ClaudeArg[] | null {
 
 /**
  * The line to keep for a restart, or null: an empty or chained line, a program not in `commands`,
- * `claude -p`/`--print`, or a `claude` subcommand other than `attach`. A kept line is the line as
- * typed, without the spaces around it.
+ * `claude -p`/`--print`, `claude --cloud`, a `claude` line with a redirection (`> log`, `2>&1`),
+ * or a `claude` subcommand other than `attach`. A kept line is the line as typed, without the
+ * spaces around it.
  */
 export function keptLine(line: string, commands: readonly string[]): string | null {
   const trimmed = line.trim();
-  if (trimmed === '' || isChained(trimmed)) return null;
+  if (trimmed === '') return null;
+  const parsed = parseLine(trimmed);
+  if (parsed.chained) return null;
   const program = programOf(trimmed);
   if (program === null || !commands.includes(program)) return null;
   const args = claudeArgs(trimmed);
   if (args) {
-    for (const option of options(args)) if (option.name === '--print') return null;
+    // Its resume line could not tell a redirection's words from Claude's arguments.
+    if (parsed.redirected) return null;
+    for (const option of options(args)) if (UNKEPT_OPTIONS.has(option.name)) return null;
     const subcommand = claudeSubcommand(args);
     if (subcommand !== null && subcommand !== 'attach') return null;
   }
   return trimmed;
 }
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The Claude session id a `claude` line names: its `--session-id`, else (without `--fork-session`,
@@ -360,8 +395,8 @@ export function claudeLineId(line: string): string | null {
   let fork = false;
   for (const option of options(args)) {
     const value = option.values[0];
-    if (option.name === '--session-id' && value !== undefined) sessionId = UUID.test(value) ? value : null;
-    else if (option.name === '--resume') resumed = value !== undefined && UUID.test(value) ? value : null;
+    if (option.name === '--session-id' && value !== undefined) sessionId = isClaudeSessionId(value) ? value : null;
+    else if (option.name === '--resume') resumed = isClaudeSessionId(value) ? value : null;
     else if (option.name === '--fork-session') fork = true;
   }
   return sessionId ?? (fork ? null : resumed);
@@ -370,7 +405,8 @@ export function claudeLineId(line: string): string | null {
 /**
  * The `claude` line to type after a restart: the line's `VAR=value` words, program and options as
  * typed, without its prompt (and any other operand), `-c`/`--continue`, `-r`/`--resume [id]`,
- * `--fork-session` and `--session-id <id>`, with `--resume <id>` at the end. A `claude attach …`
+ * `--fork-session`, `--session-id <id>`, `--from-pr [value]` and `--teleport [session]`, with
+ * `--resume <id>` at the end. A `claude attach …`
  * line comes back as it is (its background session outlives Mindal).
  */
 export function claudeResumeLine(line: string, id: string): string {

@@ -4,6 +4,7 @@ import { createReadStream, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isClaudeCommandLine } from './claude-attach';
+import { isClaudeSessionId } from './claude-id';
 import type { ProcessEntry } from './process-table';
 import type { ClaudeSessionRow } from './types';
 
@@ -14,12 +15,6 @@ export const TITLE_MAX = 60;
 export const CLAUDE_FILE_LIMIT = 500;
 /** Claude Code cuts longer encoded folder names and adds a hash suffix (an assumed rule, see the plan's Decisions). */
 const ENCODED_MAX = 200;
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isClaudeSessionId(value: unknown): value is string {
-  return typeof value === 'string' && UUID.test(value);
-}
 
 /** The folder Claude Code keeps a project's sessions in (every non-alphanumeric character becomes `-`). */
 export async function claudeProjectDir(configDir: string, cwd: string): Promise<string> {
@@ -213,7 +208,7 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
     names.map(async (name) => {
       if (!name.endsWith('.jsonl')) return;
       const id = name.slice(0, -'.jsonl'.length);
-      if (!UUID.test(id)) return;
+      if (!isClaudeSessionId(id)) return;
       const path = join(dir, name);
       try {
         const st = await fs.stat(path);

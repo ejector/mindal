@@ -31,7 +31,8 @@
 //   throttled.
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
-import { CLAUDE_SESSION_LIMIT, isClaudeSessionId } from '../core/claude-sessions';
+import { isClaudeSessionId } from '../core/claude-id';
+import { CLAUDE_SESSION_LIMIT } from '../core/claude-sessions';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {

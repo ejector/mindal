@@ -168,7 +168,7 @@ describe('SessionHost (fake PTY)', () => {
     await s.flush();
     expect(events.onCommandStart).toHaveBeenCalledWith('s_aaaa', null);
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
-    expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa');
+    expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa', 0);
     p.output('\x1b]133;C\x07\x1b]133;A\x07$ ');
     await s.flush();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
@@ -181,31 +181,69 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onCommandStart).toHaveBeenCalledTimes(3);
   });
 
-  it('reports the command line of an OSC 633 E with the C after it, unescaped; a C without one has none', async () => {
+  it("reports the command line of an OSC 633 E with the session's nonce with the C after it, unescaped; a C without one has none", async () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec());
     const p = backend.last();
+    const nonce = s.nonce;
+    expect(nonce).toMatch(/^[0-9a-f-]{36}$/);
+    expect(host.start(shellSpec('s_bbbb')).nonce).not.toBe(nonce);
     p.output('\x1b]133;A\x07$ \x1b]133;B\x07');
-    p.output('\x1b]633;E;claude --model opus "a\\x3b b\\\\c"\x07\x1b]133;C\x07');
+    p.output(`\x1b]633;E;claude --model opus "a\\x3b b\\\\c";${nonce}\x07\x1b]133;C\x07`);
     await s.flush();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus "a; b\\c"');
     p.output('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;C\x07');
     await s.flush();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
     // An E whose C never came is forgotten at the next prompt.
-    p.output('\x1b]133;D;0\x07\x1b]633;E;stale\x07\x1b]133;A\x07$ \x1b]133;C\x07');
+    p.output(`\x1b]133;D;0\x07\x1b]633;E;stale;${nonce}\x07\x1b]133;A\x07$ \x1b]133;C\x07`);
     await s.flush();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
-    // VS Code's nonce after the line is ignored; other OSC 633 messages change nothing.
-    p.output('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;E;ls -l;nonce1\x07\x1b]633;P;Cwd=/x\x07\x1b]133;C\x07');
+    // Other OSC 633 messages change nothing.
+    p.output(`\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;E;ls -l;${nonce}\x07\x1b]633;P;Cwd=/x\x07\x1b]133;C\x07`);
     await s.flush();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'ls -l');
+    // An E without the nonce, or with another one, was printed by a program: the C has no line.
+    for (const e of ['E;claude evil', 'E;claude evil;guess', `E;claude evil;${nonce}x`]) {
+      p.output(`\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;${e}\x07\x1b]133;C\x07`);
+      await s.flush();
+      expect(events.onCommandStart, e).toHaveBeenLastCalledWith('s_aaaa', null);
+    }
   });
 
-  it("parseOsc633Line unescapes VS Code's escapes", () => {
-    expect(parseOsc633Line('E;a\\\\b\\x3bc\\x0ad\\x1B')).toBe('a\\b;c\nd\x1b');
-    expect(parseOsc633Line('E;')).toBe('');
-    expect(parseOsc633Line('E;x;nonce')).toBe('x');
+  it('a C while a command line runs starts nothing (a program printed it); D reports its exit code', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output(`\x1b]133;A\x07$ \x1b]633;E;claude;${s.nonce}\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(1);
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude');
+    // Even with the right nonce (a program cannot know it): ignored while the line runs.
+    p.output(`\x1b]633;E;claude evil;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    p.output('\x1b]133;D;143\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).toHaveBeenLastCalledWith('s_aaaa', 143);
+    // The E seen while the line ran is not the next line's.
+    p.output('\x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+    // An A after a C, or a D without a code, ends it with no exit code.
+    p.output('\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;D\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenNthCalledWith(2, 's_aaaa', null);
+    expect(events.onCommandEnd).toHaveBeenNthCalledWith(3, 's_aaaa', null);
+  });
+
+  it("parseOsc633Line unescapes VS Code's escapes and gives the nonce", () => {
+    expect(parseOsc633Line('E;a\\\\b\\x3bc\\x0ad\\x1B')).toEqual({ line: 'a\\b;c\nd\x1b', nonce: null });
+    expect(parseOsc633Line('E;')).toEqual({ line: '', nonce: null });
+    expect(parseOsc633Line('E;x;nonce')).toEqual({ line: 'x', nonce: 'nonce' });
+    expect(parseOsc633Line('E;x;')).toEqual({ line: 'x', nonce: '' });
     expect(parseOsc633Line('A')).toBeNull();
     expect(parseOsc633Line('P;Cwd=/x')).toBeNull();
   });
@@ -561,6 +599,8 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     const s = host.start(shellSpec());
     const p = backend.last();
     expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
+    // The scripts send the session's nonce with each command line.
+    expect(p.options.env.MINDAL_NONCE).toBe(s.nonce);
     p.output('loading rc files');
     await tick(100);
     expect(s.ready).toBe(false); // past readyQuietMs, before integratedReadyQuietMs
@@ -573,6 +613,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shell: { file: '/bin/dash', args: [] } } });
     const s = host.start(shellSpec());
     expect(backend.last().options.file).toBe('/bin/dash');
+    expect(backend.last().options.env.MINDAL_NONCE).toBeUndefined();
     backend.last().output('$ ');
     await tick(70);
     expect(s.ready).toBe(true);

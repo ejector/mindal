@@ -1,11 +1,14 @@
 # Mindal shell integration for PowerShell (pwsh and Windows PowerShell). Mindal starts the shell
 # with `-NoExit -Command` loading this file after the user's profiles. Adds OSC 133 prompt marks
 # (A prompt start, B command start, C command runs (with PSReadLine only), D;<exit code> command
-# end), OSC 633 E with the command line before C (as VS Code's shell integration sends it; with
-# PSReadLine only), OSC 7 with the current folder, and puts the folder with the `mindal` CLI first
-# on PATH after the profiles and at every prompt.
+# end), OSC 633 E with the command line and the session's nonce before C (as VS Code's shell
+# integration sends it; with PSReadLine only), OSC 7 with the current folder, and puts the folder
+# with the `mindal` CLI first on PATH after the profiles and at every prompt.
 if (-not $global:__MindalLoaded) {
     $global:__MindalLoaded = $true
+    # The nonce sent with each command line, unset so programs started from here do not see it.
+    $global:__MindalNonce = $env:MINDAL_NONCE
+    Remove-Item Env:MINDAL_NONCE -ErrorAction SilentlyContinue
     $global:__MindalLastHistoryId = $null
     $global:__MindalOriginalPrompt = $function:prompt
 
@@ -59,7 +62,7 @@ if (-not $global:__MindalLoaded) {
         function global:PSConsoleHostReadLine {
             $line = $global:__MindalOriginalReadLine.Invoke()
             $escaped = __MindalEscape ([string]$line)
-            [Console]::Write("$([char]27)]633;E;$escaped$([char]7)$([char]27)]133;C$([char]7)")
+            [Console]::Write("$([char]27)]633;E;$escaped;$global:__MindalNonce$([char]7)$([char]27)]133;C$([char]7)")
             $line
         }
     }
