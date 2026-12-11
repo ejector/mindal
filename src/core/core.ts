@@ -4,21 +4,21 @@
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { randomBytes } from 'node:crypto';
-import { realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ModelState, type Params } from './model';
+import { Model, programName, type ModelState, type Params, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
-import { SessionHost, type HostedSession, type SessionHostOptions } from './session-host';
+import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions } from './session-host';
 import { resolveShell, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeLineId, keptLine, programOf } from './restore';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, keptLine, programOf } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
@@ -41,6 +41,8 @@ const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const
  * restore line is kept. Not 130 (SIGINT): that is the user's Ctrl+C.
  */
 export const KILLED_EXIT_CODES: ReadonlySet<number> = new Set([129, 137, 143]);
+/** A restored shell gets this long to show its first prompt before its saved line is typed. */
+export const RESTORE_READY_TIMEOUT_MS = 60_000;
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -130,6 +132,18 @@ export interface Core {
    * session joins `routes`). All jobs are matched in one (cached) process table, with no fresh read.
    */
   claudeAttachSessions(jobs: ReadonlyArray<{ sessionId: string; jobId: string }>): Promise<Map<string, SessionId[]>>;
+  /**
+   * Types a line into a session and presses Enter once the session is ready (its first prompt;
+   * `timeoutMs`, default 10 s), through the host: unlike `session.write`, it is no agent's input,
+   * so a blocked/done status stays and `session.wait` is not reset. Rejects `not_found` for an
+   * unknown session, `exited` and `timeout`.
+   */
+  typeLine(session: SessionId, text: string, timeoutMs?: number): Promise<void>;
+  /**
+   * Settles once the saved lines of this start are typed (or found not to be typed); for tests.
+   * Resolves at once when nothing was saved or `restore.enabled` is false.
+   */
+  whenRestored(): Promise<void>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -306,6 +320,40 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     },
   });
 
+  /** Types a line once the session is ready (see `Core.typeLine`). */
+  const typeLine = async (id: SessionId, text: string, timeoutMs: number = WRITE_TIMEOUT_MS): Promise<void> => {
+    const hosted = host.get(id);
+    if (!hosted) throw new MindalError('not_found', `Session not found: ${id}`);
+    await hosted.whenReady(timeoutMs);
+    await hosted.write(text, { timeoutMs });
+    await hosted.press('enter');
+  };
+  /**
+   * Types the lines saved by the last run into their restored shells (`restore.enabled`): a
+   * `claude` line as its resume line (`claudeResumeLine`), only when a Claude id was saved and
+   * Claude has that conversation's file (a session that got no message cannot be resumed); a
+   * `claude attach` line and other programs' lines as they were typed. Nothing is typed once the
+   * shutdown has started or into a session closed meanwhile; a failure is logged.
+   */
+  const typeSavedLines = async (lines: readonly SavedLine[]): Promise<void> => {
+    let configDir: Promise<string> | null = null;
+    await Promise.all(
+      lines.map(async ({ session, line, claudeId }) => {
+        try {
+          let text: string | null = line.line;
+          if (programOf(line.line) === 'claude' && !isClaudeAttachLine(line.line)) {
+            configDir ??= resolveClaudeConfigDir();
+            text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir);
+          }
+          if (text === null || stopping || !host.get(session)) return;
+          await typeLine(session, text, RESTORE_READY_TIMEOUT_MS);
+        } catch (error) {
+          if (!stopping) console.error(`Mindal: typing the saved line of ${session} failed:`, error);
+        }
+      }),
+    );
+  };
+
   /** Sessions with output since their last snapshot. */
   const dirty = new Set<SessionId>();
   /**
@@ -360,6 +408,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
   applySettings();
   const unsubscribe = model.subscribe(onEvent);
+  /** The lines the last run saved, taken at startup (see `takeSavedLines`). */
+  let savedLines: SavedLine[] = [];
   try {
     if (loaded.kind === 'loaded') {
       const restored = restoreState(loaded.state);
@@ -374,12 +424,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
         }
       }
+      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell);
     } else {
       // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
       if (loaded.kind === 'missing') persistence.pruneSnapshots([]);
       const ws = model.createWorkspace({ name: 'default', cwd: home });
       model.createSession({ workspace: ws.id });
     }
+    // Saved with the lines dropped: a line not typed now never comes back at a later launch.
     persistence.saveNow();
   } catch (error) {
     // Do not leave started shells behind without a handle to stop them.
@@ -389,6 +441,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     await host.dispose();
     throw error;
   }
+
+  // The typing waits for each shell's first prompt in the background.
+  const restoring = model.getSettings().values.restore.enabled && savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
 
   const saveSnapshot = async (id: SessionId): Promise<void> => {
     // A closed session's exit line marks it dirty again after `session.closed`: drop it here too.
@@ -545,6 +600,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       );
       return result;
     },
+    typeLine,
+    whenRestored: () => restoring,
     saveSnapshots: () => runRound(),
     shutdown,
   };
@@ -737,6 +794,44 @@ function restoreState(saved: ModelState): { state: ModelState; newShell: Set<Ses
     return s.state === 'running' ? { ...s, state: 'exited' as const } : s;
   });
   return { state: { ...saved, sessions }, newShell };
+}
+
+/** A line the last run saved for a shell restored now, with that session's saved Claude id. */
+interface SavedLine {
+  session: SessionId;
+  line: RestoreLine;
+  claudeId: string | null;
+}
+
+/**
+ * Each saved line is used once: the lines of the shells restored now are taken with their Claude
+ * ids, and every session's line and Claude id are dropped (a new shell runs neither; a line typed
+ * again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
+ */
+function takeSavedLines(model: Model, sessions: ReadonlyArray<{ id: SessionId }>, newShell: ReadonlySet<SessionId>): SavedLine[] {
+  const taken: SavedLine[] = [];
+  for (const { id } of sessions) {
+    const line = model.restoreLineOf(id);
+    if (line && newShell.has(id)) taken.push({ session: id, line, claudeId: model.claudeSessionOf(id) });
+    model.setRestoreLine(id, null);
+    model.setClaudeSession(id, null);
+  }
+  return taken;
+}
+
+/**
+ * The resume line of a saved `claude` line (`id` in lower case, as Claude names its files), or
+ * null when Claude has no conversation file for it in the line's folder
+ * (`<config>/projects/<folder>/<id>.jsonl`).
+ */
+async function claudeRestoreText(line: RestoreLine, id: string, configDir: string): Promise<string | null> {
+  const file = join(await claudeProjectDir(configDir, line.cwd), `${id}.jsonl`);
+  try {
+    if (!(await fsp.stat(file)).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return claudeResumeLine(line.line, id);
 }
 
 /** A background Claude job `session.route` was called for: its job id (lower case) and, when given, its session UUID. */

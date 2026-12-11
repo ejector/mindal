@@ -402,6 +402,12 @@ export function claudeLineId(line: string): string | null {
   return sessionId ?? (fork ? null : resumed);
 }
 
+/** Whether a line is a `claude attach …` line (a restart types it as it is, with no Claude id). */
+export function isClaudeAttachLine(line: string): boolean {
+  const args = claudeArgs(line.trim());
+  return args !== null && claudeSubcommand(args) === 'attach';
+}
+
 /**
  * The `claude` line to type after a restart: the line's `VAR=value` words, program and options as
  * typed, without its prompt (and any other operand), `-c`/`--continue`, `-r`/`--resume [id]`,

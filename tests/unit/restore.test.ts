@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeLineId, claudeResumeLine, isChained, keptLine, programOf } from '../../src/core/restore';
+import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, keptLine, programOf } from '../../src/core/restore';
 
 const ID = '0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f';
 const OTHER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -180,5 +180,15 @@ describe('claudeResumeLine', () => {
 
   it('keeps a claude attach line as it is', () => {
     expect(claudeResumeLine('claude attach a1b2c3d4', ID)).toBe('claude attach a1b2c3d4');
+  });
+});
+
+describe('isClaudeAttachLine', () => {
+  it('tells a claude attach line from other claude lines and other programs', () => {
+    expect(isClaudeAttachLine('claude attach a1b2c3d4')).toBe(true);
+    expect(isClaudeAttachLine('  FOO=1 /opt/bin/claude --verbose attach a1b2c3d4 ')).toBe(true);
+    expect(isClaudeAttachLine('claude --model opus "attach it"')).toBe(false);
+    expect(isClaudeAttachLine('claude')).toBe(false);
+    expect(isClaudeAttachLine('vim attach')).toBe(false);
   });
 });

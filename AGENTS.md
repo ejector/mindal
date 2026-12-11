@@ -112,7 +112,8 @@ src/
     restore.ts          the command lines a restart types again: keptLine (restore.commands,
                         chained lines, `claude -p`, `--cloud`, redirections, subcommands), the
                         Claude id a `claude` line names, claudeResumeLine (prompt out,
-                        `--resume <id>` in); no Node APIs
+                        `--resume <id>` in), isClaudeAttachLine; no Node APIs (the core types
+                        the saved lines at startup: `typeSavedLines`, `Core.typeLine`)
     keys.ts             key names → byte sequences
     bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
                         of a meter, a countdown and the line (no Node APIs: the renderer
@@ -326,6 +327,15 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
   (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
   `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
+- Restore E2E (`tests/e2e/restore.spec.ts`, skipped on Windows): a data folder of the test's own
+  (`launchApp({dataDir})`, so it outlives each launch) with `settings.yaml` written before the
+  first launch, fake `claude` and `worker` scripts first on `PATH` that print `FAKE-CLAUDE <args>`
+  and run until they read `quit`, Claude's conversation file in `<dataDir>/claude/projects/…`
+  and the id reported by `mindal bar report` under `claudeEnv()`. Wait for `state.json` to hold the
+  line (saves are debounced) before quitting or killing (`app.process().kill('SIGKILL')`), and
+  match what the terminal shows below the last `── restarted` separator (the snapshot above it
+  holds the first run). Unit tests over a fake PTY: `tests/unit/core-restore.test.ts` (the saved
+  line) and `tests/unit/restore-typing.test.ts` (what a restart types).
 - Notifications E2E (`tests/e2e/notifications.spec.ts`): `launchApp()` sets
   `MINDAL_TEST_NOTIFICATIONS=1`, so no test shows a real notification; read
   `globalThis.mindalTestNotifications` and `globalThis.mindalTestBadge` and click with

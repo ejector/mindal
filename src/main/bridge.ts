@@ -72,7 +72,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -585,12 +585,14 @@ export class WindowBridge {
     return { target: session.id, clear: true };
   }
 
-  /** Once the shell is ready: clears the input line (an existing session only), types the command and presses Enter. */
+  /**
+   * Once the shell is ready: clears the input line (an existing session only), types the command
+   * and presses Enter (`Core.typeLine`: the user's own typing, not an agent's input).
+   */
   private async typeCommand(session: SessionId, text: string, clear: boolean): Promise<void> {
     await this.core.host.get(session)?.whenReady();
     if (clear) await this.clearLine(session);
-    await this.core.dispatch('session.write', { session, text });
-    await this.core.dispatch('session.press', { session, key: 'enter' });
+    await this.core.typeLine(session, text);
   }
 
   /**
@@ -602,7 +604,7 @@ export class WindowBridge {
     const kind = this.core.host.get(session)?.shellKind ?? null;
     const windowsPwsh = kind === 'pwsh' && this.core.host.platform === 'win32';
     const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
-    for (const key of keys) await this.core.dispatch('session.press', { session, key });
+    for (const key of keys) await this.core.host.get(session)?.press(key);
     if (windowsPwsh) await new Promise((resolve) => setTimeout(resolve, ESC_PAUSE_MS));
   }
 
