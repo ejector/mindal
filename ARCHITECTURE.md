@@ -137,7 +137,8 @@ window draws under the selected session's terminal; plan in
   workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
 - Bar: the items of the line the window draws under the selected session's terminal, `[]` when
   it has none. `BarItem` (`src/core/types.ts`) is `{type: 'text', text}`,
-  `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */, style? /* 'text' (default) | 'graphic' */}`,
+  `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */,
+  style? /* 'text' (default) | 'graphic' */}`,
   `{type: 'countdown', to /* Unix seconds */, done? /* default '—' */, repeat? /* seconds */}`,
   `{type: 'time', at /* Unix seconds */, day? /* 'auto' (default) | 'never' */, repeat?}` or
   `{type: 'separator'}` or `{type: 'spacer'}`; every item but a separator or a spacer may have `color?` (`default|dim|green|yellow|red|blue`
@@ -145,17 +146,18 @@ window draws under the selected session's terminal; plan in
   (Unix seconds: shown while `from ≤ now < until`). Items are drawn back to back: text with its
   spaces, a meter as `▰▱` (with `style: 'graphic'` the window draws a rounded bar of the same
   length instead; its text, as `mindal bar show` prints it, is `▰▱` for both styles; a `style`
-  other than `text`/`graphic` is `invalid_params` naming the item), a countdown as the time left in whole minutes (`formatRemaining`:
-  `1d 4h`, `2h 15m`, `15m`, `0m` under a minute), a time as `HH:MM` in local time, 24-hour, with
-  the weekday (`Fri 18:40`) when `day` is `auto` and it is not today (`timeText`), a separator as
-  `│`, a spacer as empty space that takes the line's free width (several share it equally; they
-  shrink to nothing first when the line is too narrow; no other fields, as for a separator;
-  `isLayoutItem` names both). With `repeat` a countdown or time rolls on past its time to the next `to + k·repeat`
-  (`countdownTarget`, `timeTarget`): a countdown then starts again from `repeat` and never shows
-  `done`. `barText` gives only the items shown at the time (`itemVisible`), each run of spacers
-  between two of them as two spaces and a run at the start or the end as nothing; `nextBarChange` the
-  next time the line's text changes without new items (a countdown's minute or target, a
-  repeating time's target, the next local midnight under an `auto` time, a `from`/`until`).
+  other than `text`/`graphic` is `invalid_params` naming the item), a countdown as the time left in
+  whole minutes (`formatRemaining`: `1d 4h`, `2h 15m`, `15m`, `0m` under a minute), a time as
+  `HH:MM` in local time, 24-hour, with the weekday (`Fri 18:40`) when `day` is `auto` and it is not
+  today (`timeText`), a separator as `│`, a spacer as empty space that takes the line's free width
+  (several share it equally; they shrink to nothing first when the line is too narrow; no other
+  fields, as for a separator; `isLayoutItem` names both). With `repeat` a countdown or time rolls
+  on past its time to the next `to + k·repeat` (`countdownTarget`, `timeTarget`): a countdown then
+  starts again from `repeat` and never shows `done`. `barText` gives only the items shown at the
+  time (`itemVisible`), each run of spacers between two of them as two spaces and a run at the
+  start or the end as nothing; `nextBarChange` the next time the line's text changes without new
+  items (a countdown's minute or target, a repeating time's target, the next local midnight under
+  an `auto` time, a `from`/`until`).
   `session.setBar {session, workspace?, items, memo?, claudeSession?}` (`claudeSession` is internal,
   see "Claude session id") checks and normalizes the items
   (`parseBarItems` in `src/core/bar.ts`: at most 64; C0/C1 control characters removed from
@@ -470,12 +472,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `{spacer}` (the line at the right edge) and show `{plan} │ {model} {effort}` before the limits
   or the cost, e.g. `subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}`;
   `renderBarTemplate`, template mistakes as red items, each followed by ` │ `; the template's
-  settings `meters: used | left`, `meter width: <1–20>` and `meter style: text | graphic`
-  (defaults `used`, 10, `text`; the built-in template writes all three) shape its meters and
-  `{….percent}` blocks (with `graphic` every meter it draws gets `style: 'graphic'`, with `text`
-  none gets a `style`), a
-  meter's level colour follows the rounded part used, yellow at 75 %, red at 90 %; the limit
-  windows come from `statusLineLimits(statusLine)` unless `BarTemplateData.limits` gives them
+  settings `meters: used | left`, `meter width: <1–20>` and `meter style: text | graphic` (defaults
+  `used`, 10, `text`; the built-in template writes all three) shape its meters and `{….percent}`
+  blocks (with `graphic` every meter it draws gets `style: 'graphic'`, with `text` none gets a
+  `style`), a meter's level colour follows the rounded part used, yellow at 75 %, red at 90 %; the
+  limit windows come from `statusLineLimits(statusLine)` unless `BarTemplateData.limits` gives them
   (`bar report` gives them: `reportedLimits`, the status line's windows and, for a window it
   lacks, the session's previous report's, read back with `session.getBar` from `memo.limits` and
   through the same checks, `checkedLimits`, kept only with a reset time; the same value is drawn
