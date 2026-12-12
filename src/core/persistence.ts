@@ -7,8 +7,8 @@ import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isClaudeSessionId } from './claude-id';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
-import { nameProblem, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
-import { isObject, type Workspace } from './protocol';
+import { nameProblem, normalizeSizes, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
+import { isObject, type Split, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
 export const HISTORY_DIR = 'history';
@@ -70,7 +70,54 @@ function parseWorkspace(value: unknown, index: number): Workspace {
   check(isName(name), `workspace ${id}: name is invalid`);
   check(isCwd(cwd), `workspace ${id}: cwd is invalid`);
   check(isStringArray(sessions), `workspace ${id}: sessions is invalid`);
-  return { id, name, cwd, sessions: [...sessions] };
+  return { id, name, cwd, sessions: [...sessions], splits: parseSplits(value.splits) };
+}
+
+/**
+ * A workspace's saved splits (they came after 0.2.0: none when absent). Lenient: a split that is
+ * not an object, has no `sp_` ID or no list of session IDs is dropped, never making the file
+ * corrupt; `checkSplits` then checks them against the sessions. Sizes that are not one number
+ * above 0 per session are replaced by equal widths.
+ */
+function parseSplits(value: unknown): Split[] {
+  if (!Array.isArray(value)) return [];
+  const splits: Split[] = [];
+  for (const v of value) {
+    if (!isObject(v) || !isString(v.id) || !isId('sp', v.id) || !Array.isArray(v.sessions) || !v.sessions.every(isSessionId)) continue;
+    const sessions = [...v.sessions];
+    const sizes = Array.isArray(v.sizes) && v.sizes.length === sessions.length ? normalizeSizes(v.sizes) : null;
+    splits.push({ id: v.id, sessions, sizes: sizes ?? sessions.map(() => 1 / sessions.length) });
+  }
+  return splits;
+}
+
+/**
+ * Keeps in each split only the sessions listed in its workspace and in no earlier split (nor
+ * earlier in the same one), with their widths (normalised again); a split left with fewer than 2
+ * sessions, or with the ID of an earlier split, is dropped.
+ */
+function checkSplits(workspaces: Workspace[]): void {
+  const seenSessions = new Set<string>();
+  const seenSplits = new Set<string>();
+  for (const ws of workspaces) {
+    const listed = new Set(ws.sessions);
+    const kept: Split[] = [];
+    for (const split of ws.splits) {
+      if (seenSplits.has(split.id)) continue;
+      const sessions: string[] = [];
+      const sizes: number[] = [];
+      split.sessions.forEach((id, i) => {
+        if (!listed.has(id) || seenSessions.has(id) || sessions.includes(id)) return;
+        sessions.push(id);
+        sizes.push(split.sizes[i]!);
+      });
+      if (sessions.length < 2) continue;
+      seenSplits.add(split.id);
+      for (const id of sessions) seenSessions.add(id);
+      kept.push({ id: split.id, sessions, sizes: normalizeSizes(sizes) ?? sessions.map(() => 1 / sessions.length) });
+    }
+    ws.splits = kept;
+  }
 }
 
 function parseRestoreLine(value: unknown, what: string): RestoreLine {
@@ -126,7 +173,9 @@ function parseSession(value: unknown, index: number): SavedSession {
  * names unique per workspace) or it is inconsistent (sessions and workspaces must reference
  * each other). A session's parent that is not a session listed before it in the same workspace
  * is dropped (the session becomes top-level) rather than making the file corrupt, and each
- * workspace's list is then put in pre-order (each session followed by its descendants).
+ * workspace's list is then put in pre-order (each session followed by its descendants). Splits
+ * naming missing, foreign or repeated sessions lose them, and are dropped when fewer than 2 are
+ * left (see `checkSplits`); ended split IDs (`retiredSplitIds`) that are not `sp_` IDs are dropped.
  */
 export function parseSavedState(value: unknown): ModelState {
   check(isObject(value), 'the state is not an object');
@@ -173,9 +222,13 @@ export function parseSavedState(value: unknown): ModelState {
   // A session without children is never folded (a child created later would be hidden).
   const parents = new Set(sessions.map((s) => s.parent));
   for (const s of sessions) if (s.folded && !parents.has(s.id)) s.folded = false;
+  checkSplits(workspaces);
   // Sessions in sidebar order (the workspaces' lists), whatever the order in the file.
   const ordered = workspaces.flatMap((ws) => ws.sessions.map((id) => sessionById.get(id)!));
-  return { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };
+  const state: ModelState = { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };
+  const retiredSplitIds = Array.isArray(value.retiredSplitIds) ? value.retiredSplitIds.filter((id) => isString(id) && isId('sp', id)) : [];
+  if (retiredSplitIds.length > 0) state.retiredSplitIds = retiredSplitIds as string[];
+  return state;
 }
 
 // ---------------------------------------------------------------------------------------------

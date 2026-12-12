@@ -4,7 +4,7 @@ import type { Session, Workspace } from '../../src/core/types';
 import { AppState } from '../../src/renderer/state';
 import { barTitle, windowTitle } from '../../src/renderer/title';
 
-const ws = (id: string, name: string, sessions: string[]): Workspace => ({ id, name, cwd: '/tmp', sessions });
+const ws = (id: string, name: string, sessions: string[]): Workspace => ({ id, name, cwd: '/tmp', sessions, splits: [] });
 const session = (id: string, workspace: string, name: string): Session => ({
   id,
   workspace,
@@ -21,6 +21,8 @@ const session = (id: string, workspace: string, name: string): Session => ({
   title: 'vim notes.txt',
   status: { state: 'idle', msg: null, at: 0 },
   bar: [],
+  split: null,
+  splitPlace: null,
 });
 
 function loaded(): AppState {

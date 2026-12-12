@@ -296,7 +296,7 @@ describe('formatting', () => {
 
   it('lists workspaces and sessions, nothing for empty lists', () => {
     expect(formatWorkspaces([])).toBeNull();
-    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
+    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'], splits: [] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
     expect(formatSessions([], new Map())).toBeNull();
     const session: Session = {
       id: 's_a',
@@ -314,6 +314,8 @@ describe('formatting', () => {
       title: 'a\ttitle',
       status: { state: 'blocked', msg: 'needs input', at: 0 },
       bar: [],
+      split: null,
+      splitPlace: null,
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');

@@ -20,6 +20,8 @@ const session = (id: string, parent: string | null, extra: Partial<Session> = {}
   title: '',
   status: { state: 'idle', msg: null, at: 0 },
   bar: [],
+  split: null,
+  splitPlace: null,
   ...extra,
 });
 const status = (state: StatusState, msg: string | null = null) => ({ status: { state, msg, at: 0 } });

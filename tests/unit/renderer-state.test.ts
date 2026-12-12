@@ -6,7 +6,7 @@ import { needsAttention, nextAttention, sessionByNumber, shouldMarkSeen, stepSes
 import { OutputGate, type OutputBatch } from '../../src/renderer/output-gate';
 import { AppState } from '../../src/renderer/state';
 
-const ws = (id: string, sessions: string[], name = id): Workspace => ({ id, name, cwd: '/tmp', sessions });
+const ws = (id: string, sessions: string[], name = id): Workspace => ({ id, name, cwd: '/tmp', sessions, splits: [] });
 const session = (id: string, workspace: string, extra: Partial<Session> = {}): Session => ({
   id,
   workspace,
@@ -23,6 +23,8 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   title: '',
   status: { state: 'idle', msg: null, at: 0 },
   bar: [],
+  split: null,
+  splitPlace: null,
   ...extra,
 });
 

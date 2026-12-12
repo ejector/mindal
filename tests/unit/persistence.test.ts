@@ -268,6 +268,85 @@ describe('Persistence session tree', () => {
   });
 });
 
+describe('Persistence splits', () => {
+  const saved = (id: string, workspace: string) => ({
+    id, workspace, name: `n-${id}`, cwd: '/w', mode: 'shell', exec: null, owner: 'user', userInput: 'unlocked', state: 'running', exitCode: null, title: '',
+  });
+  const file = (splits: unknown, extra: Record<string, unknown> = {}) => ({
+    version: 1,
+    workspaces: [
+      { id: 'ws_aaaa', name: 'w', cwd: '/w', sessions: ['s_aaaa', 's_bbbb', 's_cccc', 's_dddd'], splits },
+      { id: 'ws_bbbb', name: 'o', cwd: '/w', sessions: ['s_eeee'] },
+    ],
+    sessions: ['s_aaaa', 's_bbbb', 's_cccc', 's_dddd'].map((id) => saved(id, 'ws_aaaa')).concat(saved('s_eeee', 'ws_bbbb')),
+    ...extra,
+  });
+
+  it('loads a 0.2.0 state.json (no splits) unchanged, with no splits', () => {
+    const state = parseSavedState(file(undefined));
+    expect(state.workspaces.map((w) => w.splits)).toEqual([[], []]);
+    expect(state).not.toHaveProperty('retiredSplitIds');
+    const model = new Model({ defaultCwd: '/w' });
+    model.load(state);
+    expect(model.listSessions().map((s) => [s.split, s.splitPlace])).toEqual(Array(5).fill([null, null]));
+  });
+
+  it('saves splits and the ended split IDs and reads them back', () => {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    const b = model.createSession({ workspace: ws.id, splitOf: a.id });
+    const c = model.createSession({ workspace: ws.id, splitOf: b.id });
+    model.resizeSplit({ split: b.split, sizes: [2, 1, 1] });
+    const d = model.createSession({ workspace: ws.id });
+    const e = model.createSession({ workspace: ws.id, splitOf: d.id });
+    model.closeSession({ session: e.id });
+    const state = model.exportState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.workspaces[0].splits).toEqual([{ id: b.split, sessions: [a.id, b.id, c.id], sizes: [0.5, 0.25, 0.25] }]);
+    expect(raw.retiredSplitIds).toEqual([e.split]);
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+  });
+
+  it('drops missing, foreign and repeated sessions from splits, and splits left with fewer than 2', () => {
+    const state = parseSavedState(
+      file([
+        { id: 'sp_aaaa', sessions: ['s_aaaa', 's_zzzz', 's_bbbb', 's_aaaa'], sizes: [1, 1, 2, 1] }, // missing and repeated
+        { id: 'sp_bbbb', sessions: ['s_bbbb', 's_cccc', 's_dddd'], sizes: [1, 1, 1] }, // s_bbbb is in sp_aaaa
+        { id: 'sp_cccc', sessions: ['s_eeee', 's_cccc'], sizes: [1, 1] }, // s_eeee is foreign: one left
+        { id: 'sp_aaaa', sessions: ['s_cccc', 's_dddd'], sizes: [1, 1] }, // a repeated split ID
+      ]),
+    );
+    expect(state.workspaces[0]!.splits).toEqual([
+      { id: 'sp_aaaa', sessions: ['s_aaaa', 's_bbbb'], sizes: [1 / 3, 2 / 3] },
+      { id: 'sp_bbbb', sessions: ['s_cccc', 's_dddd'], sizes: [0.5, 0.5] },
+    ]);
+  });
+
+  it('makes bad widths equal and drops splits of a wrong shape, never treating the file as corrupt', () => {
+    const state = parseSavedState(
+      file(
+        [
+          { id: 'sp_aaaa', sessions: ['s_aaaa', 's_bbbb'], sizes: [1, 0] }, // not above 0
+          { id: 'sp_bbbb', sessions: ['s_cccc', 's_dddd'], sizes: [1] }, // wrong length
+          'nonsense',
+          { id: 'bad', sessions: ['s_aaaa', 's_bbbb'], sizes: [1, 1] }, // not an sp_ ID
+          { id: 'sp_cccc', sessions: 's_aaaa', sizes: [1, 1] },
+        ],
+        { retiredSplitIds: ['sp_dddd', 's_aaaa', 7] },
+      ),
+    );
+    expect(state.workspaces[0]!.splits).toEqual([
+      { id: 'sp_aaaa', sessions: ['s_aaaa', 's_bbbb'], sizes: [0.5, 0.5] },
+      { id: 'sp_bbbb', sessions: ['s_cccc', 's_dddd'], sizes: [0.5, 0.5] },
+    ]);
+    expect(state.retiredSplitIds).toEqual(['sp_dddd']);
+    expect(parseSavedState(file('not an array')).workspaces[0]!.splits).toEqual([]);
+  });
+});
+
 describe('Persistence restore lines', () => {
   it('saves a restore line and a Claude session id and reads them back; a file without them has none', () => {
     const model = new Model({ defaultCwd: '/home/u', now: () => 1 });

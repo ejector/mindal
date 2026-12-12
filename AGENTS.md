@@ -101,7 +101,7 @@ Tests must never touch the real user setup:
 src/
   core/                 host-free: plain Node, no `electron` imports
     ids.ts              short prefixed IDs, never reused
-    model.ts            workspaces, sessions, operations, events, name resolution
+    model.ts            workspaces, sessions, splits, operations, events, name resolution
     protocol.ts         NDJSON framing, request/response/event types; re-exports types.ts
     types.ts            wire shapes, event names, error codes (no Node APIs: the
                         renderer imports its types from here)

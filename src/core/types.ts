@@ -8,6 +8,7 @@ import type { TerminalTheme } from './terminal-theme';
 
 export type WorkspaceId = string;
 export type SessionId = string;
+export type SplitId = string;
 
 /** A recent Claude Code session of a folder, as the context menu lists it. */
 export interface ClaudeSessionRow {
@@ -39,6 +40,19 @@ export interface Workspace {
   cwd: string;
   /** The sessions in display order: pre-order, each session followed by its descendants. */
   sessions: SessionId[];
+  /** The workspace's splits; a session is in at most one. */
+  splits: Split[];
+}
+
+/**
+ * Sessions of one workspace shown side by side in the terminal area: 2 or more, left to right, and
+ * their widths as fractions (each > 0, summing to 1). Its own order: moving sidebar rows never
+ * reorders panes.
+ */
+export interface Split {
+  id: SplitId;
+  sessions: SessionId[];
+  sizes: number[];
 }
 
 export type SessionMode = 'shell' | 'exec';
@@ -67,6 +81,10 @@ export interface Session {
   status: SessionStatus;
   /** The session's bar (`session.setBar`): empty when it has none. Never saved. */
   bar: BarItem[];
+  /** The split it is a pane of (`sp_…`), or null. Derived from its workspace's `splits`, never saved. */
+  split: SplitId | null;
+  /** Its 1-based place in that split, left to right, or null. Derived, never saved. */
+  splitPlace: number | null;
 }
 
 /** The colours a bar item may name; the window maps them to its palette. */
