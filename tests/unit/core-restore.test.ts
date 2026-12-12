@@ -66,14 +66,17 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function setup(settings?: string): Promise<{ core: Core; dataDir: string; pty: FakePty; id: SessionId }> {
+const RESTORE_ON = 'restore:\n  enabled: true\n';
+
+/** A core over a temp data folder with `settings` (default: restore on) and its one session's fake PTY. */
+async function setup(settings: string = RESTORE_ON, shell = '/bin/sh'): Promise<{ core: Core; dataDir: string; pty: FakePty; id: SessionId }> {
   const root = mkdtempSync(join(tmpdir(), 'mindal-restore-'));
   roots.push(root);
   const home = join(root, 'home');
   const dataDir = join(root, 'data');
   mkdirSync(home);
   mkdirSync(dataDir);
-  if (settings !== undefined) writeFileSync(join(dataDir, 'settings.yaml'), settings);
+  writeFileSync(join(dataDir, 'settings.yaml'), settings);
   const ptys: FakePty[] = [];
   const backend: PtyBackend = {
     spawn: (_options: PtySpawnOptions) => {
@@ -86,7 +89,7 @@ async function setup(settings?: string): Promise<{ core: Core; dataDir: string; 
     dataDir,
     home,
     backend,
-    shellOverride: '/bin/sh',
+    shellOverride: shell,
     shellEnv: {},
     loginEnv: {},
     snapshotIntervalMs: 60_000,
@@ -247,7 +250,7 @@ describe('the restore line in the core', () => {
   });
 
   it('follows restore.commands', async () => {
-    const { core, pty, id } = await setup('restore:\n  commands: [htop, cc]\n');
+    const { core, pty, id } = await setup('restore:\n  enabled: true\n  commands: [htop, cc]\n');
     pty.run('claude', '/w');
     await core.host.get(id)!.flush();
     expect(core.model.restoreLineOf(id)).toBeNull();
@@ -256,6 +259,33 @@ describe('the restore line in the core', () => {
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'cc --model opus', cwd: '/w' }));
     // An alias line is no claude line: the Claude session id is not touched.
     expect(core.model.claudeSessionOf(id)).toBeNull();
+  });
+
+  it('saves no line while restore.enabled is false; a line started after turning it on is saved', async () => {
+    const { core, dataDir, pty, id } = await setup('restore:\n  enabled: false\n');
+    pty.run(`ANTHROPIC_API_KEY=secret claude --session-id ${ID1} "the prompt"`, '/w');
+    // The line still names its Claude session (the resume menu's open sessions)…
+    await vi.waitFor(() => expect(core.model.claudeSessionOf(id)).toBe(ID1));
+    // …but the line itself is neither kept nor written.
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({ claudeSession: ID1 }));
+    expect(readFileSync(join(dataDir, 'state.json'), 'utf8')).not.toContain('the prompt');
+    // Turning it on does not save the running line; the next line is saved.
+    writeFileSync(join(dataDir, 'settings.yaml'), RESTORE_ON);
+    await vi.waitFor(() => expect(core.model.getSettings().values.restore.enabled).toBe(true));
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    pty.end();
+    pty.run('claude --model opus', '/w');
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: '/w' }));
+  });
+
+  it('splits a PowerShell session\'s lines with PowerShell\'s quoting', async () => {
+    const { core, pty, id } = await setup(RESTORE_ON, 'pwsh');
+    // A backslash before the closing quote is a plain character in PowerShell.
+    const line = `claude --model "C:\\models\\" --session-id ${ID1} "fix it"`;
+    pty.run(line, '/w');
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)?.line).toBe(line));
+    expect(core.model.claudeSessionOf(id)).toBe(ID1);
   });
 
   it('a shutdown keeps the running line in state.json: what the killed shells print does not count', async () => {

@@ -130,8 +130,8 @@ ID, its parent, its owner and input lock (as they were) and its output, followed
 that had exited and `--exec` sessions stay exited. Statuses start `idle`. Your child Claude Code
 sessions do not keep working:
 
-- With the setting `restore.enabled` (off by default), a child that ran `claude` comes back
-  resumed: Mindal types `claude --resume <id>` with the child's flags (the task argument is
+- With the setting `restore.enabled` (off by default; it saves only the lines started while it
+  is on), a child that ran `claude` comes back resumed: Mindal types `claude --resume <id>` with the child's flags (the task argument is
   dropped) into its new shell. This happens in the background once the new shell shows its
   prompt, and Claude Code then takes a while to start: `session read` the child until it shows
   Claude Code's input box with the resumed conversation, and only then write the next message

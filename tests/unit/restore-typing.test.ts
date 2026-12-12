@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { HostedSession } from '../../src/core/session-host';
+import { MindalError } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import type { SessionId } from '../../src/core/protocol';
 
@@ -240,10 +241,11 @@ describe('typing the saved line after a restart', () => {
 
   it('with restore off types nothing and drops the line, so turning it on later types nothing either', async () => {
     const s = makeRoot();
-    writeSettings(s, false);
+    writeSettings(s, true);
     const id = await firstRun(s, 'claude', ID1);
     conversation(s, ID1);
     expect(savedFields(s, id)).toEqual({ restoreLine: { line: 'claude', cwd: s.proj }, claudeSession: ID1 });
+    writeSettings(s, false);
     const off = await launch(s);
     expect(await typedAfterRestore(off.core, off.pty)).toBe('');
     await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
@@ -344,6 +346,40 @@ describe('the saved line until the decision', () => {
       expect(errors).not.toHaveBeenCalled();
     } finally {
       errors.mockRestore();
+    }
+  });
+
+  it('types nothing into a shell where the user started a command first, and drops the line and its Claude id', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    const id = await firstRun(s, 'claude --model opus', ID1);
+    conversation(s, ID1);
+    const { core, pty } = await launch(s, false);
+    // The user runs a command before the restored shell's first prompt settles.
+    pty.run('ls', s.proj);
+    await core.whenRestored();
+    expect(pty.written.join('')).toBe('');
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    expect(core.model.claudeSessionOf(id)).toBeNull();
+    await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
+  });
+
+  it('a failed typing keeps the line but drops its Claude id, and is logged', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    const id = await firstRun(s, 'claude --model opus', ID1);
+    conversation(s, ID1);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const writeLine = vi.spyOn(HostedSession.prototype, 'writeLine').mockRejectedValue(new MindalError('timeout', 'not ready'));
+    try {
+      const { core } = await launch(s);
+      await core.whenRestored();
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: s.proj });
+      expect(core.model.claudeSessionOf(id)).toBeNull();
+    } finally {
+      errors.mockRestore();
+      writeLine.mockRestore();
     }
   });
 

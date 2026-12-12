@@ -120,14 +120,15 @@ async function runFirst(p: Prepared, line: string, marker: RegExp): Promise<{ ap
   return first;
 }
 
-/** After a restart: the new shell shows its prompt and, for `ms`, nothing was typed into it. */
-async function expectNothingTyped(app: LaunchedApp, session: string, ms = 2000): Promise<void> {
+/**
+ * After a restart: the decision is made (a line that is not typed is dropped with its Claude id,
+ * and `state.json` saved without them: after that nothing is typed), the new shell shows its
+ * prompt, and nothing was typed into it.
+ */
+async function expectNothingTyped(p: Prepared, app: LaunchedApp, session: string): Promise<void> {
+  await expect.poll(() => saved(p, session), { timeout: 15_000 }).toEqual({ line: null, claude: null });
   await expect.poll(() => sinceRestart(app, session), { timeout: 15_000 }).toMatch(PROMPT_AT_END);
-  const end = Date.now() + ms;
-  do {
-    expect(await sinceRestart(app, session)).not.toMatch(/FAKE-|claude|worker/);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  } while (Date.now() < end);
+  expect(await sinceRestart(app, session)).not.toMatch(/FAKE-|claude|worker/);
 }
 
 test.describe('restore after a restart', () => {
@@ -182,7 +183,7 @@ test.describe('restore after a restart', () => {
     await quit(first.app);
 
     const second = await launch(p);
-    await expectNothingTyped(second.app, second.session);
+    await expectNothingTyped(p, second.app, second.session);
   });
 
   test('a command not in restore.commands does not come back', async () => {
@@ -193,7 +194,7 @@ test.describe('restore after a restart', () => {
     expect(saved(p, first.session).line).toBeNull();
 
     const second = await launch(p);
-    await expectNothingTyped(second.app, second.session);
+    await expectNothingTyped(p, second.app, second.session);
   });
 
   test('a listed program other than claude comes back as it was typed', async () => {
@@ -206,22 +207,34 @@ test.describe('restore after a restart', () => {
     await expect.poll(() => sinceRestart(second.app, second.session), { timeout: 15_000 }).toContain('FAKE-WORKER --fast');
   });
 
-  test('with restore off nothing comes back, and turning it on later brings back nothing', async () => {
+  test('with restore off no line is saved and nothing comes back, and turning it on later brings back nothing', async () => {
     const p = prepare(false);
     const first = await runFirst(p, 'claude --model opus', /^FAKE-CLAUDE --model opus$/m);
     await reportClaude(p, first.session, CLAUDE_ID);
     conversation(p, CLAUDE_ID);
-    await expect.poll(() => saved(p, first.session)).toEqual({ line: 'claude --model opus', claude: CLAUDE_ID });
+    // Started while restore is off: the line is not saved, only the reported Claude id.
+    await expect.poll(() => saved(p, first.session)).toEqual({ line: null, claude: CLAUDE_ID });
     await quit(first.app);
 
+    const setEnabled = (enabled: boolean): void => writeFileSync(join(p.dataDir, 'settings.yaml'), `restore:\n  enabled: ${enabled}\n`);
+    setEnabled(true);
     const second = await launch(p);
-    await expectNothingTyped(second.app, second.session);
-    // The line was used once: dropped from the state at the start.
-    expect(saved(p, second.session)).toEqual({ line: null, claude: null });
+    await expectNothingTyped(p, second.app, second.session);
+    // A line started while restore is on is saved.
+    await typeCommand(second.app, 'claude --model opus');
+    await expectTerminalText(second.app.window, second.session, /^FAKE-CLAUDE --model opus$/m);
+    await reportClaude(p, second.session, CLAUDE_ID);
+    await expect.poll(() => saved(p, second.session)).toEqual({ line: 'claude --model opus', claude: CLAUDE_ID });
     await quit(second.app);
 
-    writeFileSync(join(p.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
+    setEnabled(false);
     const third = await launch(p);
-    await expectNothingTyped(third.app, third.session);
+    // The line was used once: dropped from the state at the start.
+    await expectNothingTyped(p, third.app, third.session);
+    await quit(third.app);
+
+    setEnabled(true);
+    const fourth = await launch(p);
+    await expectNothingTyped(p, fourth.app, fourth.session);
   });
 });

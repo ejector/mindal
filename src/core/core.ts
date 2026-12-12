@@ -18,7 +18,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf } from './restore';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
@@ -252,6 +252,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const routed = new Map<SessionId, RoutedEntry>();
   /** Command ends (OSC 133) seen per session: a check that awaited across one is out of date. */
   const commandEnds = new Map<SessionId, number>();
+  /** Command starts (OSC 133 C) seen per session: a saved line is not typed once one has started (see `typeSavedLines`). */
+  const commandStarts = new Map<SessionId, number>();
   /** The kind of job-control line (`fg`, `bg`, …) each session runs now (see `commandStarted`). */
   const jobLines = new Map<SessionId, 'foreground' | 'other'>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
@@ -271,9 +273,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * the next read. Unchanged, reports keep the
    * cached table; in a shell that sends no C (cmd.exe, PowerShell without PSReadLine) a new attach
    * may be seen up to the cache time late.
-   * A started line that `restore.commands` keeps (OSC 633 E) becomes the session's restore line,
-   * with the folder it runs in; a `claude` line also sets the session's Claude session id to the
-   * one it names (none: cleared until its status line reports one). Its end clears the line,
+   * A started line that `restore.commands` keeps (OSC 633 E), split with the quoting of the
+   * session's shell, becomes the session's restore line, with the folder it runs in, while
+   * `restore.enabled` is true (a line started while it is false is not saved); a kept `claude`
+   * line also sets the session's Claude session id to the one it names (none: cleared until its
+   * status line reports one). Its end clears the line,
    * unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
    * signals the programs and Mindal at once) or the job control stopped it (`JOB_STOP_EXIT_CODES`,
    * Ctrl+Z: the program is still alive). A job-control line (`fg`, `%1`, `bg`, `jobs`) leaves the
@@ -282,19 +286,23 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * longer change: the line that comes back is the one running when the user quit.
    */
   const commandStarted = (id: SessionId, line: string | null): void => {
+    commandStarts.set(id, (commandStarts.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
     const session = model.getSession(id);
     if (!session || stopping) return;
-    const job = line === null ? null : jobControlLine(line);
+    const syntax = syntaxOf(id);
+    const job = line === null ? null : jobControlLine(line, syntax);
     if (job !== null) {
       jobLines.set(id, job);
       return;
     }
     jobLines.delete(id);
-    const kept = line === null ? null : keptLine(line, model.getSettings().values.restore.commands);
-    model.setRestoreLine(id, kept === null ? null : { line: kept, cwd: session.cwd });
-    if (kept !== null && programOf(kept) === 'claude') model.setClaudeSession(id, claudeLineId(kept));
+    const restore = model.getSettings().values.restore;
+    const kept = line === null ? null : keptLine(line, restore.commands, syntax);
+    // The line itself (its prompt, its `VAR=value` words) is saved only while restore is on.
+    model.setRestoreLine(id, kept === null || !restore.enabled ? null : { line: kept, cwd: session.cwd });
+    if (kept !== null && programOf(kept, syntax) === 'claude') model.setClaudeSession(id, claudeLineId(kept, syntax));
   };
   const commandEnded = (id: SessionId, exitCode: number | null): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
@@ -310,6 +318,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     routes.delete(id);
     routed.delete(id);
     commandEnds.delete(id);
+    commandStarts.delete(id);
     jobLines.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
@@ -346,16 +355,18 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       onCommandEnd: commandEnded,
     },
   });
+  /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
+  const syntaxOf = (id: SessionId): LineSyntax => (host.get(id)?.shellKind === 'pwsh' ? 'pwsh' : 'posix');
 
   /**
    * Types a line once the session is ready (see `Core.typeLine`): the text and Enter as one host
-   * input task. Nothing is typed when the shutdown started or the session was closed during the
-   * wait.
+   * input task. Nothing is typed when the shutdown started, the session was closed during the
+   * wait, or `cancelled` says so; resolves whether it was typed.
    */
-  const typeLine = async (id: SessionId, text: string, timeoutMs: number = WRITE_TIMEOUT_MS): Promise<void> => {
+  const typeLine = async (id: SessionId, text: string, timeoutMs: number = WRITE_TIMEOUT_MS, cancelled?: () => boolean): Promise<boolean> => {
     const hosted = host.get(id);
     if (!hosted) throw new MindalError('not_found', `Session not found: ${id}`);
-    await hosted.writeLine(text, { timeoutMs, cancelled: () => stopping || host.get(id) !== hosted });
+    return hosted.writeLine(text, { timeoutMs, cancelled: () => stopping || host.get(id) !== hosted || (cancelled?.() ?? false) });
   };
   /**
    * Types the lines saved by the last run into their restored shells (`restore.enabled`): a
@@ -365,27 +376,36 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * `restore.commands` no longer lists is not typed. A taken line and its Claude id stay in the
    * Model until this decision, so a quit before it saves them as they were: a line not typed is
    * then dropped (a typed one replaces itself through OSC 633 E), and so is the Claude id of a line
-   * that is not a `claude` resume line. Nothing is typed or dropped once the shutdown has started,
-   * nothing is typed into a session closed or exited meanwhile, and another failure is logged
-   * (its line is kept).
+   * that is not a `claude` resume line. Lines are split with the quoting of the session's shell.
+   * Nothing is typed or dropped once the shutdown has started, nothing is typed into a session
+   * closed or exited meanwhile, and nothing into a session where a command has started since
+   * startup (the user ran one first: the taken line and its Claude id are dropped). Another
+   * failure is logged; its line is kept, its Claude id dropped (the shell holds no Claude session).
    */
   const typeSavedLines = async (lines: readonly SavedLine[]): Promise<void> => {
     let configDir: Promise<string> | null = null;
     await Promise.all(
       lines.map(async (saved) => {
         const { session, line, claudeId } = saved;
+        const starts = commandStarts.get(session) ?? 0;
+        const started = (): boolean => (commandStarts.get(session) ?? 0) !== starts;
         try {
-          let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands) === null ? null : line.line;
-          const resumes = programOf(line.line) === 'claude' && !isClaudeAttachLine(line.line);
+          const syntax = syntaxOf(session);
+          let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands, syntax) === null ? null : line.line;
+          const resumes = programOf(line.line, syntax) === 'claude' && !isClaudeAttachLine(line.line, syntax);
           if (text !== null && resumes) {
             configDir ??= resolveClaudeConfigDir();
-            text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir);
+            text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir, syntax);
           }
           if (stopping || !host.get(session)) return;
+          if (started()) text = null;
           if (text === null || !resumes) dropTaken(model, saved, { line: text === null });
-          if (text !== null) await typeLine(session, text, RESTORE_READY_TIMEOUT_MS);
+          if (text === null) return;
+          const typed = await typeLine(session, text, RESTORE_READY_TIMEOUT_MS, started);
+          if (!typed && !stopping && host.get(session)) dropTaken(model, saved, { line: true });
         } catch (error) {
           if (stopping || !host.get(session) || (error instanceof MindalError && error.code === 'exited')) return;
+          dropTaken(model, saved, { line: false });
           console.error(`Mindal: typing the saved line of ${session} failed:`, error);
         }
       }),
@@ -638,7 +658,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       );
       return result;
     },
-    typeLine,
+    typeLine: async (session, text, timeoutMs) => {
+      await typeLine(session, text, timeoutMs);
+    },
     whenRestored: () => restoring,
     saveSnapshots: () => runRound(),
     shutdown,
@@ -876,14 +898,14 @@ function dropTaken(model: Model, saved: SavedLine, drop: { line: boolean }): voi
  * null when Claude has no conversation file for it in the line's folder
  * (`<config>/projects/<folder>/<id>.jsonl`).
  */
-async function claudeRestoreText(line: RestoreLine, id: string, configDir: string): Promise<string | null> {
+async function claudeRestoreText(line: RestoreLine, id: string, configDir: string, syntax: LineSyntax): Promise<string | null> {
   const file = join(await claudeProjectDir(configDir, line.cwd), `${id}.jsonl`);
   try {
     if (!(await fsp.stat(file)).isFile()) return null;
   } catch {
     return null;
   }
-  return claudeResumeLine(line.line, id);
+  return claudeResumeLine(line.line, id, syntax);
 }
 
 /** A background Claude job `session.route` was called for: its job id (lower case) and, when given, its session UUID. */

@@ -200,3 +200,57 @@ describe('isClaudeAttachLine', () => {
     expect(isClaudeAttachLine('vim attach')).toBe(false);
   });
 });
+
+describe('command substitutions', () => {
+  it('are part of the word they are in, nested quotes and groups followed', () => {
+    expect(claudeResumeLine('claude --model $(echo opus) "task"', ID)).toBe(`claude --model $(echo opus) --resume ${ID}`);
+    expect(claudeResumeLine('claude --model `echo opus` "task"', ID)).toBe(`claude --model \`echo opus\` --resume ${ID}`);
+    expect(claudeResumeLine('claude --model "$(cat "my file")" "task"', ID)).toBe(`claude --model "$(cat "my file")" --resume ${ID}`);
+    expect(claudeResumeLine('claude --max-turns $(( (1+2) * 3 )) go', ID)).toBe(`claude --max-turns $(( (1+2) * 3 )) --resume ${ID}`);
+    expect(claudeResumeLine('claude --model x$(printf ")")y "task"', ID)).toBe(`claude --model x$(printf ")")y --resume ${ID}`);
+  });
+
+  it('do not chain or redirect the line with the operators inside them', () => {
+    expect(isChained('claude --model $(cat m; echo)')).toBe(false);
+    expect(isChained('claude --model `cat m | head -1`')).toBe(false);
+    expect(keptLine('claude --model $(cat m 2>/dev/null) go', ['claude'])).toBe('claude --model $(cat m 2>/dev/null) go');
+    expect(isChained('claude $(x) ; y')).toBe(true);
+  });
+});
+
+describe('PowerShell lines', () => {
+  it('take a backslash as a plain character, also before a closing quote', () => {
+    const line = 'claude --model "C:\\models\\" "fix it"';
+    expect(keptLine(line, ['claude'], 'pwsh')).toBe(line);
+    expect(claudeResumeLine(line, ID, 'pwsh')).toBe(`claude --model "C:\\models\\" --resume ${ID}`);
+    expect(claudeResumeLine('claude --add-dir C:\\proj\\ --model opus "fix it"', ID, 'pwsh')).toBe(
+      `claude --add-dir C:\\proj\\ --model opus --resume ${ID}`,
+    );
+    expect(programOf('C:\\tools\\claude.exe --model opus', 'pwsh')).toBe('claude');
+  });
+
+  it('escape with a backtick and double a quote inside quotes', () => {
+    expect(claudeResumeLine('claude --model "a`"b" "fix `"it`""', ID, 'pwsh')).toBe(`claude --model "a\`"b" --resume ${ID}`);
+    expect(claudeResumeLine("claude --model 'it''s' 'fix it'", ID, 'pwsh')).toBe(`claude --model 'it''s' --resume ${ID}`);
+    expect(claudeResumeLine('claude --model "say ""hi""" "fix it"', ID, 'pwsh')).toBe(`claude --model "say ""hi""" --resume ${ID}`);
+    expect(claudeResumeLine('claude --model opus `\n"fix it"', ID, 'pwsh')).toBe(`claude --model opus --resume ${ID}`);
+    expect(claudeLineId(`claude --session-id '${ID}'`, 'pwsh')).toBe(ID);
+    expect(isChained('claude "a`";b"', 'pwsh')).toBe(false);
+    expect(isChained('claude a`;b', 'pwsh')).toBe(false);
+  });
+
+  it('keep subexpressions and groups in one word', () => {
+    expect(claudeResumeLine('claude --model $(Get-Model -Name "x y") "fix it"', ID, 'pwsh')).toBe(
+      `claude --model $(Get-Model -Name "x y") --resume ${ID}`,
+    );
+    expect(claudeResumeLine('claude --model (Get-Content m.txt) "fix it"', ID, 'pwsh')).toBe(`claude --model (Get-Content m.txt) --resume ${ID}`);
+    expect(claudeResumeLine('claude --add-dir @("a", "b") --model opus go', ID, 'pwsh')).toBe(`claude --add-dir @("a", "b") --model opus --resume ${ID}`);
+  });
+
+  it('have no VAR=value prefixes and no job control', () => {
+    expect(programOf('FOO=1 claude', 'pwsh')).toBe('FOO=1');
+    expect(keptLine('FOO=1 claude', ['claude'], 'pwsh')).toBeNull();
+    expect(jobControlLine('%1', 'pwsh')).toBeNull();
+    expect(jobControlLine('fg', 'pwsh')).toBeNull();
+  });
+});

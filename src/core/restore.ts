@@ -1,5 +1,6 @@
 // Which command lines come back after an app restart (`restore.enabled`, `restore.commands`) and
 // how a `claude` line is typed again: `--resume <id>` in place of its prompt and session options.
+// Lines are split with the quoting of the session's shell (POSIX shells or PowerShell).
 // The shell integration reports each line (OSC 633 E); the core keeps a kept line per session.
 // No Node APIs.
 import { isClaudeSessionId } from './claude-id';
@@ -21,19 +22,103 @@ interface Line {
 const SPACE = /[ \t]/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
+/**
+ * How a line is quoted: `posix` (zsh, bash, fish: `\` escapes, `'…'` literal, `$'…'`, `` `…` ``
+ * substitutions) or `pwsh` (PowerShell: `` ` `` escapes and `\` is a plain character, `''` inside
+ * single quotes and `""` inside double quotes stand for the quote, no `VAR=value` prefixes).
+ */
+export type LineSyntax = 'posix' | 'pwsh';
+
 /** The length of a line break at `line[i]` (`\n` or `\r\n`), else 0. */
 function lineBreakAt(line: string, i: number): number {
   if (line[i] === '\n') return 1;
   return line[i] === '\r' && line[i + 1] === '\n' ? 2 : 0;
 }
 
+/** The escape character of a syntax. */
+const escapeOf = (syntax: LineSyntax): string => (syntax === 'pwsh' ? '`' : '\\');
+
+/** The index of the `'` that closes a single-quoted string opened at `line[i]` (`line.length`: never closed). */
+function singleQuoteEnd(line: string, i: number, syntax: LineSyntax, ansi = false): number {
+  let j = i + 1;
+  while (j < line.length) {
+    if (ansi && line[j] === '\\') j += 2;
+    else if (line[j] !== "'") j++;
+    else if (syntax === 'pwsh' && line[j + 1] === "'") j += 2;
+    else return j;
+  }
+  return line.length;
+}
+
+/** The index of the `` ` `` that closes a POSIX backtick substitution opened at `line[i]`. */
+function backtickEnd(line: string, i: number): number {
+  let j = i + 1;
+  while (j < line.length) {
+    if (line[j] === '\\') j += 2;
+    else if (line[j] === '`') return j;
+    else j++;
+  }
+  return line.length;
+}
+
+/** The index of the `"` that closes a double-quoted string opened at `line[i]`, substitutions inside followed. */
+function doubleQuoteEnd(line: string, i: number, syntax: LineSyntax): number {
+  let j = i + 1;
+  while (j < line.length) {
+    const c = line[j]!;
+    if (c === '"') {
+      if (syntax === 'pwsh' && line[j + 1] === '"') j += 2;
+      else return j;
+    } else if (c === escapeOf(syntax)) j += 2;
+    else if (c === '$' && line[j + 1] === '(') j = groupEnd(line, j + 1, syntax) + 1;
+    else if (syntax === 'posix' && c === '`') j = backtickEnd(line, j) + 1;
+    else j++;
+  }
+  return line.length;
+}
+
 /**
- * Splits a command line into shell words the way POSIX shells quote (single and double quotes,
- * `$'…'`, backslashes; a backslash before a line break outside single quotes is a line
- * continuation and goes away), up to an unquoted `#` that starts a word (a comment). An unquoted
- * control operator makes the line chained; a redirection with `&` (`2>&1`, `&>`) does not.
+ * The index of the `)` that closes a group opened by the `(` at `line[i]` (`$(…)`, `$((…))`, and
+ * PowerShell's `(…)` and `@(…)`), quotes and nested groups followed (`line.length`: never closed).
  */
-function parseLine(line: string): Line {
+function groupEnd(line: string, i: number, syntax: LineSyntax): number {
+  let j = i + 1;
+  while (j < line.length) {
+    const c = line[j]!;
+    if (c === ')') return j;
+    if (c === '(') j = groupEnd(line, j, syntax) + 1;
+    else if (c === "'") j = singleQuoteEnd(line, j, syntax) + 1;
+    else if (syntax === 'posix' && c === '$' && line[j + 1] === "'") j = singleQuoteEnd(line, j + 1, syntax, true) + 1;
+    else if (c === '"') j = doubleQuoteEnd(line, j, syntax) + 1;
+    else if (syntax === 'posix' && c === '`') j = backtickEnd(line, j) + 1;
+    else if (c === escapeOf(syntax)) j += 2;
+    else j++;
+  }
+  return line.length;
+}
+
+/** The index of the `(` of a group that starts at `line[i]` (`$(`; in PowerShell also `(` and `@(`), else -1. */
+function groupOpenAt(line: string, i: number, syntax: LineSyntax): number {
+  const c = line[i];
+  if (c === '$' && line[i + 1] === '(') return i + 1;
+  if (syntax === 'pwsh' && c === '@' && line[i + 1] === '(') return i + 1;
+  return syntax === 'pwsh' && c === '(' ? i : -1;
+}
+
+/** The character a PowerShell escape in double quotes stands for (`` `n `` is a line feed, …). */
+const PWSH_ESCAPES: Readonly<Record<string, string>> = { '0': '\0', a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+
+/**
+ * Splits a command line into shell words the way its shell quotes (`syntax`): POSIX single and
+ * double quotes, `$'…'` and backslashes, or PowerShell's quotes and backticks; a substitution
+ * (`$(…)`, a POSIX `` `…` ``, PowerShell's `(…)` and `@(…)`) is part of the word it is in, its
+ * quotes and nesting followed. An escape before a line break outside single quotes is a line
+ * continuation and goes away. The line ends at an unquoted `#` that starts a word (a comment). An
+ * unquoted control operator makes the line chained; a redirection with `&` (`2>&1`, `&>`) does not.
+ */
+function parseLine(line: string, syntax: LineSyntax = 'posix'): Line {
+  const pwsh = syntax === 'pwsh';
+  const escape = escapeOf(syntax);
   const words: Word[] = [];
   let chained = false;
   let redirected = false;
@@ -46,45 +131,73 @@ function parseLine(line: string): Line {
     value = '';
     inWord = false;
   };
+  /** Adds `line[from..to]` (inclusive) to the word as it is, and to its value. */
+  const verbatim = (from: number, to: number): void => {
+    const text = line.slice(from, to + 1);
+    raw += text;
+    value += text;
+    inWord = true;
+  };
   for (let i = 0; i < line.length; i++) {
     const c = line[i]!;
-    if (c === "'" || (c === '$' && line[i + 1] === "'")) {
-      // '…' takes everything literally; $'…' (bash, zsh) has backslash escapes.
+    const open = groupOpenAt(line, i, syntax);
+    if (c === "'" || (!pwsh && c === '$' && line[i + 1] === "'")) {
+      // '…' takes everything literally (PowerShell: '' is a quote); $'…' (bash, zsh) has backslash escapes.
       const ansi = c === '$';
-      let j = ansi ? i + 2 : i + 1;
+      const from = ansi ? i + 1 : i;
+      const close = singleQuoteEnd(line, from, syntax, ansi);
       let text = '';
-      while (j < line.length && line[j] !== "'") {
-        if (ansi && line[j] === '\\' && j + 1 < line.length) {
-          text += line[j + 1];
-          j += 2;
-        } else text += line[j++];
+      for (let j = from + 1; j < close; j++) {
+        if ((ansi && line[j] === '\\') || (pwsh && line[j] === "'")) j++;
+        text += line[j] ?? '';
       }
-      raw += line.slice(i, j + 1);
+      raw += line.slice(i, close + 1);
       value += text;
       inWord = true;
-      i = j;
+      i = close;
     } else if (c === '"') {
-      let j = i + 1;
+      const close = doubleQuoteEnd(line, i, syntax);
       let rawText = '"';
       let text = '';
-      while (j < line.length && line[j] !== '"') {
-        const continuation = line[j] === '\\' ? lineBreakAt(line, j + 1) : 0;
+      let j = i + 1;
+      while (j < close) {
+        const inner = groupOpenAt(line, j, syntax);
+        const continuation = !pwsh && line[j] === '\\' ? lineBreakAt(line, j + 1) : 0;
         if (continuation > 0) {
           j += 1 + continuation;
-        } else if (line[j] === '\\' && j + 1 < line.length && '$`"\\'.includes(line[j + 1]!)) {
+        } else if (pwsh && line[j] === '"') {
+          // "" inside double quotes.
+          rawText += '""';
+          text += '"';
+          j += 2;
+        } else if (pwsh && line[j] === '`' && j + 1 < close) {
+          const next = line[j + 1]!;
+          rawText += line.slice(j, j + 2);
+          text += PWSH_ESCAPES[next] ?? next;
+          j += 2;
+        } else if (!pwsh && line[j] === '\\' && j + 1 < close && '$`"\\'.includes(line[j + 1]!)) {
           rawText += line.slice(j, j + 2);
           text += line[j + 1];
           j += 2;
+        } else if ((inner >= 0 && line[j] === '$') || (!pwsh && line[j] === '`')) {
+          const last = inner >= 0 ? groupEnd(line, inner, syntax) : backtickEnd(line, j);
+          rawText += line.slice(j, last + 1);
+          text += line.slice(j, last + 1);
+          j = last + 1;
         } else {
           rawText += line[j];
           text += line[j++];
         }
       }
-      raw += rawText + (j < line.length ? '"' : '');
+      raw += rawText + (close < line.length ? '"' : '');
       value += text;
       inWord = true;
-      i = j;
-    } else if (c === '\\') {
+      i = close;
+    } else if (open >= 0 || (!pwsh && c === '`')) {
+      const close = open >= 0 ? groupEnd(line, open, syntax) : backtickEnd(line, i);
+      verbatim(i, Math.min(close, line.length - 1));
+      i = close;
+    } else if (c === escape) {
       const continuation = lineBreakAt(line, i + 1);
       if (continuation > 0) {
         i += continuation;
@@ -102,7 +215,8 @@ function parseLine(line: string): Line {
       chained = true;
       end();
     } else if (c === '&') {
-      // `>&`, `<&` and `&>` redirect; any other `&` runs a command in the background or joins two.
+      // `>&`, `<&` and `&>` redirect; any other `&` runs a command in the background or joins two
+      // (in PowerShell it may also call a program: such a line is not kept either).
       const before = raw.at(-1);
       if (before === '>' || before === '<' || line[i + 1] === '>') {
         redirected = true;
@@ -124,8 +238,12 @@ function parseLine(line: string): Line {
   return { words, chained, redirected };
 }
 
-/** The index of the program's word: the first one that is not a `VAR=value` assignment (-1: none). */
-function programIndex(words: Word[]): number {
+/**
+ * The index of the program's word: the first one that is not a `VAR=value` assignment (-1: none);
+ * PowerShell has no such prefixes.
+ */
+function programIndex(words: Word[], syntax: LineSyntax): number {
+  if (syntax === 'pwsh') return words.length > 0 ? 0 : -1;
   return words.findIndex((w) => !ASSIGNMENT.test(w.raw));
 }
 
@@ -139,19 +257,20 @@ function programNameOf(word: Word): string {
  * The program a command line runs: its first word after `VAR=value` assignments, as its last path
  * part (`/opt/homebrew/bin/claude` → `claude`); an alias by its own name. Null for an empty line.
  */
-export function programOf(line: string): string | null {
-  const words = parseLine(line).words;
-  const at = programIndex(words);
+export function programOf(line: string, syntax: LineSyntax = 'posix'): string | null {
+  const words = parseLine(line, syntax).words;
+  const at = programIndex(words, syntax);
   return at < 0 ? null : programNameOf(words[at]!) || null;
 }
 
 /**
  * A job-control line, which runs no program of its own: `foreground` for `fg` and `%…` (the job
  * it resumes ends or stops with it), `other` for `bg` and `jobs`; null for any other line,
- * a chained one included.
+ * a chained one included, and any PowerShell line (its `%` is `ForEach-Object`).
  */
-export function jobControlLine(line: string): 'foreground' | 'other' | null {
-  const parsed = parseLine(line.trim());
+export function jobControlLine(line: string, syntax: LineSyntax = 'posix'): 'foreground' | 'other' | null {
+  if (syntax === 'pwsh') return null;
+  const parsed = parseLine(line.trim(), syntax);
   const first = parsed.words[0];
   if (parsed.chained || first === undefined) return null;
   if (first.raw === 'fg' || first.raw.startsWith('%')) return 'foreground';
@@ -159,8 +278,8 @@ export function jobControlLine(line: string): 'foreground' | 'other' | null {
 }
 
 /** Whether a command line joins commands with `&&`, `||`, `;`, `|`, `&` or a newline (outside quotes). */
-export function isChained(line: string): boolean {
-  return parseLine(line).chained;
+export function isChained(line: string, syntax: LineSyntax = 'posix'): boolean {
+  return parseLine(line, syntax).chained;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -364,9 +483,9 @@ function claudeSubcommand(args: ClaudeArg[]): string | null {
 }
 
 /** The `claude` line's arguments (after the program word), or null when the line runs another program. */
-function claudeArgs(line: string): ClaudeArg[] | null {
-  const words = parseLine(line).words;
-  const at = programIndex(words);
+function claudeArgs(line: string, syntax: LineSyntax): ClaudeArg[] | null {
+  const words = parseLine(line, syntax).words;
+  const at = programIndex(words, syntax);
   if (at < 0 || programNameOf(words[at]!) !== 'claude') return null;
   return parseClaudeArgs(words.slice(at + 1));
 }
@@ -375,16 +494,16 @@ function claudeArgs(line: string): ClaudeArg[] | null {
  * The line to keep for a restart, or null: an empty or chained line, a program not in `commands`,
  * `claude -p`/`--print`, `claude --cloud`, a `claude` line with a redirection (`> log`, `2>&1`),
  * or a `claude` subcommand other than `attach`. A kept line is the line as typed, without the
- * spaces around it.
+ * spaces around it. `syntax` is the quoting of the session's shell.
  */
-export function keptLine(line: string, commands: readonly string[]): string | null {
+export function keptLine(line: string, commands: readonly string[], syntax: LineSyntax = 'posix'): string | null {
   const trimmed = line.trim();
   if (trimmed === '') return null;
-  const parsed = parseLine(trimmed);
+  const parsed = parseLine(trimmed, syntax);
   if (parsed.chained) return null;
-  const program = programOf(trimmed);
+  const program = programOf(trimmed, syntax);
   if (program === null || !commands.includes(program)) return null;
-  const args = claudeArgs(trimmed);
+  const args = claudeArgs(trimmed, syntax);
   if (args) {
     // Its resume line could not tell a redirection's words from Claude's arguments.
     if (parsed.redirected) return null;
@@ -400,8 +519,8 @@ export function keptLine(line: string, commands: readonly string[]): string | nu
  * which starts a new id) the session of `--resume`/`-r`; only a UUID counts (the last one given
  * wins, as in Claude). Null for another line or none.
  */
-export function claudeLineId(line: string): string | null {
-  const args = claudeArgs(line);
+export function claudeLineId(line: string, syntax: LineSyntax = 'posix'): string | null {
+  const args = claudeArgs(line, syntax);
   if (!args) return null;
   let sessionId: string | null = null;
   let resumed: string | null = null;
@@ -416,8 +535,8 @@ export function claudeLineId(line: string): string | null {
 }
 
 /** Whether a line is a `claude attach …` line (a restart types it as it is, with no Claude id). */
-export function isClaudeAttachLine(line: string): boolean {
-  const args = claudeArgs(line.trim());
+export function isClaudeAttachLine(line: string, syntax: LineSyntax = 'posix'): boolean {
+  const args = claudeArgs(line.trim(), syntax);
   return args !== null && claudeSubcommand(args) === 'attach';
 }
 
@@ -426,13 +545,14 @@ export function isClaudeAttachLine(line: string): boolean {
  * typed, without its prompt (and any other operand), `-c`/`--continue`, `-r`/`--resume [id]`,
  * `--fork-session`, `--session-id <id>`, `--from-pr [value]` and `--teleport [session]`, with
  * `--resume <id>` at the end. A `claude attach …`
- * line comes back as it is (its background session outlives Mindal).
+ * line comes back as it is (its background session outlives Mindal). `syntax` is the quoting of
+ * the session's shell.
  */
-export function claudeResumeLine(line: string, id: string): string {
+export function claudeResumeLine(line: string, id: string, syntax: LineSyntax = 'posix'): string {
   const trimmed = line.trim();
-  const words = parseLine(trimmed).words;
-  const at = programIndex(words);
-  const args = claudeArgs(trimmed);
+  const words = parseLine(trimmed, syntax).words;
+  const at = programIndex(words, syntax);
+  const args = claudeArgs(trimmed, syntax);
   if (!args || claudeSubcommand(args) === 'attach') return trimmed;
   const out = words.slice(0, at + 1).map((w) => w.raw);
   for (const arg of args) {

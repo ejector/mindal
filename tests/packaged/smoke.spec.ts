@@ -8,7 +8,6 @@ import { execFile } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
-import { defaultSettings } from '../../src/core/settings-table';
 import { sanitizedEnv } from '../test-env';
 import { expectTerminalText, isolatedEnv, repoRoot, screenshot, selectedSession, tempDir } from '../e2e/helpers';
 
@@ -67,7 +66,17 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
     expect(settings.code, settings.stderr).toBe(0);
     expect(JSON.parse(settings.stdout)).toEqual({
       path: join(dataDir, 'settings.yaml'),
-      values: defaultSettings(),
+      // The defaults as a literal, not from the code that produces them.
+      values: {
+        bar: { height: 28, 'font-size': 12, color: '#d4d4d4' },
+        restore: { enabled: false, commands: ['claude'] },
+        notifications: { statuses: [], sound: false },
+        terminal: {
+          'font-family': 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
+          'font-size': 13,
+          theme: 'dark',
+        },
+      },
       errors: [],
     });
 

@@ -270,7 +270,9 @@ With `restore.enabled: true` (`mindal settings set restore.enabled true`), a pro
 running in a session when Mindal quit, crashed or the machine restarted is typed again into
 that session's new shell (in the folder it was started in) and Enter is pressed. Only programs
 listed in `restore.commands` (by default `claude`) come back; one you exited before quitting
-does not.
+does not. Command lines are saved only while `restore.enabled` is on: turning it on applies to
+programs started after that, not to one already running. If you run a command in the new shell
+before the saved line is typed, the saved line is not typed.
 
 A `claude` line comes back with its flags but without its prompt, as
 `claude <flags> --resume <id>` of the conversation that session last ran, so
@@ -288,6 +290,9 @@ Limits:
   PowerShell). A shell Mindal does not inject, PowerShell without PSReadLine, or a bash with a
   DEBUG trap of its own, reports none; for a line bash keeps out of its history (`ignorespace`
   or `ignoredups` in `HISTCONTROL`, history off) only the running simple command is reported.
+- A line is split into words the way the session's shell quotes (PowerShell's backtick escapes
+  and quotes in PowerShell, POSIX quoting in the other shells), with the shell the session has
+  now.
 - Restoring `claude` needs the status line `mindal setup claude` installs, which tells Mindal the
   conversation's id (with a status line of your own, use the command `setup claude` prints). A
   Claude Code that got no message yet has no conversation to resume and is not typed again.
