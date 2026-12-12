@@ -38,13 +38,12 @@ describe("the skill's splits section", () => {
     }
   });
 
-  it('names the options --split-of works with, each an option of session new', () => {
-    const parsed = parseArgs(['session', 'new', '--help']);
-    expect(parsed.kind).toBe('help');
-    const help = parsed.kind === 'help' ? parsed.text : '';
-    for (const option of ['--split-of', '--exec', '--name', '--cwd', '--parent', '--top']) {
+  it('names the options --split-of works with, each parsing together with --split-of', () => {
+    expect(section).toContain('`--split-of`');
+    for (const option of ['--exec', '--name', '--cwd', '--parent', '--top']) {
       expect(section).toContain(`\`${option}\``);
-      expect(help).toContain(option);
+      const argv = ['session', 'new', '--workspace', 'w', '--split-of', 's', option, ...(option === '--top' ? [] : ['x'])];
+      expect(parseArgs(argv), argv.join(' ')).toMatchObject({ kind: 'command', options: { 'split-of': 's' } });
     }
   });
 
