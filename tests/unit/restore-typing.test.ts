@@ -1,8 +1,8 @@
 // Typing the saved line after a restart: a core started over the state of the last run types each
 // restored shell's saved line once its shell is ready, when `restore.enabled` is true (a `claude`
-// line as its resume line, only with a saved Claude id that has a conversation file), and drops
-// every saved line and Claude id at startup. Over cores with a fake PTY backend, a temp data folder
-// and a temp Claude config folder.
+// line as its resume line, only with a saved Claude id that has a conversation file); a taken line
+// and its Claude id stay until that decision, every other saved line and Claude id is dropped at
+// startup. Over cores with a fake PTY backend, a temp data folder and a temp Claude config folder.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,9 +22,9 @@ class FakePty implements PtyProcess {
   nonce = '';
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
-  constructor() {
+  constructor(prompt = true) {
     // The first prompt makes the session ready after the short quiet period.
-    setTimeout(() => this.output('$ '), 0);
+    if (prompt) setTimeout(() => this.output('$ '), 0);
   }
   write(data: string | Buffer): void {
     this.written.push(String(data));
@@ -95,12 +95,15 @@ function conversation(s: Setup, id: string): void {
   writeFileSync(join(dir, `${id}.jsonl`), '{"type":"user"}\n');
 }
 
-/** Starts a core over the setup's data folder; its one session's (first) PTY. */
-async function launch(s: Setup): Promise<{ core: Core; pty: FakePty; id: SessionId }> {
+/**
+ * Starts a core over the setup's data folder; its one session's (first) PTY. With `prompt` false,
+ * the shells show no prompt until the test outputs one.
+ */
+async function launch(s: Setup, prompt = true): Promise<{ core: Core; pty: FakePty; id: SessionId; ptys: FakePty[] }> {
   const ptys: FakePty[] = [];
   const backend: PtyBackend = {
     spawn: (_options: PtySpawnOptions) => {
-      const pty = new FakePty();
+      const pty = new FakePty(prompt);
       ptys.push(pty);
       return pty;
     },
@@ -121,7 +124,7 @@ async function launch(s: Setup): Promise<{ core: Core; pty: FakePty; id: Session
   const id = core.model.listSessions(undefined)[0]!.id;
   const pty = ptys[0]!;
   pty.nonce = core.host.get(id)!.nonce;
-  return { core, pty, id };
+  return { core, pty, id, ptys };
 }
 
 async function quit(core: Core): Promise<void> {
@@ -162,10 +165,12 @@ describe('typing the saved line after a restart', () => {
     const id = await firstRun(s, 'claude --model opus "fix it"', ID1);
     conversation(s, ID1);
     const { core, pty } = await launch(s);
-    // The line is used once: dropped from the state at startup, with the Claude id.
-    expect(savedFields(s, id)).toEqual({});
-    expect(core.model.claudeSessionOf(id)).toBeNull();
+    // Kept until the decision; a typed line then replaces itself when the shell reports it.
+    expect(savedFields(s, id)).toEqual({ restoreLine: { line: 'claude --model opus "fix it"', cwd: s.proj }, claudeSession: ID1 });
     expect(await typedAfterRestore(core, pty)).toBe(`claude --model opus --resume ${ID1}\r`);
+    pty.run(`claude --model opus --resume ${ID1}`, s.proj);
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)?.line).toBe(`claude --model opus --resume ${ID1}`));
+    expect(core.model.claudeSessionOf(id)).toBe(ID1);
   });
 
   it('comes back again after a second restart with no message in between: the id from the line\'s own --resume', async () => {
@@ -178,7 +183,8 @@ describe('typing the saved line after a restart', () => {
     expect(await typedAfterRestore(second.core, second.pty)).toBe(`${resumed}\r`);
     // The shell reports the typed line; Claude reports nothing before the quit.
     second.pty.run(resumed, s.proj);
-    await vi.waitFor(() => expect(second.core.model.claudeSessionOf(second.id)).toBe(ID1));
+    await vi.waitFor(() => expect(second.core.model.restoreLineOf(second.id)?.line).toBe(resumed));
+    expect(second.core.model.claudeSessionOf(second.id)).toBe(ID1);
     await quit(second.core);
     expect(savedFields(s, second.id)).toEqual({ restoreLine: { line: resumed, cwd: s.proj }, claudeSession: ID1 });
     const third = await launch(s);
@@ -289,6 +295,94 @@ describe('typing the saved line after a restart', () => {
     expect(core.model.getSession(locked.id)?.userInput).toBe('locked');
     await vi.waitFor(() => expect(ptys[index]!.written.join('')).toBe('htop\r'));
     expect(ptys.filter((_, i) => i !== index).map((p) => p.written.join(''))).toEqual(['', '']);
+  });
+});
+
+describe('the saved line until the decision', () => {
+  it('a quit before the restored shell\'s first prompt keeps the line and its Claude id for the next launch', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    const id = await firstRun(s, 'claude --model opus', ID1);
+    conversation(s, ID1);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const second = await launch(s, false);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const shutdown = quit(second.core);
+      // The prompt comes while the shutdown runs: nothing is typed once it has started.
+      second.pty.output('$ ');
+      await shutdown;
+      await second.core.whenRestored();
+      expect(second.pty.written.join('')).toBe('');
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+    expect(savedFields(s, id)).toEqual({ restoreLine: { line: 'claude --model opus', cwd: s.proj }, claudeSession: ID1 });
+    const third = await launch(s);
+    expect(await typedAfterRestore(third.core, third.pty)).toBe(`claude --model opus --resume ${ID1}\r`);
+  });
+
+  it('types nothing into a session closed before its first prompt, and logs nothing', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const id = await firstRun(s, 'htop');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { core, pty } = await launch(s, false);
+      await core.dispatch('session.close', { session: id });
+      pty.output('$ ');
+      await core.whenRestored();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pty.written.join('')).toBe('');
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('types nothing for a program removed from restore.commands, and drops its line', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const id = await firstRun(s, 'htop');
+    writeSettings(s, true, '[claude]');
+    const { core, pty } = await launch(s);
+    expect(await typedAfterRestore(core, pty)).toBe('');
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    expect(savedFields(s, id)).toEqual({});
+  });
+
+  it('drops and types nothing for the lines of an exec session and an exited shell', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const first = await launch(s);
+    const ws = first.core.model.listWorkspaces()[0]!;
+    const exec = first.core.model.createSession({ workspace: ws.id, exec: 'htop' });
+    const exited = first.core.model.createSession({ workspace: ws.id });
+    await quit(first.core);
+    // The exec session ran htop, and the shell had exited with htop's line kept.
+    const file = join(s.dataDir, 'state.json');
+    const state = JSON.parse(readFileSync(file, 'utf8')) as {
+      sessions: Array<{ id: string; state: string; exitCode: number | null; restoreLine?: unknown; claudeSession?: unknown }>;
+    };
+    for (const x of state.sessions) {
+      if (x.id !== exec.id && x.id !== exited.id) continue;
+      x.restoreLine = { line: 'htop', cwd: s.proj };
+      x.claudeSession = ID1;
+    }
+    const shell = state.sessions.find((x) => x.id === exited.id)!;
+    shell.state = 'exited';
+    shell.exitCode = 0;
+    writeFileSync(file, JSON.stringify(state));
+    const { core, ptys } = await launch(s);
+    await core.whenRestored();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ptys.map((p) => p.written.join(''))).toEqual(['']);
+    for (const id of [exec.id, exited.id]) {
+      expect(core.model.restoreLineOf(id)).toBeNull();
+      expect(core.model.claudeSessionOf(id)).toBeNull();
+      expect(savedFields(s, id)).toEqual({});
+    }
   });
 });
 

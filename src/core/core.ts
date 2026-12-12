@@ -135,8 +135,9 @@ export interface Core {
   /**
    * Types a line into a session and presses Enter once the session is ready (its first prompt;
    * `timeoutMs`, default 10 s), through the host: unlike `session.write`, it is no agent's input,
-   * so a blocked/done status stays and `session.wait` is not reset. Rejects `not_found` for an
-   * unknown session, `exited` and `timeout`.
+   * so a blocked/done status stays and `session.wait` is not reset. The text and Enter go as one
+   * input task; nothing is typed when the shutdown started or the session was closed during the
+   * wait. Rejects `not_found` for an unknown session, `exited` and `timeout`.
    */
   typeLine(session: SessionId, text: string, timeoutMs?: number): Promise<void>;
   /**
@@ -320,35 +321,46 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     },
   });
 
-  /** Types a line once the session is ready (see `Core.typeLine`). */
+  /**
+   * Types a line once the session is ready (see `Core.typeLine`): the text and Enter as one host
+   * input task. Nothing is typed when the shutdown started or the session was closed during the
+   * wait.
+   */
   const typeLine = async (id: SessionId, text: string, timeoutMs: number = WRITE_TIMEOUT_MS): Promise<void> => {
     const hosted = host.get(id);
     if (!hosted) throw new MindalError('not_found', `Session not found: ${id}`);
-    await hosted.whenReady(timeoutMs);
-    await hosted.write(text, { timeoutMs });
-    await hosted.press('enter');
+    await hosted.writeLine(text, { timeoutMs, cancelled: () => stopping || host.get(id) !== hosted });
   };
   /**
    * Types the lines saved by the last run into their restored shells (`restore.enabled`): a
    * `claude` line as its resume line (`claudeResumeLine`), only when a Claude id was saved and
    * Claude has that conversation's file (a session that got no message cannot be resumed); a
-   * `claude attach` line and other programs' lines as they were typed. Nothing is typed once the
-   * shutdown has started or into a session closed meanwhile; a failure is logged.
+   * `claude attach` line and other programs' lines as they were typed; a line whose program
+   * `restore.commands` no longer lists is not typed. A taken line and its Claude id stay in the
+   * Model until this decision, so a quit before it saves them as they were: a line not typed is
+   * then dropped (a typed one replaces itself through OSC 633 E), and so is the Claude id of a line
+   * that is not a `claude` resume line. Nothing is typed or dropped once the shutdown has started,
+   * nothing is typed into a session closed or exited meanwhile, and another failure is logged
+   * (its line is kept).
    */
   const typeSavedLines = async (lines: readonly SavedLine[]): Promise<void> => {
     let configDir: Promise<string> | null = null;
     await Promise.all(
-      lines.map(async ({ session, line, claudeId }) => {
+      lines.map(async (saved) => {
+        const { session, line, claudeId } = saved;
         try {
-          let text: string | null = line.line;
-          if (programOf(line.line) === 'claude' && !isClaudeAttachLine(line.line)) {
+          let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands) === null ? null : line.line;
+          const resumes = programOf(line.line) === 'claude' && !isClaudeAttachLine(line.line);
+          if (text !== null && resumes) {
             configDir ??= resolveClaudeConfigDir();
             text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir);
           }
-          if (text === null || stopping || !host.get(session)) return;
-          await typeLine(session, text, RESTORE_READY_TIMEOUT_MS);
+          if (stopping || !host.get(session)) return;
+          if (text === null || !resumes) dropTaken(model, saved, { line: text === null });
+          if (text !== null) await typeLine(session, text, RESTORE_READY_TIMEOUT_MS);
         } catch (error) {
-          if (!stopping) console.error(`Mindal: typing the saved line of ${session} failed:`, error);
+          if (stopping || !host.get(session) || (error instanceof MindalError && error.code === 'exited')) return;
+          console.error(`Mindal: typing the saved line of ${session} failed:`, error);
         }
       }),
     );
@@ -424,14 +436,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
         }
       }
-      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell);
+      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, model.getSettings().values.restore.enabled);
     } else {
       // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
       if (loaded.kind === 'missing') persistence.pruneSnapshots([]);
       const ws = model.createWorkspace({ name: 'default', cwd: home });
       model.createSession({ workspace: ws.id });
     }
-    // Saved with the lines dropped: a line not typed now never comes back at a later launch.
+    // Saved with the lines that will not be typed dropped: they never come back at a later launch.
     persistence.saveNow();
   } catch (error) {
     // Do not leave started shells behind without a handle to stop them.
@@ -443,7 +455,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }
 
   // The typing waits for each shell's first prompt in the background.
-  const restoring = model.getSettings().values.restore.enabled && savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
+  const restoring = savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
 
   const saveSnapshot = async (id: SessionId): Promise<void> => {
     // A closed session's exit line marks it dirty again after `session.closed`: drop it here too.
@@ -804,19 +816,33 @@ interface SavedLine {
 }
 
 /**
- * Each saved line is used once: the lines of the shells restored now are taken with their Claude
- * ids, and every session's line and Claude id are dropped (a new shell runs neither; a line typed
- * again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
+ * Each saved line is used once: when `restore.enabled` is true, the lines of the shells restored
+ * now are taken with their Claude ids and stay in the Model until `typeSavedLines` decides about
+ * them; every other session's line and Claude id are dropped now (a new shell runs neither; a line
+ * typed again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
  */
-function takeSavedLines(model: Model, sessions: ReadonlyArray<{ id: SessionId }>, newShell: ReadonlySet<SessionId>): SavedLine[] {
+function takeSavedLines(model: Model, sessions: ReadonlyArray<{ id: SessionId }>, newShell: ReadonlySet<SessionId>, enabled: boolean): SavedLine[] {
   const taken: SavedLine[] = [];
   for (const { id } of sessions) {
     const line = model.restoreLineOf(id);
-    if (line && newShell.has(id)) taken.push({ session: id, line, claudeId: model.claudeSessionOf(id) });
+    if (enabled && line && newShell.has(id)) {
+      taken.push({ session: id, line, claudeId: model.claudeSessionOf(id) });
+      continue;
+    }
     model.setRestoreLine(id, null);
     model.setClaudeSession(id, null);
   }
   return taken;
+}
+
+/**
+ * Drops a taken line's Claude id from the Model and, with `line`, the line itself; either only while
+ * it is still the one taken (the shell may have started another line, or Claude reported another id).
+ */
+function dropTaken(model: Model, saved: SavedLine, drop: { line: boolean }): void {
+  const now = model.restoreLineOf(saved.session);
+  if (drop.line && now !== null && now.line === saved.line.line && now.cwd === saved.line.cwd) model.setRestoreLine(saved.session, null);
+  if (saved.claudeId !== null && model.claudeSessionOf(saved.session) === saved.claudeId) model.setClaudeSession(saved.session, null);
 }
 
 /**

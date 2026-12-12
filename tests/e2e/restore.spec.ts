@@ -188,10 +188,9 @@ test.describe('restore after a restart', () => {
   test('a command not in restore.commands does not come back', async () => {
     const p = prepare(true);
     const first = await runFirst(p, 'worker --fast', /^FAKE-WORKER --fast$/m);
-    // A listed line would be saved by now: the claude line of the next test is, within this time.
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect(saved(p, first.session).line).toBeNull();
+    // The quit saves the state while the line still runs: a listed line would be in it.
     await quit(first.app);
+    expect(saved(p, first.session).line).toBeNull();
 
     const second = await launch(p);
     await expectNothingTyped(second.app, second.session);

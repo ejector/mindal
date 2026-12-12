@@ -682,6 +682,37 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     expect(p.written).toEqual(['ls', '\r']);
   });
 
+  it('writeLine sends the text and Enter as one task: input queued meanwhile goes after the Enter', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const typed = s.writeLine('claude');
+    const agent = s.write('x');
+    await tick(20);
+    expect(p.written).toEqual([]);
+    p.output(prompt);
+    await tick(40);
+    expect(await typed).toBe(true);
+    await agent;
+    expect(p.written).toEqual(['claude', '\r', 'x']);
+  });
+
+  it('writeLine types nothing when cancelled during the wait', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    let cancelled = false;
+    const typed = s.writeLine('claude', { cancelled: () => cancelled });
+    await tick(20);
+    cancelled = true;
+    p.output(prompt);
+    await tick(40);
+    expect(await typed).toBe(false);
+    expect(p.written).toEqual([]);
+  });
+
   it('press does not wait for readiness', async () => {
     const { backend, host } = makeHost({ extra: { readyQuietMs: 10_000 } });
     const s = host.start(shellSpec());

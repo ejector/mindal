@@ -422,14 +422,33 @@ export class HostedSession {
     return this.enqueue(async () => {
       await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
       const pty = await this.runningPty();
-      let data = text;
-      if (/[\r\n]/.test(text) && this.terminal.modes.bracketedPasteMode) {
-        // Like a terminal's paste: line breaks as CR, and no paste markers inside the text.
-        const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\r?\n/g, '\r');
-        data = PASTE_START + body + PASTE_END;
-      }
-      pty.write(data);
+      pty.write(this.textData(text));
     });
+  }
+
+  /**
+   * Types a line and presses Enter as one input task (`write` then `press('enter')`, with no
+   * queued input between them), once the session is ready. After the wait, `cancelled()` (when
+   * given) returning true types nothing; resolves whether anything was typed.
+   */
+  writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean } = {}): Promise<boolean> {
+    let typed = false;
+    return this.enqueue(async () => {
+      await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
+      if (options.cancelled?.()) return;
+      const pty = await this.runningPty();
+      pty.write(this.textData(text));
+      pty.write(keySequence('enter', { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
+      typed = true;
+    }).then(() => typed);
+  }
+
+  /** What `write` sends for a text: a bracketed paste when it has a line break and the program enabled that mode. */
+  private textData(text: string): string {
+    if (!/[\r\n]/.test(text) || !this.terminal.modes.bracketedPasteMode) return text;
+    // Like a terminal's paste: line breaks as CR, and no paste markers inside the text.
+    const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\r?\n/g, '\r');
+    return PASTE_START + body + PASTE_END;
   }
 
   /**
