@@ -52,6 +52,10 @@ moves a session with its children among its siblings (the sessions with the same
 siblings (the top-level sessions for a top-level session), not its `position`: the two are equal
 only in a workspace without children.
 
+Do not build deep trees: at most 3 levels of helpers below the user's session (your helper's
+helper's helper). A helper that would need a fourth level should report back instead, so the
+user can still follow the sidebar.
+
 ## Run a command in a session
 
 `session write` types text. It NEVER presses Enter: press it yourself.
@@ -95,9 +99,12 @@ Waiting:
   the child is still working: run the same wait command again.
 - `wait` returns at once if the status was already reached since your last `write`/`press` into
   that session, so you never miss it.
-- After `blocked`: tell the user that the session needs them (name it), then wait with
-  `--status working,done --timeout 540` until they have answered it. Do not wait for
-  `done,blocked` again right away: it would return `blocked` at once.
+- After `blocked`: show the user that session with `mindal session select "$S"` (the window
+  selects it and unfolds its parents, without taking the focus from another app), tell them that
+  it needs them (name it), then wait with `--status working,done --timeout 540` until they have
+  answered it. Do not wait for `done,blocked` again right away: it would return `blocked` at
+  once. Select a session only when the user should look at it: it changes what their window
+  shows.
 - After `done`: read the result with `mindal session read "$S" --lines 80`.
 
 Follow-up messages: write into a running Claude Code only after `wait` returned `done` or
@@ -110,6 +117,25 @@ mindal session wait "$S" --status done,blocked --timeout 540
 ```
 
 Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
+
+## After a restart of Mindal
+
+When Mindal quits (or the machine restarts) and starts again, every session comes back with its
+ID, its parent, its owner (still locked for the user) and its output, followed by a line
+`── restarted · <date> ──`, and runs a new shell; statuses start `idle`. Your child Claude Code
+sessions do not keep working:
+
+- With the setting `restore.enabled` (off by default), a child that ran `claude` comes back
+  resumed: Mindal types `claude --resume <id>` with the child's flags (the task argument is
+  dropped) into its new shell. The conversation is there, but the child waits for a message:
+  its status stays `idle`, so `session wait --status done,blocked` would only time out. Read it
+  (`session read`), then write the next message and wait as above.
+- This needs the status line `mindal setup claude` installs (it tells Mindal the Claude session
+  id) and a child that got at least one message; `claude -p`, chained lines (`&&`, `;`, `|`) and
+  programs not in `restore.commands` are not typed again, nor is a `claude` that had exited.
+- Otherwise the child is a plain shell again: start a new `claude` there if you still need it.
+  A session made with `--exec` gets no new process: it shows
+  `Session exited: the app was restarted`.
 
 ## Statuses
 

@@ -26,7 +26,11 @@ version: the title bar the page draws (the selected session's title on every OS,
 on Windows and Linux); session bars (`session.setBar`, `session.getBar`, the `session.bar` event, the line the
 window draws under the selected session's terminal; plan in
 `docs/plans/2026-12-08-session-bar.md`); app settings in `<dataDir>/settings.yaml` (the
-`settings.changed` event, `mindal settings`; plan in `docs/plans/2026-12-09-session-bar-polish.md`).
+`settings.changed` event, `mindal settings`; plan in `docs/plans/2026-12-09-session-bar-polish.md`);
+0.2.0: the session tree (`parent`, `folded`, `session.fold`), `session select`, the terminal's
+font, size, theme and zoom, notifications and the badge, and the restore of command lines after
+a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions in
+`docs/plans/2026-12-11-v0-2-features.md`).
 
 ## Processes
 
@@ -1270,7 +1274,9 @@ with `appData` = `~/Library/Application Support` on macOS, `%APPDATA%` on Window
 `shell-integration/` (the scripts, rewritten at startup when
 they differ), `mindal.sock` (in `/tmp` when the path is over 100 bytes; a named pipe on
 Windows), `socket-path`, `settings.yaml` (the app settings: written with the defaults and comments
-at the first start, then only by the user and `mindal settings set`), `bar.txt` (the session
+at the first start, then only by the user and `mindal settings set`), `themes/<name>.json` (the
+user's terminal theme files, read when `terminal.theme` names one; never written by Mindal),
+`bar.txt` (the session
 bar's template, written by `mindal bar customize` and never by Mindal itself), and after a corrupted state
 `state.json.corrupt-<timestamp>` and `history.corrupt-<timestamp>`. In the app the folder is Electron's `userData`, so Electron keeps
 its own files there too.

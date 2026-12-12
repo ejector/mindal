@@ -20,6 +20,9 @@ read them and wait for their statuses, which the sidebar shows.
 - Session bar polish (clock times, minutes, reset estimates, meter settings) and app settings (`settings.yaml`) plan and decisions: [`docs/plans/2026-12-09-session-bar-polish.md`](docs/plans/2026-12-09-session-bar-polish.md)
 - Session bar effort and spacers (`{effort}`, `{spacer}`, the default line at the right) plan and decisions: [`docs/plans/2026-12-09-bar-effort-spacers.md`](docs/plans/2026-12-09-bar-effort-spacers.md)
 - Status of background Claude sessions (reports routed to `claude attach` sessions, `MINDAL_RUN_ID`, the real-claude test) plan and decisions: [`docs/plans/2026-12-10-background-claude-status.md`](docs/plans/2026-12-10-background-claude-status.md)
+- 0.2.0 features (restore of Claude sessions after a restart, notifications and the badge,
+  terminal font, size, theme and zoom, the session tree, `session select`) plan and decisions:
+  [`docs/plans/2026-12-11-v0-2-features.md`](docs/plans/2026-12-11-v0-2-features.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -327,6 +330,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
   (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
   `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
+- Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
+  `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` and `--parent`
+  as options); read the visible rows with `.session:visible`. `session select` E2E
+  (`tests/e2e/session-select.spec.ts`): hide or minimize the window through `app.evaluate`, and
+  check that main shows it without the focus by wrapping the window's `show`, `showInactive` and
+  `focus` in main and recording the calls (whether the test app had the focus before depends on
+  how it is run, so `isFocused()` alone proves nothing).
 - Restore E2E (`tests/e2e/restore.spec.ts`, skipped on Windows): a data folder of the test's own
   (`launchApp({dataDir})`, so it outlives each launch) with `settings.yaml` written before the
   first launch, fake `claude` and `worker` scripts first on `PATH` that print `FAKE-CLAUDE <args>`
