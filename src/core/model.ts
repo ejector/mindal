@@ -306,9 +306,10 @@ export class Model {
   private readonly loadedFields = new Map<SessionId, { line: boolean; claudeId: boolean }>();
   private readonly onSavedChange: (id: SessionId) => void;
   /**
-   * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
-   * never name a new session. Grows by one short ID per close (about 14 bytes of `state.json`,
-   * some 0.5 MB after 36,000 closes), which the debounced state save writes in full.
+   * IDs of closed workspaces and sessions and of ended splits, never pruned: an agent may still
+   * hold one, and it must never name a new one. `exportState` saves the split IDs apart, in
+   * `retiredSplitIds`. Grows by one short ID per close or ended split (about 14 bytes of
+   * `state.json`, some 0.5 MB after 36,000 of them), which the debounced state save writes in full.
    */
   private readonly retired = new Set<string>();
   private readonly defaultCwd: string;

@@ -200,15 +200,32 @@ describe('closing sessions in a split', () => {
     expect(sent()).toEqual(['session.closed b', 'session.updated c', 'workspace.updated']);
   });
 
-  it('sends one session.updated for a child that is reparented and changes place', () => {
-    const { model, session, sent } = setup();
+  it('sends one session.updated for a child that is reparented and leaves its split', () => {
+    const { model, events, session, sent } = setup();
     const p = session('p');
-    const x = session('x', { parent: p.id });
-    session('y', { splitOf: p.id });
+    const x = session('x', { parent: p.id, splitOf: p.id });
     sent();
     model.closeSession({ session: p.id });
-    expect(model.getSession(x.id)).toMatchObject({ parent: null, split: null });
-    expect(sent()).toEqual(['session.closed p', 'session.updated x', 'session.updated y', 'workspace.updated']);
+    const updates = events.filter((e) => e.event === 'session.updated');
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.data).toMatchObject({ id: x.id, parent: null, split: null, splitPlace: null });
+    expect(sent()).toEqual(['session.closed p', 'session.updated x', 'workspace.updated']);
+  });
+
+  it('sends one session.updated for a folded parent that is unfolded and changes place', () => {
+    const { model, events, session, places, sent } = setup();
+    const x = session('x');
+    const q = session('q', { splitOf: x.id });
+    const c = session('c', { parent: q.id, splitOf: x.id });
+    model.foldSession({ session: q.id, folded: true });
+    expect(places()).toBe('x:1 q:3 c:2');
+    sent();
+    model.closeSession({ session: c.id });
+    expect(places()).toBe('x:1 q:2');
+    const updates = events.filter((e) => e.event === 'session.updated');
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.data).toMatchObject({ id: q.id, folded: false, splitPlace: 2 });
+    expect(sent()).toEqual(['session.closed c', 'session.updated q', 'workspace.updated']);
   });
 
   it('a closing workspace takes its splits with it and retires their IDs', () => {
