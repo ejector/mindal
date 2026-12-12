@@ -430,8 +430,10 @@ export class WindowBridge {
       else if (FOCUS_REPORTS.includes(data)) this.hostedSession(session).input(data);
       return { ok: true };
     }
-    // Like VS Code: the bytes of a binary string are its characters' low bytes.
-    this.hostedSession(session).input(binary ? Buffer.from(data, 'latin1') : data);
+    // Like VS Code: the bytes of a binary string are its characters' low bytes. Binary input
+    // (mouse reports) and focus reports are no typing.
+    const typed = !binary && !FOCUS_REPORTS.includes(data);
+    this.hostedSession(session).input(binary ? Buffer.from(data, 'latin1') : data, typed);
     return { ok: true };
   }
 

@@ -243,6 +243,13 @@ describe('the restore line in the core', () => {
     pty.end(tstp);
     await core.host.get(id)!.flush();
     expect(core.model.restoreLineOf(id)?.line).toBe('claude --model opus');
+    // A job that does not exist: the shell's "no such job" (1) leaves the stopped job's line.
+    for (const line of ['fg %9', '%2']) {
+      pty.run(line, '/w');
+      pty.end(1);
+      await core.host.get(id)!.flush();
+      expect(core.model.restoreLineOf(id)?.line, line).toBe('claude --model opus');
+    }
     pty.run('%1', '/w');
     await core.host.get(id)!.flush();
     expect(core.model.restoreLineOf(id)?.line).toBe('claude --model opus');

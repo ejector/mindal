@@ -214,6 +214,8 @@ export class HostedSession {
   private readiness: Readiness | null = null;
   /** An OSC 133 A arrived: ready after the short prompt settle period instead of the quiet period. */
   private promptSeen = false;
+  /** The user typed into the session (`input` with `typed`) after its first prompt mark (see `typedAtPrompt`). */
+  private _typedAtPrompt = false;
   private sawOutput = false;
   /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
   private commandRunning = false;
@@ -636,10 +638,22 @@ export class HostedSession {
 
   /**
    * Raw input to the program (user keystrokes; a Buffer for bytes that are not UTF-8, such as X10
-   * mouse reports); ignored unless the process is running.
+   * mouse reports); ignored unless the process is running. `typed`: the user typed it in the
+   * window (not a focus or mouse report, nor a reply to a terminal query), which `typedAtPrompt`
+   * counts once the shell showed a prompt mark.
    */
-  input(data: string | Buffer): void {
-    if (this._state === 'running' && this.pty) this.pty.write(data);
+  input(data: string | Buffer, typed = false): void {
+    if (this._state !== 'running' || !this.pty) return;
+    if (typed && this.promptSeen) this._typedAtPrompt = true;
+    this.pty.write(data);
+  }
+
+  /**
+   * The user typed into the session after its shell's first prompt mark (OSC 133 A): its line
+   * editor may hold that text, so a saved line is not typed onto it.
+   */
+  get typedAtPrompt(): boolean {
+    return this._typedAtPrompt;
   }
 
   resize(cols: number, rows: number): void {

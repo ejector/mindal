@@ -326,6 +326,20 @@ describe('WindowBridge', () => {
     await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
+  it('counts typing after the first prompt mark, not focus or binary mouse reports (a saved line is not typed onto it)', async () => {
+    const { core, bridge, session, pty } = await setup();
+    const hosted = core.host.get(session.id)!;
+    await bridge.invoke('session.input', { session: session.id, data: 'y\r' });
+    expect(hosted.typedAtPrompt).toBe(false); // before the first prompt mark
+    pty.output('\x1b]133;A\x07$ ');
+    await hosted.flush();
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[I' });
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[M !!', binary: true });
+    expect(hosted.typedAtPrompt).toBe(false);
+    await bridge.invoke('session.input', { session: session.id, data: 'g' });
+    expect(hosted.typedAtPrompt).toBe(true);
+  });
+
   it('writes binary input (X10 mouse reports) byte for byte', async () => {
     const { bridge, session, pty } = await setup();
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[M \xa1\xff', binary: true });

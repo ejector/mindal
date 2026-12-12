@@ -11,7 +11,6 @@ import {
   ensureSettingsFile,
   linkTarget,
   parseSettings,
-  readSettings,
   readSettingsChoice,
   restoreTurnedOff,
   SETTINGS,
@@ -265,41 +264,41 @@ describe('the terminal theme', () => {
   it('reads the theme file in themes/, or uses dark and says why', () => {
     const dir = dataDir();
     writeFileSync(settingsPath(dir), 'terminal:\n  theme: paper\n');
-    expect(readSettings(dir)).toMatchObject({
+    expect(readSettingsChoice(dir).state).toMatchObject({
       terminalTheme: DARK_THEME,
       errors: ['themes/paper.json: not found (terminal.theme is paper); the dark theme is used'],
     });
     mkdirSync(join(dir, 'themes'));
     writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#FFF", "foreground": "#000000", "red": "#a00"}');
-    expect(readSettings(dir)).toEqual({
+    expect(readSettingsChoice(dir).state).toEqual({
       values: withValues({ terminal: { theme: 'paper' } }),
       errors: [],
       terminalTheme: { ...LIGHT_THEME, background: '#ffffff', foreground: '#000000', cursor: '#000000', red: '#aa0000' },
     });
     writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff",');
-    const broken = readSettings(dir);
+    const broken = readSettingsChoice(dir).state;
     expect(broken.terminalTheme).toEqual(DARK_THEME);
     expect(broken.errors).toEqual([expect.stringMatching(/^themes\/paper\.json: not valid JSON \(.+\); the dark theme is used$/)]);
     writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff", "glow": "#000", "blue": "blue"}');
-    expect(readSettings(dir)).toMatchObject({
+    expect(readSettingsChoice(dir).state).toMatchObject({
       terminalTheme: { background: '#ffffff' },
       errors: ['themes/paper.json: unknown key glow', 'themes/paper.json: blue must be a hex colour "#rgb" or "#rrggbb"; the light theme\'s is used'],
     });
     // Problems of settings.yaml come first.
     writeFileSync(settingsPath(dir), 'terminal:\n  theme: paper\n  font-size: 99\n');
-    expect(readSettings(dir).errors[0]).toMatch(/^settings\.yaml: terminal\.font-size/);
+    expect(readSettingsChoice(dir).state.errors[0]).toMatch(/^settings\.yaml: terminal\.font-size/);
   });
 });
 
 describe('the file in the data folder', () => {
   it('reads the defaults without a file and creates the default file once', () => {
     const dir = dataDir();
-    expect(readSettings(dir)).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+    expect(readSettingsChoice(dir).state).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
     expect(ensureSettingsFile(dir)).toBe(true);
     expect(readFileSync(settingsPath(dir), 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
     writeFileSync(settingsPath(dir), 'bar:\n  height: 33\n');
     expect(ensureSettingsFile(dir)).toBe(false);
-    expect(readSettings(dir).values.bar.height).toBe(33);
+    expect(readSettingsChoice(dir).state.values.bar.height).toBe(33);
   });
 
   it('creates a missing data folder', () => {
@@ -311,7 +310,7 @@ describe('the file in the data folder', () => {
   it('gives the defaults with an error for a settings.yaml that is not a file', () => {
     const dir = dataDir();
     mkdirSync(settingsPath(dir));
-    const state = readSettings(dir);
+    const state = readSettingsChoice(dir).state;
     expect(state.values).toEqual(DEFAULTS);
     expect(state.errors).toEqual([expect.stringMatching(/^settings\.yaml: .*; the defaults are used$/)]);
   });

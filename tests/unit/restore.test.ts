@@ -224,6 +224,20 @@ describe('command substitutions', () => {
     expect(keptLine('claude --model $(cat m 2>/dev/null) go', ['claude'])).toBe('claude --model $(cat m 2>/dev/null) go');
     expect(isChained('claude $(x) ; y')).toBe(true);
   });
+
+  it('keep a POSIX ${…} parameter expansion in one word, nested braces, quotes and groups followed', () => {
+    expect(claudeResumeLine('claude --append-system-prompt ${P:-be brief}', ID)).toBe(`claude --append-system-prompt \${P:-be brief} --resume ${ID}`);
+    expect(claudeResumeLine('claude --model ${M:-{a b}} "task"', ID)).toBe(`claude --model \${M:-{a b}} --resume ${ID}`);
+    expect(claudeResumeLine('claude --model ${M:-"a }"} "task"', ID)).toBe(`claude --model \${M:-"a }"} --resume ${ID}`);
+    expect(claudeResumeLine('claude --model ${M:-$(echo "}")} "task"', ID)).toBe(`claude --model \${M:-$(echo "}")} --resume ${ID}`);
+    expect(claudeResumeLine('claude --model "${M:-"x y"}" "task"', ID)).toBe(`claude --model "\${M:-"x y"}" --resume ${ID}`);
+    for (const line of ['claude --model ${x//a/b}', 'claude --model ${x%;*}', 'claude --model ${x:-a|b}', 'claude --model ${x:-a&b}']) {
+      expect(isChained(line), line).toBe(false);
+      expect(keptLine(line, ['claude']), line).toBe(line);
+    }
+    expect(keptLine('claude --model ${x:->a}', ['claude'])).toBe('claude --model ${x:->a}');
+    expect(isChained('claude ${x} ; y')).toBe(true);
+  });
 });
 
 describe('PowerShell lines', () => {

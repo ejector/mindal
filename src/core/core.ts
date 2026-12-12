@@ -54,6 +54,8 @@ export const JOB_STOP_EXIT_CODES: ReadonlySet<number> = new Set(
     return signal === undefined ? [] : [128 + signal];
   }),
 );
+/** The exit code of `fg`/`%…` for a job that does not exist (bash's and zsh's "no such job"). */
+const FG_NO_SUCH_JOB_EXIT_CODE = 1;
 /**
  * A restored shell gets this long to show its first prompt (an OSC 133 A prompt mark, not the quiet
  * fallback) for its saved line; without one the line is not typed (as on a timeout).
@@ -287,8 +289,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * program printed, e.g. through `ssh` or `tmux`, ends no line) clears it, unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
    * signals the programs and Mindal at once) or the job control stopped it (`JOB_STOP_EXIT_CODES`,
    * Ctrl+Z: the program is still alive). A job-control line (`fg`, `%1`, `bg`, `jobs`) leaves the
-   * line as it is; the end of `fg`/`%…` is the end of the job it resumed, so it counts as above,
-   * while the end of `bg`/`jobs` leaves the line too. Once the shutdown starts, restore lines no
+   * line as it is; the end of `fg`/`%…` is the end of the job it resumed, so it counts as above
+   * (an end with 1, the shell's "no such job" for a mistyped job, leaves the line: the stopped job
+   * is still alive; a resumed job that exits with 1 keeps its line too), while the end of
+   * `bg`/`jobs` leaves the line too. Once the shutdown starts, restore lines no
    * longer change: the line that comes back is the one running when the user quit.
    */
   const commandStarted = (id: SessionId, line: string | null): void => {
@@ -320,7 +324,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const job = jobLines.get(id);
     jobLines.delete(id);
     const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || JOB_STOP_EXIT_CODES.has(exitCode));
-    if (!stopping && job !== 'other' && !keepCode) model.setRestoreLine(id, null);
+    // `fg %9` / `%9` for a job that does not exist ends with 1 (the shell's "no such job"): the
+    // stopped job is still alive, so its line stays.
+    const noSuchJob = job === 'foreground' && exitCode === FG_NO_SUCH_JOB_EXIT_CODE;
+    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
@@ -399,9 +406,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * resume line. Lines are split with the quoting of the session's shell.
    * Nothing is typed or dropped once the shutdown has started, nothing is typed into a session
    * closed or exited meanwhile, nothing once the user turned `restore.enabled` off, nothing into a
-   * shell Mindal does not inject (it never shows a prompt mark), and nothing into a session where a
+   * shell Mindal does not inject (it never shows a prompt mark), nothing into a session where a
    * command has started since startup (the user ran one first: the taken line and its Claude id are
-   * dropped unless that command set them again). Another failure (no prompt mark in
+   * dropped unless that command set them again), and, the same way, nothing into a session the
+   * user typed into after its shell's first prompt mark (`typedAtPrompt`: the line would be typed
+   * onto the user's unfinished line). Another failure (no prompt mark in
    * `RESTORE_READY_TIMEOUT_MS`) is logged and drops the line and its Claude id: a saved line gets
    * one attempt. Each drop removes a value only while it is still the one loaded at startup
    * (`Model.isLoaded`): a command the user started, or Claude's report, keeps its own.
@@ -412,7 +421,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       lines.map(async (saved) => {
         const { session, line, claudeId } = saved;
         const starts = commandStarts.get(session) ?? 0;
-        const started = (): boolean => (commandStarts.get(session) ?? 0) !== starts || restoreOff;
+        // The user ran a command or typed at the prompt first, or turned restore off: nothing is typed.
+        const started = (): boolean =>
+          (commandStarts.get(session) ?? 0) !== starts || restoreOff || (host.get(session)?.typedAtPrompt ?? false);
         try {
           const syntax = syntaxOf(session);
           let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands, syntax) === null ? null : line.line;

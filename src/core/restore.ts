@@ -70,7 +70,7 @@ function doubleQuoteEnd(line: string, i: number, syntax: LineSyntax): number {
       if (syntax === 'pwsh' && line[j + 1] === '"') j += 2;
       else return j;
     } else if (c === escapeOf(syntax)) j += 2;
-    else if (c === '$' && line[j + 1] === '(') j = groupEnd(line, j + 1, syntax) + 1;
+    else if (c === '$' && (line[j + 1] === '(' || (syntax === 'posix' && line[j + 1] === '{'))) j = groupEnd(line, j + 1, syntax) + 1;
     else if (syntax === 'posix' && c === '`') j = backtickEnd(line, j) + 1;
     else j++;
   }
@@ -79,14 +79,18 @@ function doubleQuoteEnd(line: string, i: number, syntax: LineSyntax): number {
 
 /**
  * The index of the `)` that closes a group opened by the `(` at `line[i]` (`$(…)`, `$((…))`, and
- * PowerShell's `(…)` and `@(…)`), quotes and nested groups followed (`line.length`: never closed).
+ * PowerShell's `(…)` and `@(…)`), or of the `}` that closes a POSIX parameter expansion opened by
+ * the `{` at `line[i]` (`${…}`, where bash and zsh count nested braces too), quotes and nested
+ * groups followed (`line.length`: never closed).
  */
 function groupEnd(line: string, i: number, syntax: LineSyntax): number {
+  const brace = line[i] === '{';
   let j = i + 1;
   while (j < line.length) {
     const c = line[j]!;
-    if (c === ')') return j;
-    if (c === '(') j = groupEnd(line, j, syntax) + 1;
+    if (c === (brace ? '}' : ')')) return j;
+    if (c === (brace ? '{' : '(')) j = groupEnd(line, j, syntax) + 1;
+    else if (c === '$' && (line[j + 1] === '(' || (syntax === 'posix' && line[j + 1] === '{'))) j = groupEnd(line, j + 1, syntax) + 1;
     else if (c === "'") j = singleQuoteEnd(line, j, syntax) + 1;
     else if (syntax === 'posix' && c === '$' && line[j + 1] === "'") j = singleQuoteEnd(line, j + 1, syntax, true) + 1;
     else if (c === '"') j = doubleQuoteEnd(line, j, syntax) + 1;
@@ -97,10 +101,14 @@ function groupEnd(line: string, i: number, syntax: LineSyntax): number {
   return line.length;
 }
 
-/** The index of the `(` of a group that starts at `line[i]` (`$(`; in PowerShell also `(` and `@(`), else -1. */
+/**
+ * The index of the `(` of a group that starts at `line[i]` (`$(`; in PowerShell also `(` and `@(`),
+ * or of the `{` of a POSIX `${`, else -1.
+ */
 function groupOpenAt(line: string, i: number, syntax: LineSyntax): number {
   const c = line[i];
   if (c === '$' && line[i + 1] === '(') return i + 1;
+  if (syntax === 'posix' && c === '$' && line[i + 1] === '{') return i + 1;
   if (syntax === 'pwsh' && c === '@' && line[i + 1] === '(') return i + 1;
   return syntax === 'pwsh' && c === '(' ? i : -1;
 }
@@ -111,7 +119,7 @@ const PWSH_ESCAPES: Readonly<Record<string, string>> = { '0': '\0', a: '\x07', b
 /**
  * Splits a command line into shell words the way its shell quotes (`syntax`): POSIX single and
  * double quotes, `$'…'` and backslashes, or PowerShell's quotes and backticks; a substitution
- * (`$(…)`, a POSIX `` `…` ``, PowerShell's `(…)` and `@(…)`) is part of the word it is in, its
+ * (`$(…)`, a POSIX `` `…` `` and `${…}`, PowerShell's `(…)` and `@(…)`) is part of the word it is in, its
  * quotes and nesting followed. An escape before a line break outside single quotes is a line
  * continuation and goes away. The line ends at an unquoted `#` that starts a word (a comment). An
  * unquoted control operator makes the line chained; a redirection with `&` (`2>&1`, `&>`) does not.

@@ -480,6 +480,50 @@ describe('the saved line until the decision', () => {
     await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
   });
 
+  it('types nothing onto what the user typed at the restored shell\'s prompt, and drops the line and its Claude id', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    const id = await firstRun(s, 'claude --model opus', ID1);
+    conversation(s, ID1);
+    const writeLine = HostedSession.prototype.writeLine;
+    // The user types (no Enter yet) once the first prompt has shown, before the line is typed.
+    const spy = vi.spyOn(HostedSession.prototype, 'writeLine').mockImplementation(async function (this: HostedSession, text, options) {
+      await this.whenReady(1000, true);
+      this.input('git sta', true);
+      return writeLine.call(this, text, options);
+    });
+    try {
+      const { core, pty } = await launch(s, false);
+      pty.prompt();
+      await core.whenRestored();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(pty.written.join('')).toBe('git sta');
+      expect(core.model.restoreLineOf(id)).toBeNull();
+      expect(core.model.claudeSessionOf(id)).toBeNull();
+      await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('typing before the first prompt mark (a startup question answered) still lets the line be typed', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    await firstRun(s, 'htop');
+    const writeLine = vi.spyOn(HostedSession.prototype, 'writeLine');
+    try {
+      const { core, pty, id } = await launch(s, false);
+      await vi.waitFor(() => expect(writeLine).toHaveBeenCalledWith('htop', expect.anything()));
+      pty.output('Update now? [Y/n] ');
+      const hosted = core.host.get(id)!;
+      hosted.input('y\r', true);
+      pty.prompt();
+      expect(await typedAfterRestore(core, pty)).toBe('y\rhtop\r');
+    } finally {
+      writeLine.mockRestore();
+    }
+  });
+
   it('a failed typing drops the line and its Claude id, and is logged', async () => {
     const s = makeRoot();
     writeSettings(s, true);

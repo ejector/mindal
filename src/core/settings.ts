@@ -200,7 +200,11 @@ export function restoreTurnedOff(text: string | null): boolean {
   return plainValue(doc, restore.get('enabled', true)) === false;
 }
 
-/** The settings in use (see `readSettings`) and whether the file turns restore off (`restoreTurnedOff`). */
+/**
+ * The settings in use (`state`: the file's, the defaults without a file, the defaults and an error
+ * when it cannot be read; the theme file read) and whether the file turns restore off
+ * (`restoreTurnedOff`).
+ */
 export function readSettingsChoice(dataDir: string): { state: SettingsState; restoreOff: boolean } {
   let state: SettingsState;
   let restoreOff = false;
@@ -212,11 +216,6 @@ export function readSettingsChoice(dataDir: string): { state: SettingsState; res
     state = { ...parseSettings(''), errors: [`${SETTINGS_FILE}: ${(error as Error).message}; the defaults are used`] };
   }
   return { state: withTerminalTheme(dataDir, state), restoreOff };
-}
-
-/** The settings in use: the file's, the defaults without a file, the defaults and an error when it cannot be read; the theme file read. */
-export function readSettings(dataDir: string): SettingsState {
-  return readSettingsChoice(dataDir).state;
 }
 
 /** The theme file `terminal.theme` names (`<name>.json` in `themes/`), or null for a built-in theme. */
