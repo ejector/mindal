@@ -1,5 +1,6 @@
-// The sidebar's context menus (no DOM, unit-tested): the items of a session's (`sessionMenu`: Split
-// Session, and Move Out of Split for a session in a split) and a workspace's right-click menu, the Claude Sessions submenu (`New`, then main's rows) (`claudeSubmenu`, `ago`,
+// The sidebar's context menus (no DOM, unit-tested): the items of a session's (`sessionMenu`:
+// Split Session, and Move Out of Split for a session in a split) and a workspace's right-click
+// menu, the Claude Sessions submenu (`New`, then main's rows) (`claudeSubmenu`, `ago`,
 // `CLAUDE_ITEM_PREFIX`), the helpers the sidebar uses with it (`withTimeout`, `claudePick`), and
 // `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`). The
 // popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),

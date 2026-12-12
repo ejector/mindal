@@ -200,11 +200,11 @@ describe('isAppShortcut', () => {
   });
 
   it('covers every command and copy/paste on each platform', () => {
-    expect(appAccelerators('darwin')).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9', 'Cmd+=', 'Cmd+-', 'Cmd+0']));
-    expect(appAccelerators('linux')).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0']));
-    expect(appAccelerators('darwin')).toEqual(expect.arrayContaining(['Cmd+\\', 'Alt+Cmd+Right', 'Alt+Cmd+Left']));
+    expect(appAccelerators('darwin', true)).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9', 'Cmd+=', 'Cmd+-', 'Cmd+0']));
+    expect(appAccelerators('linux', true)).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0']));
+    expect(appAccelerators('darwin', true)).toEqual(expect.arrayContaining(['Cmd+\\', 'Alt+Cmd+Right', 'Alt+Cmd+Left']));
     expect(appAccelerators('darwin', false)).toEqual(expect.arrayContaining(['Alt+Cmd+Right', 'Alt+Cmd+Left']));
-    expect(appAccelerators('linux')).toEqual(expect.arrayContaining(['Ctrl+Shift+5', 'Alt+Right', 'Alt+Left']));
+    expect(appAccelerators('linux', true)).toEqual(expect.arrayContaining(['Ctrl+Shift+5', 'Alt+Right', 'Alt+Left']));
     expect(appAccelerators('linux', false)).toContain('Ctrl+Shift+5');
     expect(appAccelerators('linux', false)).not.toContain('Alt+Right');
     expect(appAccelerators('win32', false)).not.toContain('Alt+Left');
@@ -315,7 +315,7 @@ describe('menuTemplate', () => {
       expect(accelerators).toContain('Ctrl+Shift+Q');
       expect(accelerators.filter((a) => /^(Ctrl|Control|CommandOrControl|CmdOrCtrl)\+[A-Z]$/i.test(a))).toEqual([]);
       // Every accelerator is one the terminal lets through to the menu (or a function key).
-      const appKeys = appAccelerators(platform);
+      const appKeys = appAccelerators(platform, true);
       expect(accelerators.filter((a) => !appKeys.includes(a) && !/^F\d+$/.test(a))).toEqual([]);
     });
   }

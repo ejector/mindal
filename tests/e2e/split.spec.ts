@@ -456,11 +456,16 @@ test('Alt+Right reaches the program when no split is shown', async () => {
   } else {
     await expect.poll(() => focusedPane(window)).toBe(a.id);
     expect(await selectedSession(window)).toBe(a.id);
-    // The program got nothing.
-    expect(await escapes()).toBe(before);
   }
   await pane(window, shell).locator('.xterm-screen').click();
   await expect.poll(() => focusedPane(window)).toBe(shell);
+  if (!mac) {
+    // The program got nothing: a marker line typed after it shows no escape before it.
+    await window.keyboard.type('z');
+    await window.keyboard.press('Enter');
+    await expectTerminalText(window, shell, /^z$/m);
+    expect(await escapes()).toBe(before);
+  }
   await window.keyboard.press('Control+C');
 });
 

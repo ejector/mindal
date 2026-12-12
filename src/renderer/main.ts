@@ -403,10 +403,9 @@ function runCommand(command: AppCommand): void {
       break;
     case 'pane.next':
     case 'pane.previous': {
-      // Only within a shown split (the menu's accelerator may fire without one: nothing happens).
-      const layout = state.panes();
-      if (layout.split === null) break;
-      const panes = layout.panes.map((pane) => pane.session);
+      // Only within a shown split (the menu's accelerator may fire without one: a single pane
+      // gives stepPane nothing to step to, so nothing happens).
+      const panes = state.panes().panes.map((pane) => pane.session);
       const id = stepPane(panes, state.selected, command.command === 'pane.next' ? 1 : -1);
       if (id !== null) actions.selectSession(id);
       break;

@@ -106,9 +106,9 @@ export function shortcutTaken(shortcut: Shortcut, platform: string, splitShown: 
 /**
  * Every app accelerator on `platform`: the shortcuts (alternates too), copy, paste, reload,
  * developer tools and quit. Without a split shown (`splitShown` false) the `splitOnly` keys are
- * left out off macOS; by default every key the menu may carry is listed.
+ * left out off macOS; with it true, every key the menu may carry is listed.
  */
-export function appAccelerators(platform: string, splitShown = true): string[] {
+export function appAccelerators(platform: string, splitShown: boolean): string[] {
   return [
     ...SHORTCUTS.filter((shortcut) => shortcutTaken(shortcut, platform, splitShown)).flatMap((shortcut) => shortcutAccelerators(shortcut, platform)),
     ...[COPY_ACCELERATOR, PASTE_ACCELERATOR, RELOAD_ACCELERATOR, DEVTOOLS_ACCELERATOR, QUIT_ACCELERATOR].map((entry) => acceleratorFor(entry, platform)),
