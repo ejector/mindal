@@ -13,7 +13,7 @@ import { atomicWrite } from '../core/atomic-write';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
 import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath, withTerminalTheme } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import { customizeBar, readBarTemplate } from './bar-template-file';
@@ -443,9 +443,14 @@ export const COMMANDS: Command[] = [
       try {
         session = (await ctx.call('session.create', params)) as Session;
       } catch (error) {
-        // The Model names its parameter (`splitOf names a session of another workspace: …`).
-        if (error instanceof RemoteError && error.payload.code === 'invalid_params' && error.message.startsWith('splitOf ')) {
-          throw new UsageError(`--split-of ${error.message.slice('splitOf '.length)}`, help);
+        // The Model names its parameter: the same message with the option's name instead.
+        if (
+          splitOf !== undefined &&
+          error instanceof RemoteError &&
+          error.payload.code === 'invalid_params' &&
+          error.message === foreignSessionMessage('splitOf', splitOf)
+        ) {
+          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
         }
         throw error;
       }

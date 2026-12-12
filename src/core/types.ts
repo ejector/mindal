@@ -251,6 +251,15 @@ export class MindalError extends Error {
   }
 }
 
+/**
+ * The `invalid_params` message for a session of another workspace given to a parameter: the
+ * Model builds it with the parameter's name (`splitOf`), the CLI matches it and builds its own
+ * with the option's name (`--split-of`).
+ */
+export function foreignSessionMessage(param: string, ref: string): string {
+  return `${param} names a session of another workspace: ${ref}`;
+}
+
 /** Any thrown value as an error payload; unknown errors become `internal`. */
 export function toErrorPayload(err: unknown): ErrorPayload {
   if (err instanceof MindalError) return err.toPayload();

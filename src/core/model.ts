@@ -11,6 +11,7 @@ import { isClaudeSessionId } from './claude-id';
 import { defaultSettings } from './settings-table';
 import { DARK_THEME } from './terminal-theme';
 import {
+  foreignSessionMessage,
   MindalError,
   STATUS_STATES,
   type BarItem,
@@ -642,7 +643,7 @@ export class Model {
   private sessionInWorkspace(ws: Workspace, ref: string, key: string): Session {
     const byId = this.sessions.get(ref);
     if (byId && byId.workspace !== ws.id) {
-      throw new MindalError('invalid_params', `${key} names a session of another workspace: ${ref}`);
+      throw new MindalError('invalid_params', foreignSessionMessage(key, ref));
     }
     return byId ?? this.findSession({ session: ref, workspace: ws.id });
   }
