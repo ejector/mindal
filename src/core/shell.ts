@@ -190,9 +190,12 @@ export interface IntegratedSpawn {
  * - PowerShell: `-NoExit -Command` that loads the script after the profiles.
  *
  * `nonce`, the secret the scripts send with each command line (OSC 633 E), goes to an injected
- * shell in `MINDAL_NONCE`, which each script reads and unsets before anything runs; PowerShell
+ * shell in `MINDAL_NONCE`, which each script reads and unsets before the user's startup files run
+ * (the shell's own system files that come first, such as `/etc/zshenv`, Debian's
+ * `/etc/bash.bashrc` or fish `conf.d` snippets sorted before Mindal's, still see it); PowerShell
  * reads its profiles before any of its own command, so it gets it in the `-Command` text instead,
- * out of the profiles' and their programs' environment.
+ * out of the profiles' and their programs' environment (the process table shows that text to the
+ * user's own processes). The user's commands and their programs never get it.
  */
 export function shellIntegration(
   shell: ShellSpec,

@@ -188,8 +188,13 @@ export class HostedSession {
   private readonly exitWaiters: Array<() => void> = [];
   private readonly startWaiters: Array<() => void> = [];
   private _ready = false;
-  private readyWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  /** Waiters of `whenReady`; `prompt`: they wait for a settled prompt mark (see `promptReady`). */
+  private readyWaiters: Array<{ prompt: boolean; resolve: () => void; reject: (error: Error) => void }> = [];
   private quietTimer: NodeJS.Timeout | null = null;
+  /** Settles a prompt mark that came after the session became ready without one (see `restartPromptTimer`). */
+  private promptTimer: NodeJS.Timeout | null = null;
+  /** A prompt mark (OSC 133 A) arrived and its prompt settled: unlike `_ready`, never set by the quiet fallback. */
+  private _promptReady = false;
   private maxTimer: NodeJS.Timeout | null = null;
   private readiness: Readiness | null = null;
   /** An OSC 133 A arrived: ready after the short prompt settle period instead of the quiet period. */
@@ -260,9 +265,11 @@ export class HostedSession {
         this.commandRunning = false;
         if (!this.killRequested) host.report('onCommandEnd', this.id, mark === 'D' ? commandEndCode(data) : null);
       }
-      if (mark === 'A' && !this._ready) {
+      if (mark === 'A' && !this._promptReady) {
         this.promptSeen = true;
-        this.restartQuietTimer();
+        // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.
+        if (this._ready) this.restartPromptTimer();
+        else this.restartQuietTimer();
       }
       return true;
     });
@@ -330,6 +337,8 @@ export class HostedSession {
           if (readiness.maxMs !== undefined) this.maxTimer = setTimeout(() => this.markReady(), readiness.maxMs);
         }
         this.restartQuietTimer();
+      } else if (this.promptTimer) {
+        this.restartPromptTimer();
       }
       this.emit(data);
     });
@@ -352,14 +361,37 @@ export class HostedSession {
     if (this._ready || this._state === 'exited') return;
     this._ready = true;
     this.clearQuietTimer();
-    for (const waiter of this.readyWaiters.splice(0)) waiter.resolve();
+    // After a prompt mark the quiet timer ran for the prompt's settle period.
+    if (this.promptSeen) this._promptReady = true;
+    this.resolveWaiters();
+  }
+
+  /** Waits the settle period after a prompt mark that came once the session was already ready. */
+  private restartPromptTimer(): void {
+    if (this._promptReady || this._state !== 'running') return;
+    if (this.promptTimer) clearTimeout(this.promptTimer);
+    this.promptTimer = setTimeout(() => {
+      this.promptTimer = null;
+      if (this._promptReady || this._state === 'exited') return;
+      this._promptReady = true;
+      this.resolveWaiters();
+    }, this.host.promptSettleMs);
+  }
+
+  /** Resolves the waiters whose condition holds now. */
+  private resolveWaiters(): void {
+    const waiting = this.readyWaiters;
+    this.readyWaiters = waiting.filter((w) => w.prompt && !this._promptReady);
+    for (const waiter of waiting) if (!this.readyWaiters.includes(waiter)) waiter.resolve();
   }
 
   private clearQuietTimer(): void {
     if (this.quietTimer) clearTimeout(this.quietTimer);
     if (this.maxTimer) clearTimeout(this.maxTimer);
+    if (this.promptTimer) clearTimeout(this.promptTimer);
     this.quietTimer = null;
     this.maxTimer = null;
+    this.promptTimer = null;
   }
 
   private exitedError(): MindalError {
@@ -371,12 +403,18 @@ export class HostedSession {
     return this.isExec ? null : this.host.shellKind;
   }
 
-  /** Resolves when the session is ready; rejects `exited` when it exits first, `timeout` after `timeoutMs`. */
-  whenReady(timeoutMs: number = WRITE_TIMEOUT_MS): Promise<void> {
+  /**
+   * Resolves when the session is ready; rejects `exited` when it exits first, `timeout` after
+   * `timeoutMs`. With `prompt`, only a shell's prompt mark (OSC 133 A, once settled) counts, not
+   * the quiet fallback: a startup file that waits for input (an update question, a passphrase)
+   * goes quiet without one.
+   */
+  whenReady(timeoutMs: number = WRITE_TIMEOUT_MS, prompt = false): Promise<void> {
     if (this._state === 'exited') return Promise.reject(this.exitedError());
-    if (this._ready) return Promise.resolve();
+    if (prompt ? this._promptReady : this._ready) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const waiter = {
+        prompt,
         resolve: () => {
           clearTimeout(timer);
           resolve();
@@ -428,13 +466,14 @@ export class HostedSession {
 
   /**
    * Types a line and presses Enter as one input task (`write` then `press('enter')`, with no
-   * queued input between them), once the session is ready. After the wait, `cancelled()` (when
-   * given) returning true types nothing; resolves whether anything was typed.
+   * queued input between them), once the session is ready (with `prompt`, once its shell showed a
+   * prompt mark: see `whenReady`). After the wait, `cancelled()` (when given) returning true types
+   * nothing; resolves whether anything was typed.
    */
-  writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean } = {}): Promise<boolean> {
+  writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean; prompt?: boolean } = {}): Promise<boolean> {
     let typed = false;
     return this.enqueue(async () => {
-      await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
+      await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS, options.prompt ?? false);
       if (options.cancelled?.()) return;
       const pty = await this.runningPty();
       pty.write(this.textData(text));

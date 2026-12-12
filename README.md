@@ -271,16 +271,21 @@ running in a session when Mindal quit, crashed or the machine restarted is typed
 that session's new shell (in the folder it was started in) and Enter is pressed. Only programs
 listed in `restore.commands` (by default `claude`) come back; one you exited before quitting
 does not. Command lines are saved only while `restore.enabled` is on: turning it on applies to
-programs started after that, not to one already running. If you run a command in the new shell
-before the saved line is typed, the saved line is not typed.
+programs started after that, not to one already running, and turning it off forgets the lines
+already saved. The saved line is typed at the new shell's first prompt; if a startup file asks
+something first (an update question, a passphrase), it waits until you answer and the prompt
+shows (up to a minute). If you run a command in the new shell before the saved line is typed,
+the saved line is not typed.
 
 A `claude` line comes back with its flags but without its prompt, as
 `claude <flags> --resume <id>` of the conversation that session last ran, so
 `claude --model opus "fix the tests"` returns as `claude --model opus --resume <id>`. A
-`claude attach …` line comes back as it was. Not restored: `claude -p`, `claude --cloud`, other
+`claude attach …` line comes back as it was. Not restored: `claude -p`, `claude --cloud`,
+`claude -w`/`--worktree` (it runs in a git worktree; resuming there is not supported), other
 `claude` subcommands, `claude` lines with a redirection (`> log`, `2>&1`), lines that chain
 commands (`&&`, `||`, `;`, `|`, `&`), and programs started with `--exec`. Each saved line is used
-once: one not typed at a start (restore off, no conversation) does not come back later. A
+once: one not typed at a start (restore off, no conversation) does not come back later, and one
+typed comes back again only if it runs (the shell reports it). A
 session's owner and input lock come back as they were, and the line is typed into a locked
 session all the same.
 

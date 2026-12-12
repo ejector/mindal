@@ -2,8 +2,9 @@
 # Mindal starts zsh with ZDOTDIR set to this folder and the user's own ZDOTDIR in
 # MINDAL_USER_ZDOTDIR (empty: HOME). Each startup file here loads the user's file of the same
 # name with their ZDOTDIR in place; .zshrc then adds the integration and puts ZDOTDIR back.
-# The nonce mindal.zsh sends with each command line (MINDAL_NONCE) is read and unset first, so no
-# program sees it.
+# The nonce mindal.zsh sends with each command line (MINDAL_NONCE) is read and unset first, so the
+# user's startup files, commands and their programs never get it (/etc/zshenv, which zsh reads
+# before this file, still sees it).
 if [[ -n ${MINDAL_NONCE-} ]]; then typeset -g __mindal_nonce=$MINDAL_NONCE; fi
 unset MINDAL_NONCE
 __mindal_zdotdir=$ZDOTDIR

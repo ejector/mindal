@@ -86,6 +86,14 @@ describe('keptLine', () => {
     expect(keptLine('claude -- --cloud', commands)).toBe('claude -- --cloud');
   });
 
+  it('drops claude -w/--worktree (Claude runs in a git worktree; resuming there is not documented)', () => {
+    expect(keptLine('claude -w', commands)).toBeNull();
+    expect(keptLine('claude -w feature "fix it"', commands)).toBeNull();
+    expect(keptLine('claude --model opus --worktree=feature', commands)).toBeNull();
+    expect(keptLine('claude -cw feature', commands)).toBeNull();
+    expect(keptLine('claude -- -w', commands)).toBe('claude -- -w');
+  });
+
   it('drops claude -p/--print anywhere among the options, also in a cluster', () => {
     expect(keptLine('claude -p "hi"', commands)).toBeNull();
     expect(keptLine('claude --model opus --print hi', commands)).toBeNull();

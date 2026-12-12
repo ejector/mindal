@@ -25,8 +25,8 @@ class FakePty implements PtyProcess {
   private dataListeners: Array<(d: string) => void> = [];
   private exitListeners: Array<(e: PtyExit) => void> = [];
   constructor(prompt = true) {
-    // The first prompt makes the session ready after the short quiet period.
-    if (prompt) setTimeout(() => this.output('$ '), 0);
+    // The first prompt (with its OSC 133 A mark) makes the session ready after the settle period.
+    if (prompt) setTimeout(() => this.prompt(), 0);
   }
   write(data: string | Buffer): void {
     this.written.push(String(data));
@@ -48,6 +48,10 @@ class FakePty implements PtyProcess {
   }
   output(data: string): void {
     for (const l of this.dataListeners) l(data);
+  }
+  /** The shell shows a prompt, with its OSC 133 A mark. */
+  prompt(): void {
+    this.output('\x1b]133;A\x07$ ');
   }
   /** The shell runs a line: its folder and prompt, then the line (OSC 633 E with the nonce) and its start. */
   run(line: string, cwd: string): void {
@@ -90,9 +94,9 @@ function writeSettings(s: Setup, enabled: boolean, commands?: string): void {
   writeFileSync(join(s.dataDir, 'settings.yaml'), `restore:\n  enabled: ${enabled}\n${commands ? `  commands: ${commands}\n` : ''}`);
 }
 
-/** A conversation file of Claude for the project folder. */
-function conversation(s: Setup, id: string): void {
-  const dir = join(s.config, 'projects', s.proj.replace(/[^a-zA-Z0-9]/g, '-'));
+/** A conversation file of Claude for the project folder (or another folder). */
+function conversation(s: Setup, id: string, folder = s.proj): void {
+  const dir = join(s.config, 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${id}.jsonl`), '{"type":"user"}\n');
 }
@@ -126,6 +130,8 @@ async function launch(s: Setup, prompt = true): Promise<{ core: Core; pty: FakeP
   const id = core.model.listSessions(undefined)[0]!.id;
   const pty = ptys[0]!;
   pty.nonce = core.host.get(id)!.nonce;
+  // Its first prompt comes before any line the test runs (a later A would end that line).
+  if (prompt) await core.host.get(id)!.whenReady(1000, true);
   return { core, pty, id, ptys };
 }
 
@@ -169,9 +175,52 @@ describe('typing the saved line after a restart', () => {
     // Kept until the decision; a typed line then replaces itself when the shell reports it.
     expect(savedFields(s, id)).toEqual({ restoreLine: { line: 'claude --model opus "fix it"', cwd: s.proj }, claudeSession: ID1 });
     expect(await typedAfterRestore(core, pty)).toBe(`claude --model opus --resume ${ID1}\r`);
+    // Typed: the saved line is used up, its Claude id kept for the resumed conversation.
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    expect(core.model.claudeSessionOf(id)).toBe(ID1);
     pty.run(`claude --model opus --resume ${ID1}`, s.proj);
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)?.line).toBe(`claude --model opus --resume ${ID1}`));
     expect(core.model.claudeSessionOf(id)).toBe(ID1);
+  });
+
+  it('a typed line the shell never reports is not typed again at the next launch', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const id = await firstRun(s, 'htop');
+    const second = await launch(s);
+    expect(await typedAfterRestore(second.core, second.pty)).toBe('htop\r');
+    expect(second.core.model.restoreLineOf(id)).toBeNull();
+    await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
+    await quit(second.core);
+    const third = await launch(s);
+    expect(await typedAfterRestore(third.core, third.pty)).toBe('');
+  });
+
+  it('finds the conversation file in another project folder (ids are unique)', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    await firstRun(s, 'claude --model opus', ID1);
+    conversation(s, ID1, join(s.proj, '.claude', 'worktrees', 'feature'));
+    const { core, pty } = await launch(s);
+    expect(await typedAfterRestore(core, pty)).toBe(`claude --model opus --resume ${ID1}\r`);
+  });
+
+  it('types nothing for a saved claude -w/--worktree line, and drops it', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    const first = await launch(s);
+    await quit(first.core);
+    // Saved by an older version, which kept such lines.
+    const file = join(s.dataDir, 'state.json');
+    const state = JSON.parse(readFileSync(file, 'utf8')) as { sessions: Array<{ id: string; restoreLine?: unknown; claudeSession?: unknown }> };
+    state.sessions[0]!.restoreLine = { line: 'claude -w feature', cwd: s.proj };
+    state.sessions[0]!.claudeSession = ID1;
+    writeFileSync(file, JSON.stringify(state));
+    conversation(s, ID1, join(s.proj, '.claude', 'worktrees', 'feature'));
+    const { core, pty, id } = await launch(s);
+    expect(await typedAfterRestore(core, pty)).toBe('');
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    expect(core.model.claudeSessionOf(id)).toBeNull();
   });
 
   it('comes back again after a second restart with no message in between: the id from the line\'s own --resume', async () => {
@@ -318,7 +367,7 @@ describe('the saved line until the decision', () => {
       await vi.waitFor(() => expect(writeLine).toHaveBeenCalledWith(`claude --model opus --resume ${ID1}`, expect.anything()));
       const shutdown = quit(second.core);
       // The prompt comes while the shutdown runs: nothing is typed once it has started.
-      second.pty.output('$ ');
+      second.pty.prompt();
       await shutdown;
       await second.core.whenRestored();
       expect(second.pty.written.join('')).toBe('');
@@ -332,6 +381,21 @@ describe('the saved line until the decision', () => {
     expect(await typedAfterRestore(third.core, third.pty)).toBe(`claude --model opus --resume ${ID1}\r`);
   });
 
+  it('waits for a prompt mark: a startup file that waits for input in a quiet shell gets nothing typed', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    await firstRun(s, 'htop');
+    const { core, pty, id } = await launch(s, false);
+    // A startup file asks a question: output, then quiet, with no prompt mark.
+    pty.output('Update now? [Y/n] ');
+    await core.host.get(id)!.whenReady(1000); // ready through the quiet fallback
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(pty.written.join('')).toBe('');
+    // The question is answered (by the user) and the shell shows its first prompt.
+    pty.prompt();
+    expect(await typedAfterRestore(core, pty)).toBe('htop\r');
+  });
+
   it('types nothing into a session closed before its first prompt, and logs nothing', async () => {
     const s = makeRoot();
     writeSettings(s, true, '[htop]');
@@ -340,7 +404,7 @@ describe('the saved line until the decision', () => {
     try {
       const { core, pty } = await launch(s, false);
       await core.dispatch('session.close', { session: id });
-      pty.output('$ ');
+      pty.prompt();
       await core.whenRestored();
       expect(pty.written.join('')).toBe('');
       expect(errors).not.toHaveBeenCalled();
@@ -424,6 +488,31 @@ describe('the saved line until the decision', () => {
       expect(core.model.claudeSessionOf(id)).toBeNull();
       await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
     }
+  });
+});
+
+describe('turning restore.enabled off', () => {
+  it('clears every saved line at once and types none still waiting', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const id = await firstRun(s, 'htop');
+    const { core, pty, ptys } = await launch(s, false);
+    const ws = core.model.listWorkspaces()[0]!;
+    const other = core.model.createSession({ workspace: ws.id });
+    const otherPty = ptys.at(-1)!;
+    otherPty.nonce = core.host.get(other.id)!.nonce;
+    otherPty.prompt(); // the restored shell shows none yet: its line still waits
+    await core.host.get(other.id)!.whenReady(1000, true);
+    otherPty.run('htop', s.proj);
+    await vi.waitFor(() => expect(core.model.restoreLineOf(other.id)?.line).toBe('htop'));
+    expect(core.model.restoreLineOf(id)?.line).toBe('htop');
+    writeSettings(s, false, '[htop]');
+    await vi.waitFor(() => expect(core.model.getSettings().values.restore.enabled).toBe(false));
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    expect(core.model.restoreLineOf(other.id)).toBeNull();
+    pty.prompt();
+    expect(await typedAfterRestore(core, pty)).toBe('');
+    await vi.waitFor(() => expect(savedFields(s, other.id)).toEqual({})); // saved after the debounce
   });
 });
 

@@ -140,7 +140,7 @@ sessions do not keep working:
 - This needs the status line `mindal setup claude` installs (it tells Mindal the Claude session
   id) and a child that got at least one message. Only a plain `claude [flags] [prompt]` line or
   a `claude attach …` line is typed again (and lines of other programs in `restore.commands`, as
-  typed); not `claude -p`, `claude --cloud`, other `claude` subcommands, a `claude` line with a
+  typed); not `claude -p`, `claude --cloud`, `claude -w`/`--worktree`, other `claude` subcommands, a `claude` line with a
   redirection (`>`, `<`) or chained lines (`&&`, `||`, `;`, `|`, `&`), nor a `claude` that had
   exited.
 - Otherwise the child is a plain shell again: start a new `claude` there if you still need it.

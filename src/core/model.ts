@@ -836,9 +836,11 @@ export class Model {
   /**
    * The app settings were read again (the core watches `settings.yaml`): kept and sent as
    * `settings.changed`, also when nothing changed, so every save of a file with errors shows them.
+   * With `restore.enabled` false, every session's restore line is cleared (Claude ids stay).
    */
   setSettings(state: SettingsState): void {
     this.settings = clone(state);
+    if (!this.settings.values.restore.enabled) for (const id of [...this.restoreLines.keys()]) this.setRestoreLine(id, null);
     this.emitEvent('settings.changed', this.settings);
   }
 

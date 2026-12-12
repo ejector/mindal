@@ -5,7 +5,9 @@
 # folder, and puts the folder with the `mindal` CLI first on PATH once the user's config has run
 # and at every prompt.
 
-# The nonce sent with each command line: kept in an unexported variable, so no program sees it.
+# The nonce sent with each command line: kept in an unexported variable, so the user's commands
+# and their programs never get it (conf.d snippets that fish sorts before this file still see
+# MINDAL_NONCE).
 if set -q MINDAL_NONCE
     set -g __mindal_nonce $MINDAL_NONCE
     set -e MINDAL_NONCE

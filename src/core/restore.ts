@@ -380,8 +380,12 @@ const CLAUDE_SUBCOMMANDS: ReadonlySet<string> = new Set([
  */
 const DROPPED_OPTIONS: ReadonlySet<string> = new Set(['--continue', '--resume', '--fork-session', '--session-id', '--from-pr', '--teleport']);
 
-/** Options whose line is not kept: they run the conversation elsewhere (a cloud session), not in a local file. */
-const UNKEPT_OPTIONS: ReadonlySet<string> = new Set(['--print', '--cloud']);
+/**
+ * Options whose line is not kept: they run the conversation elsewhere (a cloud session), not in a
+ * local file, or in another folder (`-w`/`--worktree`: a git worktree Claude creates or enters;
+ * how `--worktree <name> --resume <id>` behaves is not documented, so such a line is not restored).
+ */
+const UNKEPT_OPTIONS: ReadonlySet<string> = new Set(['--print', '--cloud', '--worktree']);
 
 /** One parsed argument of a `claude` line. */
 type ClaudeArg =
@@ -492,7 +496,7 @@ function claudeArgs(line: string, syntax: LineSyntax): ClaudeArg[] | null {
 
 /**
  * The line to keep for a restart, or null: an empty or chained line, a program not in `commands`,
- * `claude -p`/`--print`, `claude --cloud`, a `claude` line with a redirection (`> log`, `2>&1`),
+ * `claude -p`/`--print`, `claude --cloud`, `claude -w`/`--worktree`, a `claude` line with a redirection (`> log`, `2>&1`),
  * or a `claude` subcommand other than `attach`. A kept line is the line as typed, without the
  * spaces around it. `syntax` is the quoting of the session's shell.
  */

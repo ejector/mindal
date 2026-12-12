@@ -83,7 +83,7 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts`, `src/core/terminal-queries.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133/633 E, replies to terminal queries, exit | **implemented** |
-| Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): each takes the line's `LineSyntax` (`posix`: zsh, bash, fish quoting; `pwsh`: PowerShell's backtick escapes, `''`/`""` inside quotes, `\` a plain character, no `VAR=value` prefixes); a substitution (`$(…)`, `` `…` ``, PowerShell's `(…)`/`@(…)`) is part of its word, quotes and nesting followed; `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, `claude --cloud`, a `claude` line with an unquoted redirection, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>`, `--from-pr [value]`, `--teleport [session]` dropped, `--resume <id>` added; `claude attach …` unchanged; line continuations removed), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) ; `isClaudeAttachLine` (a `claude attach …` line, typed again as it is) | **implemented** |
+| Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): each takes the line's `LineSyntax` (`posix`: zsh, bash, fish quoting; `pwsh`: PowerShell's backtick escapes, `''`/`""` inside quotes, `\` a plain character, no `VAR=value` prefixes); a substitution (`$(…)`, `` `…` ``, PowerShell's `(…)`/`@(…)`) is part of its word, quotes and nesting followed; `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, `claude --cloud`, `claude -w`/`--worktree`, a `claude` line with an unquoted redirection, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>`, `--from-pr [value]`, `--teleport [session]` dropped, `--resume <id>` added; `claude attach …` unchanged; line continuations removed), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) ; `isClaudeAttachLine` (a `claude attach …` line, typed again as it is) | **implemented** |
 | Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim and `setup claude`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
@@ -278,10 +278,13 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
   (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
   user's startup files and at every prompt. Right before `C` each sends OSC 633
   `E;<line>;<nonce>`, the command line and the session's nonce, which each script reads from
-  `MINDAL_NONCE` and unsets before anything runs (bash at the top of `mindal.bash`, zsh in
-  `.zshenv`, fish in its vendor conf file); PowerShell runs its profiles before any command of its
-  own, so it gets the nonce in the `-Command` text that loads the script (`$global:__MindalNonce`),
-  never in the environment; so programs never see it; the command line is escaped as VS Code does (`\` → `\\`, `;` → `\x3b`, bytes below 0x20 → `\xNN`):
+  `MINDAL_NONCE` and unsets before the user's startup files run (bash at the top of
+  `mindal.bash`, zsh in `.zshenv`, fish in its vendor conf file); PowerShell runs its profiles
+  before any command of its own, so it gets the nonce in the `-Command` text that loads the
+  script (`$global:__MindalNonce`), never in the environment. So the user's commands and the
+  programs they run never get it; the shell's own startup files that come first do (`/etc/zshenv`,
+  Debian's `/etc/bash.bashrc`, fish `conf.d` snippets that sort before `mindal.fish`), and
+  PowerShell's command line shows in the process table to the user's own processes; the command line is escaped as VS Code does (`\` → `\\`, `;` → `\x3b`, bytes below 0x20 → `\xNN`):
   zsh preexec's `$1` (the line as typed, also with `hist_ignore_space`); bash, in the DEBUG
   trap, the history's last entry (`history 1`, number and `*` stripped, `HISTTIMEFORMAT` empty)
   when its number changed since the prompt (the line added an entry), else `$BASH_COMMAND` (only
@@ -1327,6 +1330,8 @@ its own files there too.
   after Ctrl+Z, keeps it too, and `fg`, `%…`, `bg`, `jobs` leave it as it is); `setExited` and a close
   drop both. A line started while `restore.enabled` is false is not kept (its prompt and
   `VAR=value` words never reach `state.json`); a kept `claude` line sets the Claude id either way.
+  `Model.setSettings` with `restore.enabled` false clears every session's restore line (Claude ids
+  stay).
   Exiting
   Mindal does not end them: from the start of the shutdown no command start or end changes them,
   the shutdown saves the state before it kills the shells, and a killed session reports nothing.
@@ -1345,19 +1350,25 @@ its own files there too.
   taken lines as they were. Each taken line is decided and typed in the background
   (`typeSavedLines`; `Core.whenRestored()` settles when they are done): a `claude` line (not
   `claude attach`) as `claudeResumeLine(line, id)` only when a Claude id was saved and
-  `<claudeConfigDir>/projects/<folder of the line's cwd, as claudeProjectDir computes it>/<id>.jsonl`
-  exists (a session Claude got no message in cannot be resumed), else nothing; a `claude attach`
-  line and other programs' lines as they were typed. `Core.typeLine(session, text, timeoutMs?)`
-  waits for the shell's first prompt (60 s for a restored shell: `RESTORE_READY_TIMEOUT_MS`),
-  then writes the text and Enter as one host input task (`HostedSession.writeLine`, no
-  `agentInput`), also into a session an agent locked; nothing is typed or dropped once the
-  shutdown has started (also when it starts during the wait), nothing is typed into a session
-  closed or exited meanwhile (no error logged), nothing into a session where a command started
-  since startup (the user ran one first; per-session `commandStarts`: the taken line and Claude id
-  are dropped), and another failure is logged and keeps the line but drops its Claude id.
-  A typed line reports itself (OSC 633 E) and so replaces the session's restore line, a `claude`
-  resume line with the id it names, so it comes back after a second restart with no Claude report
-  in between.
+  `<id>.jsonl` exists in
+  `<claudeConfigDir>/projects/<folder of the line's cwd, as claudeProjectDir computes it>/`, or
+  else in any `<claudeConfigDir>/projects/*/` (ids are UUIDs; a session Claude got no message in
+  cannot be resumed), else nothing; a `claude attach` line and other programs' lines as they were
+  typed. A restored shell's line waits for its first prompt mark (`HostedSession.writeLine` with
+  `prompt`: `whenReady(timeoutMs, true)` counts only a settled OSC 133 A, never the quiet
+  fallback, so a startup file that waits for input gets nothing typed; 60 s:
+  `RESTORE_READY_TIMEOUT_MS`), then the text and Enter go as one host input task (no
+  `agentInput`), also into a session an agent locked. `Core.typeLine(session, text, timeoutMs?)`
+  does the same after the usual readiness. Nothing is typed or dropped once the shutdown has
+  started (also when it starts during the wait), nothing is typed into a session closed or exited
+  meanwhile (no error logged), nothing once `restore.enabled` was turned off, nothing into a
+  session where a command started since startup (the user ran one first; per-session
+  `commandStarts`: the taken line and Claude id are dropped), and another failure (no prompt mark
+  in time) is logged and keeps the line but drops its Claude id. A typed line is dropped at once
+  (its Claude id kept for a `claude` resume line), so a line the shell never runs is not typed
+  again at the next launch; the typed line reports itself (OSC 633 E) and so becomes the
+  session's restore line again, a `claude` resume line with the id it names, so it comes back
+  after a second restart with no Claude report in between.
 - Restore per session: a new headless terminal gets the snapshot, `ESC[0m`, then
   `\r\n── restarted · <YYYY-MM-DD HH:mm> ──\r\n` (local time). Shell sessions that were running
   get a new shell in their last cwd (home fallback), title cleared. On Windows a process started
