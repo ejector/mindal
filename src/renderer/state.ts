@@ -1,7 +1,9 @@
-// The window's copy of the Model (workspaces and sessions in sidebar order) and its selection.
-// Filled from `app.state` and kept current by Model events. No DOM here (unit-tested).
-import type { EventMessage, Session, SessionId, Workspace, WorkspaceId } from '../core/types';
+// The window's copy of the Model (workspaces with their splits, and sessions in sidebar order) and
+// its selection. Filled from `app.state` and kept current by Model events. No DOM here
+// (unit-tested).
+import type { EventMessage, Session, SessionId, Split, Workspace, WorkspaceId } from '../core/types';
 import type { WindowState } from '../preload/messages';
+import { paneAfterClose, panesFor, splitOf, type PaneLayout } from './split-layout';
 import { shownAs, visibleSessions } from './tree';
 
 export class AppState {
@@ -93,15 +95,25 @@ export class AppState {
   }
 
   /**
-   * Removes a session; a selected one passes the selection to the session that takes its place,
-   * or, when that one is hidden under a folded session, to the visible row it is under.
+   * Removes a session. A selected one in a split that keeps other panes passes the selection to
+   * its neighbour pane (right, else left), so the rest of the split stays shown, even when that
+   * pane's row is under a folded session. The Model sends `session.closed` before the
+   * `workspace.updated` that drops the session from its split, so the split is still known here.
+   * Otherwise the selection passes to the session that takes its place, or, when that one is
+   * hidden under a folded session, to the visible row it is under.
    */
   private removeSession(id: SessionId): void {
-    if (!this.sessions.has(id)) return;
+    const removed = this.sessions.get(id);
+    if (!removed) return;
     const before = this.flat();
     const index = before.findIndex((s) => s.id === id);
+    const split = splitOf(this.workspaces.get(removed.workspace)?.splits ?? [], id);
     this.sessions.delete(id);
-    if (this._selected === id) {
+    const pane = this._selected === id && split ? paneAfterClose(split.sessions, id, (sid) => this.sessions.has(sid)) : null;
+    if (pane !== null) {
+      this._selected = pane;
+      this._selectedWorkspace = removed.workspace;
+    } else if (this._selected === id) {
       const after = before.filter((s) => s.id !== id);
       const next = after[Math.min(Math.max(index, 0), after.length - 1)];
       this._selected = next ? shownAs(this.sessionsOf(next.workspace), next.id) : null;
@@ -161,6 +173,24 @@ export class AppState {
 
   session(id: SessionId): Session | undefined {
     return this.sessions.get(id);
+  }
+
+  /** The split a session is a pane of (from its workspace's `splits`), or undefined. */
+  splitOf(id: SessionId): Split | undefined {
+    const session = this.sessions.get(id);
+    if (!session) return undefined;
+    return splitOf(this.workspaces.get(session.workspace)?.splits ?? [], id);
+  }
+
+  /**
+   * The panes the terminal area shows for a session (by default the selected one): its split's
+   * known sessions left to right with their widths, or the session alone; nothing without one.
+   */
+  panes(id: SessionId | null = this._selected): PaneLayout {
+    const session = id === null ? undefined : this.sessions.get(id);
+    if (!session) return { split: null, panes: [] };
+    const splits = this.workspaces.get(session.workspace)?.splits ?? [];
+    return panesFor(splits, session.id, (sid) => this.sessions.get(sid)?.workspace === session.workspace);
   }
 
   /** A workspace's sessions in sidebar order. */

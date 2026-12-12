@@ -31,8 +31,9 @@ window draws under the selected session's terminal; plan in
 font, size, theme and zoom, notifications and the badge, and the restore of command lines after
 a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions in
 `docs/plans/2026-12-11-v0-2-features.md`). Splits (several sessions side by side; plan and
-decisions in `docs/plans/2026-12-12-splits.md`): in the Model, `state.json`, the dispatch and
-the CLI (`session new --split-of`, `session unsplit`) so far.
+decisions in `docs/plans/2026-12-12-splits.md`): in the Model, `state.json`, the dispatch,
+the CLI (`session new --split-of`, `session unsplit`) and the window's state (`state.ts`,
+`split-layout.ts`) so far.
 
 ## Processes
 
@@ -96,7 +97,7 @@ the CLI (`session new --split-of`, `session unsplit`) so far.
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Attention | `src/main/attention.ts`, `src/main/index.ts`, `src/renderer/badge-image.ts` | system notifications when a session not looked at becomes a status `notifications.statuses` lists, their click (show, focus, select), the badge with the number of blocked and done sessions; the rules and `AttentionWatch` without Electron values | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close question's texts, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
-| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the session tree's rows (`tree.ts`), dragging rows to reorder (`drag-order.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`) |
+| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the session tree's rows (`tree.ts`), dragging rows to reorder (`drag-order.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`), the panes a selection shows and the widths a divider drag gives (`split-layout.ts`; the panes are not drawn yet) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`); where a hook or status line report goes (`report-target.ts`: background routing, stale run ids); `bar report`'s plan detection (`claude-plan.ts`) and bar template (`src/core/bar-template.ts`, no Node APIs; `bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there) |
 
 ## Model
@@ -860,9 +861,20 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 - **Renderer** (`src/renderer/`): `AppState` (`state.ts`) holds the workspaces and sessions in
   sidebar order from `app.state` (events that arrive before it are applied on top), applies
   events, and keeps the selection: the first session at start; a closed selected session passes
-  it to the session that takes its place in the sidebar order; a window without a selection
-  selects the first session that appears; sessions created elsewhere do not take it. The
-  selected workspace (where new sessions go) is the selected session's or the one clicked.
+  it to its neighbour pane when it was in a split that keeps other panes (right, else left; the
+  split is still known then, as `session.closed` comes before the `workspace.updated` that drops
+  the session from it), else to the session that takes its place in the sidebar order; a window
+  without a selection selects the first session that appears; sessions created elsewhere do not
+  take it. The selected workspace (where new sessions go) is the selected session's or the one
+  clicked. Each workspace keeps its `splits` (from `app.state` and `workspace.updated`):
+  `splitOf(session)` and `panes(session?)` give the split a session is in and the panes the
+  terminal area shows for it. Split layout (`split-layout.ts`, DOM-free): `panesFor` (the
+  selected session's split, its known sessions left to right with their widths scaled to sum
+  to 1, or the session alone when it is in none or fewer than 2 of its panes are known),
+  `stepPane` (next/previous pane, wrapping), `paneAfterClose` (right neighbour, else left) and
+  `dragSizes` (a divider drag in CSS px from the sizes at the press: only the two panes beside it
+  change, each kept at least `MIN_PANE_WIDTH` = 100 px, capped at half the width divided by the
+  pane count so any number of panes can be dragged).
   `Sidebar` (`sidebar.ts`) renders workspaces (name, `+` new session, `×` close) and sessions
   (name, title as secondary text, `×` close; exited sessions dimmed); click selects, double-click
   renames inline (Enter or leaving the field saves, Esc cancels; renders wait while a name is
