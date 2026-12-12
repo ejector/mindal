@@ -913,7 +913,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   shown, so the sidebar returns to it when the window grows again; a missing or invalid saved
   value gives 240. The shown terminals refit through `TerminalArea`'s `ResizeObserver`; during
   a drag their column changes are paced (`ColumnPacer` in `column-pacer.ts`, DOM-free, like VS
-  Code's `TerminalResizeDebouncer`): at most one per 100 ms, the rows at once, and the final
+  Code's `TerminalResizeDebouncer`): at most one per 100 ms (the shown terminals are fitted in
+  one pass, and a pass's column changes count as one, so they all change together), the rows at once, and the final
   size at once when the drag ends, so the scrollback reflows (in the window and in main's
   headless terminal) and the program's SIGWINCH redraws do not run on every animation frame.
   The sash has `touch-action: none` (a touch or pen drag is not taken over by a pan gesture),
@@ -940,8 +941,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   in the terminal), the move sets the panes' widths live from `dragSizes` (the sizes at the press,
   the pointer's movement in CSS px, the width the panes share), with the column changes paced by
   the same `ColumnPacer` as the sidebar's drag; the release sends `split.resize` (nothing for a
-  press without movement), and the drag's widths stay shown until it is answered (the Model's
-  `workspace.updated` comes first). Each pane's terminal view (xterm.js with the fit addon and
+  press without horizontal movement), and the drag's widths stay shown until it is answered (the
+  Model's `workspace.updated` comes first). No drag starts while the window does not show every
+  session of the split (`split.resize` takes a size for each). Panes clip their content
+  (`overflow: hidden`). Each pane's terminal view (xterm.js with the fit addon and
   the WebGL renderer, falling back to the DOM renderer when WebGL fails or its context is lost) is
   fitted before its first snapshot (so main's terminal already has the pane's size), sends size
   changes (`session.resize`) and keystrokes (`session.input`), and re-attaches on `resync`. One

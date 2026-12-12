@@ -24,7 +24,7 @@ interface Drag {
 export class SplitSash {
   readonly element: HTMLDivElement;
   /** The pane this divider follows (0-based), left to right. */
-  index: number;
+  readonly index: number;
   private drag: Drag | null = null;
 
   constructor(
@@ -46,11 +46,6 @@ export class SplitSash {
     sash.addEventListener('pointerup', (event) => this.end(event.pointerId));
     sash.addEventListener('pointercancel', (event) => this.end(event.pointerId));
     sash.addEventListener('lostpointercapture', (event) => this.end(event.pointerId));
-  }
-
-  /** Whether a drag of this divider is in progress. */
-  get dragging(): boolean {
-    return this.drag !== null;
   }
 
   private start(event: PointerEvent): void {

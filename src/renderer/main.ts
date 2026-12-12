@@ -50,6 +50,7 @@ const terminals = new TerminalArea(terminalElement, {
   activate: (session) => {
     if (state.selected !== session) actions.selectSession(session, false);
   },
+  splitOf: (session) => state.splitOf(session),
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
 });
 

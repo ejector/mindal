@@ -3,9 +3,10 @@
 // nothing; each pane has its terminal, its bar and its sidebar status; selecting any pane shows the
 // whole split; typing goes to the focused pane, a click in a pane's terminal focuses and selects
 // it, a file dropped on a pane goes to its session (and focuses it); a divider drag changes the
-// widths and column counts, kept over a relaunch; closing a pane gives its width to the others;
-// `session unsplit` shows the selected session alone or drops an unselected pane from the shown
-// split; a blocked unfocused pane stays blocked until it is focused.
+// widths and column counts, kept over a relaunch, and a press without horizontal movement changes
+// nothing; closing a pane gives its width to the others; `session unsplit` shows the selected
+// session alone or drops an unselected pane from the shown split; a blocked unfocused pane stays
+// blocked until it is focused; a sidebar drag refits every shown pane while it goes on.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -221,6 +222,18 @@ test('a divider drag changes the widths and column counts, kept over a relaunch;
     .toBeGreaterThan(0.4);
   await screenshot(window, 'split-dragged');
 
+  // A press on a divider that moves only up and down changes nothing: the Model keeps the sizes.
+  const splitSizes = async () => (await mindalJson<Array<{ splits: Array<{ sizes: number[] }> }>>(dataDir, ['workspace', 'list']))[0]?.splits[0]?.sizes;
+  const sizesBefore = await splitSizes();
+  const sash = (await window.locator('.split-sash').nth(0).boundingBox())!;
+  await window.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2);
+  await window.mouse.down();
+  await window.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2 + 30, { steps: 3 });
+  await window.mouse.up();
+  await window.locator('.split-sash').nth(1).click();
+  expect(await splitSizes()).toEqual(sizesBefore);
+  expect((await paneWidths(window)).map((w, i) => Math.abs(w - after[i]!) <= 1)).toEqual([true, true, true]);
+
   // A relaunch shows the split with the same widths.
   await launched.close(); // the data folder stays: it was given to launchApp
   launched = await launchApp({ dataDir });
@@ -284,8 +297,10 @@ test('blocked on an unfocused pane stays until that pane is focused', async () =
   expect((await mindal(dataDir, ['status', 'set', a.id, 'blocked'])).code).toBe(0);
   const status = sessionRow(window, 'a').locator('.status');
   await expect(status).toHaveAttribute('data-state', 'blocked');
-  // Shown, but not focused: it stays blocked.
-  await window.waitForTimeout(500);
+  // Shown, but not focused: it stays blocked. The focused pane's own `done` comes later and is
+  // seen at once (back to idle), so the window has handled `a`'s status by then.
+  expect((await mindal(dataDir, ['status', 'set', shell, 'done'])).code).toBe(0);
+  await expect.poll(async () => (await mindalJson<Session[]>(dataDir, ['session', 'list'])).find((s) => s.id === shell)?.status.state).toBe('idle');
   await expect(status).toHaveAttribute('data-state', 'blocked');
   const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
   expect(sessions.find((s) => s.id === a.id)?.status.state).toBe('blocked');
@@ -295,4 +310,30 @@ test('blocked on an unfocused pane stays until that pane is focused', async () =
   await pane(window, a.id).locator('.xterm-screen').click();
   await expect.poll(() => selectedSession(window)).toBe(a.id);
   await expect(status).toHaveAttribute('data-state', 'idle');
+});
+
+test('a sidebar drag refits every shown pane while it goes on', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const a = await newSession(dataDir, 'a', '--split-of', shell);
+  await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
+  await expectTerminalText(window, a.id, new RegExp(`${PROMPT}$`));
+  const both = async () => [await cols(window, shell), await cols(window, a.id)];
+  await expect.poll(async () => new Set(await both()).size).toBe(1);
+  const before = await both();
+
+  // Held at 160 px right of the sidebar's border: both panes narrow before the release.
+  const at = await window.evaluate(() => {
+    const box = document.querySelector('#sidebar')!.getBoundingClientRect();
+    return { x: box.right - 0.5, y: box.top + box.height / 2 };
+  });
+  await window.mouse.move(at.x, at.y);
+  await window.mouse.down();
+  await window.mouse.move(at.x + 80, at.y, { steps: 5 });
+  await window.mouse.move(at.x + 160, at.y, { steps: 5 });
+  await expect.poll(async () => (await both()).map((c, i) => c! < before[i]!)).toEqual([true, true]);
+  await screenshot(window, 'split-sidebar-drag');
+  await window.mouse.up();
+  await expect.poll(async () => new Set(await both()).size).toBe(1);
 });

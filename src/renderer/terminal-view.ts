@@ -21,7 +21,7 @@ import { Terminal } from '@xterm/xterm';
 import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
 import { swallowQueries } from '../core/terminal-queries';
 import { DARK_THEME } from '../core/terminal-theme';
-import type { BarItem, SessionId, SplitId } from '../core/types';
+import type { BarItem, SessionId, Split, SplitId } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
 import type { TerminalLook } from './app-settings';
 import { ColumnPacer } from './column-pacer';
@@ -47,6 +47,8 @@ export interface AreaOptions extends TerminalOptions {
   barOf(session: SessionId): readonly BarItem[];
   /** A click or the keyboard focus went into the session's pane. */
   activate(session: SessionId): void;
+  /** The split a session is a pane of (a drag needs every pane of it shown). */
+  splitOf(session: SessionId): Split | undefined;
   /** A divider drag ended with new widths for the split (`split.resize`); settles once answered. */
   resizeSplit(split: SplitId, sizes: number[]): Promise<unknown>;
 }
@@ -490,8 +492,11 @@ export class TerminalArea {
     return this.layout.panes.map((pane) => this.panes.get(pane.session)).filter((pane): pane is Pane => pane !== undefined);
   }
 
+  /** Fits every shown terminal in one pass: while paced, their columns change together. */
   private fitShown(): void {
-    for (const pane of this.shownPanes()) pane.view.fit();
+    this.columns.pass(() => {
+      for (const pane of this.shownPanes()) pane.view.fit();
+    });
   }
 
   /** The shown pane an event's target is in. */
@@ -528,6 +533,9 @@ export class TerminalArea {
         const paths = [...(event.dataTransfer?.files ?? [])].map((file) => window.mindal.pathForFile(file));
         const text = droppedPathsText(paths, window.mindal.platform);
         if (text === '') return;
+        // Selected directly: a drop from another app comes while the window is inactive, when
+        // the focus (and so focusin) may not move until the window is activated.
+        this.options.activate(pane.view.session);
         pane.view.input(text);
         pane.view.focus();
       },
@@ -619,8 +627,12 @@ export class TerminalArea {
     const split = this.layout.split;
     const panes = this.shownPanes();
     if (split === null || index + 1 >= panes.length) return false;
-    const widthPx = panes.reduce((sum, pane) => sum + pane.element.getBoundingClientRect().width, 0);
     const sessions = this.layout.panes.map((pane) => pane.session);
+    // `split.resize` takes a size for every session of the split: no drag while the window does
+    // not know them all (they are not all shown).
+    const whole = this.options.splitOf(sessions[0]!);
+    if (whole?.id !== split || !sameSessions(whole.sessions, sessions)) return false;
+    const widthPx = panes.reduce((sum, pane) => sum + pane.element.getBoundingClientRect().width, 0);
     const startSizes = this.override?.sizes ?? this.layout.panes.map((pane) => pane.size);
     this.drag = { split, sessions, startSizes, widthPx };
     this.override = { split, sessions, sizes: startSizes };
@@ -631,7 +643,9 @@ export class TerminalArea {
   private moveDrag(index: number, deltaPx: number): void {
     const drag = this.drag;
     if (drag === null || this.override === null) return;
-    this.override.sizes = dragSizes(drag.startSizes, index, deltaPx, drag.widthPx);
+    // Back where it was pressed: the sizes at the press themselves (normalising them again could
+    // change their last bit, and the release would then send them).
+    this.override.sizes = deltaPx === 0 ? drag.startSizes : dragSizes(drag.startSizes, index, deltaPx, drag.widthPx);
     this.applySizes();
   }
 
