@@ -29,6 +29,7 @@ mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
 mindal session close <s>            # kills its processes
+mindal session unsplit <s>          # takes it out of its split (see Splits below)
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
@@ -121,6 +122,34 @@ mindal session wait "$S" --status done,blocked --timeout 540
 ```
 
 Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
+
+## Splits: helpers side by side
+
+The window can show several sessions side by side in a split (panes left to right). Each pane is
+an ordinary session with its own sidebar row, status, bar and ID. Open a helper in a split of
+your own session with `--split-of`:
+
+```sh
+S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SESSION_ID" --name tester)
+```
+
+- Split only when the user wants to watch several agents work side by side (they asked for it,
+  or the work is a few agents they follow), not for every helper: each pane narrows the user's
+  own terminal. Keep a split to a few panes.
+- `--split-of <s>` puts the new session right after `<s>` in its split (or makes a new split of
+  the two). So to keep your helpers left to right in creation order, split the next one off the
+  last helper (`--split-of "$S"`), not off your own session again.
+- It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
+  a name in `--workspace`, and a session of another workspace is an error.
+- When a helper is done, close it (`mindal session close "$S"`) or take it out of the split
+  (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). Closing or
+  unsplitting gives its width to the other panes; a split left with one session ends.
+- `--json` of `session list` and `session new` gives each session `split` (`sp_…`, or null when
+  it is in none) and `splitPlace` (its 1-based place from the left, or null).
+- Agent commands never change which session the window shows or where the user's keyboard goes:
+  only `session select` does. A `--split-of` the user is looking at (your own session while it is
+  shown) adds the pane next to it at once; any other split shows when the user selects one of its
+  sessions.
 
 ## After a restart of Mindal
 

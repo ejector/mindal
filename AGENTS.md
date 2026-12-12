@@ -23,6 +23,9 @@ read them and wait for their statuses, which the sidebar shows.
 - 0.2.0 features (restore of Claude sessions after a restart, notifications and the badge,
   terminal font, size, theme and zoom, the session tree, `session select`) plan and decisions:
   [`docs/plans/2026-12-11-v0-2-features.md`](docs/plans/2026-12-11-v0-2-features.md)
+- Splits (several sessions side by side: `session new --split-of`, `session unsplit`, Split
+  Session, the pane focus keys, dividers, the sidebar's split marks) plan and decisions:
+  [`docs/plans/2026-12-12-splits.md`](docs/plans/2026-12-12-splits.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
