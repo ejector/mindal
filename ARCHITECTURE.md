@@ -1330,8 +1330,12 @@ its own files there too.
   after Ctrl+Z, keeps it too, and `fg`, `%…`, `bg`, `jobs` leave it as it is); `setExited` and a close
   drop both. A line started while `restore.enabled` is false is not kept (its prompt and
   `VAR=value` words never reach `state.json`); a kept `claude` line sets the Claude id either way.
-  `Model.setSettings` with `restore.enabled` false clears every session's restore line (Claude ids
-  stay).
+  `Model.setSettings` with `restoreOff` clears every session's restore line (Claude ids stay):
+  the core passes `restoreTurnedOff(state)` (`settings.ts`), true only when `restore.enabled` is
+  false as the user set it, not a default put in for broken YAML, an unreadable file, a root or
+  `restore` that is not a map or a wrong value (a typo forgets no line). `Model.isLoaded(id,
+  'line' | 'claudeId')` says whether a session's value is still the one `Model.load` read (any
+  `setRestoreLine` / `setClaudeSession` for it ends that, also one with the same value).
   Exiting
   Mindal does not end them: from the start of the shutdown no command start or end changes them,
   the shutdown saves the state before it kills the shells, and a killed session reports nothing.
@@ -1342,7 +1346,9 @@ its own files there too.
   `restore.enabled` is true, the lines of the shells restored now are taken with their Claude ids
   (`takeSavedLines`) and stay in the Model until the decision below; every other session's restore
   line and Claude id (restore off, exec sessions, exited sessions, shells without a line) are
-  dropped before the state is saved. A saved line is used once: one not typed (no id, no
+  dropped before the state is saved. When `restore.enabled` is false only because
+  `settings.yaml` has a problem (`restoreTurnedOff` false), the restored shells' lines and ids
+  stay as they are, not typed, for a later launch. A saved line is used once: one not typed (no id, no
   conversation file, its program no longer in `restore.commands`) is dropped at the decision and
   never comes back at a later launch, and so is the Claude id of a session whose line is not a
   `claude` resume line, so a new shell does not count as holding that Claude session. A quit,
@@ -1361,10 +1367,15 @@ its own files there too.
   `agentInput`), also into a session an agent locked. `Core.typeLine(session, text, timeoutMs?)`
   does the same after the usual readiness. Nothing is typed or dropped once the shutdown has
   started (also when it starts during the wait), nothing is typed into a session closed or exited
-  meanwhile (no error logged), nothing once `restore.enabled` was turned off, nothing into a
-  session where a command started since startup (the user ran one first; per-session
-  `commandStarts`: the taken line and Claude id are dropped), and another failure (no prompt mark
-  in time) is logged and keeps the line but drops its Claude id. A typed line is dropped at once
+  meanwhile (no error logged), nothing once the user turned `restore.enabled` off, nothing into a
+  shell Mindal does not inject (`SessionHost.injectsShells` false: it shows no prompt mark; the
+  line and Claude id are dropped), nothing into a session where a command started since startup
+  (the user ran one first; per-session `commandStarts`: the taken line and Claude id are
+  dropped), and another failure (no prompt mark in time) is logged and drops the line and its
+  Claude id (one attempt). Each drop removes a value only while `Model.isLoaded` says it is still
+  the loaded one, so a line the user started again, or an id Claude reported, stays. The wait for
+  the prompt mark comes before the line joins the session's input queue, so agent writes and
+  key presses do not wait behind it. A typed line is dropped at once
   (its Claude id kept for a `claude` resume line), so a line the shell never runs is not typed
   again at the next launch; the typed line reports itself (OSC 633 E) and so becomes the
   session's restore line again, a `claude` resume line with the id it names, so it comes back

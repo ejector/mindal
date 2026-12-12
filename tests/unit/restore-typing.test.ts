@@ -64,6 +64,9 @@ class FakePty implements PtyProcess {
   }
 }
 
+/** A shell Mindal injects (its prompt marks are what the saved lines wait for); the fake PTY plays it. */
+const SHELL = '/bin/bash';
+
 const roots: string[] = [];
 const cores: Core[] = [];
 
@@ -105,7 +108,7 @@ function conversation(s: Setup, id: string, folder = s.proj): void {
  * Starts a core over the setup's data folder; its one session's (first) PTY. With `prompt` false,
  * the shells show no prompt until the test outputs one.
  */
-async function launch(s: Setup, prompt = true): Promise<{ core: Core; pty: FakePty; id: SessionId; ptys: FakePty[] }> {
+async function launch(s: Setup, prompt = true, shell = SHELL): Promise<{ core: Core; pty: FakePty; id: SessionId; ptys: FakePty[] }> {
   const ptys: FakePty[] = [];
   const backend: PtyBackend = {
     spawn: (_options: PtySpawnOptions) => {
@@ -119,7 +122,7 @@ async function launch(s: Setup, prompt = true): Promise<{ core: Core; pty: FakeP
     home: join(s.root, 'home'),
     claudeConfigDir: s.config,
     backend,
-    shellOverride: '/bin/sh',
+    shellOverride: shell,
     shellEnv: {},
     loginEnv: {},
     snapshotIntervalMs: 60_000,
@@ -337,7 +340,7 @@ describe('typing the saved line after a restart', () => {
       home: join(s.root, 'home'),
       claudeConfigDir: s.config,
       backend: { spawn: () => (ptys.push(new FakePty()), ptys.at(-1)!) },
-      shellOverride: '/bin/sh',
+      shellOverride: SHELL,
       shellEnv: {},
       loginEnv: {},
       snapshotIntervalMs: 60_000,
@@ -385,15 +388,64 @@ describe('the saved line until the decision', () => {
     const s = makeRoot();
     writeSettings(s, true, '[htop]');
     await firstRun(s, 'htop');
-    const { core, pty, id } = await launch(s, false);
-    // A startup file asks a question: output, then quiet, with no prompt mark.
-    pty.output('Update now? [Y/n] ');
-    await core.host.get(id)!.whenReady(1000); // ready through the quiet fallback
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const writeLine = vi.spyOn(HostedSession.prototype, 'writeLine');
+    try {
+      const { core, pty, id } = await launch(s, false);
+      await vi.waitFor(() => expect(writeLine).toHaveBeenCalledWith('htop', expect.anything()));
+      // A startup file asks a question: output, then quiet, with no prompt mark.
+      pty.output('Update now? [Y/n] ');
+      const hosted = core.host.get(id)!;
+      await hosted.whenReady(1000); // ready through the quiet fallback
+      // Still no prompt mark (a zero timeout checks the state now), so the line still waits.
+      await expect(hosted.whenReady(0, true)).rejects.toThrow(MindalError);
+      expect(pty.written.join('')).toBe('');
+      // The question is answered (by the user) and the shell shows its first prompt.
+      pty.prompt();
+      expect(await typedAfterRestore(core, pty)).toBe('htop\r');
+    } finally {
+      writeLine.mockRestore();
+    }
+  });
+
+  it('agent input does not wait behind a saved line waiting for its prompt mark', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    await firstRun(s, 'htop');
+    const writeLine = vi.spyOn(HostedSession.prototype, 'writeLine');
+    try {
+      const { core, pty, id } = await launch(s, false);
+      await vi.waitFor(() => expect(writeLine).toHaveBeenCalledWith('htop', expect.anything()));
+      pty.output('Update now? [Y/n] ');
+      // The quiet fallback makes the session ready for an agent; the saved line still waits.
+      await core.host.get(id)!.write('y');
+      expect(pty.written.join('')).toBe('y');
+      pty.prompt();
+      expect(await typedAfterRestore(core, pty)).toBe('yhtop\r');
+    } finally {
+      writeLine.mockRestore();
+    }
+  });
+
+  it('types nothing into a shell Mindal does not inject (it shows no prompt mark), and drops the line', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const id = await firstRun(s, 'htop');
+    const { core, pty } = await launch(s, true, '/bin/sh');
+    expect(await typedAfterRestore(core, pty)).toBe('');
+    expect(core.model.restoreLineOf(id)).toBeNull();
+    await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
+  });
+
+  it('keeps the line the user started again before the saved one was typed', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const id = await firstRun(s, 'htop');
+    const { core, pty } = await launch(s, false);
+    // The user types the same line before the restored shell's first prompt settles.
+    pty.run('htop', s.proj);
+    await core.whenRestored();
     expect(pty.written.join('')).toBe('');
-    // The question is answered (by the user) and the shell shows its first prompt.
-    pty.prompt();
-    expect(await typedAfterRestore(core, pty)).toBe('htop\r');
+    expect(core.model.restoreLineOf(id)).toEqual({ line: 'htop', cwd: s.proj });
   });
 
   it('types nothing into a session closed before its first prompt, and logs nothing', async () => {
@@ -428,7 +480,7 @@ describe('the saved line until the decision', () => {
     await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
   });
 
-  it('a failed typing keeps the line but drops its Claude id, and is logged', async () => {
+  it('a failed typing drops the line and its Claude id, and is logged', async () => {
     const s = makeRoot();
     writeSettings(s, true);
     const id = await firstRun(s, 'claude --model opus', ID1);
@@ -439,8 +491,10 @@ describe('the saved line until the decision', () => {
       const { core } = await launch(s);
       await core.whenRestored();
       expect(errors).toHaveBeenCalledTimes(1);
-      expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: s.proj });
+      // One attempt: a shell that showed no prompt mark this time does not wait again next time.
+      expect(core.model.restoreLineOf(id)).toBeNull();
       expect(core.model.claudeSessionOf(id)).toBeNull();
+      await vi.waitFor(() => expect(savedFields(s, id)).toEqual({})); // saved after the debounce
     } finally {
       errors.mockRestore();
       writeLine.mockRestore();
@@ -513,6 +567,38 @@ describe('turning restore.enabled off', () => {
     pty.prompt();
     expect(await typedAfterRestore(core, pty)).toBe('');
     await vi.waitFor(() => expect(savedFields(s, other.id)).toEqual({})); // saved after the debounce
+  });
+
+  it('a settings file with a problem is not "off": a running shell keeps its line', async () => {
+    const s = makeRoot();
+    writeSettings(s, true, '[htop]');
+    const { core, pty, id } = await launch(s);
+    pty.run('htop', s.proj);
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)?.line).toBe('htop'));
+    for (const broken of ['restore:\n  enabled: yes\n', 'restore: [\n', 'restore: on\n']) {
+      writeFileSync(join(s.dataDir, 'settings.yaml'), broken);
+      await vi.waitFor(() => expect(core.model.getSettings().errors.join()).toMatch(/^settings\.yaml: .*(defaults are|false is) used$/));
+      expect(core.model.restoreLineOf(id)?.line).toBe('htop');
+      writeSettings(s, true, '[htop]');
+      await vi.waitFor(() => expect(core.model.getSettings().errors).toEqual([]));
+    }
+    writeSettings(s, false, '[htop]');
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
+  });
+
+  it('a launch whose settings file has a problem types nothing and keeps the saved lines for the next launch', async () => {
+    const s = makeRoot();
+    writeSettings(s, true);
+    const id = await firstRun(s, 'claude --model opus', ID1);
+    conversation(s, ID1);
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: yes\n');
+    const broken = await launch(s);
+    expect(await typedAfterRestore(broken.core, broken.pty)).toBe('');
+    expect(savedFields(s, id)).toEqual({ restoreLine: { line: 'claude --model opus', cwd: s.proj }, claudeSession: ID1 });
+    await quit(broken.core);
+    writeSettings(s, true);
+    const fixed = await launch(s);
+    expect(await typedAfterRestore(fixed.core, fixed.pty)).toBe(`claude --model opus --resume ${ID1}\r`);
   });
 });
 

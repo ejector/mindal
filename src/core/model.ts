@@ -272,6 +272,12 @@ export class Model {
    * from its start to its end. Not in the wire shape or events; saved in `state.json`.
    */
   private readonly restoreLines = new Map<SessionId, RestoreLine>();
+  /**
+   * Sessions whose restore line (`line`) or Claude id (`claudeId`) is still the one `load` read:
+   * any `setRestoreLine` or `setClaudeSession` call for the session ends that, also one that sets
+   * the same value (a command started, a status line reported).
+   */
+  private readonly loadedFields = new Map<SessionId, { line: boolean; claudeId: boolean }>();
   private readonly onSavedChange: (id: SessionId) => void;
   /**
    * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
@@ -330,6 +336,7 @@ export class Model {
       this.reported.set(saved.id, null);
       if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
       if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
+      this.loadedFields.set(saved.id, { line: true, claudeId: true });
     }
   }
 
@@ -660,6 +667,7 @@ export class Model {
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
     this.restoreLines.delete(id);
+    this.loadedFields.delete(id);
     this.retired.add(id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
     this.emitEvent('session.closed', s);
@@ -780,6 +788,8 @@ export class Model {
   setClaudeSession(id: SessionId, claudeId: string | null): void {
     const s = this.sessions.get(id);
     if (!s) return;
+    const loaded = this.loadedFields.get(id);
+    if (loaded) loaded.claudeId = false;
     const before = this.claudeSessions.get(id);
     this.claudeSessions.delete(id);
     if (claudeId !== null && isClaudeSessionId(claudeId) && s.state !== 'exited') this.claudeSessions.set(id, claudeId);
@@ -798,6 +808,8 @@ export class Model {
   setRestoreLine(id: SessionId, restoreLine: RestoreLine | null): void {
     const s = this.sessions.get(id);
     if (!s) return;
+    const loaded = this.loadedFields.get(id);
+    if (loaded) loaded.line = false;
     const before = this.restoreLines.get(id);
     if (restoreLine === null || s.state === 'exited') {
       if (!before) return;
@@ -807,6 +819,14 @@ export class Model {
       this.restoreLines.set(id, { line: restoreLine.line, cwd: restoreLine.cwd });
     }
     this.onSavedChange(id);
+  }
+
+  /**
+   * Whether a session's restore line (`line`) or Claude id (`claudeId`) is still the one the saved
+   * state held at startup: nothing set it since (see `loadedFields`).
+   */
+  isLoaded(id: SessionId, field: 'line' | 'claudeId'): boolean {
+    return this.loadedFields.get(id)?.[field] ?? false;
   }
 
   /** The command line a restart would type again into a session, or null. */
@@ -836,11 +856,13 @@ export class Model {
   /**
    * The app settings were read again (the core watches `settings.yaml`): kept and sent as
    * `settings.changed`, also when nothing changed, so every save of a file with errors shows them.
-   * With `restore.enabled` false, every session's restore line is cleared (Claude ids stay).
+   * With `restoreOff` (the user turned `restore.enabled` off: see `restoreTurnedOff`; a false that a
+   * problem of the file put in does not count), every session's restore line is cleared (Claude
+   * ids stay).
    */
-  setSettings(state: SettingsState): void {
+  setSettings(state: SettingsState, options: { restoreOff?: boolean } = {}): void {
     this.settings = clone(state);
-    if (!this.settings.values.restore.enabled) for (const id of [...this.restoreLines.keys()]) this.setRestoreLine(id, null);
+    if (options.restoreOff) for (const id of [...this.restoreLines.keys()]) this.setRestoreLine(id, null);
     this.emitEvent('settings.changed', this.settings);
   }
 
@@ -868,6 +890,7 @@ export class Model {
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
     this.restoreLines.delete(id);
+    this.loadedFields.delete(id);
     if (s.bar.length > 0) {
       s.bar = [];
       this.emitEvent('session.bar', s);

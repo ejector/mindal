@@ -23,7 +23,7 @@ import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeS
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
-import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
+import { ensureSettingsFile, linkTarget, readSettings, restoreTurnedOff, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -390,10 +390,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * is used once; the shell's OSC 633 E of the typed line saves it again), its Claude id kept for a
    * resume line. Lines are split with the quoting of the session's shell.
    * Nothing is typed or dropped once the shutdown has started, nothing is typed into a session
-   * closed or exited meanwhile, nothing once `restore.enabled` was turned off, and nothing into a
-   * session where a command has started since startup (the user ran one first: the taken line and
-   * its Claude id are dropped). Another failure (no prompt mark in `RESTORE_READY_TIMEOUT_MS`) is
-   * logged; its line is kept, its Claude id dropped (the shell holds no Claude session).
+   * closed or exited meanwhile, nothing once the user turned `restore.enabled` off, nothing into a
+   * shell Mindal does not inject (it never shows a prompt mark), and nothing into a session where a
+   * command has started since startup (the user ran one first: the taken line and its Claude id are
+   * dropped unless that command set them again). Another failure (no prompt mark in
+   * `RESTORE_READY_TIMEOUT_MS`) is logged and drops the line and its Claude id: a saved line gets
+   * one attempt. Each drop removes a value only while it is still the one loaded at startup
+   * (`Model.isLoaded`): a command the user started, or Claude's report, keeps its own.
    */
   const typeSavedLines = async (lines: readonly SavedLine[]): Promise<void> => {
     let configDir: Promise<string> | null = null;
@@ -401,7 +404,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       lines.map(async (saved) => {
         const { session, line, claudeId } = saved;
         const starts = commandStarts.get(session) ?? 0;
-        const started = (): boolean => (commandStarts.get(session) ?? 0) !== starts || !model.getSettings().values.restore.enabled;
+        const started = (): boolean => (commandStarts.get(session) ?? 0) !== starts || restoreTurnedOff(model.getSettings());
         try {
           const syntax = syntaxOf(session);
           let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands, syntax) === null ? null : line.line;
@@ -411,7 +414,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
             text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir, syntax);
           }
           if (stopping || !host.get(session)) return;
-          if (started()) text = null;
+          if (started() || !host.injectsShells) text = null;
           if (text === null || !resumes) dropTaken(model, saved, { line: text === null, claudeId: true });
           if (text === null) return;
           const typed = await typeLine(session, text, { timeoutMs: RESTORE_READY_TIMEOUT_MS, cancelled: started, prompt: true });
@@ -420,7 +423,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           dropTaken(model, saved, { line: true, claudeId: !typed });
         } catch (error) {
           if (stopping || !host.get(session) || (error instanceof MindalError && error.code === 'exited')) return;
-          dropTaken(model, saved, { line: false, claudeId: true });
+          dropTaken(model, saved, { line: true, claudeId: true });
           console.error(`Mindal: typing the saved line of ${session} failed:`, error);
         }
       }),
@@ -475,7 +478,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const applySettings = (): void => {
     const state = readSettings(dataDir);
     terminalTheme = state.terminalTheme;
-    model.setSettings(state);
+    model.setSettings(state, { restoreOff: restoreTurnedOff(state) });
     settingsWatcher.watchTheme(themeFileName(state.values));
   };
   const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
@@ -497,7 +500,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
         }
       }
-      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, model.getSettings().values.restore.enabled);
+      const settings = model.getSettings();
+      const mode = settings.values.restore.enabled ? 'type' : restoreTurnedOff(settings) ? 'drop' : 'keep';
+      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, mode);
     } else {
       // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
       if (loaded.kind === 'missing') persistence.pruneSnapshots([]);
@@ -879,16 +884,25 @@ interface SavedLine {
 }
 
 /**
- * Each saved line is used once: when `restore.enabled` is true, the lines of the shells restored
- * now are taken with their Claude ids and stay in the Model until `typeSavedLines` decides about
- * them; every other session's line and Claude id are dropped now (a new shell runs neither; a line
- * typed again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
+ * Each saved line is used once: with `type` (`restore.enabled` true), the lines of the shells
+ * restored now are taken with their Claude ids and stay in the Model until `typeSavedLines` decides
+ * about them; every other session's line and Claude id are dropped now (a new shell runs neither; a
+ * line typed again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
+ * With `drop` (the user turned restore off) every line and id is dropped. With `keep` (false only
+ * because `settings.yaml` has a problem: see `restoreTurnedOff`), the restored shells' lines and ids
+ * stay as they are, not typed, for a launch whose settings can be read.
  */
-function takeSavedLines(model: Model, sessions: ReadonlyArray<{ id: SessionId }>, newShell: ReadonlySet<SessionId>, enabled: boolean): SavedLine[] {
+function takeSavedLines(
+  model: Model,
+  sessions: ReadonlyArray<{ id: SessionId }>,
+  newShell: ReadonlySet<SessionId>,
+  mode: 'type' | 'drop' | 'keep',
+): SavedLine[] {
   const taken: SavedLine[] = [];
   for (const { id } of sessions) {
     const line = model.restoreLineOf(id);
-    if (enabled && line && newShell.has(id)) {
+    if (mode === 'keep' && line && newShell.has(id)) continue;
+    if (mode === 'type' && line && newShell.has(id)) {
       taken.push({ session: id, line, claudeId: model.claudeSessionOf(id) });
       continue;
     }
@@ -900,12 +914,12 @@ function takeSavedLines(model: Model, sessions: ReadonlyArray<{ id: SessionId }>
 
 /**
  * Drops from the Model a taken line (`line`) and its Claude id (`claudeId`); each only while it is
- * still the one taken (the shell may have started another line, or Claude reported another id).
+ * still the one loaded at startup (`Model.isLoaded`): a command started in the shell since, the
+ * same line included, or a Claude report set its own.
  */
 function dropTaken(model: Model, saved: SavedLine, drop: { line: boolean; claudeId: boolean }): void {
-  const now = model.restoreLineOf(saved.session);
-  if (drop.line && now !== null && now.line === saved.line.line && now.cwd === saved.line.cwd) model.setRestoreLine(saved.session, null);
-  if (drop.claudeId && saved.claudeId !== null && model.claudeSessionOf(saved.session) === saved.claudeId) model.setClaudeSession(saved.session, null);
+  if (drop.line && model.isLoaded(saved.session, 'line')) model.setRestoreLine(saved.session, null);
+  if (drop.claudeId && saved.claudeId !== null && model.isLoaded(saved.session, 'claudeId')) model.setClaudeSession(saved.session, null);
 }
 
 /**

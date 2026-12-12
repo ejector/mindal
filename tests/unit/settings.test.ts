@@ -12,6 +12,7 @@ import {
   linkTarget,
   parseSettings,
   readSettings,
+  restoreTurnedOff,
   SETTINGS,
   setSettingInText,
   settingsPath,
@@ -498,6 +499,23 @@ describe('linkTarget', () => {
     expect(ensureSettingsFile(dir)).toBe(true);
     expect(lstatSync(settingsPath(dir)).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
+  });
+});
+
+describe('restoreTurnedOff', () => {
+  it('is true only for a false the file sets, or the default of a file or section without a problem', () => {
+    expect(restoreTurnedOff(parseSettings(''))).toBe(true);
+    expect(restoreTurnedOff(parseSettings('restore:\n  enabled: false\n'))).toBe(true);
+    expect(restoreTurnedOff(parseSettings('bar:\n  height: 1\n'))).toBe(true);
+    // Another key's problem does not hide the choice.
+    expect(restoreTurnedOff(parseSettings('restore:\n  enabled: false\nbar:\n  height: x\nnope: 1\n'))).toBe(true);
+    expect(restoreTurnedOff(parseSettings('restore:\n  enabled: true\n'))).toBe(false);
+    // A default put in for a problem is not the user's choice.
+    for (const text of ['restore:\n  enabled: yes\n', 'restore: [\n', 'restore: on\n', '- a\n']) {
+      expect(restoreTurnedOff(parseSettings(text))).toBe(false);
+    }
+    const unreadable = { ...parseSettings(''), errors: ['settings.yaml: EACCES: permission denied; the defaults are used'] };
+    expect(restoreTurnedOff(unreadable)).toBe(false);
   });
 });
 

@@ -27,7 +27,7 @@ mindal session new --workspace demo --name worker   # prints the session ID; run
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
-mindal session move <s> --after <other-s>   # only inside its own workspace
+mindal session move <s> --after <other-s>   # only among its siblings (same parent)
 mindal session close <s>            # kills its processes
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions

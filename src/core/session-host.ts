@@ -467,13 +467,16 @@ export class HostedSession {
   /**
    * Types a line and presses Enter as one input task (`write` then `press('enter')`, with no
    * queued input between them), once the session is ready (with `prompt`, once its shell showed a
-   * prompt mark: see `whenReady`). After the wait, `cancelled()` (when given) returning true types
-   * nothing; resolves whether anything was typed.
+   * prompt mark: see `whenReady`). The wait for a prompt mark comes before the line joins the input
+   * queue, so agent input does not wait behind it. After the wait, `cancelled()` (when given)
+   * returning true types nothing; resolves whether anything was typed.
    */
-  writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean; prompt?: boolean } = {}): Promise<boolean> {
+  async writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean; prompt?: boolean } = {}): Promise<boolean> {
+    const timeoutMs = options.timeoutMs ?? WRITE_TIMEOUT_MS;
+    if (options.prompt) await this.whenReady(timeoutMs, true);
     let typed = false;
     return this.enqueue(async () => {
-      await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS, options.prompt ?? false);
+      await this.whenReady(timeoutMs);
       if (options.cancelled?.()) return;
       const pty = await this.runningPty();
       pty.write(this.textData(text));
@@ -811,6 +814,15 @@ export class SessionHost {
   /** The kind of the configured shell (null when unknown). */
   get shellKind(): IntegratedShell | null {
     return shellKind(this.options.shell.file);
+  }
+
+  /**
+   * Whether new shells get Mindal's shell integration, and so report their prompts (OSC 133 A)
+   * and command lines: a shell Mindal does not inject (an unknown shell, unknown arguments) does not.
+   */
+  get injectsShells(): boolean {
+    const dir = this.options.shellIntegrationDir;
+    return !!dir && shellIntegration(this.options.shell, {}, dir, this.platform).injected;
   }
 
   get(id: SessionId): HostedSession | undefined {

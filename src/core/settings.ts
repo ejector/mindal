@@ -184,6 +184,20 @@ function readRegularFile(path: string): string | null {
   }
 }
 
+/**
+ * Whether `restore.enabled` is false as the user set it: read from the file, or the default of a
+ * file or section that does not set it. False is not the user's choice when a problem put the
+ * default in its place (broken YAML, an unreadable file, a root or `restore` that is not a map, a
+ * wrong `restore.enabled` value): restore lines must not be dropped for a typo.
+ */
+export function restoreTurnedOff(state: Pick<SettingsState, 'values' | 'errors'>): boolean {
+  if (state.values.restore.enabled) return false;
+  const file = `${SETTINGS_FILE}: `;
+  return !state.errors.some(
+    (e) => e.startsWith(file) && (e.endsWith('; the defaults are used') || e.startsWith(`${file}restore must be a map`) || e.startsWith(`${file}restore.enabled must be `)),
+  );
+}
+
 /** The settings in use: the file's, the defaults without a file, the defaults and an error when it cannot be read; the theme file read. */
 export function readSettings(dataDir: string): SettingsState {
   let state: SettingsState;
