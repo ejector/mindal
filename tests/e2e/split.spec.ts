@@ -6,9 +6,12 @@
 // widths and column counts, kept over a relaunch, and a press without horizontal movement changes
 // nothing; closing a pane gives its width to the others; `session unsplit` shows the selected
 // session alone or drops an unselected pane from the shown split; a blocked unfocused pane stays
-// blocked until it is focused; a sidebar drag refits every shown pane while it goes on.
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// blocked until it is focused; a sidebar drag refits every shown pane while it goes on. The user's
+// split commands: Cmd+\ (Ctrl+Shift+5) opens a focused pane in the session's folder, the pane keys
+// move the focus (wrapping), Alt+Right reaches the program when no split is shown, and the
+// sidebar's context menu splits a session and moves one out of its split.
+import { realpathSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
@@ -31,7 +34,14 @@ import {
   terminalText,
   typeCommand,
   type LaunchedApp,
+  windows,
 } from './helpers';
+
+const mac = process.platform === 'darwin';
+/** Split Session, Focus Next Pane and Focus Previous Pane as Playwright presses them. */
+const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
+const NEXT_PANE = mac ? 'Alt+Meta+ArrowRight' : 'Alt+ArrowRight';
+const PREVIOUS_PANE = mac ? 'Alt+Meta+ArrowLeft' : 'Alt+ArrowLeft';
 
 let launched: LaunchedApp | null = null;
 const extraDirs: string[] = [];
@@ -63,6 +73,30 @@ function cols(window: Page, session: string): Promise<number | null> {
 /** The pane of a session in the window. */
 function pane(window: Page, session: string) {
   return window.locator(`.pane[data-session="${session}"]`);
+}
+
+/** A session's sidebar row, by ID (split-off sessions share the default name). */
+function rowOf(window: Page, session: string) {
+  return window.locator(`.session[data-id="${session}"]`);
+}
+
+/** The sessions of the default workspace in sidebar order. */
+async function sessions(dataDir: string): Promise<Session[]> {
+  return mindalJson<Session[]>(dataDir, ['session', 'list']);
+}
+
+/** The page-drawn context menu (`MINDAL_TEST_PAGE_MENU=1`). */
+function contextMenu(window: Page) {
+  return window.locator('.context-menu');
+}
+
+/** Right-clicks a session's row and picks an item of its context menu by label. */
+async function pickFromRowMenu(window: Page, session: string, label: string, labels?: string[]): Promise<void> {
+  await rowOf(window, session).locator('.session-name').click({ button: 'right' });
+  await expect(contextMenu(window)).toBeVisible();
+  if (labels) expect(await contextMenu(window).locator('.menu-label').allTextContents()).toEqual(labels);
+  await contextMenu(window).locator('.context-menu-entry', { hasText: new RegExp(`^${label}$`) }).click();
+  await expect(contextMenu(window)).toHaveCount(0);
 }
 
 /** Drags the divider right of pane `index` (0-based) by `dx` CSS px. */
@@ -336,4 +370,127 @@ test('a sidebar drag refits every shown pane while it goes on', async () => {
   await screenshot(window, 'split-sidebar-drag');
   await window.mouse.up();
   await expect.poll(async () => new Set(await both()).size).toBe(1);
+});
+
+test('Cmd+\\ (Ctrl+Shift+5) opens a focused pane in the folder of the selected session; the pane keys move the focus, wrapping', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+
+  // The session's current folder (OSC 7), not the workspace's.
+  const dir = realpathSync(tempDir('mindal-e2e-split-cwd-'));
+  extraDirs.push(dir);
+  await typeCommand(launched, `cd '${dir}'`);
+  await expect.poll(async () => (await sessions(dataDir)).find((s) => s.id === shell)?.cwd ?? '').toContain(basename(dir));
+  const folder = (await sessions(dataDir)).find((s) => s.id === shell)!.cwd;
+
+  await window.keyboard.press(SPLIT_KEY);
+  await expect.poll(async () => (await shownPanes(window)).length).toBe(2);
+  const first = (await shownPanes(window))[1]!;
+  expect((await shownPanes(window))[0]).toBe(shell);
+  await expect.poll(() => selectedSession(window)).toBe(first);
+  await expect.poll(() => focusedPane(window)).toBe(first);
+  await expect(pane(window, first)).toHaveClass(/focused/);
+  const created = (await sessions(dataDir)).find((s) => s.id === first)!;
+  expect(created).toMatchObject({ cwd: folder, parent: null, mode: 'shell', splitPlace: 2 });
+  expect(created.split).toMatch(/^sp_/);
+  // Typing goes to the new pane, which runs in that folder.
+  await expectTerminalText(window, first, new RegExp(`${PROMPT}$`), windows ? 20_000 : 10_000);
+  await typeCommand(launched, 'pwd');
+  // The narrow pane wraps the long path.
+  await expect.poll(async () => (await terminalText(window, first)).replace(/\n/g, '')).toContain(basename(dir));
+  await screenshot(window, 'split-shortcut');
+
+  // Next / previous pane, wrapping around.
+  await window.keyboard.press(NEXT_PANE);
+  await expect.poll(() => selectedSession(window)).toBe(shell);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  expect(await shownPanes(window)).toEqual([shell, first]);
+  await window.keyboard.press(NEXT_PANE);
+  await expect.poll(() => focusedPane(window)).toBe(first);
+  await window.keyboard.press(PREVIOUS_PANE);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+
+  // A split of the left pane opens right of it: in the split and in the sidebar.
+  await window.keyboard.press(SPLIT_KEY);
+  await expect.poll(async () => (await shownPanes(window)).length).toBe(3);
+  const second = (await shownPanes(window))[1]!;
+  expect(await shownPanes(window)).toEqual([shell, second, first]);
+  await expect.poll(() => focusedPane(window)).toBe(second);
+  expect((await sessions(dataDir)).map((s) => s.id)).toEqual([shell, second, first]);
+  await window.keyboard.press(PREVIOUS_PANE);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  await window.keyboard.press(PREVIOUS_PANE);
+  await expect.poll(() => focusedPane(window)).toBe(first);
+  expect(await selectedSession(window)).toBe(first);
+  await expect(window.locator('.session.selected')).toHaveAttribute('data-id', first);
+});
+
+test('Alt+Right reaches the program when no split is shown', async () => {
+  test.skip(windows, 'cat -v is a POSIX tool');
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  await typeCommand(launched, "printf 'rea''dy\\n'; cat -v");
+  await expectTerminalText(window, shell, /^ready$/m);
+  // xterm.js sends ESC [ 1 ; 3 C (ESC f on macOS); `cat -v` prints the ESC as ^[.
+  await window.keyboard.press('Alt+ArrowRight');
+  await window.keyboard.type('x');
+  await window.keyboard.press('Enter');
+  await expectTerminalText(window, shell, /^\^\[(\[1;3C|f)x$/m);
+  expect(await shownPanes(window)).toEqual([shell]);
+  expect(await selectedSession(window)).toBe(shell);
+
+  // With a split shown, Alt+Right is the app's off macOS (the next pane); on macOS still the program's.
+  const a = await newSession(dataDir, 'a', '--split-of', shell);
+  await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  const escapes = async () => (await terminalText(window, shell)).match(/\^\[/g)?.length ?? 0;
+  const before = await escapes();
+  await window.keyboard.press('Alt+ArrowRight');
+  if (mac) {
+    await window.keyboard.type('y');
+    await window.keyboard.press('Enter');
+    await expectTerminalText(window, shell, /^\^\[(\[1;3C|f)y$/m);
+    expect(await selectedSession(window)).toBe(shell);
+  } else {
+    await expect.poll(() => focusedPane(window)).toBe(a.id);
+    expect(await selectedSession(window)).toBe(a.id);
+    // The program got nothing.
+    expect(await escapes()).toBe(before);
+  }
+  await pane(window, shell).locator('.xterm-screen').click();
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  await window.keyboard.press('Control+C');
+});
+
+test("the sidebar's context menu splits a session and moves one out of its split", async () => {
+  launched = await launchApp({ env: { MINDAL_TEST_PAGE_MENU: '1' } });
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+
+  // Split Session: a focused pane right of it.
+  await pickFromRowMenu(window, shell, 'Split Session', ['Rename…', 'Split Session', 'Close Session', 'Claude Sessions']);
+  await expect.poll(async () => (await shownPanes(window)).length).toBe(2);
+  const split = (await shownPanes(window))[1]!;
+  await expect.poll(() => selectedSession(window)).toBe(split);
+  await expect.poll(() => focusedPane(window)).toBe(split);
+  const b = await newSession(dataDir, 'b', '--split-of', split);
+  await expect.poll(() => shownPanes(window)).toEqual([shell, split, b.id]);
+
+  // Move Out of Split on the selected session: it shows alone, focused; the rest stays a split.
+  await pickFromRowMenu(window, split, 'Move Out of Split', ['Rename…', 'Split Session', 'Move Out of Split', 'Close Session', 'Claude Sessions']);
+  await expect.poll(() => shownPanes(window)).toEqual([split]);
+  expect(await selectedSession(window)).toBe(split);
+  await expect.poll(() => focusedPane(window)).toBe(split);
+  expect((await sessions(dataDir)).find((s) => s.id === split)).toMatchObject({ split: null, splitPlace: null, state: 'running' });
+  await screenshot(window, 'split-move-out');
+  await rowOf(window, shell).click();
+  await expect.poll(() => shownPanes(window)).toEqual([shell, b.id]);
+
+  // On an unselected pane: the shown split loses it (a split of one ends), the selection stays.
+  await pickFromRowMenu(window, b.id, 'Move Out of Split');
+  await expect.poll(() => shownPanes(window)).toEqual([shell]);
+  expect(await selectedSession(window)).toBe(shell);
+  await expect(window.locator('.split-sash')).toHaveCount(0);
 });

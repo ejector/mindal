@@ -40,6 +40,8 @@ export const DEFAULT_LOOK: TerminalLook = { fontFamily: DEFAULT_TERMINAL_FONT_FA
 export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
   isLocked(session: SessionId): boolean;
+  /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
+  splitShown(): boolean;
 }
 
 export interface AreaOptions extends TerminalOptions {
@@ -162,7 +164,7 @@ export class TerminalView {
     // scrolls to the bottom and flashes the lock line like any key); xterm.js gets neither the
     // keydown nor the keypress, so it sends no `\r`.
     this.terminal.attachCustomKeyEventHandler((event) => {
-      if (isAppShortcut(event, window.mindal.platform)) return false;
+      if (isAppShortcut(event, window.mindal.platform, this.options.splitShown())) return false;
       const data = keyInput(event);
       if (data === null) return true;
       if (event.type === 'keydown') {

@@ -31,7 +31,7 @@
 import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
-import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
+import { CONTEXT_ITEM, sessionMenu, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
 import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
 import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
@@ -45,6 +45,10 @@ export interface SidebarActions {
   newSession(workspace: WorkspaceId): void;
   newWorkspace(): void;
   closeSession(id: SessionId): void;
+  /** A new shell pane right of the session, in a split with it: selected and focused. */
+  splitSession(id: SessionId): void;
+  /** Takes the session out of its split (it keeps running). */
+  unsplitSession(id: SessionId): void;
   closeWorkspace(id: WorkspaceId): void;
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
@@ -553,7 +557,7 @@ export class Sidebar {
       const rows = await withTimeout(this.actions.claudeSessions(target), CLAUDE_ROWS_TIMEOUT_MS, []);
       // A newer menu opened, the item is being renamed or an agent closed it while main answered.
       if (open !== this.contextOpens || this.editing || !exists()) return;
-      const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;
+      const base = kind === 'session' ? sessionMenu(this.state.splitOf(id) !== undefined) : WORKSPACE_MENU;
       picked = await this.actions.contextMenu([...base, ...claudeSubmenu(rows, Date.now())], x, y);
     } finally {
       // Only the latest open owns the outline; a newer one has moved it to its own row.
@@ -575,6 +579,12 @@ export class Sidebar {
         break;
       case CONTEXT_ITEM.sessionRename:
         this.startRename('session', id);
+        break;
+      case CONTEXT_ITEM.sessionSplit:
+        this.actions.splitSession(id);
+        break;
+      case CONTEXT_ITEM.sessionUnsplit:
+        this.actions.unsplitSession(id);
         break;
       case CONTEXT_ITEM.sessionClose:
         this.actions.closeSession(id);

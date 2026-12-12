@@ -19,6 +19,7 @@ import { drawBadge } from './badge-image';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
+import { stepPane } from './split-layout';
 import { Sidebar } from './sidebar';
 import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
@@ -52,7 +53,13 @@ const terminals = new TerminalArea(terminalElement, {
   },
   splitOf: (session) => state.splitOf(session),
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
+  splitShown,
 });
+
+/** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
+function splitShown(): boolean {
+  return state.panes().split !== null;
+}
 
 /** A short message at the bottom of the window (a failed action). */
 const errorBar = document.createElement('div');
@@ -219,6 +226,19 @@ const actions = {
     state.select(session.id);
     terminals.focus();
   },
+  /** A new shell pane right of a session (in its folder), selected and focused. */
+  async splitSession(id: SessionId | null = state.selected): Promise<void> {
+    if (id === null) return;
+    const session = await run<Session>('app.splitSession', { session: id });
+    if (!session) return;
+    state.upsertSession(session);
+    state.select(session.id);
+    terminals.focus();
+  },
+  /** Takes a session out of its split: it is shown alone when it is the selected one. */
+  unsplitSession(id: SessionId): void {
+    void run('session.unsplit', { session: id });
+  },
   async newWorkspace(): Promise<void> {
     const created = await run<{ workspace: Workspace; session: Session } | null>('workspace.new');
     if (!created) return;
@@ -288,6 +308,7 @@ const sidebar = new Sidebar(
     ...actions,
     newSession: (workspace) => void actions.newSession(workspace),
     newWorkspace: () => void actions.newWorkspace(),
+    splitSession: (id) => void actions.splitSession(id),
     contextMenu,
     async claudeSessions(target) {
       return (await api.invoke<{ rows: ClaudeSessionOffer[] }>('app.claudeSessions', target)).rows;
@@ -377,6 +398,19 @@ function runCommand(command: AppCommand): void {
     case 'view.zoomReset':
       if (zoom.reset()) applyLook();
       break;
+    case 'session.split':
+      void actions.splitSession();
+      break;
+    case 'pane.next':
+    case 'pane.previous': {
+      // Only within a shown split (the menu's accelerator may fire without one: nothing happens).
+      const layout = state.panes();
+      if (layout.split === null) break;
+      const panes = layout.panes.map((pane) => pane.session);
+      const id = stepPane(panes, state.selected, command.command === 'pane.next' ? 1 : -1);
+      if (id !== null) actions.selectSession(id);
+      break;
+    }
     case 'session.nextAttention': {
       // Also a session under a folded one: its parents unfold.
       const id = nextAttention(state.flat(), state.selected);
@@ -437,7 +471,7 @@ void pageMenuAnswer.then((menu) => {
 window.addEventListener(
   'keydown',
   (event) => {
-    const command = commandFor(event, api.platform);
+    const command = commandFor(event, api.platform, splitShown());
     if (!command) return;
     event.preventDefault();
     event.stopPropagation();

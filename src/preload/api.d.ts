@@ -11,7 +11,7 @@ export interface MindalApi {
    * Runs a method in main: the core's methods (as the agent API) and the window's own
    * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
    * `app.windowState`, `app.viewState`, `app.badgeImage`, `app.closeSession`, `app.closeWorkspace`, `app.contextMenu`,
-   * `app.claudeSessions`, `app.resumeClaude`, `app.newClaude`, `session.snapshot`, `session.resize`,
+   * `app.claudeSessions`, `app.resumeClaude`, `app.newClaude`, `app.splitSession`, `session.snapshot`, `session.resize`,
    * `session.input`, `workspace.new`).
    * Rejects with an `Error` whose `code` is the protocol error code.
    */

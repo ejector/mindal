@@ -5,7 +5,8 @@
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
 //   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions` (the folder's recent Claude
 //   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume` / `claude attach`
-//   in the background after the session is chosen) and `app.newClaude` (type `claude` the same way). `session.input`
+//   in the background after the session is chosen) and `app.newClaude` (type `claude` the same way),
+//   `app.splitSession` (a shell session beside a session, in a split with it). `session.input`
 //   honours the agent lock: a locked session drops the user's input (focus reports aside), and
 //   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
 //   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
@@ -292,6 +293,8 @@ export class WindowBridge {
         return this.resumeClaude(params);
       case 'app.newClaude':
         return this.newClaude(params);
+      case 'app.splitSession':
+        return this.splitSession(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -608,6 +611,19 @@ export class WindowBridge {
     const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
     for (const key of keys) await this.core.host.get(session)?.press(key);
     if (windowsPwsh) await new Promise((resolve) => setTimeout(resolve, ESC_PAUSE_MS));
+  }
+
+  /**
+   * `app.splitSession {session}`: a new shell session in that session's current folder (its
+   * workspace's when it has none), right after it in the sidebar with the same parent (`after`)
+   * and right after it in its split, or in a new split with it (`splitOf`). The window selects it.
+   */
+  private splitSession(params: Params): Session {
+    const session = this.core.model.resolveSession(params);
+    const workspace = this.core.model.getWorkspace(session.workspace);
+    if (!workspace) throw new MindalError('not_found', `Workspace not found: ${session.workspace}`);
+    const cwd = session.cwd || workspace.cwd;
+    return this.core.model.createSession({ workspace: workspace.id, cwd, after: session.id, splitOf: session.id });
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
