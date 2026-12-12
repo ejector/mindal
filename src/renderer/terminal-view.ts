@@ -572,6 +572,8 @@ export class TerminalArea {
       pane.bar.show([]);
     }
     this.layout = layout;
+    // In a shown split the focused pane is outlined (`styles.css`); a session alone has no outline.
+    this.container.classList.toggle('split-shown', layout.split !== null && ids.length >= 2);
     if (this.override && (this.override.split !== layout.split || !sameSessions(this.override.sessions, ids))) this.override = null;
     // First every pane in place and sized (a pane's width depends on the others'), with its bar
     // (a new terminal fits to the height its bar leaves), then each terminal shown and fitted.

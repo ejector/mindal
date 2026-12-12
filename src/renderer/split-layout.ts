@@ -104,3 +104,16 @@ export function dragSizes(startSizes: readonly number[], divider: number, deltaP
   out[divider + 1] = (pair - leftPx) / widthPx;
   return normalized(out);
 }
+
+/**
+ * The sidebar's split numbers: each session of a split mapped to its split's 1-based place in
+ * its workspace's `splits`, so the members of each split can be told apart wherever their rows
+ * are.
+ */
+export function splitNumbers(splits: readonly Split[]): Map<SessionId, number> {
+  const numbers = new Map<SessionId, number>();
+  splits.forEach((split, i) => {
+    for (const id of split.sessions) if (!numbers.has(id)) numbers.set(id, i + 1);
+  });
+  return numbers;
+}

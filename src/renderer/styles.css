@@ -19,6 +19,8 @@
   --selected: #37373d;
   --selected-focus: #04395e;
   --accent: #3794ff;
+  /* The rows of the shown split: lighter than the sidebar, darker than a hovered row. */
+  --split-shown: #2a2a2c;
   /* The sash's line: a light grey, quieter than --accent in a terminal app. */
   --sash-hover: #9d9d9d;
   --error: #f14c4c;
@@ -384,6 +386,11 @@ body {
   display: none;
 }
 
+/* The rows of the split the terminal area shows (before :hover and .selected, which win). */
+.session.in-shown-split {
+  background: var(--split-shown);
+}
+
 .workspace-row:hover,
 .session:hover {
   background: var(--hover);
@@ -417,6 +424,39 @@ body {
 .session.context-target {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
+}
+
+/* A session in a split: a small two-pane icon and the split's number in its workspace. Right of
+   the status, so the marks of all rows line up in one column. */
+.split-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 2px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.split-mark::before {
+  content: '';
+  width: 9px;
+  height: 7px;
+  border: 1px solid currentColor;
+  border-radius: 1px;
+  background: linear-gradient(currentColor, currentColor) center / 1px 100% no-repeat;
+}
+
+.split-mark[hidden] {
+  display: none;
+}
+
+/* The shown split's marks stand out a little. */
+.session.in-shown-split .split-mark {
+  color: var(--text);
 }
 
 /* Status indicators: working spins, blocked/done/error are badges, idle shows nothing. */
@@ -613,6 +653,23 @@ body.sidebar-resizing * {
 
 .pane[hidden] {
   display: none;
+}
+
+/* In a shown split the focused pane is outlined (as VS Code marks the focused split terminal):
+   drawn over the terminal's canvas and the bar, never taking their space. */
+.pane {
+  position: relative;
+  /* xterm.js's own layers stack inside the pane, under its outline; overlays stay above it. */
+  isolation: isolate;
+}
+
+#terminal-area.split-shown .pane.focused::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--accent);
+  pointer-events: none;
+  z-index: 20;
 }
 
 .terminal-view {

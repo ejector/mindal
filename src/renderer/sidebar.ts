@@ -7,6 +7,11 @@
 // 1.5 s or on a failure); picking one from the `Claude Sessions` submenu resumes it and
 // selects it; its `New` item starts a new Claude session.
 //
+// Splits: a session in a split carries a split mark with its split's number in its workspace
+// (1, 2, … in the order of `Workspace.splits`), so the members of each split can be told apart
+// wherever their rows are; the rows of the shown split get a light highlight (the selected row
+// keeps the strong one).
+//
 // Tree: a session started under another one shows under it, indented by its depth (`tree.ts`); a
 // session with children has a fold arrow (`session.fold`, saved by the Model). A folded session
 // hides its descendants and shows the status of a hidden blocked/done one. Folding a session
@@ -33,6 +38,7 @@ import type { PageMenuItem } from '../preload/messages';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
 import { CONTEXT_ITEM, sessionMenu, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
 import { isRenameKey } from './shortcuts';
+import { splitNumbers } from './split-layout';
 import type { AppState } from './state';
 import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
 
@@ -116,6 +122,8 @@ interface SessionItem {
   fold: HTMLButtonElement;
   name: HTMLSpanElement;
   title: HTMLSpanElement;
+  /** The split mark: the number of the session's split in its workspace (hidden outside a split). */
+  split: HTMLSpanElement;
   status: HTMLSpanElement;
 }
 
@@ -413,6 +421,9 @@ export class Sidebar {
     // The keyboard cursor shows only while the list has the focus (computed once per render).
     const cursor = document.activeElement === this.list ? this.current() : null;
     const isCursor = (kind: Item['kind'], id: string): boolean => cursor !== null && cursor.kind === kind && cursor.id === id;
+    // The panes of the shown split (none while a session shows alone).
+    const shown = this.state.panes();
+    const shownSplit = new Set(shown.split === null ? [] : shown.panes.map((pane) => pane.session));
     const groups = workspaces.map((ws) => {
       liveWorkspaces.add(ws.id);
       const item = this.renderWorkspace(ws, isCursor('workspace', ws.id));
@@ -420,9 +431,11 @@ export class Sidebar {
       // A hidden selected session marks the visible row it is under.
       const selected = this.state.selected;
       const shownSelected = selected !== null && sessions.some((s) => s.id === selected) ? shownAs(sessions, selected) : null;
+      const numbers = splitNumbers(ws.splits);
       const rows = treeRows(sessions).map((row) => {
-        liveSessions.add(row.session.id);
-        return this.renderSession(row, isCursor('session', row.session.id), row.session.id === shownSelected);
+        const id = row.session.id;
+        liveSessions.add(id);
+        return this.renderSession(row, isCursor('session', id), id === shownSelected, numbers.get(id) ?? null, shownSplit.has(id));
       });
       arrange(item.group, [item.row, ...rows]);
       return item.group;
@@ -467,7 +480,11 @@ export class Sidebar {
     return item;
   }
 
-  private renderSession(tree: TreeRow, cursor: boolean, selected: boolean): HTMLElement {
+  /**
+   * A session's row. `split`: the number of the session's split in its workspace (null outside a
+   * split); `inShownSplit`: whether it is a pane of the split the terminal area shows.
+   */
+  private renderSession(tree: TreeRow, cursor: boolean, selected: boolean, split: number | null, inShownSplit: boolean): HTMLElement {
     const session = tree.session;
     let item = this.sessionItems.get(session.id);
     if (!item) {
@@ -482,6 +499,9 @@ export class Sidebar {
       const title = document.createElement('span');
       title.className = 'session-title';
       text.append(name, title);
+      const splitMark = document.createElement('span');
+      splitMark.className = 'split-mark';
+      splitMark.hidden = true;
       const status = document.createElement('span');
       status.className = 'status';
       const fold = button('fold', '', '', () => {
@@ -490,14 +510,14 @@ export class Sidebar {
       });
       // The arrow is not a drag handle: a press on it never starts the row's drag.
       fold.draggable = false;
-      row.append(fold, text, status, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
+      row.append(fold, text, status, splitMark, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
       row.addEventListener('click', () => {
         this.cursor = null;
         this.actions.selectSession(session.id, true);
       });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
       this.listenForContextMenu(row, 'session', session.id);
-      item = { row, fold, name, title, status };
+      item = { row, fold, name, title, split: splitMark, status };
       this.sessionItems.set(session.id, item);
     }
     const { row, fold, name, title } = item;
@@ -519,6 +539,8 @@ export class Sidebar {
     if (row.dataset.state !== session.state) row.dataset.state = session.state;
     row.classList.toggle('exited', session.state === 'exited');
     row.classList.toggle('selected', selected);
+    row.classList.toggle('in-shown-split', inShownSplit);
+    this.renderSplitMark(item.split, split);
     if (selected) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');
     if (name.textContent !== session.name) name.textContent = session.name;
@@ -599,6 +621,17 @@ export class Sidebar {
         this.actions.closeWorkspace(id);
         break;
     }
+  }
+
+  /** The split mark: the split's number, or hidden outside a split. */
+  private renderSplitMark(mark: HTMLSpanElement, split: number | null): void {
+    if (mark.hidden !== (split === null)) mark.hidden = split === null;
+    const text = split === null ? '' : String(split);
+    if (mark.textContent !== text) mark.textContent = text;
+    const label = split === null ? '' : `Split ${split}`;
+    if (mark.title !== label) mark.title = label;
+    if (label) mark.setAttribute('aria-label', label);
+    else mark.removeAttribute('aria-label');
   }
 
   /**

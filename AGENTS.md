@@ -188,7 +188,8 @@ src/
                         tree.ts (the session tree's rows: depth, fold, hidden, a folded
                         row's status, ancestors, descendants; no DOM),
                         split-layout.ts (the panes a selection shows, next/previous pane, the
-                        pane after a close, widths after a divider drag; no DOM),
+                        pane after a close, widths after a divider drag, the sidebar's split
+                        numbers; no DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
                         title-bar.ts and popup-menu.ts),
                         sidebar-width.ts (the sidebar's width limits and saved value,
@@ -305,7 +306,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Split E2E (`tests/e2e/split.spec.ts`): splits made by `session new --split-of` (the window
   changes only for the shown split), divider drags with Playwright's mouse on `.split-sash`, the
   relaunch on the same data folder (`launchApp({ dataDir })`); the focused pane is the one whose
-  `.pane` holds `document.activeElement`.
+  `.pane` holds `document.activeElement`. The focused pane's outline is a pseudo-element: read it
+  with `getComputedStyle(pane, '::after')`; the sidebar's marks are `.split-mark` in a row and
+  the shown split's rows carry `.in-shown-split`.
 - Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`

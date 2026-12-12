@@ -9,7 +9,9 @@
 // blocked until it is focused; a sidebar drag refits every shown pane while it goes on. The user's
 // split commands: Cmd+\ (Ctrl+Shift+5) opens a focused pane in the session's folder, the pane keys
 // move the focus (wrapping), Alt+Right reaches the program when no split is shown, and the
-// sidebar's context menu splits a session and moves one out of its split.
+// sidebar's context menu splits a session and moves one out of its split. The sidebar marks each
+// split's sessions with the split's number and highlights the shown split's rows; the focused
+// pane of a shown split is outlined.
 import { realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -498,4 +500,72 @@ test("the sidebar's context menu splits a session and moves one out of its split
   await expect.poll(() => shownPanes(window)).toEqual([shell]);
   expect(await selectedSession(window)).toBe(shell);
   await expect(window.locator('.split-sash')).toHaveCount(0);
+});
+
+/** Whether a session's pane carries the focused pane's outline (its `::after` border is drawn). */
+function paneOutlined(window: Page, session: string): Promise<boolean> {
+  return window.evaluate((id) => {
+    const pane = document.querySelector<HTMLElement>(`.pane[data-session="${id}"]`);
+    if (!pane) return false;
+    const after = getComputedStyle(pane, '::after');
+    return after.content !== 'none' && after.borderTopStyle === 'solid' && after.borderTopWidth === '1px';
+  }, session);
+}
+
+test("the sidebar marks each split's sessions with its number and highlights the shown split's rows; the focused pane is outlined", async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  // Shown alone: no mark, no highlight, no outline.
+  await expect(rowOf(window, shell).locator('.split-mark')).toBeHidden();
+  await expect(rowOf(window, shell)).not.toHaveClass(/in-shown-split/);
+  expect(await paneOutlined(window, shell)).toBe(false);
+
+  // Split 1: the shown session and `a`. Split 2: `b` and its child `c` (indented under b's fold
+  // arrow), not shown; `d` is in no split.
+  const a = await newSession(dataDir, 'a', '--split-of', shell);
+  const b = await newSession(dataDir, 'b');
+  const c = await newSession(dataDir, 'c', '--split-of', b.id, '--parent', b.id);
+  const d = await newSession(dataDir, 'd');
+  await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
+  const mark = (id: string) => rowOf(window, id).locator('.split-mark');
+  for (const id of [shell, a.id]) await expect(mark(id)).toHaveText('1');
+  for (const id of [b.id, c.id]) await expect(mark(id)).toHaveText('2');
+  await expect(mark(d.id)).toBeHidden();
+  await expect(mark(b.id)).toHaveAttribute('title', 'Split 2');
+
+  // The shown split's rows are highlighted; the selected one keeps the strong highlight.
+  for (const id of [shell, a.id]) await expect(rowOf(window, id)).toHaveClass(/in-shown-split/);
+  for (const id of [b.id, c.id, d.id]) await expect(rowOf(window, id)).not.toHaveClass(/in-shown-split/);
+  const background = (id: string) => rowOf(window, id).evaluate((row) => getComputedStyle(row).backgroundColor);
+  expect(await background(a.id)).not.toBe(await background(shell));
+  expect(await background(a.id)).not.toBe(await background(d.id));
+
+  // The focused pane is outlined, the other is not.
+  await expect.poll(() => paneOutlined(window, shell)).toBe(true);
+  expect(await paneOutlined(window, a.id)).toBe(false);
+
+  // Statuses beside the marks (the screenshot shows them together).
+  expect((await mindal(dataDir, ['status', 'set', a.id, 'blocked'])).code).toBe(0);
+  expect((await mindal(dataDir, ['status', 'set', c.id, 'done'])).code).toBe(0);
+  await expect(rowOf(window, a.id).locator('.status')).toHaveAttribute('data-state', 'blocked');
+  await window.mouse.move(0, 0);
+  await screenshot(window, 'split-marks');
+
+  // Selecting a session of split 2 shows it: its rows are highlighted now, split 1's no longer;
+  // the outline follows the focus.
+  await rowOf(window, c.id).click();
+  await expect.poll(() => shownPanes(window)).toEqual([b.id, c.id]);
+  for (const id of [b.id, c.id]) await expect(rowOf(window, id)).toHaveClass(/in-shown-split/);
+  for (const id of [shell, a.id]) await expect(rowOf(window, id)).not.toHaveClass(/in-shown-split/);
+  await expect.poll(() => paneOutlined(window, c.id)).toBe(true);
+  expect(await paneOutlined(window, b.id)).toBe(false);
+  await window.mouse.move(0, 0);
+  await screenshot(window, 'split-marks-second');
+
+  // A session shown alone: no outline.
+  await rowOf(window, d.id).click();
+  await expect.poll(() => shownPanes(window)).toEqual([d.id]);
+  expect(await paneOutlined(window, d.id)).toBe(false);
+  for (const id of [shell, a.id, b.id, c.id]) await expect(rowOf(window, id)).not.toHaveClass(/in-shown-split/);
 });

@@ -1,8 +1,8 @@
 // The terminal area's pane layout (`split-layout.ts`): panes for a selection, next/previous pane,
-// the selection after a pane closes, and the widths a divider drag gives.
+// the selection after a pane closes, the widths a divider drag gives and the sidebar's split numbers.
 import { describe, expect, it } from 'vitest';
 import type { Split } from '../../src/core/types';
-import { dragSizes, MIN_PANE_WIDTH, normalized, paneAfterClose, panesFor, splitOf, stepPane } from '../../src/renderer/split-layout';
+import { dragSizes, MIN_PANE_WIDTH, normalized, paneAfterClose, panesFor, splitNumbers, splitOf, stepPane } from '../../src/renderer/split-layout';
 
 const splits: Split[] = [
   { id: 'sp_1', sessions: ['s_1', 's_2'], sizes: [0.5, 0.5] },
@@ -148,5 +148,26 @@ describe('dragSizes', () => {
     expect(dragSizes([0.5, 0.5], 0, 10, 0)).toEqual([0.5, 0.5]);
     expect(dragSizes([0.5, 0.5], 0, Number.NaN, 1000)).toEqual([0.5, 0.5]);
     expect(dragSizes([1, 1], 0, 0, 1000)).toEqual([0.5, 0.5]);
+  });
+});
+
+describe('splitNumbers', () => {
+  it("numbers each split's sessions by the split's place in the workspace", () => {
+    expect(splitNumbers(splits)).toEqual(
+      new Map([
+        ['s_1', 1],
+        ['s_2', 1],
+        ['s_3', 2],
+        ['s_4', 2],
+        ['s_5', 2],
+      ]),
+    );
+  });
+
+  it('gives nothing without splits, and a session named twice keeps its first split', () => {
+    expect(splitNumbers([]).size).toBe(0);
+    const twice: Split[] = [splits[0]!, { id: 'sp_3', sessions: ['s_2', 's_6'], sizes: [0.5, 0.5] }];
+    expect(splitNumbers(twice).get('s_2')).toBe(1);
+    expect(splitNumbers(twice).get('s_6')).toBe(2);
   });
 });
