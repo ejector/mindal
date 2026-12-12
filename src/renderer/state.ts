@@ -3,7 +3,7 @@
 // (unit-tested).
 import type { EventMessage, Session, SessionId, Split, Workspace, WorkspaceId } from '../core/types';
 import type { WindowState } from '../preload/messages';
-import { paneAfterClose, panesFor, splitOf, type PaneLayout } from './split-layout';
+import { paneAfterClose, panesFor, splitOf as findSplit, type PaneLayout } from './split-layout';
 import { shownAs, visibleSessions } from './tree';
 
 export class AppState {
@@ -107,9 +107,9 @@ export class AppState {
     if (!removed) return;
     const before = this.flat();
     const index = before.findIndex((s) => s.id === id);
-    const split = splitOf(this.workspaces.get(removed.workspace)?.splits ?? [], id);
+    const split = findSplit(this.workspaces.get(removed.workspace)?.splits ?? [], id);
     this.sessions.delete(id);
-    const pane = this._selected === id && split ? paneAfterClose(split.sessions, id, (sid) => this.sessions.has(sid)) : null;
+    const pane = this._selected === id && split ? paneAfterClose(split.sessions, id, this.knownIn(removed.workspace)) : null;
     if (pane !== null) {
       this._selected = pane;
       this._selectedWorkspace = removed.workspace;
@@ -179,7 +179,12 @@ export class AppState {
   splitOf(id: SessionId): Split | undefined {
     const session = this.sessions.get(id);
     if (!session) return undefined;
-    return splitOf(this.workspaces.get(session.workspace)?.splits ?? [], id);
+    return findSplit(this.workspaces.get(session.workspace)?.splits ?? [], id);
+  }
+
+  /** Whether a split's pane counts as present: the window knows its session, in `workspace`. */
+  private knownIn(workspace: WorkspaceId): (id: SessionId) => boolean {
+    return (id) => this.sessions.get(id)?.workspace === workspace;
   }
 
   /**
@@ -190,7 +195,7 @@ export class AppState {
     const session = id === null ? undefined : this.sessions.get(id);
     if (!session) return { split: null, panes: [] };
     const splits = this.workspaces.get(session.workspace)?.splits ?? [];
-    return panesFor(splits, session.id, (sid) => this.sessions.get(sid)?.workspace === session.workspace);
+    return panesFor(splits, session.id, this.knownIn(session.workspace));
   }
 
   /** A workspace's sessions in sidebar order. */

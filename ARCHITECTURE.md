@@ -874,7 +874,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `stepPane` (next/previous pane, wrapping), `paneAfterClose` (right neighbour, else left) and
   `dragSizes` (a divider drag in CSS px from the sizes at the press: only the two panes beside it
   change, each kept at least `MIN_PANE_WIDTH` = 100 px, capped at half the width divided by the
-  pane count so any number of panes can be dragged).
+  pane count so any number of panes can be dragged; a pane that starts narrower only cannot get
+  narrower, so a press with no movement changes nothing).
   `Sidebar` (`sidebar.ts`) renders workspaces (name, `+` new session, `×` close) and sessions
   (name, title as secondary text, `×` close; exited sessions dimmed); click selects, double-click
   renames inline (Enter or leaving the field saves, Esc cancels; renders wait while a name is

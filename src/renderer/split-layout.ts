@@ -81,8 +81,11 @@ export function paneAfterClose(panes: readonly SessionId[], closed: SessionId, k
  * from where it was at the press, when the panes share `widthPx`: only the two panes beside it
  * change, each kept at least the minimum pane width. That minimum is capped at half of `widthPx` /
  * the number of panes, so any number of panes can be dragged (a cap of a whole equal share would
- * freeze equal panes once they are all narrower than the minimum). `startSizes` are the sizes at
- * the press. Returns fractions summing to 1; the start sizes (normalised) when nothing can move.
+ * freeze equal panes once they are all narrower than the minimum). A pane that starts narrower
+ * than the minimum (a shrunk window, small sizes from `split.resize`) is not pushed up to it: it
+ * only cannot get narrower, so a press with no movement changes nothing. `startSizes` are the
+ * sizes at the press. Returns fractions summing to 1; the start sizes (normalised) when nothing
+ * can move.
  */
 export function dragSizes(startSizes: readonly number[], divider: number, deltaPx: number, widthPx: number, minPanePx = MIN_PANE_WIDTH): number[] {
   const sizes = normalized(startSizes);
@@ -90,9 +93,12 @@ export function dragSizes(startSizes: readonly number[], divider: number, deltaP
   const right = sizes[divider + 1];
   if (left === undefined || right === undefined || !(widthPx > 0) || !Number.isFinite(deltaPx)) return sizes;
   const min = Math.min(minPanePx, widthPx / sizes.length / 2);
-  const pair = (left + right) * widthPx;
-  if (pair - min < min) return sizes;
-  const leftPx = Math.min(Math.max(left * widthPx + deltaPx, min), pair - min);
+  const leftStartPx = left * widthPx;
+  const rightStartPx = right * widthPx;
+  const pair = leftStartPx + rightStartPx;
+  const leftMin = Math.min(min, leftStartPx);
+  const rightMin = Math.min(min, rightStartPx);
+  const leftPx = Math.min(Math.max(leftStartPx + deltaPx, leftMin), pair - rightMin);
   const out = [...sizes];
   out[divider] = leftPx / widthPx;
   out[divider + 1] = (pair - leftPx) / widthPx;

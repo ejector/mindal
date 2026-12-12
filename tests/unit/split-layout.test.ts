@@ -115,6 +115,25 @@ describe('dragSizes', () => {
     expect(dragSizes(start, 4, 40, 1500)[5]! * 1500).toBeCloseTo(25);
   });
 
+  it('does not push a pane that starts below the minimum up to it: it only cannot get narrower', () => {
+    // 50 px on the right, below the 100 px minimum: a press with no movement changes nothing.
+    const still = dragSizes([0.95, 0.05], 0, 0, 1000);
+    expect(still[0]).toBeCloseTo(0.95);
+    expect(still[1]).toBeCloseTo(0.05);
+    // Dragging towards it stops at its start width; away from it widens it by the movement.
+    const towards = dragSizes([0.95, 0.05], 0, 30, 1000);
+    expect(towards[1]! * 1000).toBeCloseTo(50);
+    const away = dragSizes([0.95, 0.05], 0, -10, 1000);
+    expect(away[0]! * 1000).toBeCloseTo(940);
+    expect(away[1]! * 1000).toBeCloseTo(60);
+    // The pane on the other side still keeps the minimum.
+    expect(dragSizes([0.95, 0.05], 0, -10_000, 1000)[0]! * 1000).toBeCloseTo(MIN_PANE_WIDTH);
+    // Both panes below the minimum: nothing moves.
+    const both = dragSizes([0.04, 0.04, 0.92], 0, 20, 1000, 100);
+    expect(both[0]! * 1000).toBeCloseTo(40);
+    expect(both[1]! * 1000).toBeCloseTo(40);
+  });
+
   it('works from the sizes at the press, so the drag is the pointer’s total movement', () => {
     const start = [0.5, 0.5];
     const a = dragSizes(start, 0, 30, 600);
