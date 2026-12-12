@@ -1082,6 +1082,34 @@ describe('session tree', () => {
     expectError(() => model.foldSession({ session: 's_zzzz', folded: true }), 'not_found');
   });
 
+  it('keeps a session without children unfolded: fold changes nothing, and losing the last child unfolds it', () => {
+    const { model, events, make } = tree();
+    const a = make('a');
+    events.length = 0;
+    expect(model.foldSession({ session: a, folded: true }).folded).toBe(false);
+    expect(events).toEqual([]);
+    const a1 = make('a1', a);
+    const b1 = make('b1', a1);
+    model.foldSession({ session: a, folded: true });
+    model.foldSession({ session: a1, folded: true });
+    // a1 closes: its child moves up to a, which keeps a child and stays folded.
+    events.length = 0;
+    model.closeSession({ session: a1 });
+    expect(model.getSession(a)?.folded).toBe(true);
+    expect(events.map((e) => e.event)).toEqual(['session.closed', 'session.updated', 'workspace.updated']);
+    // Its last child closes: a is unfolded (session.updated), and a new child is not hidden.
+    events.length = 0;
+    model.closeSession({ session: b1 });
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'b1'],
+      ['session.updated', 'a'],
+      ['workspace.updated', 'w'],
+    ]);
+    expect(model.getSession(a)?.folded).toBe(false);
+    expect(model.getSession(make('a2', a))?.folded).toBe(false);
+    expect(model.getSession(a)?.folded).toBe(false);
+  });
+
   it('exports and loads parent and folded', () => {
     const { model, make } = tree();
     const a = make('a');

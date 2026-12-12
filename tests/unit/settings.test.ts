@@ -12,6 +12,7 @@ import {
   linkTarget,
   parseSettings,
   readSettings,
+  readSettingsChoice,
   restoreTurnedOff,
   SETTINGS,
   setSettingInText,
@@ -503,19 +504,48 @@ describe('linkTarget', () => {
 });
 
 describe('restoreTurnedOff', () => {
-  it('is true only for a false the file sets, or the default of a file or section without a problem', () => {
-    expect(restoreTurnedOff(parseSettings(''))).toBe(true);
-    expect(restoreTurnedOff(parseSettings('restore:\n  enabled: false\n'))).toBe(true);
-    expect(restoreTurnedOff(parseSettings('bar:\n  height: 1\n'))).toBe(true);
+  it('is true only when the file sets restore.enabled to false', () => {
+    expect(restoreTurnedOff('restore:\n  enabled: false\n')).toBe(true);
+    expect(restoreTurnedOff(DEFAULT_SETTINGS_TEXT)).toBe(true);
+    expect(restoreTurnedOff('restore: {enabled: false}\n')).toBe(true);
     // Another key's problem does not hide the choice.
-    expect(restoreTurnedOff(parseSettings('restore:\n  enabled: false\nbar:\n  height: x\nnope: 1\n'))).toBe(true);
-    expect(restoreTurnedOff(parseSettings('restore:\n  enabled: true\n'))).toBe(false);
-    // A default put in for a problem is not the user's choice.
-    for (const text of ['restore:\n  enabled: yes\n', 'restore: [\n', 'restore: on\n', '- a\n']) {
-      expect(restoreTurnedOff(parseSettings(text))).toBe(false);
+    expect(restoreTurnedOff('restore:\n  enabled: false\nbar:\n  height: x\nnope: 1\n')).toBe(true);
+    expect(restoreTurnedOff('restore:\n  enabled: true\n')).toBe(false);
+  });
+
+  it('is false when restore.enabled is false only as a default', () => {
+    // No file, an empty one, no restore section or key, a misspelt key, a wrong value, broken YAML.
+    expect(restoreTurnedOff(null)).toBe(false);
+    for (const text of [
+      '',
+      'bar:\n  height: 1\n',
+      'restore:\n  commands: [claude]\n',
+      'restore:\n',
+      'restore:\n  enable: true\n',
+      'restore:\n  Enabled: true\n',
+      'restore:\n  enabeld: false\n',
+      'restore:\n  enabled: yes\n',
+      'restore:\n  enabled: "false"\n',
+      'restore: [\n',
+      'restore: on\n',
+      'restore:\n  enabled: false\n  enabled: false\n',
+      '- a\n',
+    ]) {
+      expect(restoreTurnedOff(text), text).toBe(false);
     }
-    const unreadable = { ...parseSettings(''), errors: ['settings.yaml: EACCES: permission denied; the defaults are used'] };
-    expect(restoreTurnedOff(unreadable)).toBe(false);
+  });
+
+  it('keeps the lines when a working enabled: true becomes enable: true', () => {
+    const dir = dataDir();
+    writeFileSync(settingsPath(dir), 'restore:\n  enabled: true\n');
+    expect(readSettingsChoice(dir)).toMatchObject({ state: { values: { restore: { enabled: true } } }, restoreOff: false });
+    writeFileSync(settingsPath(dir), 'restore:\n  enable: true\n');
+    const read = readSettingsChoice(dir);
+    expect(read.state.values.restore.enabled).toBe(false);
+    expect(read.state.errors).toEqual(['settings.yaml: unknown setting restore.enable']);
+    expect(read.restoreOff).toBe(false);
+    writeFileSync(settingsPath(dir), 'restore:\n  enabled: false\n');
+    expect(readSettingsChoice(dir).restoreOff).toBe(true);
   });
 });
 

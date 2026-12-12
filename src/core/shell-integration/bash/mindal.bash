@@ -1,6 +1,6 @@
 # Mindal shell integration for bash. Mindal starts bash with `--rcfile` pointing here instead of
 # `-l`, so this file first loads the user's startup files the way bash would have, then adds
-# OSC 133 prompt marks (A prompt start, B command start, C command output start, D;<exit code>
+# OSC 133 prompt marks (A prompt start, B command start, C command output start, D;<exit code>;<nonce>
 # command end), OSC 633 E with the command line and the session's nonce before C (as VS Code's
 # shell integration sends it), OSC 7 with the current folder, and puts the folder with the `mindal`
 # CLI first on PATH after the user's startup files ran. Works with bash 3.2 (macOS) and later.
@@ -112,7 +112,7 @@ if [ -z "${__mindal_loaded-}" ]; then
   __mindal_prompt_start() {
     __mindal_ec=$?
     if [ "$__mindal_ran" = 1 ]; then
-      printf '\033]133;D;%s\007' "$__mindal_ec"
+      printf '\033]133;D;%s;%s\007' "$__mindal_ec" "${__mindal_nonce-}"
     fi
     __mindal_ran=0
     return $__mindal_ec

@@ -1,9 +1,10 @@
 // Where a dragged sidebar row lands (no DOM): from the dragged item, the hovered row and the
-// pointer's half of it, the final 1-based position `to` that `workspace.move` / `session.move`
-// take, and the row the drop indicator goes on. A workspace is dragged as a whole group: hovering
-// any row inside a group targets that group's workspace. A session lands only among its siblings
-// (the sessions of its parent, or the top-level sessions of its workspace), with its descendants;
-// `to` is then its place among them. Landing after a sibling's block draws the line under the
+// pointer's half of it, the row it lands next to (and which side), for a workspace the final
+// 1-based position `to` that `workspace.move` takes, and the row the drop indicator goes on. A
+// workspace is dragged as a whole group: hovering any row inside a group targets that group's
+// workspace. A session lands only among its siblings (the sessions of its parent, or the top-level
+// sessions of its workspace), with its descendants: `session.move` takes `before`/`after` the
+// anchor sibling. Landing after a sibling's block draws the line under the
 // block's last visible row, and the lower half of that row (a descendant of the sibling) is a
 // target too: after the sibling.
 import type { SessionId, WorkspaceId } from '../core/types';
@@ -27,8 +28,8 @@ export interface OrderedWorkspace {
 }
 
 export interface DropPlan {
-  /** The final 1-based position inside the list (workspaces) or among the session's siblings. */
-  to: number;
+  /** Workspaces only: the final 1-based position in the list. A session moves next to `anchor`. */
+  to?: number;
   /** The item the dragged one lands next to, and which side of it. */
   anchor: DragItem;
   after: boolean;
@@ -97,5 +98,5 @@ export function planDrop(
   const slot = lowerHalf ? target + 1 : target;
   const final = slot > from ? slot - 1 : slot;
   if (final === from) return null;
-  return { to: final + 1, anchor, after: lowerHalf, indicator };
+  return dragged.kind === 'workspace' ? { to: final + 1, anchor, after: lowerHalf, indicator } : { anchor, after: lowerHalf, indicator };
 }

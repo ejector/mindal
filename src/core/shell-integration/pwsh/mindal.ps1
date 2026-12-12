@@ -3,13 +3,13 @@
 # $global:__MindalNonce first (not the environment: the profiles and their programs never get it;
 # the process table shows that command line to the user's own processes).
 # Adds OSC 133 prompt marks (A prompt start, B command start, C command runs (with PSReadLine
-# only), D;<exit code> command end), OSC 633 E with the command line and the session's nonce
+# only), D;<exit code>;<nonce> command end), OSC 633 E with the command line and the session's nonce
 # before C (as VS Code's shell integration sends it; with PSReadLine only), OSC 7 with the current
 # folder, and puts the folder with the `mindal` CLI first on PATH after the profiles and at every
 # prompt.
 if (-not $global:__MindalLoaded) {
     $global:__MindalLoaded = $true
-    # The nonce sent with each command line: a global variable, out of the programs' environment.
+    # The nonce sent with each command line and command end: a global variable, out of the programs' environment.
     if ($null -eq $global:__MindalNonce) { $global:__MindalNonce = '' }
     $global:__MindalLastHistoryId = $null
     $global:__MindalOriginalPrompt = $function:prompt
@@ -43,7 +43,7 @@ if (-not $global:__MindalLoaded) {
         if ($last -and $last.Id -ne $global:__MindalLastHistoryId) {
             $global:__MindalLastHistoryId = $last.Id
             $exit = if ($ok) { 0 } elseif ($code) { $code } else { 1 }
-            $out += "$esc]133;D;$exit$bel"
+            $out += "$esc]133;D;$exit;$global:__MindalNonce$bel"
         }
         if ($PWD.Provider.Name -eq 'FileSystem') {
             $path = $PWD.ProviderPath -replace '\\', '/'

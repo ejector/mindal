@@ -1,5 +1,5 @@
 # Mindal shell integration for zsh: OSC 133 prompt marks (A prompt start, B command start,
-# C command output start, D;<exit code> command end), OSC 633 E with the command line and the
+# C command output start, D;<exit code>;<nonce> command end), OSC 633 E with the command line and the
 # session's nonce (read by .zshenv) before C (as VS Code's shell integration sends it), OSC 7 with
 # the current folder, and the folder with the `mindal` CLI first on PATH after the user's startup
 # files ran.
@@ -60,7 +60,7 @@ if [[ -o interactive ]] && (( ! ${+__mindal_loaded} )); then
   __mindal_precmd() {
     local ec=$?
     if (( __mindal_ran )); then
-      builtin printf '\033]133;D;%s\007' "$ec"
+      builtin printf '\033]133;D;%s;%s\007' "$ec" "${__mindal_nonce-}"
     fi
     __mindal_ran=0
     return $ec

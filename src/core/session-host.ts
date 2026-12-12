@@ -1,8 +1,9 @@
 // Per session: a PTY plus a headless terminal that receives every chunk of output.
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
 // backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
-// OSC 133 (prompt marks: readiness for `write`), OSC 633 E (the command line a C runs, taken only
-// with the session's nonce) and the replies to the program's terminal queries.
+// OSC 133 (prompt marks: readiness for `write`; a D with the session's nonce ends a command line
+// for good), OSC 633 E (the command line a C runs, taken only with the session's nonce) and the
+// replies to the program's terminal queries.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
@@ -57,9 +58,16 @@ export interface SessionHostEvents {
   onCommandStart?(id: SessionId, line: string | null): void;
   /**
    * A command line ended: OSC 133 D (with its exit code, null when it carries none) or A after a C
-   * (the shell shows its prompt again; null).
+   * (the shell shows its prompt again; null). A program's output can hold these marks too (a
+   * passed-through `ssh`/`tmux`, `cat` of a recorded log): this end may come while the line runs.
    */
   onCommandEnd?(id: SessionId, exitCode: number | null): void;
+  /**
+   * The shell itself says its command line ended: an OSC 133 D with the session's nonce
+   * (`D;<code>;<nonce>`), which no program can print. Comes after `onCommandEnd` for the same D,
+   * or alone when a program's mark ended the command earlier.
+   */
+  onLineEnd?(id: SessionId, exitCode: number | null): void;
 }
 
 export interface SessionHostOptions {
@@ -164,6 +172,11 @@ function commandEndCode(data: string): number | null {
   return code !== undefined && /^-?\d+$/.test(code) ? Number(code) : null;
 }
 
+/** The nonce of an OSC 133 D (`D;<code>;<nonce>`, as Mindal's scripts send it), or null. */
+export function commandEndNonce(data: string): string | null {
+  return data.split(';')[2] ?? null;
+}
+
 /** One session: PTY + headless terminal. */
 export class HostedSession {
   readonly id: SessionId;
@@ -209,9 +222,10 @@ export class HostedSession {
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /**
-   * The secret the shell integration sends after the line of an OSC 633 E (`MINDAL_NONCE`, which
-   * the script reads and unsets; PowerShell's `-Command` text, see `shellIntegration`): an E without it was printed by a program, not the shell, and is
-   * ignored, as in VS Code.
+   * The secret the shell integration sends after the line of an OSC 633 E and the exit code of an
+   * OSC 133 D (`MINDAL_NONCE`, which the script reads and unsets; PowerShell's `-Command` text, see
+   * `shellIntegration`): an E without it was printed by a program, not the shell, and is ignored,
+   * as in VS Code; a D without it ends no restore line.
    */
   readonly nonce: string = randomUUID();
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
@@ -245,7 +259,8 @@ export class HostedSession {
     // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
     // C: a command line runs, until D (it ended) or the next A; a C while one runs is a program's
     // output, not the shell's, and starts nothing. The shell sends the line in an OSC 633 E with
-    // the session's nonce right before the C; an E without it is ignored.
+    // the session's nonce right before the C; an E without it is ignored. A D with the nonce is the
+    // shell's own end of the line (`onLineEnd`), also after a program's mark ended it earlier.
     this.terminal.parser.registerOscHandler(633, (data) => {
       const e = parseOsc633Line(data);
       if (e !== null && e.nonce === this.nonce) this.pendingLine = e.line;
@@ -265,6 +280,7 @@ export class HostedSession {
         this.commandRunning = false;
         if (!this.killRequested) host.report('onCommandEnd', this.id, mark === 'D' ? commandEndCode(data) : null);
       }
+      if (mark === 'D' && commandEndNonce(data) === this.nonce && !this.killRequested) host.report('onLineEnd', this.id, commandEndCode(data));
       if (mark === 'A' && !this._promptReady) {
         this.promptSeen = true;
         // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.

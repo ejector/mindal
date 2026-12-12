@@ -272,7 +272,8 @@ that session's new shell (in the folder it was started in) and Enter is pressed.
 listed in `restore.commands` (by default `claude`) come back; one you exited before quitting
 does not. Command lines are saved only while `restore.enabled` is on: turning it on applies to
 programs started after that, not to one already running, and turning it off forgets the lines
-already saved (a `settings.yaml` Mindal cannot read, or a wrong value, does not count as off).
+already saved. Only `enabled: false` written under `restore:` counts as off: a `settings.yaml`
+Mindal cannot read, a missing or misspelt key (`enable:`) or a wrong value keeps the lines.
 The saved line is typed at the new shell's first prompt; if a startup file asks
 something first (an update question, a passphrase), it waits until you answer and the prompt
 shows (up to a minute; with no prompt by then, the line is dropped). If you run a command in the new shell before the saved line is typed,

@@ -220,7 +220,7 @@ describe('Persistence session tree', () => {
     expect(model.listSessions().map((s) => s.id)).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
   });
 
-  it('drops a parent that is unknown, in another workspace or after the child, and re-sorts into pre-order', () => {
+  it('drops a parent that is unknown, in another workspace or after the child, re-sorts into pre-order and unfolds a session without children', () => {
     const file = {
       version: 1,
       workspaces: [
@@ -229,7 +229,7 @@ describe('Persistence session tree', () => {
       ],
       sessions: [
         saved('s_aaaa', 'ws_aaaa', { folded: true }),
-        saved('s_bbbb', 'ws_aaaa'),
+        saved('s_bbbb', 'ws_aaaa', { folded: true }), // no children: unfolded
         saved('s_a1a1', 'ws_aaaa', { parent: 's_aaaa' }), // kept: moves up under s_aaaa
         saved('s_cccc', 'ws_aaaa', { parent: 's_zzzz' }), // unknown parent
         saved('s_dddd', 'ws_aaaa', { parent: 's_eeee' }), // parent after the child

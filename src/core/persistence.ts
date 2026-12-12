@@ -170,6 +170,9 @@ export function parseSavedState(value: unknown): ModelState {
     }
     ws.sessions = treeOrder(ws.sessions, (id) => sessionById.get(id)!.parent);
   }
+  // A session without children is never folded (a child created later would be hidden).
+  const parents = new Set(sessions.map((s) => s.parent));
+  for (const s of sessions) if (s.folded && !parents.has(s.id)) s.folded = false;
   // Sessions in sidebar order (the workspaces' lists), whatever the order in the file.
   const ordered = workspaces.flatMap((ws) => ws.sessions.map((id) => sessionById.get(id)!));
   return { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };

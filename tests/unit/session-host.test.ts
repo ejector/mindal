@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError } from '../../src/core/protocol';
-import { parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
+import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -237,6 +237,33 @@ describe('SessionHost (fake PTY)', () => {
     await s.flush();
     expect(events.onCommandEnd).toHaveBeenNthCalledWith(2, 's_aaaa', null);
     expect(events.onCommandEnd).toHaveBeenNthCalledWith(3, 's_aaaa', null);
+  });
+
+  it('reports the shell\'s own end (onLineEnd) only for a D with the nonce, also after a program\'s mark', async () => {
+    const onLineEnd = vi.fn();
+    const { backend, host, events } = makeHost({ events: { onLineEnd } });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output(`\x1b]133;A\x07$ \x1b]633;E;claude;${s.nonce}\x07\x1b]133;C\x07`);
+    // A program prints a D, then one with another nonce: the command ends, the line does not.
+    p.output('\x1b]133;D;0\x07\x1b]133;D;1;guess\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(onLineEnd).not.toHaveBeenCalled();
+    // The shell's D comes later: the line ends, with its code.
+    p.output(`\x1b]133;D;130;${s.nonce}\x07\x1b]133;A\x07$ `);
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(onLineEnd).toHaveBeenCalledTimes(1);
+    expect(onLineEnd).toHaveBeenLastCalledWith('s_aaaa', 130);
+    // The usual order: the shell's D ends both, the command first.
+    p.output(`\x1b]633;E;ls;${s.nonce}\x07\x1b]133;C\x07\x1b]133;D;0;${s.nonce}\x07`);
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    expect(events.onCommandEnd).toHaveBeenLastCalledWith('s_aaaa', 0);
+    expect(onLineEnd).toHaveBeenLastCalledWith('s_aaaa', 0);
+    expect(commandEndNonce('D;0;abc')).toBe('abc');
+    expect(commandEndNonce('D;0')).toBeNull();
   });
 
   it("parseOsc633Line unescapes VS Code's escapes and gives the nonce", () => {

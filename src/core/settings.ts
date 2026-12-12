@@ -185,29 +185,38 @@ function readRegularFile(path: string): string | null {
 }
 
 /**
- * Whether `restore.enabled` is false as the user set it: read from the file, or the default of a
- * file or section that does not set it. False is not the user's choice when a problem put the
- * default in its place (broken YAML, an unreadable file, a root or `restore` that is not a map, a
- * wrong `restore.enabled` value): restore lines must not be dropped for a typo.
+ * Whether the user turned restore off: the file parses as YAML and its `restore` map holds
+ * `enabled` set to the boolean `false`. Anything else (no file, an unreadable or broken file, no
+ * `restore` map, no `enabled` key, a misspelt key such as `enable`, a wrong value such as `yes`)
+ * is no such choice, even though `restore.enabled` reads as its default, false: restore lines must
+ * not be dropped for a typo. Other keys' problems do not matter.
  */
-export function restoreTurnedOff(state: Pick<SettingsState, 'values' | 'errors'>): boolean {
-  if (state.values.restore.enabled) return false;
-  const file = `${SETTINGS_FILE}: `;
-  return !state.errors.some(
-    (e) => e.startsWith(file) && (e.endsWith('; the defaults are used') || e.startsWith(`${file}restore must be a map`) || e.startsWith(`${file}restore.enabled must be `)),
-  );
+export function restoreTurnedOff(text: string | null): boolean {
+  if (text === null) return false;
+  const doc = parseYaml(text);
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return false;
+  const restore = plainValue(doc, doc.contents.get('restore', true));
+  if (!isMap(restore)) return false;
+  return plainValue(doc, restore.get('enabled', true)) === false;
+}
+
+/** The settings in use (see `readSettings`) and whether the file turns restore off (`restoreTurnedOff`). */
+export function readSettingsChoice(dataDir: string): { state: SettingsState; restoreOff: boolean } {
+  let state: SettingsState;
+  let restoreOff = false;
+  try {
+    const text = readSettingsText(dataDir);
+    state = parseSettings(text ?? '');
+    restoreOff = restoreTurnedOff(text);
+  } catch (error) {
+    state = { ...parseSettings(''), errors: [`${SETTINGS_FILE}: ${(error as Error).message}; the defaults are used`] };
+  }
+  return { state: withTerminalTheme(dataDir, state), restoreOff };
 }
 
 /** The settings in use: the file's, the defaults without a file, the defaults and an error when it cannot be read; the theme file read. */
 export function readSettings(dataDir: string): SettingsState {
-  let state: SettingsState;
-  try {
-    const text = readSettingsText(dataDir);
-    state = parseSettings(text ?? '');
-  } catch (error) {
-    state = { ...parseSettings(''), errors: [`${SETTINGS_FILE}: ${(error as Error).message}; the defaults are used`] };
-  }
-  return withTerminalTheme(dataDir, state);
+  return readSettingsChoice(dataDir).state;
 }
 
 /** The theme file `terminal.theme` names (`<name>.json` in `themes/`), or null for a built-in theme. */

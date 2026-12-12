@@ -32,11 +32,11 @@ describe('planDrop: workspaces', () => {
 });
 
 describe('planDrop: sessions', () => {
-  it('moves down and up inside the workspace', () => {
-    expect(planDrop(order, se('s1'), se('s3'), true)).toEqual({ to: 3, anchor: se('s3'), after: true, indicator: se('s3') });
-    expect(planDrop(order, se('s1'), se('s3'), false)?.to).toBe(2);
-    expect(planDrop(order, se('s3'), se('s1'), false)?.to).toBe(1);
-    expect(planDrop(order, se('s3'), se('s1'), true)?.to).toBe(2);
+  it('moves down and up inside the workspace, next to a sibling (no to: session.move takes before/after)', () => {
+    expect(planDrop(order, se('s1'), se('s3'), true)).toEqual({ anchor: se('s3'), after: true, indicator: se('s3') });
+    expect(planDrop(order, se('s1'), se('s3'), false)).toMatchObject({ anchor: se('s3'), after: false });
+    expect(planDrop(order, se('s3'), se('s1'), false)).toMatchObject({ anchor: se('s1'), after: false });
+    expect(planDrop(order, se('s3'), se('s1'), true)).toMatchObject({ anchor: se('s1'), after: true });
   });
   it('is null on itself and at the same place', () => {
     expect(planDrop(order, se('s2'), se('s2'), false)).toBeNull();
@@ -66,15 +66,15 @@ describe('planDrop: session tree', () => {
       ],
     },
   ];
-  it('moves a top-level session among the top-level sessions: to counts siblings', () => {
-    expect(planDrop(tree, se('g'), se('a'), false)).toEqual({ to: 1, anchor: se('a'), after: false, indicator: se('a') });
-    expect(planDrop(tree, se('a'), se('g'), true)).toEqual({ to: 3, anchor: se('g'), after: true, indicator: se('g') });
-    expect(planDrop(tree, se('a'), se('e'), true)?.to).toBe(2);
+  it('moves a top-level session among the top-level sessions', () => {
+    expect(planDrop(tree, se('g'), se('a'), false)).toEqual({ anchor: se('a'), after: false, indicator: se('a') });
+    expect(planDrop(tree, se('a'), se('g'), true)).toEqual({ anchor: se('g'), after: true, indicator: se('g') });
+    expect(planDrop(tree, se('a'), se('e'), true)).toMatchObject({ anchor: se('e'), after: true });
     expect(planDrop(tree, se('a'), se('e'), false)).toBeNull(); // right before e = where it is
   });
   it('moves a child among its parent\'s children', () => {
-    expect(planDrop(tree, se('d'), se('b'), false)).toEqual({ to: 1, anchor: se('b'), after: false, indicator: se('b') });
-    expect(planDrop(tree, se('b'), se('d'), true)?.to).toBe(2);
+    expect(planDrop(tree, se('d'), se('b'), false)).toEqual({ anchor: se('b'), after: false, indicator: se('b') });
+    expect(planDrop(tree, se('b'), se('d'), true)).toMatchObject({ anchor: se('d'), after: true });
     expect(planDrop(tree, se('b'), se('d'), false)).toBeNull();
   });
   it('is null on a session that is not a sibling', () => {
@@ -86,7 +86,7 @@ describe('planDrop: session tree', () => {
   });
   it('puts the line after a sibling\'s block under its last visible row', () => {
     // g after a: the line under d, a's last row.
-    expect(planDrop(tree, se('g'), se('a'), true)).toEqual({ to: 2, anchor: se('a'), after: true, indicator: se('d') });
+    expect(planDrop(tree, se('g'), se('a'), true)).toEqual({ anchor: se('a'), after: true, indicator: se('d') });
     // b after d (a leaf): under d itself.
     expect(planDrop(tree, se('b'), se('d'), true)?.indicator).toEqual(se('d'));
     // Before a block: on the sibling's own row.
@@ -95,13 +95,13 @@ describe('planDrop: session tree', () => {
     const folded: OrderedWorkspace[] = [
       { id: 'w1', sessions: tree[0]!.sessions.map((s) => (s.id === 'f' ? { ...s, hidden: true } : s)) },
     ];
-    expect(planDrop(folded, se('a'), se('e'), true)).toEqual({ to: 2, anchor: se('e'), after: true, indicator: se('e') });
+    expect(planDrop(folded, se('a'), se('e'), true)).toEqual({ anchor: se('e'), after: true, indicator: se('e') });
   });
   it('takes the lower half of a sibling block\'s last visible row as after that sibling', () => {
     // g over d's lower half (the last row of a's block): after a.
-    expect(planDrop(tree, se('g'), se('d'), true)).toEqual({ to: 2, anchor: se('a'), after: true, indicator: se('d') });
+    expect(planDrop(tree, se('g'), se('d'), true)).toEqual({ anchor: se('a'), after: true, indicator: se('d') });
     // a over f's lower half (the last row of e's block): after e.
-    expect(planDrop(tree, se('a'), se('f'), true)).toEqual({ to: 2, anchor: se('e'), after: true, indicator: se('f') });
+    expect(planDrop(tree, se('a'), se('f'), true)).toEqual({ anchor: se('e'), after: true, indicator: se('f') });
     // d over c's lower half: c ends b's block, so after b, where d already is.
     expect(planDrop(tree, se('d'), se('c'), true)).toBeNull();
     // Any other row inside a sibling's block is no target.

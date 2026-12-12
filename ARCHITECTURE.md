@@ -115,7 +115,9 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
   sibling, else `invalid_params`) and returns its display `position`. Closing a session moves its
   children up to its parent in place (`session.updated` each, before `workspace.updated`); a
   closing workspace closes them with the parent they had. `foldSession` (`session.fold {session, folded}`, the
-  window's fold arrow) sets `folded` (`session.updated` on a change, saved). `session.select
+  window's fold arrow) sets `folded` (`session.updated` on a change, saved); a session without
+  children stays unfolded (folding it changes nothing), and one that loses its last child is
+  unfolded (`session.updated`), so a child created later is never hidden. `session.select
   {session, workspace?}` (`mindal session select`) is the core's, not the Model's: it resolves
   the session and hands its ID to `CoreOptions.onSelect` (the window selects it, unfolding its
   ancestors); without `onSelect` (run-core) it fails with `no_window` `Mindal has no window` (exit 1).
@@ -237,7 +239,7 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
 - **SessionHost** (`SessionHost` → one `HostedSession` per session): a headless terminal
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
-  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C while no command line runs (a command line starts; a C while one runs was printed by a program and starts nothing) → `onCommandStart(id, line)` with the line of the OSC 633 E right before it (VS Code's `E;<line>;<nonce>`, unescaped by `parseOsc633Line`: `\\` → `\`, `\xNN` → that character; taken only when its nonce is the session's `HostedSession.nonce`, a random UUID the injected shell gets in `MINDAL_NONCE` (PowerShell in its `-Command` text), so a program cannot forge a line; null without one; an E is forgotten at the next A), OSC 133 D or A after a C (a command line ended) → `onCommandEnd(id, exitCode)` (D's code; null for an A or a D without one; the core
+  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C while no command line runs (a command line starts; a C while one runs was printed by a program and starts nothing) → `onCommandStart(id, line)` with the line of the OSC 633 E right before it (VS Code's `E;<line>;<nonce>`, unescaped by `parseOsc633Line`: `\\` → `\`, `\xNN` → that character; taken only when its nonce is the session's `HostedSession.nonce`, a random UUID the injected shell gets in `MINDAL_NONCE` (PowerShell in its `-Command` text), so a program cannot forge a line; null without one; an E is forgotten at the next A), OSC 133 D or A after a C (a command line ended) → `onCommandEnd(id, exitCode)` (D's code; null for an A or a D without one), and every OSC 133 D whose nonce (`D;<code>;<nonce>`, `commandEndNonce`) is the session's → `onLineEnd(id, exitCode)`, the shell's own end of the line, which no program can print (after `onCommandEnd` for the same D, or alone when a D or A a program printed, e.g. through `ssh` or `tmux`, ended the command first; the core
   forwards them to the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns. `rootPids()` gives the PTY
   root pid of every running session (`PtyProcess.pid`, `HostedSession.pid`) and
@@ -274,7 +276,7 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
   PowerShell: `-NoExit -Command` that runs the script's text as a script block (not subject to
   the execution policy). Only plain interactive starts are injected (other arguments, e.g. `-c`
   or a script, leave the shell alone). Every script emits OSC 133 `A` (prompt start), `B`
-  (prompt end; not fish), `C` (command output start), `D;<exit>` (command end) and OSC 7
+  (prompt end; not fish), `C` (command output start), `D;<exit>;<nonce>` (command end, with the session's nonce) and OSC 7
   (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
   user's startup files and at every prompt. Right before `C` each sends OSC 633
   `E;<line>;<nonce>`, the command line and the session's nonce, which each script reads from
@@ -374,8 +376,10 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
   `setExited`; `onCommandStart` with a line `keptLine` keeps for `restore.commands` (split with
   the quoting of the session's shell) → while `restore.enabled` is true
   `setRestoreLine(id, {line, cwd})` (the session's cwd then: the folder it runs in; any other
-  start clears it, except a job-control line, `jobControlLine`: `fg`, `%…`, `bg`, `jobs`) and,
-  for a `claude` line, `setClaudeSession(id, claudeLineId(line))`; `onCommandEnd` →
+  start with a line clears it, except a job-control line, `jobControlLine`: `fg`, `%…`, `bg`,
+  `jobs`; a start without a line, a C a program printed, changes neither) and,
+  for a `claude` line, `setClaudeSession(id, claudeLineId(line))`; `onLineEnd` (never
+  `onCommandEnd`: a D or A a program prints ends no line) →
   `setRestoreLine(id, null)`, unless its exit code says a signal from outside ended it
   (`KILLED_EXIT_CODES`: 129, 137, 143; not 130, Ctrl+C) or the job control stopped it
   (`JOB_STOP_EXIT_CODES`: 128 + SIGTSTP, SIGTTIN, SIGTTOU of the platform, e.g. Ctrl+Z), or the
@@ -987,8 +991,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `application/x-mindal-row` and no `text/plain`, plus a document-level capture guard that
   refuses every drag that is not a file drag or a sidebar drag over the list, so a drop on the
   terminal inserts nothing. `planDrop()` (DOM-free) turns the dragged item, the hovered row and
-  the pointer's half into the final 1-based position `to` among the siblings, the sibling it
-  lands next to and the row the line goes on, or null (itself or its descendants, a session
+  the pointer's half into the row it lands next to (a workspace, or a sibling session) and
+  which side, for a workspace the final 1-based position `to` in the list, and the row the line goes on, or null (itself or its descendants, a session
   that is not a sibling, the same place); the line goes after a sibling's last visible
   descendant when the session lands after that sibling's block, and the lower half of that
   last row is a target too (after the sibling); the dragged item is dimmed (`.workspace.dragging` / `.session.dragging`; the sash has its own `.dragging`), a line shows the landing
@@ -1306,7 +1310,7 @@ its own files there too.
   dropped). `parent` and `folded` are optional (a 0.1.1 file has neither: top-level, unfolded,
   `version` stays 1); a parent that is not a session listed before the child in the same
   workspace is dropped (the session becomes top-level) without making the file corrupt, and each
-  workspace's list is then put in pre-order. Invalid JSON or any other failed check counts as corrupted: the file is copied to
+  workspace's list is then put in pre-order; a folded session without children is loaded unfolded. Invalid JSON or any other failed check counts as corrupted: the file is copied to
   `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`
   folder is moved to `history.corrupt-<same suffix>` and the core starts like a first launch. A
   state with no workspaces is restored as it is (empty).
@@ -1325,15 +1329,17 @@ its own files there too.
   events, and saved when they change (`onSavedChange`). A line is kept from its OSC 133 C (with
   the OSC 633 E line, when `restore.enabled` is true and `keptLine` keeps it for
   `restore.commands`, split with the quoting of the session's shell: `LineSyntax` `pwsh` for
-  PowerShell, else `posix`; the settings are read at each start) to its end (D, or A after C; a D with 129, 137 or 143 keeps it until the next start:
+  PowerShell, else `posix`; the settings are read at each start) to its end (the shell's D with the session's nonce; a D or A
+  a program prints ends nothing; a D with 129, 137 or 143 keeps it until the next start:
   a logout or system shutdown signals the programs and Mindal at once; a stopped job's D, e.g.
   after Ctrl+Z, keeps it too, and `fg`, `%…`, `bg`, `jobs` leave it as it is); `setExited` and a close
   drop both. A line started while `restore.enabled` is false is not kept (its prompt and
   `VAR=value` words never reach `state.json`); a kept `claude` line sets the Claude id either way.
   `Model.setSettings` with `restoreOff` clears every session's restore line (Claude ids stay):
-  the core passes `restoreTurnedOff(state)` (`settings.ts`), true only when `restore.enabled` is
-  false as the user set it, not a default put in for broken YAML, an unreadable file, a root or
-  `restore` that is not a map or a wrong value (a typo forgets no line). `Model.isLoaded(id,
+  the core passes `restoreTurnedOff(text)` (`settings.ts`, through `readSettingsChoice`), true
+  only when the file parses as YAML and its `restore` map holds `enabled` set to the boolean
+  `false`; anything else (no file, an unreadable or broken file, no `restore` map, no `enabled`
+  key, a misspelt key such as `enable`, a wrong value) keeps the lines (a typo forgets no line). `Model.isLoaded(id,
   'line' | 'claudeId')` says whether a session's value is still the one `Model.load` read (any
   `setRestoreLine` / `setClaudeSession` for it ends that, also one with the same value).
   Exiting
@@ -1346,8 +1352,8 @@ its own files there too.
   `restore.enabled` is true, the lines of the shells restored now are taken with their Claude ids
   (`takeSavedLines`) and stay in the Model until the decision below; every other session's restore
   line and Claude id (restore off, exec sessions, exited sessions, shells without a line) are
-  dropped before the state is saved. When `restore.enabled` is false only because
-  `settings.yaml` has a problem (`restoreTurnedOff` false), the restored shells' lines and ids
+  dropped before the state is saved. When `restore.enabled` is false but the file does not set
+  `enabled: false` (`restoreTurnedOff` false), the restored shells' lines and ids
   stay as they are, not typed, for a later launch. A saved line is used once: one not typed (no id, no
   conversation file, its program no longer in `restore.commands`) is dropped at the decision and
   never comes back at a later launch, and so is the Claude id of a session whose line is not a

@@ -654,7 +654,9 @@ export class Model {
    * Removes a session. With `updateWorkspace` (not when the whole workspace closes: its children
    * close right after, with the parent they had) its children move up to its parent (or the top
    * level) and keep their place: their blocks stay where they are, which keeps the order a
-   * pre-order. Each child then gets `session.updated`, then the workspace `workspace.updated`.
+   * pre-order. Each child then gets `session.updated`; a folded parent left without children is
+   * unfolded (`session.updated`), so a child created later under it is not hidden; then the
+   * workspace gets `workspace.updated`.
    */
   private removeSession(id: SessionId, updateWorkspace: boolean): Session {
     const s = this.sessionById(id);
@@ -672,15 +674,31 @@ export class Model {
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
     this.emitEvent('session.closed', s);
     if (updateWorkspace) for (const child of children) this.emitEvent('session.updated', child);
+    const parent = updateWorkspace && s.parent !== null ? this.sessions.get(s.parent) : undefined;
+    if (parent?.folded && !this.hasChildren(parent)) {
+      parent.folded = false;
+      this.emitEvent('session.updated', parent);
+    }
     if (ws && updateWorkspace) this.emitEvent('workspace.updated', ws);
     return clone(s);
   }
 
-  /** `{session, workspace?, folded}`: whether the sidebar hides the session's descendants (`session.updated` on a change). */
+  /** Whether a session has children. */
+  private hasChildren(s: Session): boolean {
+    const ws = this.workspaces.get(s.workspace);
+    return ws !== undefined && ws.sessions.some((id) => this.sessions.get(id)?.parent === s.id);
+  }
+
+  /**
+   * `{session, workspace?, folded}`: whether the sidebar hides the session's descendants
+   * (`session.updated` on a change). A session without children stays unfolded: folding it changes
+   * nothing, so a child created later is not hidden.
+   */
   foldSession(params: Params): Session {
     const s = this.findSession(params);
-    const folded = params?.folded;
-    if (typeof folded !== 'boolean') throw new MindalError('invalid_params', 'folded must be true or false');
+    const asked = params?.folded;
+    if (typeof asked !== 'boolean') throw new MindalError('invalid_params', 'folded must be true or false');
+    const folded = asked && this.hasChildren(s);
     if (s.folded !== folded) {
       s.folded = folded;
       this.emitEvent('session.updated', s);
@@ -856,9 +874,9 @@ export class Model {
   /**
    * The app settings were read again (the core watches `settings.yaml`): kept and sent as
    * `settings.changed`, also when nothing changed, so every save of a file with errors shows them.
-   * With `restoreOff` (the user turned `restore.enabled` off: see `restoreTurnedOff`; a false that a
-   * problem of the file put in does not count), every session's restore line is cleared (Claude
-   * ids stay).
+   * With `restoreOff` (the file sets `restore.enabled: false`: see `restoreTurnedOff`; a false that
+   * is only the default does not count), every session's restore line is cleared (Claude ids
+   * stay).
    */
   setSettings(state: SettingsState, options: { restoreOff?: boolean } = {}): void {
     this.settings = clone(state);

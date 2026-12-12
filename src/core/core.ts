@@ -2,7 +2,9 @@
 // `api`, the ApiServer) and returns the dispatch function shared by the window (IPC) and the agent
 // API, and `shutdown()`.
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
-// on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
+// on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model. It
+// also turns the shells' command starts and ends into restore lines and Claude ids in the Model,
+// and at startup types the saved lines into the restored shells (`typeSavedLines`).
 import { randomBytes } from 'node:crypto';
 import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
@@ -23,7 +25,7 @@ import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeS
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
-import { ensureSettingsFile, linkTarget, readSettings, restoreTurnedOff, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
+import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -280,8 +282,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * session's shell, becomes the session's restore line, with the folder it runs in, while
    * `restore.enabled` is true (a line started while it is false is not saved); a kept `claude`
    * line also sets the session's Claude session id to the one it names (none: cleared until its
-   * status line reports one). Its end clears the line,
-   * unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
+   * status line reports one). A C without such a line (a program printed it) changes neither. The
+   * shell's own end of the line (`lineEnded`: an OSC 133 D with the session's nonce; a D or A a
+   * program printed, e.g. through `ssh` or `tmux`, ends no line) clears it, unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
    * signals the programs and Mindal at once) or the job control stopped it (`JOB_STOP_EXIT_CODES`,
    * Ctrl+Z: the program is still alive). A job-control line (`fg`, `%1`, `bg`, `jobs`) leaves the
    * line as it is; the end of `fg`/`%…` is the end of the job it resumed, so it counts as above,
@@ -293,16 +296,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     processTable.clear();
     backend.clearForegroundCache?.();
     const session = model.getSession(id);
-    if (!session || stopping) return;
+    if (!session || stopping || line === null) return;
     const syntax = syntaxOf(id);
-    const job = line === null ? null : jobControlLine(line, syntax);
+    const job = jobControlLine(line, syntax);
     if (job !== null) {
       jobLines.set(id, job);
       return;
     }
     jobLines.delete(id);
     const restore = model.getSettings().values.restore;
-    const kept = line === null ? null : keptLine(line, restore.commands, syntax);
+    const kept = keptLine(line, restore.commands, syntax);
     // The line itself (its prompt, its `VAR=value` words) is saved only while restore is on.
     model.setRestoreLine(id, kept === null || !restore.enabled ? null : { line: kept, cwd: session.cwd });
     if (kept !== null && programOf(kept, syntax) === 'claude') model.setClaudeSession(id, claudeLineId(kept, syntax));
@@ -311,11 +314,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
+    endRouted(id);
+  };
+  const lineEnded = (id: SessionId, exitCode: number | null): void => {
     const job = jobLines.get(id);
     jobLines.delete(id);
     const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || JOB_STOP_EXIT_CODES.has(exitCode));
     if (!stopping && job !== 'other' && !keepCode) model.setRestoreLine(id, null);
-    endRouted(id);
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
@@ -328,6 +333,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   let titleChange = false;
   /** The active terminal theme (`terminal.theme`), which main's terminals answer colour queries from. */
   let terminalTheme: TerminalTheme = DARK_THEME;
+  /** Whether the last read of `settings.yaml` turns restore off (`restoreTurnedOff`). */
+  let restoreOff = false;
   const host = new SessionHost({
     ...options.host,
     backend,
@@ -356,6 +363,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       },
       onCommandStart: commandStarted,
       onCommandEnd: commandEnded,
+      onLineEnd: lineEnded,
     },
   });
   /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
@@ -404,7 +412,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       lines.map(async (saved) => {
         const { session, line, claudeId } = saved;
         const starts = commandStarts.get(session) ?? 0;
-        const started = (): boolean => (commandStarts.get(session) ?? 0) !== starts || restoreTurnedOff(model.getSettings());
+        const started = (): boolean => (commandStarts.get(session) ?? 0) !== starts || restoreOff;
         try {
           const syntax = syntaxOf(session);
           let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands, syntax) === null ? null : line.line;
@@ -476,9 +484,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // its settings.changed to no one.
   // Each read resolves the theme and watches the theme file it names.
   const applySettings = (): void => {
-    const state = readSettings(dataDir);
+    const read = readSettingsChoice(dataDir);
+    const state = read.state;
+    restoreOff = read.restoreOff;
     terminalTheme = state.terminalTheme;
-    model.setSettings(state, { restoreOff: restoreTurnedOff(state) });
+    model.setSettings(state, { restoreOff });
     settingsWatcher.watchTheme(themeFileName(state.values));
   };
   const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
@@ -501,7 +511,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         }
       }
       const settings = model.getSettings();
-      const mode = settings.values.restore.enabled ? 'type' : restoreTurnedOff(settings) ? 'drop' : 'keep';
+      const mode = settings.values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
       savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, mode);
     } else {
       // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
@@ -888,8 +898,8 @@ interface SavedLine {
  * restored now are taken with their Claude ids and stay in the Model until `typeSavedLines` decides
  * about them; every other session's line and Claude id are dropped now (a new shell runs neither; a
  * line typed again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
- * With `drop` (the user turned restore off) every line and id is dropped. With `keep` (false only
- * because `settings.yaml` has a problem: see `restoreTurnedOff`), the restored shells' lines and ids
+ * With `drop` (the user turned restore off) every line and id is dropped. With `keep` (false, but the file
+ * does not set `restore.enabled: false`: see `restoreTurnedOff`), the restored shells' lines and ids
  * stay as they are, not typed, for a launch whose settings can be read.
  */
 function takeSavedLines(

@@ -21,6 +21,14 @@ const hasZsh = posix && (() => {
     return false;
   }
 })();
+const hasFish = posix && (() => {
+  try {
+    execFileSync('fish', ['-c', 'true']);
+    return true;
+  } catch {
+    return false;
+  }
+})();
 /** bash ≥ 5.1 turns bracketed paste on by default (macOS ships bash 3.2, which has none). */
 const bashPastes = posix && Number(execFileSync('/bin/bash', ['-c', 'echo $((BASH_VERSINFO[0] * 10 + BASH_VERSINFO[1]))'], { encoding: 'utf8' }).trim()) >= 51;
 
@@ -35,11 +43,14 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const cwdEvents: string[] = [];
 /** The command lines of the OSC 133 C marks (OSC 633 E), in order. */
 const commandLines: Array<string | null> = [];
+/** The exit codes of the shell's own command ends (OSC 133 D with the session's nonce), in order. */
+const lineEnds: Array<number | null> = [];
 let host: SessionHost | undefined;
 
 function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): SessionHost {
   cwdEvents.length = 0;
   commandLines.length = 0;
+  lineEnds.length = 0;
   host = new SessionHost({
     backend: new NodePtyBackend(),
     shell,
@@ -52,6 +63,7 @@ function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): Se
     events: {
       onCwd: (_id, cwd) => cwdEvents.push(cwd),
       onCommandStart: (_id, line) => commandLines.push(line),
+      onLineEnd: (_id, code) => lineEnds.push(code),
     },
   });
   return host;
@@ -85,6 +97,20 @@ async function waitForLine(s: HostedSession, predicate: (line: string) => boolea
 
 async function run(s: HostedSession, command: string): Promise<void> {
   await s.write(command);
+  await s.press('enter');
+}
+
+/**
+ * Types `echo 'a<newline>b<tab>c'` as keys: Enter inside the open quote continues the line and
+ * Ctrl+V inserts the tab itself (no completion), so the shell's line holds both control characters.
+ */
+async function typeControlLine(s: HostedSession): Promise<void> {
+  await s.write("echo 'a");
+  await s.press('enter');
+  await s.write('b');
+  await s.press('ctrl+v');
+  await s.press('tab');
+  await s.write("c'");
   await s.press('enter');
 }
 
@@ -131,8 +157,19 @@ describe.runIf(posix)('bash with shell integration', () => {
     await run(s, `cd '${odd}'`);
     await vi.waitFor(() => expect(cwdEvents[cwdEvents.length - 1]).toBe(odd));
     await run(s, `sh -c 'exit 3'`); // a lone `( … )` does not trigger bash's DEBUG trap
-    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;3\x07'));
+    await vi.waitFor(() => expect(out.text()).toContain(`\x1b]133;D;3;${s.nonce}\x07`));
     expect(out.text()).toContain('\x1b]133;C\x07');
+    await vi.waitFor(() => expect(lineEnds).toEqual([0, 3]));
+    // A D a program prints (no nonce) is not the shell's end of the line.
+    await run(s, `printf '\\033]133;D;0\\007\\033]133;D;5;not-the-nonce\\007'; sh -c 'exit 6'`);
+    await vi.waitFor(() => expect(lineEnds).toEqual([0, 3, 6]));
+  });
+
+  it('reports a line with a newline and a tab unescaped (OSC 633 E \\xNN)', async () => {
+    const s = makeHost(cleanBash, env()).start(shellSession());
+    await s.whenReady();
+    await typeControlLine(s);
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe("echo 'a\nb\tc'"));
   });
 
   it('reports each command line as typed (OSC 633 E); a line kept out of the history reports the command that runs', async () => {
@@ -179,7 +216,7 @@ describe.runIf(posix)('bash with shell integration', () => {
       expect(s.readText().filter((l) => l === 'meow')).toHaveLength(2); // the tty echo and cat's copy
     });
     await s.press('ctrl+d');
-    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;0\x07'));
+    await vi.waitFor(() => expect(out.text()).toContain(`\x1b]133;D;0;${s.nonce}\x07`));
   });
 
   it('write and press to an exited session fail with `exited`', async () => {
@@ -295,9 +332,42 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
     await run(s, `cd '${odd}'`);
     await vi.waitFor(() => expect(cwdEvents[cwdEvents.length - 1]).toBe(odd));
     await run(s, '(exit 4)');
-    await vi.waitFor(() => expect(out.text()).toContain('\x1b]133;D;4\x07'));
+    await vi.waitFor(() => expect(out.text()).toContain(`\x1b]133;D;4;${s.nonce}\x07`));
     expect(out.text()).toContain('\x1b]133;C\x07');
+    await vi.waitFor(() => expect(lineEnds).toEqual([0, 4]));
+    // A D a program prints (no nonce) is not the shell's end of the line.
+    await run(s, `printf '\\033]133;D;0\\007\\033]133;D;5;not-the-nonce\\007'; (exit 6)`);
+    await vi.waitFor(() => expect(lineEnds).toEqual([0, 4, 6]));
   });
+
+  it('reports a line with a newline and a tab unescaped (OSC 633 E \\xNN)', async () => {
+    const { env } = zshEnv('zsh-control', { '.zshrc': "PS1='%# '\nbindkey -e\n" });
+    const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    await s.whenReady();
+    await typeControlLine(s);
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe("echo 'a\nb\tc'"));
+  });
+});
+
+describe.runIf(hasFish)('fish with shell integration', () => {
+  it('reports a line with a newline and a tab unescaped (OSC 633 E \\xNN) and ends it with the nonce', async () => {
+    const home = makeHome('fish-home', {});
+    const config = join(home, '.config', 'fish');
+    mkdirSync(config, { recursive: true });
+    // Ctrl+V inserts a tab (fish binds it to paste); no greeting, a plain prompt.
+    writeFileSync(
+      join(config, 'config.fish'),
+      "set -g fish_greeting\nfunction fish_prompt; echo -n '> '; end\nfunction fish_user_key_bindings; bind \\cv 'commandline -i \\t'; end\n",
+    );
+    const env = { ...sanitizedEnv(), HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+    const s = makeHost({ file: 'fish', args: [] }, env).start(shellSession());
+    const out = recorder(s);
+    await s.whenReady(20_000);
+    await typeControlLine(s);
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe("echo 'a\nb\tc'"));
+    await vi.waitFor(() => expect(out.text()).toContain(`\x1b]133;D;0;${s.nonce}\x07`));
+    await vi.waitFor(() => expect(lineEnds).toEqual([0]));
+  }, 40_000);
 });
 
 describe.runIf(posix)('the real login shell', () => {

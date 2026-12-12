@@ -31,7 +31,7 @@ class FakePty implements PtyProcess {
   }
   kill(): void {
     // A shell that is killed may still print its command end: the core must not count it.
-    this.output('\x1b]133;D;129\x07\x1b]133;A\x07');
+    this.output(`\x1b]133;D;129;${this.nonce}\x07\x1b]133;A\x07`);
     this.exit(129);
   }
   exit(exitCode: number): void {
@@ -52,9 +52,9 @@ class FakePty implements PtyProcess {
     const escaped = line.replace(/\\/g, '\\\\').replace(/;/g, '\\x3b');
     return `\x1b]633;E;${escaped};${nonce}\x07`;
   }
-  /** The line ends (with its exit code) and the prompt comes back. */
+  /** The line ends (with its exit code and the session's nonce) and the prompt comes back. */
   end(exitCode = 0): void {
-    this.output(`\x1b]133;D;${exitCode}\x07\x1b]133;A\x07$ `);
+    this.output(`\x1b]133;D;${exitCode};${this.nonce}\x07\x1b]133;A\x07$ `);
   }
 }
 
@@ -127,6 +127,20 @@ describe('the restore line in the core', () => {
     pty.end();
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
     await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({ claudeSession: ID1 }));
+  });
+
+  it("only the shell's own end (D with the nonce) clears the line: marks a program prints do not", async () => {
+    const { core, pty, id } = await setup();
+    pty.run('claude', '/w');
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: '/w' }));
+    // Passed through by the program (ssh, tmux, cat of a log): a D, a D with another nonce, an A,
+    // then a C without a line of the session's nonce.
+    pty.output(`\x1b]133;D;0\x07\x1b]133;D;0;guess\x07\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;A\x07${pty.lineMark('ls', 'guess')}\x1b]133;C\x07`);
+    await core.host.get(id)!.flush();
+    expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: '/w' });
+    // The shell's own end, also after a program's mark ended the command earlier.
+    pty.output(`\x1b]133;D;0;${pty.nonce}\x07`);
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
   });
 
   it('a claude line sets the Claude session id it names, or clears it until a report', async () => {
@@ -304,7 +318,7 @@ describe('the restore line in the core', () => {
     await core.host.get(id)!.flush();
     await core.dispatch('session.setBar', { session: id, items: [], claudeSession: ID1 });
     await vi.waitFor(() => expect(savedFields(dataDir, id).claudeSession).toBe(ID1));
-    pty.output('\x1b]133;D;0\x07');
+    pty.output(`\x1b]133;D;0;${pty.nonce}\x07`);
     // The shell itself exits (not a kill).
     pty.exit(0);
     await vi.waitFor(() => expect(core.model.getSession(id)?.state).toBe('exited'));

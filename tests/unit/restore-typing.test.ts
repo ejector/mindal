@@ -60,7 +60,7 @@ class FakePty implements PtyProcess {
   }
   /** The line ends and the prompt comes back. */
   end(exitCode = 0): void {
-    this.output(`\x1b]133;D;${exitCode}\x07\x1b]133;A\x07$ `);
+    this.output(`\x1b]133;D;${exitCode};${this.nonce}\x07\x1b]133;A\x07$ `);
   }
 }
 
