@@ -432,10 +432,12 @@ export class Sidebar {
       const selected = this.state.selected;
       const shownSelected = selected !== null && sessions.some((s) => s.id === selected) ? shownAs(sessions, selected) : null;
       const numbers = splitNumbers(ws.splits);
+      // While a session of the workspace is in a split, rows outside one keep the mark's place.
+      const reserveMark = numbers.size > 0;
       const rows = treeRows(sessions).map((row) => {
         const id = row.session.id;
         liveSessions.add(id);
-        return this.renderSession(row, isCursor('session', id), id === shownSelected, numbers.get(id) ?? null, shownSplit.has(id));
+        return this.renderSession(row, isCursor('session', id), id === shownSelected, numbers.get(id) ?? null, shownSplit.has(id), reserveMark);
       });
       arrange(item.group, [item.row, ...rows]);
       return item.group;
@@ -482,9 +484,18 @@ export class Sidebar {
 
   /**
    * A session's row. `split`: the number of the session's split in its workspace (null outside a
-   * split); `inShownSplit`: whether it is a pane of the split the terminal area shows.
+   * split); `inShownSplit`: whether it is a pane of the split the terminal area shows;
+   * `reserveMark`: whether a row outside a split keeps the mark's width (a session of the
+   * workspace is in a split).
    */
-  private renderSession(tree: TreeRow, cursor: boolean, selected: boolean, split: number | null, inShownSplit: boolean): HTMLElement {
+  private renderSession(
+    tree: TreeRow,
+    cursor: boolean,
+    selected: boolean,
+    split: number | null,
+    inShownSplit: boolean,
+    reserveMark: boolean,
+  ): HTMLElement {
     const session = tree.session;
     let item = this.sessionItems.get(session.id);
     if (!item) {
@@ -501,6 +512,8 @@ export class Sidebar {
       text.append(name, title);
       const splitMark = document.createElement('span');
       splitMark.className = 'split-mark';
+      // A role, so screen readers read its label ("Split n") rather than the bare number.
+      splitMark.setAttribute('role', 'img');
       splitMark.hidden = true;
       const status = document.createElement('span');
       status.className = 'status';
@@ -540,7 +553,7 @@ export class Sidebar {
     row.classList.toggle('exited', session.state === 'exited');
     row.classList.toggle('selected', selected);
     row.classList.toggle('in-shown-split', inShownSplit);
-    this.renderSplitMark(item.split, split);
+    this.renderSplitMark(item.split, split, reserveMark);
     if (selected) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');
     if (name.textContent !== session.name) name.textContent = session.name;
@@ -623,15 +636,24 @@ export class Sidebar {
     }
   }
 
-  /** The split mark: the split's number, or hidden outside a split. */
-  private renderSplitMark(mark: HTMLSpanElement, split: number | null): void {
-    if (mark.hidden !== (split === null)) mark.hidden = split === null;
-    const text = split === null ? '' : String(split);
+  /**
+   * The split mark: the split's number. Outside a split it is invisible but keeps its width while
+   * `reserve` (a session of the workspace is in a split), so the status badges of all rows line
+   * up; otherwise it is hidden.
+   */
+  private renderSplitMark(mark: HTMLSpanElement, split: number | null, reserve: boolean): void {
+    const hidden = split === null && !reserve;
+    if (mark.hidden !== hidden) mark.hidden = hidden;
+    mark.classList.toggle('reserved', split === null && reserve);
+    // A reserved mark holds one digit, as wide as any (tabular numbers).
+    const text = split !== null ? String(split) : reserve ? '0' : '';
     if (mark.textContent !== text) mark.textContent = text;
     const label = split === null ? '' : `Split ${split}`;
     if (mark.title !== label) mark.title = label;
-    if (label) mark.setAttribute('aria-label', label);
-    else mark.removeAttribute('aria-label');
+    if ((mark.getAttribute('aria-label') ?? '') !== label) {
+      if (label) mark.setAttribute('aria-label', label);
+      else mark.removeAttribute('aria-label');
+    }
   }
 
   /**

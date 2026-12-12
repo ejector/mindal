@@ -531,8 +531,14 @@ test("the sidebar marks each split's sessions with its number and highlights the
   const mark = (id: string) => rowOf(window, id).locator('.split-mark');
   for (const id of [shell, a.id]) await expect(mark(id)).toHaveText('1');
   for (const id of [b.id, c.id]) await expect(mark(id)).toHaveText('2');
+  // `d` keeps the mark's place, invisible.
   await expect(mark(d.id)).toBeHidden();
+  await expect(mark(d.id)).toHaveClass(/reserved/);
   await expect(mark(b.id)).toHaveAttribute('title', 'Split 2');
+  await expect(mark(b.id)).toHaveAttribute('aria-label', 'Split 2');
+  // `c` is indented under `b`, whose fold arrow shows.
+  await expect(rowOf(window, b.id).locator('.fold')).toBeVisible();
+  expect(await rowOf(window, c.id).evaluate((row) => row.style.getPropertyValue('--depth'))).toBe('1');
 
   // The shown split's rows are highlighted; the selected one keeps the strong highlight.
   for (const id of [shell, a.id]) await expect(rowOf(window, id)).toHaveClass(/in-shown-split/);
@@ -548,7 +554,15 @@ test("the sidebar marks each split's sessions with its number and highlights the
   // Statuses beside the marks (the screenshot shows them together).
   expect((await mindal(dataDir, ['status', 'set', a.id, 'blocked'])).code).toBe(0);
   expect((await mindal(dataDir, ['status', 'set', c.id, 'done'])).code).toBe(0);
+  expect((await mindal(dataDir, ['status', 'set', d.id, 'done'])).code).toBe(0);
   await expect(rowOf(window, a.id).locator('.status')).toHaveAttribute('data-state', 'blocked');
+  await expect(rowOf(window, d.id).locator('.status')).toHaveAttribute('data-state', 'done');
+  // The badges line up whether or not the row is in a split.
+  const badgeRight = async (id: string) => {
+    const box = (await rowOf(window, id).locator('.status').boundingBox())!;
+    return box.x + box.width;
+  };
+  expect(await badgeRight(d.id)).toBeCloseTo(await badgeRight(a.id), 0);
   await window.mouse.move(0, 0);
   await screenshot(window, 'split-marks');
 
