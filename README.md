@@ -242,9 +242,9 @@ terminal:
 ```
 
 A `settings.yaml` of an older Mindal without the newer keys keeps working: they take their
-defaults, and `mindal settings set` adds them. `bar.color` colours the bar's text that has no colour of its own; the dim text, the separators
-and the warning colours keep theirs. A saved change applies at once in the open window. A wrong
-value, an unknown key or broken YAML shows a message at the bottom of the window; a wrong value
+defaults, and `mindal settings set` adds the key it sets. `bar.color` colours the bar's text that
+has no colour of its own; the dim text, the separators and the warning colours keep theirs. A
+saved change applies at once in the open window. A wrong value, an unknown key or broken YAML shows a message at the bottom of the window; a wrong value
 gives that setting's default. `mindal settings` prints the values in use and the file's
 problems; `mindal settings set bar.height 30` (or `bar.color '#ffffff'`) changes one value and
 keeps the file's comments; both work without a running Mindal. On the command line a boolean is
@@ -275,18 +275,19 @@ does not.
 A `claude` line comes back with its flags but without its prompt, as
 `claude <flags> --resume <id>` of the conversation that session last ran, so
 `claude --model opus "fix the tests"` returns as `claude --model opus --resume <id>`. A
-`claude attach …` line comes back as it was. Not restored: `claude -p`, other `claude`
-subcommands, lines that chain commands (`&&`, `||`, `;`, `|`, `&`), and programs started with
-`--exec`. Each saved line is used once: one not typed at a start (restore off, no conversation)
-does not come back later. Sessions an agent owns stay locked, and the line is typed into them
-all the same.
+`claude attach …` line comes back as it was. Not restored: `claude -p`, `claude --cloud`, other
+`claude` subcommands, `claude` lines with a redirection (`> log`, `2>&1`), lines that chain
+commands (`&&`, `||`, `;`, `|`, `&`), and programs started with `--exec`. Each saved line is used
+once: one not typed at a start (restore off, no conversation) does not come back later. A
+session's owner and input lock come back as they were, and the line is typed into a locked
+session all the same.
 
 Limits:
 
 - It needs Mindal's shell integration, which reports the command lines (zsh, bash, fish,
-  PowerShell). A shell Mindal does not inject, or a bash with a DEBUG trap of its own, reports
-  none; for a line bash keeps out of its history (`HISTCONTROL=ignorespace`) only the running
-  simple command is reported.
+  PowerShell). A shell Mindal does not inject, PowerShell without PSReadLine, or a bash with a
+  DEBUG trap of its own, reports none; for a line bash keeps out of its history (`ignorespace`
+  or `ignoredups` in `HISTCONTROL`, history off) only the running simple command is reported.
 - Restoring `claude` needs the status line `mindal setup claude` installs, which tells Mindal the
   conversation's id (with a status line of your own, use the command `setup claude` prints). A
   Claude Code that got no message yet has no conversation to resume and is not typed again.
@@ -384,6 +385,7 @@ have not been run:
 
 - Linux and Windows by hand (CI runs the tests there; Windows Server 2025 with PowerShell 7);
 - fish shell integration, and PowerShell's outside CI's Windows E2E;
+- restarting programs (`restore.enabled`) on Windows;
 - the Windows named pipe's access rules.
 
 ## License

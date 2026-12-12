@@ -331,8 +331,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
   `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
 - Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
-  `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` and `--parent`
-  as options); read the visible rows with `.session:visible`. `session select` E2E
+  `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` as an extra
+  option; `--parent` is covered by `tests/integration/cli.test.ts`); read the visible rows with `.session:visible`. `session select` E2E
   (`tests/e2e/session-select.spec.ts`): hide or minimize the window through `app.evaluate`, and
   check that main shows it without the focus by wrapping the window's `show`, `showInactive` and
   `focus` in main and recording the calls (whether the test app had the focus before depends on
