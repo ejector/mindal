@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, keptLine, programOf } from '../../src/core/restore';
+import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, jobControlLine, keptLine, programOf } from '../../src/core/restore';
 
 const ID = '0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f';
 const OTHER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -40,6 +40,14 @@ describe('isChained', () => {
     for (const line of ['claude \\\n--model opus', 'claude \\\r\n--model opus', 'claude "a\\\nb"']) {
       expect(isChained(line), JSON.stringify(line)).toBe(false);
     }
+  });
+});
+
+describe('jobControlLine', () => {
+  it('is foreground for fg and %…, other for bg and jobs, null for anything else', () => {
+    for (const line of ['fg', ' fg %1 ', '%', '%1', '%+', '%claude']) expect(jobControlLine(line), line).toBe('foreground');
+    for (const line of ['bg', 'bg %2', 'jobs', 'jobs -l']) expect(jobControlLine(line), line).toBe('other');
+    for (const line of ['', 'claude', 'fgrep x', 'fg; ls', '%1 &', 'FOO=1 fg', '"fg"x']) expect(jobControlLine(line), line).toBeNull();
   });
 });
 

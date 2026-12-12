@@ -3,10 +3,10 @@
 // in and, for `claude`, the Claude session id, and saves them in `state.json`. Over a core with a
 // fake PTY backend.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants as osConstants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startCore, type Core } from '../../src/core/core';
+import { JOB_STOP_EXIT_CODES, startCore, type Core } from '../../src/core/core';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import type { SessionId } from '../../src/core/protocol';
 
@@ -202,6 +202,34 @@ describe('the restore line in the core', () => {
     pty.run('claude', '/w');
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)?.line).toBe('claude'));
     pty.end(130);
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
+  });
+
+  // Windows has no job control (no SIGTSTP).
+  it.skipIf(process.platform === 'win32')('a line the job control stopped (Ctrl+Z) stays; fg, bg and jobs leave it; the end of the resumed job clears it', async () => {
+    const { core, pty, id } = await setup();
+    const tstp = 128 + osConstants.signals.SIGTSTP!;
+    expect(JOB_STOP_EXIT_CODES.has(tstp)).toBe(true);
+    pty.run('claude --model opus', '/w');
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)?.line).toBe('claude --model opus'));
+    pty.end(tstp);
+    await core.host.get(id)!.flush();
+    expect(core.model.restoreLineOf(id)?.line).toBe('claude --model opus');
+    for (const line of ['jobs', 'bg']) {
+      pty.run(line, '/w');
+      pty.end();
+      await core.host.get(id)!.flush();
+      expect(core.model.restoreLineOf(id)?.line, line).toBe('claude --model opus');
+    }
+    // `fg` resumes it: stopped again, the line stays; its end clears it.
+    pty.run('fg', '/w');
+    pty.end(tstp);
+    await core.host.get(id)!.flush();
+    expect(core.model.restoreLineOf(id)?.line).toBe('claude --model opus');
+    pty.run('%1', '/w');
+    await core.host.get(id)!.flush();
+    expect(core.model.restoreLineOf(id)?.line).toBe('claude --model opus');
+    pty.end(0);
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
   });
 

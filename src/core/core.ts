@@ -5,7 +5,7 @@
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
 import { randomBytes } from 'node:crypto';
 import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
-import { homedir } from 'node:os';
+import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ModelState, type Params, type RestoreLine } from './model';
@@ -18,7 +18,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeLineId, claudeResumeLine, isClaudeAttachLine, keptLine, programOf } from './restore';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
@@ -41,6 +41,17 @@ const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const
  * restore line is kept. Not 130 (SIGINT): that is the user's Ctrl+C.
  */
 export const KILLED_EXIT_CODES: ReadonlySet<number> = new Set([129, 137, 143]);
+/**
+ * Exit codes a shell reports for a command line the job control stopped (128 + SIGTSTP, SIGTTIN,
+ * SIGTTOU of this platform: Ctrl+Z, a background read or write): the program is still alive, so
+ * its restore line is kept.
+ */
+export const JOB_STOP_EXIT_CODES: ReadonlySet<number> = new Set(
+  (['SIGTSTP', 'SIGTTIN', 'SIGTTOU'] as const).flatMap((name) => {
+    const signal = (osConstants.signals as Partial<Record<string, number>>)[name];
+    return signal === undefined ? [] : [128 + signal];
+  }),
+);
 /** A restored shell gets this long to show its first prompt before its saved line is typed. */
 export const RESTORE_READY_TIMEOUT_MS = 60_000;
 
@@ -241,6 +252,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const routed = new Map<SessionId, RoutedEntry>();
   /** Command ends (OSC 133) seen per session: a check that awaited across one is out of date. */
   const commandEnds = new Map<SessionId, number>();
+  /** The kind of job-control line (`fg`, `bg`, …) each session runs now (see `commandStarted`). */
+  const jobLines = new Map<SessionId, 'foreground' | 'other'>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
   let stopping = false;
   /** Resets a routed session (its command ended); the caller clears the process-table cache. */
@@ -262,14 +275,23 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * with the folder it runs in; a `claude` line also sets the session's Claude session id to the
    * one it names (none: cleared until its status line reports one). Its end clears the line,
    * unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
-   * signals the programs and Mindal at once). Once the shutdown starts, restore lines no longer
-   * change: the line that comes back is the one running when the user quit.
+   * signals the programs and Mindal at once) or the job control stopped it (`JOB_STOP_EXIT_CODES`,
+   * Ctrl+Z: the program is still alive). A job-control line (`fg`, `%1`, `bg`, `jobs`) leaves the
+   * line as it is; the end of `fg`/`%…` is the end of the job it resumed, so it counts as above,
+   * while the end of `bg`/`jobs` leaves the line too. Once the shutdown starts, restore lines no
+   * longer change: the line that comes back is the one running when the user quit.
    */
   const commandStarted = (id: SessionId, line: string | null): void => {
     processTable.clear();
     backend.clearForegroundCache?.();
     const session = model.getSession(id);
     if (!session || stopping) return;
+    const job = line === null ? null : jobControlLine(line);
+    if (job !== null) {
+      jobLines.set(id, job);
+      return;
+    }
+    jobLines.delete(id);
     const kept = line === null ? null : keptLine(line, model.getSettings().values.restore.commands);
     model.setRestoreLine(id, kept === null ? null : { line: kept, cwd: session.cwd });
     if (kept !== null && programOf(kept) === 'claude') model.setClaudeSession(id, claudeLineId(kept));
@@ -278,13 +300,17 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
-    if (!stopping && (exitCode === null || !KILLED_EXIT_CODES.has(exitCode))) model.setRestoreLine(id, null);
+    const job = jobLines.get(id);
+    jobLines.delete(id);
+    const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || JOB_STOP_EXIT_CODES.has(exitCode));
+    if (!stopping && job !== 'other' && !keepCode) model.setRestoreLine(id, null);
     endRouted(id);
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
     routed.delete(id);
     commandEnds.delete(id);
+    jobLines.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;

@@ -205,7 +205,7 @@ export class HostedSession {
   private readonly isExec: boolean;
   /**
    * The secret the shell integration sends after the line of an OSC 633 E (`MINDAL_NONCE`, which
-   * the script reads and unsets): an E without it was printed by a program, not the shell, and is
+   * the script reads and unsets; PowerShell's `-Command` text, see `shellIntegration`): an E without it was printed by a program, not the shell, and is
    * ignored, as in VS Code.
    */
   readonly nonce: string = randomUUID();
@@ -864,10 +864,9 @@ export class SessionHost {
       ({ file, args } = plan);
       readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
     } else if (this.options.shellIntegrationDir) {
-      const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform);
+      // The scripts send the nonce with each command line (OSC 633 E).
+      const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform, session.nonce);
       ({ file, args, env: spawnEnv } = integrated);
-      // The scripts send it with each command line (OSC 633 E) and unset it before anything runs.
-      if (integrated.injected) spawnEnv = { ...spawnEnv, MINDAL_NONCE: session.nonce };
       readiness = { quietMs: integrated.injected ? this.integratedReadyQuietMs : this.readyQuietMs, fromStart: false };
     } else {
       ({ file, args } = this.options.shell);

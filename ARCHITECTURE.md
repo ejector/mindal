@@ -237,7 +237,7 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
 - **SessionHost** (`SessionHost` → one `HostedSession` per session): a headless terminal
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
-  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C while no command line runs (a command line starts; a C while one runs was printed by a program and starts nothing) → `onCommandStart(id, line)` with the line of the OSC 633 E right before it (VS Code's `E;<line>;<nonce>`, unescaped by `parseOsc633Line`: `\\` → `\`, `\xNN` → that character; taken only when its nonce is the session's `HostedSession.nonce`, a random UUID the injected shell gets in `MINDAL_NONCE`, so a program cannot forge a line; null without one; an E is forgotten at the next A), OSC 133 D or A after a C (a command line ended) → `onCommandEnd(id, exitCode)` (D's code; null for an A or a D without one; the core
+  `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C while no command line runs (a command line starts; a C while one runs was printed by a program and starts nothing) → `onCommandStart(id, line)` with the line of the OSC 633 E right before it (VS Code's `E;<line>;<nonce>`, unescaped by `parseOsc633Line`: `\\` → `\`, `\xNN` → that character; taken only when its nonce is the session's `HostedSession.nonce`, a random UUID the injected shell gets in `MINDAL_NONCE` (PowerShell in its `-Command` text), so a program cannot forge a line; null without one; an E is forgotten at the next A), OSC 133 D or A after a C (a command line ended) → `onCommandEnd(id, exitCode)` (D's code; null for an A or a D without one; the core
   forwards them to the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns. `rootPids()` gives the PTY
   root pid of every running session (`PtyProcess.pid`, `HostedSession.pid`) and
@@ -279,8 +279,9 @@ a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions i
   user's startup files and at every prompt. Right before `C` each sends OSC 633
   `E;<line>;<nonce>`, the command line and the session's nonce, which each script reads from
   `MINDAL_NONCE` and unsets before anything runs (bash at the top of `mindal.bash`, zsh in
-  `.zshenv`, fish in its vendor conf file, PowerShell when the script loads, after the profiles),
-  so programs never see it; the command line is escaped as VS Code does (`\` → `\\`, `;` → `\x3b`, bytes below 0x20 → `\xNN`):
+  `.zshenv`, fish in its vendor conf file); PowerShell runs its profiles before any command of its
+  own, so it gets the nonce in the `-Command` text that loads the script (`$global:__MindalNonce`),
+  never in the environment; so programs never see it; the command line is escaped as VS Code does (`\` → `\\`, `;` → `\x3b`, bytes below 0x20 → `\xNN`):
   zsh preexec's `$1` (the line as typed, also with `hist_ignore_space`); bash, in the DEBUG
   trap, the history's last entry (`history 1`, number and `*` stripped, `HISTTIMEFORMAT` empty)
   when its number changed since the prompt (the line added an entry), else `$BASH_COMMAND` (only
@@ -369,9 +370,12 @@ from it (`readSettings`), wires them, and at the end starts serving the API (`co
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`; `onCommandStart` with a line `keptLine` keeps for `restore.commands` →
   `setRestoreLine(id, {line, cwd})` (the session's cwd then: the folder it runs in; any other
-  start clears it) and, for a `claude` line, `setClaudeSession(id, claudeLineId(line))`;
-  `onCommandEnd` → `setRestoreLine(id, null)`, unless its exit code says a signal from outside
-  ended it (`KILLED_EXIT_CODES`: 129, 137, 143; not 130, Ctrl+C); once `shutdown()` starts
+  start clears it, except a job-control line, `jobControlLine`: `fg`, `%…`, `bg`, `jobs`) and,
+  for a `claude` line, `setClaudeSession(id, claudeLineId(line))`; `onCommandEnd` →
+  `setRestoreLine(id, null)`, unless its exit code says a signal from outside ended it
+  (`KILLED_EXIT_CODES`: 129, 137, 143; not 130, Ctrl+C) or the job control stopped it
+  (`JOB_STOP_EXIT_CODES`: 128 + SIGTSTP, SIGTTIN, SIGTTOU of the platform, e.g. Ctrl+Z), or the
+  line was `bg`/`jobs` (the end of `fg`/`%…` is the end of the job it resumed); once `shutdown()` starts
   (`stopping`), neither changes restore lines (see "Restore lines"). The Model's
   `onSavedChange` (a restore line or Claude session id changed; neither sends an event) schedules
   the state save. `onCommandStart` and `onCommandEnd` of every session clear the process table's
@@ -1317,7 +1321,8 @@ its own files there too.
   events, and saved when they change (`onSavedChange`). A line is kept from its OSC 133 C (with
   the OSC 633 E line, when `keptLine` keeps it for `restore.commands`; the setting is read at
   each start) to its end (D, or A after C; a D with 129, 137 or 143 keeps it until the next start:
-  a logout or system shutdown signals the programs and Mindal at once); `setExited` and a close
+  a logout or system shutdown signals the programs and Mindal at once; a stopped job's D, e.g.
+  after Ctrl+Z, keeps it too, and `fg`, `%…`, `bg`, `jobs` leave it as it is); `setExited` and a close
   drop both. Lines are kept whether `restore.enabled` is on or not: the startup decides. Exiting
   Mindal does not end them: from the start of the shutdown no command start or end changes them,
   the shutdown saves the state before it kills the shells, and a killed session reports nothing.

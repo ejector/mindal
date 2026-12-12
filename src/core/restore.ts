@@ -145,6 +145,19 @@ export function programOf(line: string): string | null {
   return at < 0 ? null : programNameOf(words[at]!) || null;
 }
 
+/**
+ * A job-control line, which runs no program of its own: `foreground` for `fg` and `%…` (the job
+ * it resumes ends or stops with it), `other` for `bg` and `jobs`; null for any other line,
+ * a chained one included.
+ */
+export function jobControlLine(line: string): 'foreground' | 'other' | null {
+  const parsed = parseLine(line.trim());
+  const first = parsed.words[0];
+  if (parsed.chained || first === undefined) return null;
+  if (first.raw === 'fg' || first.raw.startsWith('%')) return 'foreground';
+  return first.raw === 'bg' || first.raw === 'jobs' ? 'other' : null;
+}
+
 /** Whether a command line joins commands with `&&`, `||`, `;`, `|`, `&` or a newline (outside quotes). */
 export function isChained(line: string): boolean {
   return parseLine(line).chained;
