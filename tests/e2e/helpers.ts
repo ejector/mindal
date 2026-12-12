@@ -177,8 +177,12 @@ interface MindalDebug {
   /** How many snapshots the session's view has taken (null when the window has not opened it). */
   attaches(session: string): number | null;
   terminalSize(session: string): { cols: number; rows: number } | null;
-  /** The session bar's text ('' when hidden). */
-  bar(): string;
+  /** A session's bar text, by default the selected session's ('' when hidden or not opened). */
+  bar(session?: string): string;
+  /** The sessions shown side by side, left to right. */
+  panes(): string[];
+  /** The shown panes' widths in CSS px, left to right. */
+  paneWidths(): number[];
   /** The font, text size and background colour of the session's terminal (null when the window has not opened it). */
   look(session: string): TerminalLook | null;
 }
@@ -217,9 +221,24 @@ export async function terminalRows(window: Page, session: string): Promise<numbe
   return size?.rows ?? 0;
 }
 
-/** The session bar's text as the window shows it ('' when hidden). */
-export function barText(window: Page): Promise<string> {
-  return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.bar());
+/** A session's bar text as the window shows it, by default the selected session's ('' when hidden). */
+export function barText(window: Page, session?: string): Promise<string> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.bar(id ?? undefined), session ?? null);
+}
+
+/** A session's bar under its pane, by default the focused pane's (the selected session's). */
+export function sessionBar(window: Page, session?: string) {
+  return window.locator(session === undefined ? '.pane.focused .session-bar' : `.pane[data-session="${session}"] .session-bar`);
+}
+
+/** The sessions the terminal area shows side by side, left to right. */
+export function shownPanes(window: Page): Promise<string[]> {
+  return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.panes());
+}
+
+/** The shown panes' widths in CSS px, left to right. */
+export function paneWidths(window: Page): Promise<number[]> {
+  return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.paneWidths());
 }
 
 /** Waits until the session's terminal in the window matches. */

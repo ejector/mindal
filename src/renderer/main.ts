@@ -20,7 +20,6 @@ import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
 import { Sidebar } from './sidebar';
-import { SessionBar } from './session-bar';
 import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
 import { DEFAULT_LOOK, TerminalArea } from './terminal-view';
@@ -46,9 +45,13 @@ const state = new AppState();
 titleBar.setTitle(barTitle(state));
 const terminals = new TerminalArea(terminalElement, {
   isLocked: (session) => state.session(session)?.userInput === 'locked',
+  barOf: (session) => state.session(session)?.bar ?? [],
+  // A click or the focus in a pane selects its session; the focus stays where it went.
+  activate: (session) => {
+    if (state.selected !== session) actions.selectSession(session, false);
+  },
+  resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
 });
-/** The selected session's bar under the terminal. */
-const sessionBar = new SessionBar(document.getElementById('session-bar')!);
 
 /** A short message at the bottom of the window (a failed action). */
 const errorBar = document.createElement('div');
@@ -80,8 +83,8 @@ function applyLook(): void {
 }
 
 /**
- * Applies the app settings: the session bar's height, text size and colour (the terminal area's
- * ResizeObserver refits the shown terminal to the space the bar leaves), the terminals' font,
+ * Applies the app settings: the session bars' height, text size and colour (the terminal area's
+ * ResizeObserver refits the shown terminals to the space the bars leave), the terminals' font,
  * size and theme (a new `terminal.font-size` ends the zoom). The file's problems show at the
  * bottom of the window; settings without problems take away a message about the file.
  */
@@ -92,7 +95,7 @@ function applySettings(settings: SettingsState): void {
   look = { fontFamily: settings.values.terminal['font-family'], fontSize: zoom.size, theme: settings.terminalTheme };
   applyLook();
   // The text size changes the items' widths without resizing the line: the spacers follow.
-  sessionBar.layout();
+  terminals.layoutBars();
   const message = settingsMessage(settings);
   if (message !== null) {
     showError(message);
@@ -311,11 +314,10 @@ state.onChange(() => {
   const title = windowTitle(state);
   if (document.title !== title) document.title = title;
   terminals.retain(state.sessionIds());
-  // Before the terminal is shown: a new view fits to the height the line leaves it (the terminal
-  // area's ResizeObserver refits a shown one when the line comes or goes).
-  sessionBar.show(state.selected === null ? [] : (state.session(state.selected)?.bar ?? []));
-  // A newly shown session takes the keyboard, unless the user is working in the sidebar.
-  if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();
+  // The selected session's split side by side (or the session alone), the selected session's
+  // pane focused. A newly focused pane takes the keyboard, unless the user is working in the
+  // sidebar.
+  if (terminals.show(state.panes(), state.selected) && !sidebar.hasFocus()) terminals.focus();
   markShownSeen(false);
   reportView();
 });
@@ -450,7 +452,12 @@ Object.defineProperty(window, 'mindalDebug', {
     selected: (): SessionId | null => state.selected,
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
     terminalSize: (session: SessionId): { cols: number; rows: number } | null => terminals.view(session)?.size ?? null,
-    bar: (): string => sessionBar.text(),
+    /** A session's bar text, by default the selected one's ('' when hidden). */
+    bar: (session: SessionId | null = state.selected): string => (session === null ? '' : terminals.barText(session)),
+    /** The sessions shown side by side, left to right. */
+    panes: (): SessionId[] => terminals.shownSessions(),
+    /** The shown panes' widths in CSS px, left to right. */
+    paneWidths: (): number[] => terminals.paneWidths(),
     cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
     look: (session: SessionId): { fontFamily: string; fontSize: number; background: string } | null => terminals.view(session)?.look ?? null,
   },

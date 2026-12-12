@@ -404,8 +404,9 @@ export const COMMANDS: Command[] = [
       'workspace (else it is a top-level session); --parent names another parent in --workspace,',
       '--top makes a top-level session. Give at most one of --parent and --top.',
       '--split-of shows it side by side with a session of --workspace: right after that session in',
-      'its split, or in a new split of the two. The window changes only when that session is shown,',
-      'and the new pane does not take the focus; `mindal session unsplit` takes a session out again.',
+      'its split, or in a new split of the two. The window shows the new pane at once only when that',
+      'session is the selected one or a pane of the split shown; the selected session and the focus',
+      'stay as they are. `mindal session unsplit` takes a session out again.',
     ],
     args: [],
     options: [
@@ -589,7 +590,8 @@ export const COMMANDS: Command[] = [
     details: [
       'The session leaves the split it is shown in side by side with other sessions; the other',
       'panes take its width, and a split left with one session ends. Nothing changes for a session',
-      'in no split. The window shows the session alone only when it is the selected one.',
+      'in no split. When it is the selected session the window shows it alone; otherwise the window',
+      'keeps showing what it showed, without that pane.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG],

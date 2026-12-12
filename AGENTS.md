@@ -193,11 +193,11 @@ src/
                         title-bar.ts and popup-menu.ts),
                         sidebar-width.ts (the sidebar's width limits and saved value,
                         no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
-                        kept in localStorage), column-pacer.ts (the terminal's column
-                        changes paced during a sidebar drag, no DOM), title-bar.ts (the
+                        kept in localStorage), column-pacer.ts (the terminals' column
+                        changes paced during a sidebar or divider drag, no DOM), title-bar.ts (the
                         title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, session-bar.ts (the selected session's bar under the
-                        terminal), styles.css (own tsconfig with DOM types)
+                        lock-line.ts, session-bar.ts (a pane's session bar under its
+                        terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`), report-target.ts (which
@@ -296,8 +296,16 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
-  `terminalSize(session)` its cols and rows, `bar()` the session bar's text, `terminalLook(window,
-  session)` (`look(session)`) its font, text size and background).
+  `terminalSize(session)` its cols and rows, `bar(session?)` a session bar's text (the selected
+  session's by default; `barText(window, session?)`), `terminalLook(window, session)`
+  (`look(session)`) its font, text size and background, `panes()` / `shownPanes(window)` the
+  sessions shown side by side and `paneWidths()` their widths in CSS px); `sessionBar(window,
+  session?)` locates a pane's bar (`.pane[data-session] .session-bar`, by default the focused
+  pane's).
+- Split E2E (`tests/e2e/split.spec.ts`): splits made by `session new --split-of` (the window
+  changes only for the shown split), divider drags with Playwright's mouse on `.split-sash`, the
+  relaunch on the same data folder (`launchApp({ dataDir })`); the focused pane is the one whose
+  `.pane` holds `document.activeElement`.
 - Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`
