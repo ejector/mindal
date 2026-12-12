@@ -260,6 +260,27 @@ export function foreignSessionMessage(param: string, ref: string): string {
   return `${param} names a session of another workspace: ${ref}`;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Split widths (the Model, persistence and the window share these rules)
+
+/** Equal widths for `count` panes. */
+export function equalSizes(count: number): number[] {
+  return Array.from({ length: count }, () => 1 / count);
+}
+
+/**
+ * `sizes` as fractions summing to 1, or null when they are not all finite numbers above 0 (also
+ * when one would round down to 0). Callers fall back to `equalSizes`.
+ */
+export function normalizeSizes(sizes: readonly unknown[]): number[] | null {
+  if (sizes.length === 0 || !sizes.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0)) return null;
+  const max = Math.max(...sizes);
+  const scaled = sizes.map((x) => x / max);
+  const sum = scaled.reduce((a, b) => a + b, 0);
+  const result = scaled.map((x) => x / sum);
+  return result.every((x) => Number.isFinite(x) && x > 0) ? result : null;
+}
+
 /** Any thrown value as an error payload; unknown errors become `internal`. */
 export function toErrorPayload(err: unknown): ErrorPayload {
   if (err instanceof MindalError) return err.toPayload();

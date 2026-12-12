@@ -50,6 +50,7 @@ describe('splitOf / panesFor', () => {
     expect(panesFor(bad, 's_1').panes.map((p) => p.size)).toEqual([1 / 3, 1 / 3, 1 / 3]);
     expect(normalized([1, Number.NaN])).toEqual([0.5, 0.5]);
     expect(normalized([1, 3])).toEqual([0.25, 0.75]);
+    expect(normalized([1e308, 1e308])).toEqual([0.5, 0.5]);
   });
 });
 
@@ -98,8 +99,9 @@ describe('dragSizes', () => {
   });
 
   it('keeps each of the two panes at least the minimum width', () => {
-    expect(dragSizes([0.5, 0.5], 0, -10_000, 1000)).toEqual([MIN_PANE_WIDTH / 1000, 1 - MIN_PANE_WIDTH / 1000]);
-    expect(dragSizes([0.5, 0.5], 0, 10_000, 1000)).toEqual([1 - MIN_PANE_WIDTH / 1000, MIN_PANE_WIDTH / 1000]);
+    // Close, not equal: the sizes are normalised by the Model's rule (scaled by the largest first).
+    expect(dragSizes([0.5, 0.5], 0, -10_000, 1000)).toEqual([expect.closeTo(MIN_PANE_WIDTH / 1000), expect.closeTo(1 - MIN_PANE_WIDTH / 1000)]);
+    expect(dragSizes([0.5, 0.5], 0, 10_000, 1000)).toEqual([expect.closeTo(1 - MIN_PANE_WIDTH / 1000), expect.closeTo(MIN_PANE_WIDTH / 1000)]);
   });
 
   it('caps the minimum at half the width divided by the pane count, so many panes still drag', () => {

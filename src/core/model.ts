@@ -11,8 +11,10 @@ import { isClaudeSessionId } from './claude-id';
 import { defaultSettings } from './settings-table';
 import { DARK_THEME } from './terminal-theme';
 import {
+  equalSizes,
   foreignSessionMessage,
   MindalError,
+  normalizeSizes,
   STATUS_STATES,
   type BarItem,
   type EventData,
@@ -214,24 +216,6 @@ function moveTarget(
   }
   const next = [...rest.slice(0, index), id, ...rest.slice(index)];
   return { order: next, position: index + 1, moved: next.some((x, i) => x !== order[i]) };
-}
-
-/** Equal widths for `count` panes. */
-function equalSizes(count: number): number[] {
-  return Array.from({ length: count }, () => 1 / count);
-}
-
-/**
- * `sizes` as fractions summing to 1, or null when they are not all finite numbers above 0 (also
- * when one would round down to 0).
- */
-export function normalizeSizes(sizes: readonly unknown[]): number[] | null {
-  if (sizes.length === 0 || !sizes.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0)) return null;
-  const max = Math.max(...sizes);
-  const scaled = sizes.map((x) => x / max);
-  const sum = scaled.reduce((a, b) => a + b, 0);
-  const result = scaled.map((x) => x / sum);
-  return result.every((x) => Number.isFinite(x) && x > 0) ? result : null;
 }
 
 /**

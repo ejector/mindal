@@ -190,6 +190,16 @@ test('--split-of on the shown session shows its split side by side; each pane ha
   await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
   await expect.poll(() => focusedPane(window)).toBe(shell);
 
+  // A press on the other pane's bar while the sidebar has the keyboard selects that pane, which
+  // takes the keyboard (the bar itself never takes the focus).
+  await window.locator('.sidebar-list').focus();
+  expect(await focusedPane(window)).toBeNull();
+  await sessionBar(window, a.id).click();
+  await expect.poll(() => selectedSession(window)).toBe(a.id);
+  await expect.poll(() => focusedPane(window)).toBe(a.id);
+  await sessionRow(window, 'shell').click();
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+
   // A file dropped on the unfocused pane types its path into that pane's session.
   const dir = tempDir('mindal-e2e-split-drop-');
   extraDirs.push(dir);

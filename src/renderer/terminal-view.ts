@@ -548,7 +548,12 @@ export class TerminalArea {
   private createPane(session: SessionId): Pane {
     const pane = new Pane(session, this.container, this.options, () => this.columns.mayChangeColumns(), this.look, () => this.updateBarClass());
     // A click or the focus in a pane (its terminal, its bar) makes it the focused pane.
-    pane.element.addEventListener('mousedown', () => this.options.activate(session));
+    // A press outside the terminal (its bar, which keeps the DOM focus where it is) gives the
+    // pane's terminal the keyboard too: a press in the terminal focuses it already.
+    pane.element.addEventListener('mousedown', (event) => {
+      this.options.activate(session);
+      if (event.target instanceof Node && !pane.view.element.contains(event.target)) pane.view.focus();
+    });
     pane.element.addEventListener('focusin', () => this.options.activate(session));
     this.resizes.observe(pane.view.element);
     this.panes.set(session, pane);

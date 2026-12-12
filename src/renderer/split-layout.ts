@@ -2,7 +2,7 @@
 // sessions left to right, or itself alone) and their widths, the pane a next/previous command
 // moves to, the selection after a pane's session closes, and the widths a divider drag gives.
 // No DOM: unit-tested.
-import type { SessionId, Split, SplitId } from '../core/types';
+import { equalSizes, normalizeSizes, type SessionId, type Split, type SplitId } from '../core/types';
 
 /** The narrowest pane a divider drag leaves, in CSS px (less when the area is too narrow for the panes). */
 export const MIN_PANE_WIDTH = 100;
@@ -25,12 +25,9 @@ export function splitOf(splits: readonly Split[], id: SessionId): Split | undefi
   return splits.find((split) => split.sessions.includes(id));
 }
 
-/** `sizes` scaled to sum to 1, or equal sizes when any is not a number above 0. */
+/** `sizes` scaled to sum to 1 (the Model's `normalizeSizes`), or equal sizes when that refuses them. */
 export function normalized(sizes: readonly number[]): number[] {
-  const valid = sizes.every((x) => Number.isFinite(x) && x > 0);
-  const sum = valid ? sizes.reduce((a, b) => a + b, 0) : 0;
-  if (!valid || !(sum > 0) || !Number.isFinite(sum)) return sizes.map(() => 1 / sizes.length);
-  return sizes.map((x) => x / sum);
+  return normalizeSizes(sizes) ?? equalSizes(sizes.length);
 }
 
 /**

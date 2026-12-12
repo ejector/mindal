@@ -7,8 +7,8 @@ import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isClaudeSessionId } from './claude-id';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
-import { nameProblem, normalizeSizes, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
-import { isObject, type Split, type Workspace } from './protocol';
+import { nameProblem, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
+import { equalSizes, isObject, normalizeSizes, type Split, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
 export const HISTORY_DIR = 'history';
@@ -86,7 +86,7 @@ function parseSplits(value: unknown): Split[] {
     if (!isObject(v) || !isString(v.id) || !isId('sp', v.id) || !Array.isArray(v.sessions) || !v.sessions.every(isSessionId)) continue;
     const sessions = [...v.sessions];
     const sizes = Array.isArray(v.sizes) && v.sizes.length === sessions.length ? normalizeSizes(v.sizes) : null;
-    splits.push({ id: v.id, sessions, sizes: sizes ?? sessions.map(() => 1 / sessions.length) });
+    splits.push({ id: v.id, sessions, sizes: sizes ?? equalSizes(sessions.length) });
   }
   return splits;
 }
@@ -114,7 +114,7 @@ function checkSplits(workspaces: Workspace[]): void {
       if (sessions.length < 2) continue;
       seenSplits.add(split.id);
       for (const id of sessions) seenSessions.add(id);
-      kept.push({ id: split.id, sessions, sizes: normalizeSizes(sizes) ?? sessions.map(() => 1 / sessions.length) });
+      kept.push({ id: split.id, sessions, sizes: normalizeSizes(sizes) ?? equalSizes(sessions.length) });
     }
     ws.splits = kept;
   }
