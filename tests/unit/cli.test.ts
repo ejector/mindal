@@ -189,6 +189,7 @@ describe('parseArgs', () => {
       'session rename',
       'session move',
       'session close',
+      'session unsplit',
       'session select',
       'status set',
       'bar set',
