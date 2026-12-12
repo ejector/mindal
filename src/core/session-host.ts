@@ -53,7 +53,9 @@ export interface SessionHostEvents {
   onExit?(id: SessionId, exitCode: number): void;
   /**
    * A command line starts: OSC 133 C while no command line runs, with the line the shell sent in an
-   * OSC 633 E with the session's nonce right before it (null when it sent none).
+   * OSC 633 E with the session's nonce right before it (null when it sent none). A C right after
+   * such an E while a command without a line runs reports it again, with the line: the user's own
+   * shell integration sent its C first.
    */
   onCommandStart?(id: SessionId, line: string | null): void;
   /**
@@ -215,6 +217,8 @@ export class HostedSession {
   private sawOutput = false;
   /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
   private commandRunning = false;
+  /** The running command (see `commandRunning`) was reported with a line of the nonce. */
+  private commandHasLine = false;
   /** An OSC 133 C arrived at least once: the shell marks its command lines. */
   private sawCommandStart = false;
   /** The command line of an OSC 633 E, until the C it belongs to (or the next A). */
@@ -257,10 +261,13 @@ export class HostedSession {
     });
     // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
     // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
-    // C: a command line runs, until D (it ended) or the next A; a C while one runs is a program's
-    // output, not the shell's, and starts nothing. The shell sends the line in an OSC 633 E with
-    // the session's nonce right before the C; an E without it is ignored. A D with the nonce is the
-    // shell's own end of the line (`onLineEnd`), also after a program's mark ended it earlier.
+    // C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
+    // OSC 633 E with the session's nonce right before the C; an E without it is ignored. A C while
+    // one runs starts nothing, unless it follows such an E and the running command has no line yet:
+    // the user's own shell integration (iTerm2's, Powerlevel10k's) may send its C first, from a hook
+    // that runs before Mindal's, and the shell's line still wins then. A program's output never
+    // has the nonce, so it cannot set or replace a line. A D with the nonce is the shell's own end
+    // of the line (`onLineEnd`), also after a program's mark ended it earlier.
     this.terminal.parser.registerOscHandler(633, (data) => {
       const e = parseOsc633Line(data);
       if (e !== null && e.nonce === this.nonce) this.pendingLine = e.line;
@@ -271,13 +278,15 @@ export class HostedSession {
       const line = this.pendingLine;
       if (mark === 'A' || mark === 'C') this.pendingLine = null;
       if (mark === 'C') {
-        if (!this.commandRunning) {
+        if (!this.commandRunning || (line !== null && !this.commandHasLine)) {
           this.commandRunning = true;
+          this.commandHasLine = line !== null;
           this.sawCommandStart = true;
           if (!this.killRequested) host.report('onCommandStart', this.id, line);
         }
       } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
         this.commandRunning = false;
+        this.commandHasLine = false;
         if (!this.killRequested) host.report('onCommandEnd', this.id, mark === 'D' ? commandEndCode(data) : null);
       }
       if (mark === 'D' && commandEndNonce(data) === this.nonce && !this.killRequested) host.report('onLineEnd', this.id, commandEndCode(data));

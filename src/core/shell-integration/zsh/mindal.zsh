@@ -88,6 +88,6 @@ if [[ -o interactive ]] && (( ! ${+__mindal_loaded} )); then
   }
 
   precmd_functions=(__mindal_precmd ${precmd_functions[@]} __mindal_precmd_last)
-  preexec_functions+=(__mindal_preexec)
+  preexec_functions=(__mindal_preexec ${preexec_functions[@]})
   __mindal_fix_path
 fi

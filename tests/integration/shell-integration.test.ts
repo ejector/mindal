@@ -309,6 +309,34 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
     expect(commandLines).not.toContain('claude evil');
   });
 
+  it("reports the line when the user's own preexec hooks send OSC 133 C too, before or after Mindal's", async () => {
+    // One hook from .zshrc (Mindal's preexec runs before it), one a precmd puts first at the first
+    // prompt (it runs before Mindal's): both print a C, as iTerm2's or Powerlevel10k's integration does.
+    const { env } = zshEnv('zsh-foreign-c', {
+      '.zshrc': [
+        "PS1='%# '",
+        "__user_preexec() { printf '\\033]133;C;user\\007'; }",
+        'preexec_functions+=(__user_preexec)',
+        "__late_preexec() { printf '\\033]133;C\\007'; }",
+        '__late_added=0',
+        '__late_add() { (( __late_added )) && return; __late_added=1; preexec_functions=(__late_preexec ${preexec_functions[@]}); }',
+        'precmd_functions+=(__late_add)',
+        '',
+      ].join('\n'),
+    });
+    const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
+    const out = recorder(s);
+    await s.whenReady();
+    await run(s, 'echo one');
+    await vi.waitFor(() => expect(commandLines).toContain('echo one'));
+    // The late hook's C came first, the .zshrc hook's after Mindal's.
+    expect(out.text()).toContain(`\x1b]133;C\x07\x1b]633;E;echo one;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C;user\x07`);
+    await run(s, 'echo two');
+    await vi.waitFor(() => expect(commandLines.at(-1)).toBe('echo two'));
+    expect(commandLines.filter((line) => line !== null)).toEqual(['echo one', 'echo two']);
+    await vi.waitFor(() => expect(lineEnds).toEqual([0, 0]));
+  });
+
   it('multi-line write does not run before Enter (bracketed paste)', async () => {
     const { env } = zshEnv('zsh-paste', { '.zshrc': "PS1='%# '\n" });
     const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());

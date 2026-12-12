@@ -266,8 +266,7 @@ export class Sidebar {
       if (!plan) return;
       if (drag.item.kind === 'workspace') {
         if (plan.to !== undefined) this.actions.moveWorkspace(drag.item.id, plan.to);
-      }
-      else if (plan.anchor.kind === 'session') this.actions.moveSession(drag.item.id, plan.anchor.id, plan.after);
+      } else if (plan.anchor.kind === 'session') this.actions.moveSession(drag.item.id, plan.anchor.id, plan.after);
     });
     // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
     // On the document, so a dragend that bubbles past the list is caught too (a source removed

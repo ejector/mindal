@@ -239,6 +239,31 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onCommandEnd).toHaveBeenNthCalledWith(3, 's_aaaa', null);
   });
 
+  it("a foreign C before the shell's own E and C (the user's shell integration) still gets the line", async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    // iTerm2's or Powerlevel10k's preexec hook sends its C before Mindal's E and C.
+    p.output(`\x1b]133;A\x07$ \x1b]133;C;foreign\x07\x1b]633;E;claude --model opus;${s.nonce}\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(2);
+    expect(events.onCommandStart).toHaveBeenNthCalledWith(1, 's_aaaa', null);
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus');
+    // Once the command has its line, nothing replaces it: not even an E with the nonce.
+    p.output(`\x1b]633;E;claude evil;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(2);
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    p.output(`\x1b]133;D;0;${s.nonce}\x07\x1b]133;A\x07$ `);
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    // A C without a line while a command without one runs still changes nothing.
+    p.output('\x1b]133;C\x07\x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(3);
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+  });
+
   it('reports the shell\'s own end (onLineEnd) only for a D with the nonce, also after a program\'s mark', async () => {
     const onLineEnd = vi.fn();
     const { backend, host, events } = makeHost({ events: { onLineEnd } });
