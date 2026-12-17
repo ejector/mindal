@@ -62,10 +62,10 @@ describe("the skill's splits section", () => {
     expect(flat).toContain('at the level of the session it splits');
   });
 
-  it('gives a split helper to the session it is shown under (or the user), not to the agent; the owner only decides the lock', () => {
+  it("gives a split helper to the session it is shown under (`<s>`'s parent) or the user; the owner only decides the lock", () => {
     const flat = section.replace(/\s+/g, ' ');
-    expect(flat).toContain('It belongs to the session it is shown under, or to the user when it is top-level');
-    expect(flat).toContain('not to you');
+    expect(flat).toContain("It belongs to the session it is shown under, `<s>`'s parent (you only when `<s>` is your child), or to the user when it is top-level");
+    expect(flat).not.toContain('not to you');
     expect(flat).toContain('The owner only decides the input lock');
     // Each command it says works on a split helper is a session command of the CLI.
     for (const verb of ['write', 'press', 'read', 'wait', 'close', 'unsplit']) {
@@ -78,7 +78,7 @@ describe("the skill's splits section", () => {
 
   it('tells the agent to close its split helpers by ID itself', () => {
     const flat = section.replace(/\s+/g, ' ');
-    expect(flat).toContain('It is not closed with your session, and nothing else closes it');
+    expect(flat).toContain('Mindal does not close it for you (no session closes with the one that made it)');
     expect(flat).toContain('keep its ID and close it yourself');
     expect(commands()).toContain('session close "$S"');
   });

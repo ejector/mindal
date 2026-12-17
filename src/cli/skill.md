@@ -145,11 +145,12 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
 - In the sidebar a split helper is placed as when the user splits `<s>` in the window: under
   `<s>`'s parent (top-level when `<s>` is), right after `<s>` and its children. So it is at the
   level of the session it splits: a split of your own session is at your level, not below you.
-- It belongs to the session it is shown under, or to the user when it is top-level (then the
-  user's input in it is not locked), not to you. The owner only decides the input lock: `write`,
-  `press`, `read`, `wait`, `close` and `unsplit` work on a split helper as on any session.
-- It is not closed with your session, and nothing else closes it: keep its ID and close it
-  yourself when it is done (`mindal session close "$S"`), or take it out of the split
+- It belongs to the session it is shown under, `<s>`'s parent (you only when `<s>` is your
+  child), or to the user when it is top-level (then the user's input in it is not locked). The
+  owner only decides the input lock: `write`, `press`, `read`, `wait`, `close` and `unsplit` work
+  on a split helper as on any session.
+- Mindal does not close it for you (no session closes with the one that made it): keep its ID
+  and close it yourself when it is done (`mindal session close "$S"`), or take it out of the split
   (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). Closing or
   unsplitting gives its width to the other panes; a split left with one session ends.
 - It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or

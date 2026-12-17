@@ -1294,9 +1294,10 @@ checks its default template, block examples, example edits and recipe against th
 splits (helpers in a split of the agent's own session with `--split-of "$MINDAL_SESSION_ID"` only
 when the user wants to watch several agents side by side, a few panes at most, the place right
 after the named session, the helper's sidebar place as the window's Split Session gives it (the
-level of the session it splits) and its owner (the session it is shown under, or the user, never
-the agent; the owner only decides the input lock), `--parent`/`--top` bringing back the caller as
-owner, closing a finished helper by ID (nothing closes it with the agent) or `unsplit`, the
+level of the session it splits) and its owner (the session it is shown under, `<s>`'s parent, so
+the agent only when `<s>` is its child, or the user; the owner only decides the input lock),
+`--parent`/`--top` bringing back the caller as owner, closing a finished helper by ID (no session
+closes with the one that made it) or `unsplit`, the
 `split`/`splitPlace` JSON fields, agent commands never moving the user's selection; the general
 ownership and tree rules name the split helper as their exception; `tests/unit/skill-split.test.ts`
 parses its commands and checks the options and fields it names, the placement, owner and
