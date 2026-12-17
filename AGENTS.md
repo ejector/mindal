@@ -20,6 +20,9 @@ read them and wait for their statuses, which the sidebar shows.
 - Session bar polish (clock times, minutes, reset estimates, meter settings) and app settings (`settings.yaml`) plan and decisions: [`docs/plans/2026-12-09-session-bar-polish.md`](docs/plans/2026-12-09-session-bar-polish.md)
 - Session bar effort and spacers (`{effort}`, `{spacer}`, the default line at the right) plan and decisions: [`docs/plans/2026-12-09-bar-effort-spacers.md`](docs/plans/2026-12-09-bar-effort-spacers.md)
 - Status of background Claude sessions (reports routed to `claude attach` sessions, `MINDAL_RUN_ID`, the real-claude test) plan and decisions: [`docs/plans/2026-12-10-background-claude-status.md`](docs/plans/2026-12-10-background-claude-status.md)
+- 0.2.0 features (restore of Claude sessions after a restart, notifications and the badge,
+  terminal font, size, theme and zoom, the session tree, `session select`) plan and decisions:
+  [`docs/plans/2026-12-11-v0-2-features.md`](docs/plans/2026-12-11-v0-2-features.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -71,7 +74,8 @@ Tests must never touch the real user setup:
   starts reports into the running Mindal.
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
-- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and writes
+- E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and
+  `MINDAL_TEST_NOTIFICATIONS=1` (main records notifications instead of showing them), and writes
   screenshots to `test-results/screenshots/`.
 
 ## Commands
@@ -104,9 +108,15 @@ src/
     pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
     shell.ts            default shell per OS, login args, integration injection
     shell-env.ts        login-shell environment capture, env sanitizing
-    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133 and OSC 7), bundled as text;
-                        index.ts installs them into a folder
+    shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133, OSC 633 E with the command
+                        line and the session's nonce, OSC 7), bundled as text; index.ts
+                        installs them into a folder
     session-host.ts     PTY + headless terminal per session
+    restore.ts          the command lines a restart types again: keptLine (restore.commands,
+                        chained lines, `claude -p`, `--cloud`, redirections, subcommands), the
+                        Claude id a `claude` line names, claudeResumeLine (prompt out,
+                        `--resume <id>` in), isClaudeAttachLine; no Node APIs (the core types
+                        the saved lines at startup: `typeSavedLines`, `Core.typeLine`)
     keys.ts             key names → byte sequences
     bar.ts              a session's bar items: parseBarItems (checks, normalizes), the text
                         of a meter, a countdown and the line (no Node APIs: the renderer
@@ -115,13 +125,17 @@ src/
                         (`{blocks}` from the status line JSON, `|colour`, empty parts
                         dropped, `{spacer}` segments, mistakes as red items; no Node APIs)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
-                        terminal; the window's xterm.js swallows them (no Node APIs: the
-                        renderer imports it, and the theme colours from it)
+                        terminal, colours from the active theme; the window's xterm.js
+                        swallows them (no Node APIs: the renderer imports it)
+    terminal-theme.ts   the terminal themes: `dark`, `light`, theme files' JSON
+                        (`parseThemeFile`); `settings.ts` reads `<dataDir>/themes/<name>.json`
+                        (no Node APIs: the renderer imports it)
     claude-sessions.ts  the recent Claude Code sessions of a folder for the sidebar's resume
                         submenu: reads `<claude config dir>/projects/<folder>/*.jsonl`, never
                         writes (plain Node; `startCore`'s `claudeConfigDir`, `Core.claudeSessions`);
                         the running background Claude sessions from `<config>/sessions/*.json`
                         (`backgroundClaudeJobs`, `Core.backgroundClaudeJobs`)
+    claude-id.ts        isClaudeSessionId: a Claude session id is a UUID (no Node APIs)
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
                         a background Claude session (`session.route`; no I/O)
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
@@ -143,7 +157,9 @@ src/
                         app-page.ts (the window's only page, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
-                        values), menu.ts (app menu template, the page menu's description,
+                        values), attention.ts (when a notification shows, its text, the
+                        badge's number; `AttentionWatch`, no Electron values),
+                        menu.ts (app menu template, the page menu's description,
                         item lookup, role actions, nativeTemplate(): page items as Electron's
                         template, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
@@ -158,14 +174,19 @@ src/
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
                         drop.ts (dropped files' paths quoted for the shell, no DOM),
+                        badge-image.ts (the Windows taskbar badge drawn on a canvas),
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
-                        app-settings.ts (the app settings' CSS variables and message, no DOM),
+                        app-settings.ts (the app settings' CSS variables and message, the
+                        terminal zoom `TerminalZoom`, no DOM),
                         context-menu.ts (the sidebar's context menu items, the Claude sessions
                         submenu and the popup's state, no DOM),
                         popup-menu.ts (the page-drawn context menu's DOM),
-                        drag-order.ts (where a dragged sidebar row lands: the final position, no DOM),
+                        drag-order.ts (where a dragged sidebar row lands: the final position
+                        among siblings, no DOM),
+                        tree.ts (the session tree's rows: depth, fold, hidden, a folded
+                        row's status, ancestors, descendants; no DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
                         title-bar.ts and popup-menu.ts),
                         sidebar-width.ts (the sidebar's width limits and saved value,
@@ -255,7 +276,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
-  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`); the menu
+  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -272,7 +293,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
-  `terminalSize(session)` its cols and rows, `bar()` the session bar's text).
+  `terminalSize(session)` its cols and rows, `bar()` the session bar's text, `terminalLook(window,
+  session)` (`look(session)`) its font, text size and background).
+- Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
+  set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
+  (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`
+  (skipped on Windows).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the
@@ -304,6 +330,29 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
   (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
   `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
+- Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
+  `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` as an extra
+  option; `--parent` is covered by `tests/integration/cli.test.ts`); read the visible rows with `.session:visible`. `session select` E2E
+  (`tests/e2e/session-select.spec.ts`): hide or minimize the window through `app.evaluate`, and
+  check that main shows it without the focus by wrapping the window's `show`, `showInactive` and
+  `focus` in main and recording the calls (whether the test app had the focus before depends on
+  how it is run, so `isFocused()` alone proves nothing).
+- Restore E2E (`tests/e2e/restore.spec.ts`, skipped on Windows): a data folder of the test's own
+  (`launchApp({dataDir})`, so it outlives each launch) with `settings.yaml` written before the
+  first launch, fake `claude` and `worker` scripts first on `PATH` that print `FAKE-CLAUDE <args>`
+  and run until they read `quit`, Claude's conversation file in `<dataDir>/claude/projects/…`
+  and the id reported by `mindal bar report` under `claudeEnv()`. Wait for `state.json` to hold the
+  line (saves are debounced) before quitting or killing (`app.process().kill('SIGKILL')`), and
+  match what the terminal shows below the last `── restarted` separator (the snapshot above it
+  holds the first run). Unit tests over a fake PTY: `tests/unit/core-restore.test.ts` (the saved
+  line) and `tests/unit/restore-typing.test.ts` (what a restart types).
+- Notifications E2E (`tests/e2e/notifications.spec.ts`): `launchApp()` sets
+  `MINDAL_TEST_NOTIFICATIONS=1`, so no test shows a real notification; read
+  `globalThis.mindalTestNotifications` and `globalThis.mindalTestBadge` and click with
+  `globalThis.mindalTestClicks[i]()` through `app.evaluate`. A settings change applies when the
+  core sees the file change: wait for its effect (the badge) before the next step. Playwright keeps
+  the page focused (`document.hasFocus()`) even in a hidden window, so the window marks its selected
+  session seen there; use an unselected session where a status must stay.
 - Close confirmation and context menu E2E (`tests/e2e/close-confirm.spec.ts`): launched with
   `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
   (it records the questions). `MINDAL_TEST_PAGE_MENU=1` makes the page draw the sidebar's context

@@ -14,7 +14,8 @@ import {
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
-import { settingsMessage, settingsProperties } from './app-settings';
+import { settingsMessage, settingsProperties, TerminalZoom } from './app-settings';
+import { drawBadge } from './badge-image';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
@@ -22,9 +23,10 @@ import { Sidebar } from './sidebar';
 import { SessionBar } from './session-bar';
 import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
-import { TERMINAL_FONT_FAMILY, TerminalArea } from './terminal-view';
+import { DEFAULT_LOOK, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
 import { TitleBar } from './title-bar';
+import { foldedAncestors, shownAs, visibleSessions } from './tree';
 
 const api = window.mindal;
 const sidebarElement = document.getElementById('sidebar')!;
@@ -35,7 +37,9 @@ sidebarElement.dataset.platform = api.platform;
 document.documentElement.style.setProperty('--titlebar-height', `${TITLE_BAR_HEIGHT}px`);
 document.documentElement.style.setProperty('--sidebar-bg', TITLE_BAR_COLOR);
 document.documentElement.style.setProperty('--traffic-light-gap', `${TRAFFIC_LIGHT_GAP}px`);
-document.documentElement.style.setProperty('--terminal-font', TERMINAL_FONT_FAMILY);
+document.documentElement.style.setProperty('--terminal-font', DEFAULT_LOOK.fontFamily);
+// The theme's background as main knew it when it made the window, until the settings arrive.
+if (api.terminalBackground !== null) document.documentElement.style.setProperty('--terminal-bg', api.terminalBackground);
 const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
@@ -65,15 +69,28 @@ function showError(error: unknown): void {
 
 /** Whether settings have been applied (an event that arrives before `app.state` wins over its answer). */
 let settingsKnown = false;
+/** The terminals' text size: `terminal.font-size` and the zoom (not saved). */
+const zoom = new TerminalZoom(DEFAULT_LOOK.fontSize);
+/** The terminals' font and theme from the settings. */
+let look = DEFAULT_LOOK;
+
+/** Gives every terminal the font and theme from the settings and the zoomed size. */
+function applyLook(): void {
+  terminals.setLook({ ...look, fontSize: zoom.size });
+}
 
 /**
  * Applies the app settings: the session bar's height, text size and colour (the terminal area's
- * ResizeObserver refits the shown terminal to the space the bar leaves). The file's problems show
- * at the bottom of the window; settings without problems take away a message about the file.
+ * ResizeObserver refits the shown terminal to the space the bar leaves), the terminals' font,
+ * size and theme (a new `terminal.font-size` ends the zoom). The file's problems show at the
+ * bottom of the window; settings without problems take away a message about the file.
  */
 function applySettings(settings: SettingsState): void {
   settingsKnown = true;
-  for (const [name, value] of settingsProperties(settings.values)) document.documentElement.style.setProperty(name, value);
+  for (const [name, value] of settingsProperties(settings)) document.documentElement.style.setProperty(name, value);
+  zoom.setBase(settings.values.terminal['font-size']);
+  look = { fontFamily: settings.values.terminal['font-family'], fontSize: zoom.size, theme: settings.terminalTheme };
+  applyLook();
   // The text size changes the items' widths without resizing the line: the spacers follow.
   sessionBar.layout();
   const message = settingsMessage(settings);
@@ -224,8 +241,19 @@ const actions = {
   moveWorkspace(id: WorkspaceId, to: number): void {
     void run('workspace.move', { workspace: id, to });
   },
-  moveSession(id: SessionId, to: number): void {
-    void run('session.move', { session: id, to });
+  /** Before or after the hovered session: the Model refuses one that is not a sibling. */
+  moveSession(id: SessionId, anchor: SessionId, after: boolean): void {
+    void run('session.move', { session: id, [after ? 'after' : 'before']: anchor });
+  },
+  /** The fold arrow (and Left/Right in the sidebar): the Model saves it and tells every window. */
+  foldSession(id: SessionId, folded: boolean): void {
+    void run('session.fold', { session: id, folded });
+  },
+  /** Unfolds the folded sessions above a session, so its row shows. */
+  reveal(id: SessionId): void {
+    const session = state.session(id);
+    if (!session) return;
+    for (const ancestor of foldedAncestors(state.sessionsOf(session.workspace), id)) actions.foldSession(ancestor, false);
   },
 };
 
@@ -289,8 +317,28 @@ state.onChange(() => {
   // A newly shown session takes the keyboard, unless the user is working in the sidebar.
   if (terminals.show(state.selected) && !sidebar.hasFocus()) terminals.focus();
   markShownSeen(false);
+  reportView();
 });
-window.addEventListener('focus', () => markShownSeen(false));
+window.addEventListener('focus', () => {
+  markShownSeen(false);
+  reportView();
+});
+window.addEventListener('blur', () => reportView());
+
+/** The view main last heard of (`app.viewState`), as text: sent again only when it changes. */
+let reportedView = '';
+
+/**
+ * Tells main which session the window shows and whether it has the focus: a session's status
+ * raises a notification only while the user does not look at it.
+ */
+function reportView(): void {
+  const view = { selected: state.selected, focused: document.hasFocus() };
+  const text = JSON.stringify(view);
+  if (text === reportedView) return;
+  reportedView = text;
+  void api.invoke('app.viewState', view).catch(() => (reportedView = ''));
+}
 
 /** A command from the app menu (its shortcuts). */
 function runCommand(command: AppCommand): void {
@@ -306,19 +354,32 @@ function runCommand(command: AppCommand): void {
       break;
     case 'session.next':
     case 'session.previous': {
-      const id = stepSession(state.flat(), state.selected, command.command === 'session.next' ? 1 : -1);
+      // Over the rows the sidebar shows; a hidden selected session steps from its visible row.
+      const selected = state.selected === null ? undefined : state.session(state.selected);
+      const from = selected ? shownAs(state.sessionsOf(selected.workspace), selected.id) : null;
+      const id = stepSession(state.visibleFlat(), from, command.command === 'session.next' ? 1 : -1);
       if (id !== null) actions.selectSession(id);
       break;
     }
     case 'session.number': {
       const workspace = state.selectedWorkspace;
-      const id = workspace === null ? null : sessionByNumber(state.sessionsOf(workspace), command.number ?? 0);
+      const id = workspace === null ? null : sessionByNumber(visibleSessions(state.sessionsOf(workspace)), command.number ?? 0);
       if (id !== null) actions.selectSession(id);
       break;
     }
+    case 'view.zoomIn':
+    case 'view.zoomOut':
+      if (zoom.step(command.command === 'view.zoomIn' ? 1 : -1)) applyLook();
+      break;
+    case 'view.zoomReset':
+      if (zoom.reset()) applyLook();
+      break;
     case 'session.nextAttention': {
+      // Also a session under a folded one: its parents unfold.
       const id = nextAttention(state.flat(), state.selected);
-      if (id !== null) actions.selectSession(id);
+      if (id === null) break;
+      actions.reveal(id);
+      actions.selectSession(id);
       break;
     }
   }
@@ -328,6 +389,26 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
+// `mindal session select`: the sessions above it unfold and it is selected (the window's state
+// may learn of a new session after the request). Selected by an agent, not opened by the user:
+// its blocked/done counts as seen only while the window has the focus (`state.onChange`). Only
+// the latest request is applied: one waiting for its session to appear never overrides a later
+// one. The keyboard follows `state.onChange`'s rule (the sidebar and open menus keep it), except
+// right after main showed a hidden window without the focus (`showInactive`), which moves the
+// page's focus to its first button: then the terminal takes it, unless a text field (a rename)
+// has it.
+let selectRequest = 0;
+api.onSelect(({ session, shown }) => {
+  const request = ++selectRequest;
+  void whenKnown(session).then(() => {
+    if (request !== selectRequest || !state.session(session)) return;
+    actions.reveal(session);
+    state.select(session);
+    if (shown && !(document.activeElement instanceof HTMLInputElement)) terminals.focus();
+  });
+});
+// Windows: the taskbar badge's overlay icon is drawn here.
+api.onBadge(({ count, text }) => void api.invoke('app.badgeImage', { count, image: drawBadge(text) }).catch(() => {}));
 // The window's full-screen state: a message that arrives before the first answer wins over it.
 let windowStateKnown = false;
 api.onWindowState((message) => {
@@ -371,6 +452,7 @@ Object.defineProperty(window, 'mindalDebug', {
     terminalSize: (session: SessionId): { cols: number; rows: number } | null => terminals.view(session)?.size ?? null,
     bar: (): string => sessionBar.text(),
     cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
+    look: (session: SessionId): { fontFamily: string; fontSize: number; background: string } | null => terminals.view(session)?.look ?? null,
   },
 });
 

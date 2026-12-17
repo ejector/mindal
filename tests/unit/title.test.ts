@@ -13,6 +13,8 @@ const session = (id: string, workspace: string, name: string): Session => ({
   mode: 'shell',
   exec: null,
   owner: 'user',
+  parent: null,
+  folded: false,
   userInput: 'unlocked',
   state: 'running',
   exitCode: null,

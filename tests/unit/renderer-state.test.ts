@@ -15,6 +15,8 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   mode: 'shell',
   exec: null,
   owner: 'user',
+  parent: null,
+  folded: false,
   userInput: 'unlocked',
   state: 'running',
   exitCode: null,
@@ -99,6 +101,24 @@ describe('AppState', () => {
     expect(state.selected).toBeNull();
   });
 
+  it('passes the selection of a closed session to the visible row, never to a hidden session', () => {
+    // shell, A (folded: A1), X; X closes: the row before it is A, not the hidden A1.
+    const state = new AppState();
+    state.load({
+      workspaces: [ws('ws_a', ['s_sh', 's_A', 's_A1', 's_X'])],
+      sessions: [
+        session('s_sh', 'ws_a'),
+        session('s_A', 'ws_a', { folded: true }),
+        session('s_A1', 'ws_a', { parent: 's_A' }),
+        session('s_X', 'ws_a'),
+      ],
+    });
+    state.select('s_X');
+    state.apply({ event: 'session.closed', data: session('s_X', 'ws_a') });
+    expect(state.selected).toBe('s_A');
+    expect(state.selectedWorkspace).toBe('ws_a');
+  });
+
   it('closing a workspace removes its sessions and moves the selected workspace', () => {
     const state = loaded();
     state.selectWorkspace('ws_b');
@@ -158,6 +178,22 @@ describe('AppState', () => {
     state.select('s_3');
     state.load({ workspaces: [ws('ws_b', ['s_3'])], sessions: [session('s_3', 'ws_b')] });
     expect(state.selected).toBe('s_3');
+  });
+
+  it('lists the visible sessions: none under a folded session', () => {
+    const state = new AppState();
+    state.load({
+      workspaces: [ws('ws_a', ['s_1', 's_2', 's_3']), ws('ws_b', ['s_4', 's_5'])],
+      sessions: [
+        session('s_1', 'ws_a', { folded: true }),
+        session('s_2', 'ws_a', { parent: 's_1' }),
+        session('s_3', 'ws_a'),
+        session('s_4', 'ws_b'),
+        session('s_5', 'ws_b', { parent: 's_4' }),
+      ],
+    });
+    expect(state.visibleFlat().map((s) => s.id)).toEqual(['s_1', 's_3', 's_4', 's_5']);
+    expect(state.flat().map((s) => s.id)).toEqual(['s_1', 's_2', 's_3', 's_4', 's_5']);
   });
 });
 

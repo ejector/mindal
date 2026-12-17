@@ -45,6 +45,44 @@ describe('installShellIntegration', () => {
   });
 });
 
+describe('the command line (OSC 633 E)', () => {
+  it('every script sends the line, escaped, right before OSC 133 C', () => {
+    for (const relative of ['zsh/mindal.zsh', 'bash/mindal.bash', 'fish/fish/vendor_conf.d/mindal.fish', 'pwsh/mindal.ps1']) {
+      const script = SHELL_INTEGRATION_FILES[relative]!;
+      expect(script, relative).toMatch(/633;E;[^\n]*133;C/);
+      expect(script, relative).toMatch(/x3b/); // `;` escaped as VS Code does
+    }
+  });
+
+  it("every shell reads the session's nonce, unsets it and sends it after the line (PowerShell: from its -Command text)", () => {
+    const reads: Record<string, string> = {
+      'zsh/.zshenv': 'zsh/mindal.zsh',
+      'bash/mindal.bash': 'bash/mindal.bash',
+      'fish/fish/vendor_conf.d/mindal.fish': 'fish/fish/vendor_conf.d/mindal.fish',
+    };
+    for (const [reader, sender] of Object.entries(reads)) {
+      expect(SHELL_INTEGRATION_FILES[reader], reader).toMatch(/__mindal_?nonce\s*=\s*\$MINDAL_NONCE|set -g __mindal_nonce \$MINDAL_NONCE/i);
+      expect(SHELL_INTEGRATION_FILES[reader], reader).toMatch(/unset MINDAL_NONCE|set -e MINDAL_NONCE/);
+      expect(SHELL_INTEGRATION_FILES[sender], sender).toMatch(/633;E;[^\n]*nonce/i);
+    }
+    const pwsh = SHELL_INTEGRATION_FILES['pwsh/mindal.ps1']!;
+    expect(pwsh).not.toMatch(/MINDAL_NONCE/);
+    expect(pwsh).toMatch(/633;E;[^\n]*\$global:__MindalNonce/);
+  });
+
+  it("zsh sends preexec's line; bash the history entry only when the line added one, else $BASH_COMMAND", () => {
+    expect(SHELL_INTEGRATION_FILES['zsh/mindal.zsh']).toMatch(/__mindal_escape "\$1"/);
+    const bash = SHELL_INTEGRATION_FILES['bash/mindal.bash']!;
+    expect(bash).toMatch(/builtin history 1/);
+    expect(bash).toMatch(/local line=\$BASH_COMMAND/);
+    expect(bash).toMatch(/if \[ "\$__mindal_hist_num" != "\$__mindal_prompt_hist" \]; then line=\$__mindal_hist_text; fi/);
+    // bash 3.2: no `${var@Q}`, no associative arrays, no `declare -n`.
+    expect(bash).not.toMatch(/@Q\}|declare -A|declare -n|local -n/);
+    expect(SHELL_INTEGRATION_FILES['fish/fish/vendor_conf.d/mindal.fish']).toMatch(/__mindal_escape \$argv\[1\]/);
+    expect(SHELL_INTEGRATION_FILES['pwsh/mindal.ps1']).toMatch(/__MindalEscape \(\[string\]\$line\)/);
+  });
+});
+
 describe('shellKind', () => {
   it('recognizes the supported shells by file name', () => {
     expect(shellKind('/bin/zsh')).toBe('zsh');
@@ -90,6 +128,19 @@ describe('shellIntegration', () => {
     expect(result.injected).toBe(true);
     expect(result.args.slice(0, 3)).toEqual(['-NoLogo', '-NoExit', '-Command']);
     expect(result.args[3]).toContain("ReadAllText('C:\\Users\\o''k\\si\\pwsh\\mindal.ps1')");
+  });
+
+  it("the nonce: in MINDAL_NONCE for zsh, bash and fish; in PowerShell's -Command text, out of its environment", () => {
+    const nonce = '0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f';
+    for (const file of ['/bin/zsh', '/bin/bash', '/usr/bin/fish']) {
+      expect(shellIntegration({ file, args: [] }, env, dir, 'linux', nonce).env.MINDAL_NONCE, file).toBe(nonce);
+    }
+    const pwsh = shellIntegration({ file: 'C:\\pwsh\\pwsh.exe', args: [] }, { Path: 'C:\\x', MINDAL_NONCE: 'old' }, 'C:\\si', 'win32', nonce);
+    expect(pwsh.env.MINDAL_NONCE).toBeUndefined();
+    expect(pwsh.args[2]).toMatch(new RegExp(`^\\$global:__MindalNonce = '${nonce}'; try \\{ `));
+    // Without a nonce, or for a shell left alone, none is given.
+    expect(shellIntegration({ file: '/bin/bash', args: [] }, env, dir, 'linux').env.MINDAL_NONCE).toBeUndefined();
+    expect(shellIntegration({ file: '/bin/sh', args: [] }, env, dir, 'linux', nonce).env.MINDAL_NONCE).toBeUndefined();
   });
 
   it('leaves unsupported shells and non-interactive arguments alone', () => {

@@ -9,12 +9,18 @@
 // (OSC 8) opens it through main. The wheel over a program that tracks the mouse sends one wheel
 // report per two rows scrolled (`WheelRows`). While the sidebar is dragged, column changes are
 // paced (`ColumnPacer`): at most one per 100 ms, the final size at once when the drag ends.
+// Every view takes the terminal's look (font, size, theme) from the settings at once
+// (`TerminalArea.setLook`): the shown one refits then, a hidden one when it is shown; a new theme
+// brings a new snapshot, so the colours the program set stay on top of it.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
-import { swallowQueries, TERMINAL_THEME } from '../core/terminal-queries';
+import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
+import { swallowQueries } from '../core/terminal-queries';
+import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
+import type { TerminalLook } from './app-settings';
 import { ColumnPacer } from './column-pacer';
 import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
@@ -22,8 +28,8 @@ import { OutputGate, type OutputBatch } from './output-gate';
 import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
 
-/** The terminal's font (the session bar draws its meters in it too, through `--terminal-font`). */
-export const TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
+/** The look before the settings are known: their defaults. */
+export const DEFAULT_LOOK: TerminalLook = { fontFamily: DEFAULT_TERMINAL_FONT_FAMILY, fontSize: TERMINAL_FONT_SIZE.default, theme: DARK_THEME };
 
 export interface TerminalOptions {
   /** Whether an agent has locked the session (main drops the user's input then). */
@@ -88,6 +94,8 @@ export class TerminalView {
   }
   /** Set while the terminal takes a snapshot's size, which main's terminal already has. */
   private takingSnapshotSize = false;
+  /** A theme change dropped the colours the program set while hidden: a new snapshot brings them back when shown. */
+  private colorsDropped = false;
 
   constructor(
     readonly session: SessionId,
@@ -95,6 +103,7 @@ export class TerminalView {
     private readonly options: TerminalOptions,
     /** Whether the columns may change now (false while a sidebar drag holds them back). */
     private readonly mayChangeColumns: () => boolean = () => true,
+    look: TerminalLook = DEFAULT_LOOK,
   ) {
     this.element = document.createElement('div');
     this.element.className = 'terminal-view';
@@ -106,11 +115,11 @@ export class TerminalView {
     this.element.appendChild(host);
 
     this.terminal = new Terminal({
-      fontFamily: TERMINAL_FONT_FAMILY,
-      fontSize: 13,
+      fontFamily: look.fontFamily,
+      fontSize: look.fontSize,
       scrollback: 10_000,
       allowProposedApi: true,
-      theme: { ...TERMINAL_THEME },
+      theme: { ...look.theme },
       // OSC 8 hyperlinks open with Cmd+click (Ctrl+click elsewhere), as in VS Code; main opens
       // http(s) and mailto links only. Without a handler xterm.js asks with `confirm()` and the
       // window denies the new window anyway.
@@ -214,6 +223,7 @@ export class TerminalView {
   /** Fetches a snapshot of the session and writes it into a clean terminal, then the output after it. */
   async attach(): Promise<void> {
     const run = ++this.attachRun;
+    this.colorsDropped = false;
     this.gate.begin();
     let snapshot: SnapshotResult;
     try {
@@ -273,10 +283,38 @@ export class TerminalView {
     this.fit();
   }
 
+  /**
+   * Takes a new font, text size or theme; the cell size changes with the font, so a shown terminal
+   * refits at once (and again after the next frame, once the renderer has measured the new
+   * cells); a hidden one refits when it is shown. A new theme drops the colours the program set
+   * (OSC 4/10/11/12): a new snapshot, whose sequences set them again on top of the theme, comes at
+   * once for a shown terminal and when it is shown for a hidden one.
+   */
+  setLook(look: TerminalLook): void {
+    if (this.disposed) return;
+    const options = this.terminal.options;
+    if (options.fontFamily !== look.fontFamily) options.fontFamily = look.fontFamily;
+    if (options.fontSize !== look.fontSize) options.fontSize = look.fontSize;
+    // Only a new theme: xterm.js's colours the program set (OSC 4/10/11/12) go with a theme change.
+    const newTheme = JSON.stringify(options.theme) !== JSON.stringify(look.theme);
+    if (newTheme) options.theme = { ...look.theme };
+    this.fit(false);
+    requestAnimationFrame(() => this.fit(false));
+    if (newTheme && this.visible) void this.attach();
+    else if (newTheme) this.colorsDropped = true;
+  }
+
+  /** The look in use (diagnostics and E2E tests). */
+  get look(): { fontFamily: string; fontSize: number; background: string } {
+    const options = this.terminal.options;
+    return { fontFamily: options.fontFamily ?? '', fontSize: options.fontSize ?? 0, background: options.theme?.background ?? '' };
+  }
+
   /** Shows the terminal and fits it to the window's size at once, even during a sidebar drag. */
   show(): void {
     this.element.hidden = false;
     this.fit(false);
+    if (this.colorsDropped) void this.attach();
   }
 
   focus(): void {
@@ -329,6 +367,8 @@ export class TerminalView {
 export class TerminalArea {
   private readonly views = new Map<SessionId, TerminalView>();
   private current: SessionId | null = null;
+  /** The font, size and theme every view takes (new views too). */
+  private look: TerminalLook = DEFAULT_LOOK;
   private readonly empty: HTMLDivElement;
   /** Paces the shown terminal's column changes while the sidebar is dragged. */
   private readonly columns = new ColumnPacer(
@@ -411,7 +451,7 @@ export class TerminalArea {
     if (session === null) return true;
     let view = this.views.get(session);
     if (!view) {
-      view = new TerminalView(session, this.container, this.options, () => this.columns.mayChangeColumns());
+      view = new TerminalView(session, this.container, this.options, () => this.columns.mayChangeColumns(), this.look);
       this.views.set(session, view);
       view.show(); // sized before the snapshot, so main's terminal already has the window's size
       void view.attach();
@@ -427,6 +467,12 @@ export class TerminalArea {
    */
   setColumnPacing(pacing: boolean): void {
     this.columns.setPacing(pacing);
+  }
+
+  /** Gives every terminal this font, text size and theme (new ones too). */
+  setLook(look: TerminalLook): void {
+    this.look = look;
+    for (const view of this.views.values()) view.setLook(look);
   }
 
   /** Puts the keyboard focus into the shown terminal. */

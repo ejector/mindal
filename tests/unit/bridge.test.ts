@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
+import { defaultSettings } from '../../src/core/settings-table';
+import { DARK_THEME } from '../../src/core/terminal-theme';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
@@ -126,11 +128,12 @@ describe('WindowBridge', () => {
   it('carries the app settings in the window state and forwards settings.changed when settings.yaml changes', async () => {
     const { bridge, events, core } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
-    expect(state.settings).toEqual({ values: { bar: { height: 28, 'font-size': 12, color: '#d4d4d4' } }, errors: [] });
+    expect(state.settings).toEqual({ values: defaultSettings(), errors: [], terminalTheme: DARK_THEME });
     writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n  font-size: 99\n');
     const expected = {
-      values: { bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
+      values: { ...defaultSettings(), bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
       errors: ['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used'],
+      terminalTheme: DARK_THEME,
     };
     // The last one: the file's creation at the start may still bring an earlier settings.changed.
     await vi.waitFor(() => expect(events.filter((e) => e.event === 'settings.changed').at(-1)?.data).toEqual(expected), { timeout: 5000 });
@@ -323,6 +326,20 @@ describe('WindowBridge', () => {
     await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
+  it('counts typing after the first prompt mark, not focus or binary mouse reports (a saved line is not typed onto it)', async () => {
+    const { core, bridge, session, pty } = await setup();
+    const hosted = core.host.get(session.id)!;
+    await bridge.invoke('session.input', { session: session.id, data: 'y\r' });
+    expect(hosted.typedAtPrompt).toBe(false); // before the first prompt mark
+    pty.output('\x1b]133;A\x07$ ');
+    await hosted.flush();
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[I' });
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[M !!', binary: true });
+    expect(hosted.typedAtPrompt).toBe(false);
+    await bridge.invoke('session.input', { session: session.id, data: 'g' });
+    expect(hosted.typedAtPrompt).toBe(true);
+  });
+
   it('writes binary input (X10 mouse reports) byte for byte', async () => {
     const { bridge, session, pty } = await setup();
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[M \xa1\xff', binary: true });
@@ -479,6 +496,35 @@ describe('WindowBridge', () => {
     fullScreen = true;
     expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true });
     expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+  });
+
+  it('passes on what the window shows and the badge it drew', async () => {
+    const views: unknown[] = [];
+    const images: Array<[number, string]> = [];
+    const { bridge, session } = await setup({ onViewState: (view) => views.push(view), badgeImage: (count, image) => images.push([count, image]) });
+    expect(await bridge.invoke('app.viewState', { selected: session.id, focused: true })).toEqual({ ok: true });
+    await bridge.invoke('app.viewState', { selected: null, focused: false });
+    expect(views).toEqual([
+      { selected: session.id, focused: true },
+      { selected: null, focused: false },
+    ]);
+    for (const params of [{ selected: 3, focused: true }, { selected: null }, undefined]) {
+      await expect(bridge.invoke('app.viewState', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(await bridge.invoke('app.badgeImage', { count: 3, image: png })).toEqual({ ok: true });
+    expect(images).toEqual([[3, png]]);
+    for (const params of [
+      { count: 0, image: png },
+      { count: 1.5, image: png },
+      { count: 2, image: 'data:image/jpeg;base64,AAAA' },
+      { count: 2, image: `data:image/png;base64,${'A'.repeat(300 * 1024)}` },
+    ]) {
+      await expect(bridge.invoke('app.badgeImage', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(images).toHaveLength(1);
+    // Without the options: accepted, nothing happens.
+    expect(await (await setup()).bridge.invoke('app.viewState', { selected: null, focused: true })).toEqual({ ok: true });
   });
 
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {

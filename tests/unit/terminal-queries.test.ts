@@ -3,7 +3,8 @@
 // set, as sequences for the window's snapshot.
 import * as headlessModule from '@xterm/headless';
 import { describe, expect, it } from 'vitest';
-import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries, TERMINAL_THEME } from '../../src/core/terminal-queries';
+import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries } from '../../src/core/terminal-queries';
+import { DARK_THEME, LIGHT_THEME, type TerminalTheme } from '../../src/core/terminal-theme';
 
 type HeadlessExports = typeof import('@xterm/headless');
 const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;
@@ -113,6 +114,36 @@ describe('terminal queries', () => {
     expect(colors.windowSequences()).toBe(restores + '\x1b]12;rgb:f0f0/f0f0/f0f0\x1b\\');
   });
 
+  it('answers from the active theme, also after it changed; colours the program set stay', async () => {
+    const t = terminal();
+    let theme: TerminalTheme = DARK_THEME;
+    const colors = answerColorQueries(t.term.parser, (data) => t.replies.push(data), () => theme);
+    await t.write('\x1b]11;?\x07\x1b]4;1;?\x07');
+    theme = LIGHT_THEME;
+    await t.write('\x1b]10;?;?;?\x07\x1b]4;1;?;9;?;100;?\x07');
+    expect(t.replies).toEqual([
+      '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\',
+      '\x1b]4;1;rgb:cccc/0000/0000\x1b\\',
+      '\x1b]10;rgb:3333/3333/3333\x1b\\',
+      '\x1b]11;rgb:ffff/ffff/ffff\x1b\\',
+      '\x1b]12;rgb:3333/3333/3333\x1b\\',
+      // The light theme's red and bright red; 100 is in xterm.js's cube.
+      '\x1b]4;1;rgb:cdcd/3131/3131\x1b\\',
+      '\x1b]4;9;rgb:cdcd/3131/3131\x1b\\',
+      '\x1b]4;100;rgb:8787/8787/0000\x1b\\',
+    ]);
+    // A set colour stays when the theme changes; one equal to the theme's is not repeated for the window.
+    t.replies.length = 0;
+    await t.write('\x1b]11;#102030\x07\x1b]4;2;#00bc00\x07');
+    theme = DARK_THEME;
+    await t.write('\x1b]11;?\x07');
+    expect(t.replies).toEqual(['\x1b]11;rgb:1010/2020/3030\x1b\\']);
+    const restores = '\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\';
+    expect(colors.windowSequences()).toBe(restores + '\x1b]4;2;rgb:0000/bcbc/0000\x1b\\' + '\x1b]11;rgb:1010/2020/3030\x1b\\');
+    theme = LIGHT_THEME;
+    expect(colors.windowSequences()).toBe(restores + '\x1b]11;rgb:1010/2020/3030\x1b\\');
+  });
+
   it('parses colour specs like xterm.js and reports them in 16 bits', () => {
     expect(parseColorSpec('#fff')).toEqual([240, 240, 240]);
     expect(parseColorSpec('#1E1E1E')).toEqual([30, 30, 30]);
@@ -124,6 +155,5 @@ describe('terminal queries', () => {
     expect(parseColorSpec('red')).toBeUndefined();
     expect(parseColorSpec('#12345')).toBeUndefined();
     expect(rgbReply([0x1e, 0, 0xff])).toBe('rgb:1e1e/0000/ffff');
-    expect(TERMINAL_THEME.background).toBe('#1e1e1e');
   });
 });

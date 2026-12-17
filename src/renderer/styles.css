@@ -7,7 +7,11 @@
   --sidebar-bg: #252526;
   /* macOS: the traffic lights' gap in the bar; main.ts sets it from TRAFFIC_LIGHT_GAP. */
   --traffic-light-gap: 78px;
+  /* The terminal theme's background (the terminal area's inset): main.ts sets it from the
+     settings (`terminal.theme`); this is the dark theme's. */
   --terminal-bg: #1e1e1e;
+  /* Text fields in the sidebar keep a dark background whatever the terminal theme. */
+  --input-bg: #1e1e1e;
   --border: #333;
   --text: #ccc;
   --text-dim: #8a8a8a;
@@ -339,9 +343,31 @@ body {
   white-space: nowrap;
 }
 
+/* A session's depth in the tree (`--depth`, 0 for a top-level session) indents it by 14 px a level. */
 .session {
-  padding: 3px 6px 3px 24px;
+  padding: 3px 6px 3px calc(24px + var(--depth, 0) * 14px);
   border-left: 2px solid transparent;
+}
+
+/* Under a folded session (`.session` sets its own display, which beats the attribute's). */
+.session[hidden] {
+  display: none;
+}
+
+/* The fold arrow sits in the indent, left of the name, so rows without one keep their layout. */
+#sidebar .session .fold {
+  position: absolute;
+  left: calc(5px + var(--depth, 0) * 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+#sidebar .session .fold[hidden] {
+  display: none;
 }
 
 .session-text {
@@ -501,7 +527,7 @@ body {
   min-width: 0;
   font: inherit;
   color: var(--text);
-  background: var(--terminal-bg);
+  background: var(--input-bg);
   border: 1px solid var(--accent);
   border-radius: 2px;
   padding: 0 3px;

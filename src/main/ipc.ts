@@ -16,6 +16,7 @@ import {
   type WindowStateMessage,
 } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
+import type { ViewState } from './attention';
 import { WindowBridge, type AppNotice } from './bridge';
 import type { CloseQuestion } from './lifecycle';
 
@@ -39,6 +40,10 @@ export interface IpcOptions {
   popupMenu?: (items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null) => Promise<string | null>;
   /** The close confirmation over a request's window (`windowOf`): true closes; `signal` takes it away. */
   confirmClose?: (question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null) => Promise<boolean>;
+  /** What a request's window (`windowOf`) shows and whether its page has the focus (`app.viewState`). */
+  onViewState?: (view: ViewState, window: BrowserWindow | null) => void;
+  /** The badge image a request's window (`windowOf`) drew for `count` (`app.badgeImage`). */
+  badgeImage?: (count: number, image: string, window: BrowserWindow | null) => void;
   /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -47,7 +52,7 @@ export interface IpcOptions {
 /** Registers the IPC handlers; one bridge per window contents. Returns the function that removes them. */
 export function setupIpc(options: IpcOptions): () => void {
   const bridges = new Map<number, WindowBridge>();
-  const { runMenuItem, windowState, popupMenu, confirmClose } = options;
+  const { runMenuItem, windowState, popupMenu, confirmClose, onViewState, badgeImage } = options;
 
   const bridgeFor = (contents: WebContents): WindowBridge => {
     const existing = bridges.get(contents.id);
@@ -67,6 +72,8 @@ export function setupIpc(options: IpcOptions): () => void {
       windowState: windowState && (() => windowState(options.windowOf(contents))),
       popupMenu: popupMenu && ((items, x, y) => popupMenu(items, x, y, options.windowOf(contents))),
       confirmClose: confirmClose && ((question, signal) => confirmClose(question, signal, options.windowOf(contents))),
+      onViewState: onViewState && ((view) => onViewState(view, options.windowOf(contents))),
+      badgeImage: badgeImage && ((count, image) => badgeImage(count, image, options.windowOf(contents))),
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,
     });

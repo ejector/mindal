@@ -2,27 +2,31 @@
 // `api`, the ApiServer) and returns the dispatch function shared by the window (IPC) and the agent
 // API, and `shutdown()`.
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
-// on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model.
+// on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model. It
+// also turns the shells' command starts and ends into restore lines and Claude ids in the Model,
+// and at startup types the saved lines into the restored shells (`typeSavedLines`).
 import { randomBytes } from 'node:crypto';
-import { realpathSync, watch, type FSWatcher } from 'node:fs';
-import { homedir } from 'node:os';
+import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ModelState, type Params } from './model';
+import { Model, programName, type ModelState, type Params, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
-import { SessionHost, type HostedSession, type SessionHostOptions } from './session-host';
+import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions } from './session-host';
 import { resolveShell, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSessionRow } from './types';
-import { ensureSettingsFile, linkTarget, readSettings, SETTINGS_FILE, settingsPath } from './settings';
+import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
+import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
@@ -34,6 +38,29 @@ export const SETTINGS_DEBOUNCE_MS = 100;
 export const ROUTED_CHECK_MS = 2_000;
 /** Snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
 const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
+/**
+ * Exit codes of a command line a signal from outside ended (128 + SIGHUP, SIGKILL, SIGTERM): its
+ * restore line is kept. Not 130 (SIGINT): that is the user's Ctrl+C.
+ */
+export const KILLED_EXIT_CODES: ReadonlySet<number> = new Set([129, 137, 143]);
+/**
+ * Exit codes a shell reports for a command line the job control stopped (128 + SIGTSTP, SIGTTIN,
+ * SIGTTOU of this platform: Ctrl+Z, a background read or write): the program is still alive, so
+ * its restore line is kept.
+ */
+export const JOB_STOP_EXIT_CODES: ReadonlySet<number> = new Set(
+  (['SIGTSTP', 'SIGTTIN', 'SIGTTOU'] as const).flatMap((name) => {
+    const signal = (osConstants.signals as Partial<Record<string, number>>)[name];
+    return signal === undefined ? [] : [128 + signal];
+  }),
+);
+/** The exit code of `fg`/`%…` for a job that does not exist (bash's and zsh's "no such job"). */
+const FG_NO_SUCH_JOB_EXIT_CODE = 1;
+/**
+ * A restored shell gets this long to show its first prompt (an OSC 133 A prompt mark, not the quiet
+ * fallback) for its saved line; without one the line is not typed (as on a timeout).
+ */
+export const RESTORE_READY_TIMEOUT_MS = 60_000;
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -73,6 +100,11 @@ export interface CoreOptions {
   now?: () => Date;
   /** Delay of re-reading `settings.yaml` after it changed; default 100 ms. */
   settingsDebounceMs?: number;
+  /**
+   * Selects a session in the window (`session.select`): the app shows it, unfolding the sessions
+   * above it. Without it (run-core) `session.select` fails with `Mindal has no window`.
+   */
+  onSelect?: (session: SessionId) => void;
   /** Further SessionHost settings (readiness and kill timings in tests). */
   host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs' | 'platform'>>;
 }
@@ -118,6 +150,19 @@ export interface Core {
    * session joins `routes`). All jobs are matched in one (cached) process table, with no fresh read.
    */
   claudeAttachSessions(jobs: ReadonlyArray<{ sessionId: string; jobId: string }>): Promise<Map<string, SessionId[]>>;
+  /**
+   * Types a line into a session and presses Enter once the session is ready (its first prompt;
+   * `timeoutMs`, default 10 s), through the host: unlike `session.write`, it is no agent's input,
+   * so a blocked/done status stays and `session.wait` is not reset. The text and Enter go as one
+   * input task; nothing is typed when the shutdown started or the session was closed during the
+   * wait. Rejects `not_found` for an unknown session, `exited` and `timeout`.
+   */
+  typeLine(session: SessionId, text: string, timeoutMs?: number): Promise<void>;
+  /**
+   * Settles once the saved lines of this start are typed (or found not to be typed); for tests.
+   * Resolves at once when nothing was saved or `restore.enabled` is false.
+   */
+  whenRestored(): Promise<void>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -187,7 +232,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
   }
   // The settings are read once the watcher runs (below): until then the Model holds the defaults.
-  const model = new Model({ defaultCwd: home, now: () => Math.floor(now().getTime() / 1000) });
+  // A session's restore line and Claude session id send no event: their changes schedule the save.
+  const model = new Model({
+    defaultCwd: home,
+    now: () => Math.floor(now().getTime() / 1000),
+    onSavedChange: () => persistence.scheduleSave(),
+  });
   const persistence = new Persistence({
     dataDir,
     getState: () => model.exportState(),
@@ -209,6 +259,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const routed = new Map<SessionId, RoutedEntry>();
   /** Command ends (OSC 133) seen per session: a check that awaited across one is out of date. */
   const commandEnds = new Map<SessionId, number>();
+  /** Command starts (OSC 133 C) seen per session: a saved line is not typed once one has started (see `typeSavedLines`). */
+  const commandStarts = new Map<SessionId, number>();
+  /** The kind of job-control line (`fg`, `bg`, …) each session runs now (see `commandStarted`). */
+  const jobLines = new Map<SessionId, 'foreground' | 'other'>();
+  /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
+  let stopping = false;
   /** Resets a routed session (its command ended); the caller clears the process-table cache. */
   const endRouted = (id: SessionId): void => {
     routes.delete(id);
@@ -224,27 +280,72 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * the next read. Unchanged, reports keep the
    * cached table; in a shell that sends no C (cmd.exe, PowerShell without PSReadLine) a new attach
    * may be seen up to the cache time late.
+   * A started line that `restore.commands` keeps (OSC 633 E), split with the quoting of the
+   * session's shell, becomes the session's restore line, with the folder it runs in, while
+   * `restore.enabled` is true (a line started while it is false is not saved); a kept `claude`
+   * line also sets the session's Claude session id to the one it names (none: cleared until its
+   * status line reports one). A C without such a line (a program printed it) changes neither. The
+   * shell's own end of the line (`lineEnded`: an OSC 133 D with the session's nonce; a D or A a
+   * program printed, e.g. through `ssh` or `tmux`, ends no line) clears it, unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
+   * signals the programs and Mindal at once) or the job control stopped it (`JOB_STOP_EXIT_CODES`,
+   * Ctrl+Z: the program is still alive). A job-control line (`fg`, `%1`, `bg`, `jobs`) leaves the
+   * line as it is; the end of `fg`/`%…` is the end of the job it resumed, so it counts as above
+   * (an end with 1, the shell's "no such job" for a mistyped job, leaves the line: the stopped job
+   * is still alive; a resumed job that exits with 1 keeps its line too), while the end of
+   * `bg`/`jobs` leaves the line too. Once the shutdown starts, restore lines no
+   * longer change: the line that comes back is the one running when the user quit.
    */
-  const commandStarted = (): void => {
+  const commandStarted = (id: SessionId, line: string | null): void => {
+    commandStarts.set(id, (commandStarts.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
+    const session = model.getSession(id);
+    if (!session || stopping || line === null) return;
+    const syntax = syntaxOf(id);
+    const job = jobControlLine(line, syntax);
+    if (job !== null) {
+      jobLines.set(id, job);
+      return;
+    }
+    jobLines.delete(id);
+    const restore = model.getSettings().values.restore;
+    const kept = keptLine(line, restore.commands, syntax);
+    // The line itself (its prompt, its `VAR=value` words) is saved only while restore is on.
+    model.setRestoreLine(id, kept === null || !restore.enabled ? null : { line: kept, cwd: session.cwd });
+    if (kept !== null && programOf(kept, syntax) === 'claude') model.setClaudeSession(id, claudeLineId(kept, syntax));
   };
-  const commandEnded = (id: SessionId): void => {
+  const commandEnded = (id: SessionId, exitCode: number | null): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
     endRouted(id);
   };
+  const lineEnded = (id: SessionId, exitCode: number | null): void => {
+    const job = jobLines.get(id);
+    jobLines.delete(id);
+    const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || JOB_STOP_EXIT_CODES.has(exitCode));
+    // `fg %9` / `%9` for a job that does not exist ends with 1 (the shell's "no such job"): the
+    // stopped job is still alive, so its line stays.
+    const noSuchJob = job === 'foreground' && exitCode === FG_NO_SUCH_JOB_EXIT_CODE;
+    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);
+  };
   const forget = (id: SessionId): void => {
     routes.delete(id);
     routed.delete(id);
     commandEnds.delete(id);
+    commandStarts.delete(id);
+    jobLines.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
+  /** The active terminal theme (`terminal.theme`), which main's terminals answer colour queries from. */
+  let terminalTheme: TerminalTheme = DARK_THEME;
+  /** Whether the last read of `settings.yaml` turns restore off (`restoreTurnedOff`). */
+  let restoreOff = false;
   const host = new SessionHost({
     ...options.host,
     backend,
+    theme: () => terminalTheme,
     shell: resolveShell(options.shellOverride),
     shellEnv: options.shellEnv,
     loginEnv,
@@ -269,8 +370,84 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       },
       onCommandStart: commandStarted,
       onCommandEnd: commandEnded,
+      onLineEnd: lineEnded,
     },
   });
+  /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
+  const syntaxOf = (id: SessionId): LineSyntax => (host.get(id)?.shellKind === 'pwsh' ? 'pwsh' : 'posix');
+
+  /**
+   * Types a line once the session is ready (see `Core.typeLine`; with `prompt`, once its shell
+   * showed a prompt mark): the text and Enter as one host input task. Nothing is typed when the
+   * shutdown started, the session was closed during the wait, or `cancelled` says so; resolves
+   * whether it was typed.
+   */
+  const typeLine = async (
+    id: SessionId,
+    text: string,
+    options: { timeoutMs?: number; cancelled?: () => boolean; prompt?: boolean } = {},
+  ): Promise<boolean> => {
+    const hosted = host.get(id);
+    if (!hosted) throw new MindalError('not_found', `Session not found: ${id}`);
+    const { timeoutMs = WRITE_TIMEOUT_MS, cancelled, prompt = false } = options;
+    return hosted.writeLine(text, { timeoutMs, prompt, cancelled: () => stopping || host.get(id) !== hosted || (cancelled?.() ?? false) });
+  };
+  /**
+   * Types the lines saved by the last run into their restored shells (`restore.enabled`): a
+   * `claude` line as its resume line (`claudeResumeLine`), only when a Claude id was saved and
+   * Claude has that conversation's file (a session that got no message cannot be resumed); a
+   * `claude attach` line and other programs' lines as they were typed; a line whose program
+   * `restore.commands` no longer lists is not typed. A line is typed only at the shell's first
+   * prompt mark (OSC 133 A), never after the quiet fallback alone: a startup file may wait for
+   * input then. A taken line and its Claude id stay in the Model until this decision, so a quit
+   * before it saves them as they were: a line not typed is then dropped, and so is the Claude id
+   * of a line that is not a `claude` resume line. A typed line is dropped as well (each saved line
+   * is used once; the shell's OSC 633 E of the typed line saves it again), its Claude id kept for a
+   * resume line. Lines are split with the quoting of the session's shell.
+   * Nothing is typed or dropped once the shutdown has started, nothing is typed into a session
+   * closed or exited meanwhile, nothing once the user turned `restore.enabled` off, nothing into a
+   * shell Mindal does not inject (it never shows a prompt mark), nothing into a session where a
+   * command has started since startup (the user ran one first: the taken line and its Claude id are
+   * dropped unless that command set them again), and, the same way, nothing into a session the
+   * user typed into after its shell's first prompt mark (`typedAtPrompt`: the line would be typed
+   * onto the user's unfinished line). Another failure (no prompt mark in
+   * `RESTORE_READY_TIMEOUT_MS`) is logged and drops the line and its Claude id: a saved line gets
+   * one attempt. Each drop removes a value only while it is still the one loaded at startup
+   * (`Model.isLoaded`): a command the user started, or Claude's report, keeps its own.
+   */
+  const typeSavedLines = async (lines: readonly SavedLine[]): Promise<void> => {
+    let configDir: Promise<string> | null = null;
+    await Promise.all(
+      lines.map(async (saved) => {
+        const { session, line, claudeId } = saved;
+        const starts = commandStarts.get(session) ?? 0;
+        // The user ran a command or typed at the prompt first, or turned restore off: nothing is typed.
+        const started = (): boolean =>
+          (commandStarts.get(session) ?? 0) !== starts || restoreOff || (host.get(session)?.typedAtPrompt ?? false);
+        try {
+          const syntax = syntaxOf(session);
+          let text: string | null = keptLine(line.line, model.getSettings().values.restore.commands, syntax) === null ? null : line.line;
+          const resumes = programOf(line.line, syntax) === 'claude' && !isClaudeAttachLine(line.line, syntax);
+          if (text !== null && resumes) {
+            configDir ??= resolveClaudeConfigDir();
+            text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir, syntax);
+          }
+          if (stopping || !host.get(session)) return;
+          if (started() || !host.injectsShells) text = null;
+          if (text === null || !resumes) dropTaken(model, saved, { line: text === null, claudeId: true });
+          if (text === null) return;
+          const typed = await typeLine(session, text, { timeoutMs: RESTORE_READY_TIMEOUT_MS, cancelled: started, prompt: true });
+          // Typed: dropped at once (the shell's E of the typed line comes later, with the PTY's output).
+          if (stopping || !host.get(session)) return;
+          dropTaken(model, saved, { line: true, claudeId: !typed });
+        } catch (error) {
+          if (stopping || !host.get(session) || (error instanceof MindalError && error.code === 'exited')) return;
+          dropTaken(model, saved, { line: true, claudeId: true });
+          console.error(`Mindal: typing the saved line of ${session} failed:`, error);
+        }
+      }),
+    );
+  };
 
   /** Sessions with output since their last snapshot. */
   const dirty = new Set<SessionId>();
@@ -316,9 +493,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // Started after the steps above that may throw, and before the first read of the settings, so a
   // change saved while the core starts still reaches the Model. Nobody listens yet: the read sends
   // its settings.changed to no one.
-  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, () => model.setSettings(readSettings(dataDir)));
-  model.setSettings(readSettings(dataDir));
+  // Each read resolves the theme and watches the theme file it names.
+  const applySettings = (): void => {
+    const read = readSettingsChoice(dataDir);
+    const state = read.state;
+    restoreOff = read.restoreOff;
+    terminalTheme = state.terminalTheme;
+    model.setSettings(state, { restoreOff });
+    settingsWatcher.watchTheme(themeFileName(state.values));
+  };
+  const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
+  applySettings();
   const unsubscribe = model.subscribe(onEvent);
+  /** The lines the last run saved, taken at startup (see `takeSavedLines`). */
+  let savedLines: SavedLine[] = [];
   try {
     if (loaded.kind === 'loaded') {
       const restored = restoreState(loaded.state);
@@ -333,12 +521,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
         }
       }
+      const settings = model.getSettings();
+      const mode = settings.values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
+      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, mode);
     } else {
       // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
       if (loaded.kind === 'missing') persistence.pruneSnapshots([]);
       const ws = model.createWorkspace({ name: 'default', cwd: home });
       model.createSession({ workspace: ws.id });
     }
+    // Saved with the lines that will not be typed dropped: they never come back at a later launch.
     persistence.saveNow();
   } catch (error) {
     // Do not leave started shells behind without a handle to stop them.
@@ -348,6 +540,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     await host.dispose();
     throw error;
   }
+
+  // The typing waits for each shell's first prompt in the background.
+  const restoring = savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
 
   const saveSnapshot = async (id: SessionId): Promise<void> => {
     // A closed session's exit line marks it dirty again after `session.closed`: drop it here too.
@@ -385,7 +580,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   snapshotTimer.unref();
 
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext);
+  const dispatch = createDispatch(model, host, routeContext, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -445,6 +640,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
 
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (): Promise<void> => {
+    stopping = true;
     shutdownPromise ??= (async () => {
       clearInterval(snapshotTimer);
       clearInterval(routedTimer);
@@ -503,6 +699,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       );
       return result;
     },
+    typeLine: async (session, text, timeoutMs) => {
+      await typeLine(session, text, { timeoutMs });
+    },
+    whenRestored: () => restoring,
     saveSnapshots: () => runRound(),
     shutdown,
   };
@@ -515,15 +715,32 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
  * `settings.yaml` is a symbolic link (into a dotfiles repository), the linked file's folder is
  * watched too: `settings set` and an editor change the linked file there. The link is followed
  * again after each change, so a link made (or pointed elsewhere) while Mindal runs is watched from
- * then on. A watch that fails (or cannot start) is reported and closed alone; the settings stay as
- * they are.
+ * then on. The active theme file (`watchTheme`, after each read) is watched the same way through
+ * its folder `themes/`, and through the linked file's folder when it is a symbolic link; a
+ * `themes/` folder made (or removed and made again) later is noticed in the data folder, and its
+ * watch moves to the new folder. A watch that fails (or cannot start) is reported and closed
+ * alone; the settings stay as they are.
  */
-function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void } {
+function watchSettings(dataDir: string, debounceMs: number, changed: () => void): { close(): void; watchTheme(file: string | null): void } {
   let timer: NodeJS.Timeout | undefined;
   let closed = false;
   let dataWatcher: FSWatcher | null = null;
   /** The linked file's folder, name and watcher (null when it failed) while `settings.yaml` links out of the data folder. */
   let linked: { folder: string; name: string; watcher: FSWatcher | null } | null = null;
+  /**
+   * The active theme file: its name in `themes/`, the folder's identity (`dev:ino`, null while it
+   * is missing) and watcher (null while the folder is missing or the watch failed), and the linked
+   * file's folder, name and watcher while the theme file is a symbolic link.
+   */
+  let theme: {
+    name: string;
+    folderId: string | null;
+    watcher: FSWatcher | null;
+    linked: { folder: string; name: string; watcher: FSWatcher | null } | null;
+  } | null = null;
+  /** Set when the data folder's watch reports `themes`: the folder may be another one now. */
+  let themesFolderChanged = false;
+  const themesFolder = join(dataDir, THEMES_FOLDER);
 
   const settled = (): void => {
     timer = undefined;
@@ -534,25 +751,29 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
       console.error(`Mindal: reading ${SETTINGS_FILE} failed:`, error);
     }
   };
-  const watchFolder = (folder: string, name: string): FSWatcher | null => {
+  const watchFolder = (folder: string, names: readonly string[], seen?: (name: string | null) => void): FSWatcher | null => {
     try {
       const watcher = watch(folder, { persistent: false }, (_event, filename) => {
         // Some platforms give no file name: any change may be the settings then.
-        if (filename !== null && filename.toString() !== name) return;
+        const name = filename === null ? null : filename.toString();
+        if (name !== null && !names.includes(name)) return;
+        seen?.(name);
         clearTimeout(timer);
         timer = setTimeout(settled, debounceMs);
         timer.unref();
       });
       watcher.on('error', (error) => {
-        // Only this watch stops: the data folder's (or the linked folder's) goes on.
-        console.error(`Mindal: watching ${join(folder, name)} stopped:`, error);
+        // Only this watch stops: the data folder's (or the linked or themes folder's) goes on.
+        console.error(`Mindal: watching ${join(folder, names[0]!)} stopped:`, error);
         watcher.close();
         if (dataWatcher === watcher) dataWatcher = null;
         if (linked?.watcher === watcher) linked.watcher = null;
+        if (theme?.watcher === watcher) theme.watcher = null;
+        if (theme?.linked?.watcher === watcher) theme.linked.watcher = null;
       });
       return watcher;
     } catch (error) {
-      console.error(`Mindal: watching ${join(folder, name)} failed:`, error);
+      console.error(`Mindal: watching ${join(folder, names[0]!)} failed:`, error);
       return null;
     }
   };
@@ -573,10 +794,76 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
     const name = target === null ? null : basename(target);
     if (folder === (linked?.folder ?? null) && name === (linked?.name ?? null)) return;
     linked?.watcher?.close();
-    linked = folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, name) };
+    linked = folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, [name]) };
+  };
+  /** The identity (`dev:ino`) of the `themes/` folder, or null while there is none. */
+  const themesFolderId = (): string | null => {
+    try {
+      const stat = statSync(themesFolder);
+      return stat.isDirectory() ? `${stat.dev}:${stat.ino}` : null;
+    } catch {
+      // Missing: the data folder's watch notices `themes/` when it is made.
+      return null;
+    }
+  };
+  /** The file a theme file links to (followed to its end), or null when it is no link. */
+  const themeLinkTarget = (file: string): string | null => {
+    const path = join(themesFolder, file);
+    try {
+      const resolved = linkTarget(path);
+      // A missing file comes back as given, not resolved (the folder's path may hold a link).
+      return resolved === path || resolved === join(realpathSync(themesFolder), file) ? null : resolved;
+    } catch (error) {
+      console.error(`Mindal: following the ${THEMES_FOLDER}/${file} link failed:`, error);
+      return null;
+    }
+  };
+  const closeTheme = (): void => {
+    theme?.watcher?.close();
+    theme?.linked?.watcher?.close();
+    theme = null;
+  };
+  /**
+   * Watches `themes/` for this theme file (null: a built-in theme, nothing to watch), and the
+   * linked file's folder when it is a symbolic link. The watches are made again when the folder is
+   * another one (removed and made again), the link points elsewhere, or a watch is gone; a missing
+   * folder is tried again at the next call.
+   */
+  const watchTheme = (file: string | null): void => {
+    if (closed) return;
+    const folderChanged = themesFolderChanged;
+    themesFolderChanged = false;
+    if (file === null) {
+      closeTheme();
+      return;
+    }
+    const folderId = themesFolderId();
+    const target = folderId === null ? null : themeLinkTarget(file);
+    const folder = target === null ? null : dirname(target);
+    const name = target === null ? null : basename(target);
+    if (
+      theme !== null &&
+      !folderChanged &&
+      theme.name === file &&
+      theme.folderId === folderId &&
+      theme.watcher !== null &&
+      (theme.linked?.folder ?? null) === folder &&
+      (theme.linked?.name ?? null) === name
+    ) {
+      return;
+    }
+    closeTheme();
+    theme = {
+      name: file,
+      folderId,
+      watcher: folderId === null ? null : watchFolder(themesFolder, [file]),
+      linked: folder === null || name === null ? null : { folder, name, watcher: watchFolder(folder, [name]) },
+    };
   };
 
-  dataWatcher = watchFolder(dataDir, SETTINGS_FILE);
+  dataWatcher = watchFolder(dataDir, [SETTINGS_FILE, THEMES_FOLDER], (name) => {
+    if (name === null || name === THEMES_FOLDER) themesFolderChanged = true;
+  });
   followLink();
   return {
     close: () => {
@@ -586,7 +873,9 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
       dataWatcher = null;
       linked?.watcher?.close();
       linked = null;
+      closeTheme();
     },
+    watchTheme,
   };
 }
 
@@ -606,6 +895,79 @@ function restoreState(saved: ModelState): { state: ModelState; newShell: Set<Ses
     return s.state === 'running' ? { ...s, state: 'exited' as const } : s;
   });
   return { state: { ...saved, sessions }, newShell };
+}
+
+/** A line the last run saved for a shell restored now, with that session's saved Claude id. */
+interface SavedLine {
+  session: SessionId;
+  line: RestoreLine;
+  claudeId: string | null;
+}
+
+/**
+ * Each saved line is used once: with `type` (`restore.enabled` true), the lines of the shells
+ * restored now are taken with their Claude ids and stay in the Model until `typeSavedLines` decides
+ * about them; every other session's line and Claude id are dropped now (a new shell runs neither; a
+ * line typed again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
+ * With `drop` (the user turned restore off) every line and id is dropped. With `keep` (false, but the file
+ * does not set `restore.enabled: false`: see `restoreTurnedOff`), the restored shells' lines and ids
+ * stay as they are, not typed, for a launch whose settings can be read.
+ */
+function takeSavedLines(
+  model: Model,
+  sessions: ReadonlyArray<{ id: SessionId }>,
+  newShell: ReadonlySet<SessionId>,
+  mode: 'type' | 'drop' | 'keep',
+): SavedLine[] {
+  const taken: SavedLine[] = [];
+  for (const { id } of sessions) {
+    const line = model.restoreLineOf(id);
+    if (mode === 'keep' && line && newShell.has(id)) continue;
+    if (mode === 'type' && line && newShell.has(id)) {
+      taken.push({ session: id, line, claudeId: model.claudeSessionOf(id) });
+      continue;
+    }
+    model.setRestoreLine(id, null);
+    model.setClaudeSession(id, null);
+  }
+  return taken;
+}
+
+/**
+ * Drops from the Model a taken line (`line`) and its Claude id (`claudeId`); each only while it is
+ * still the one loaded at startup (`Model.isLoaded`): a command started in the shell since, the
+ * same line included, or a Claude report set its own.
+ */
+function dropTaken(model: Model, saved: SavedLine, drop: { line: boolean; claudeId: boolean }): void {
+  if (drop.line && model.isLoaded(saved.session, 'line')) model.setRestoreLine(saved.session, null);
+  if (drop.claudeId && saved.claudeId !== null && model.isLoaded(saved.session, 'claudeId')) model.setClaudeSession(saved.session, null);
+}
+
+/**
+ * The resume line of a saved `claude` line (`id` in lower case, as Claude names its files), or
+ * null when Claude has no conversation file for it: looked up in the line's folder
+ * (`<config>/projects/<folder>/<id>.jsonl`) first, then in every project folder (ids are UUIDs, so
+ * a file found elsewhere is the same conversation).
+ */
+async function claudeRestoreText(line: RestoreLine, id: string, configDir: string, syntax: LineSyntax): Promise<string | null> {
+  const isFile = async (file: string): Promise<boolean> => {
+    try {
+      return (await fsp.stat(file)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const name = `${id}.jsonl`;
+  if (await isFile(join(await claudeProjectDir(configDir, line.cwd), name))) return claudeResumeLine(line.line, id, syntax);
+  const projects = join(configDir, 'projects');
+  let folders: string[];
+  try {
+    folders = await fsp.readdir(projects);
+  } catch {
+    return null;
+  }
+  for (const folder of folders) if (await isFile(join(projects, folder, name))) return claudeResumeLine(line.line, id, syntax);
+  return null;
 }
 
 /** A background Claude job `session.route` was called for: its job id (lower case) and, when given, its session UUID. */
@@ -708,7 +1070,7 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
 }
 
 /** The protocol methods served by the core (the API server and the IPC bridge call this). */
-function createDispatch(model: Model, host: SessionHost, route: RouteContext): Dispatch {
+function createDispatch(model: Model, host: SessionHost, route: RouteContext, onSelect?: (session: SessionId) => void): Dispatch {
   /** A session's running process host; `exited` when it has exited. */
   const running = (session: Session): HostedSession => {
     const hosted = host.get(session.id);
@@ -759,6 +1121,14 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext): D
     'session.rename': (p) => model.renameSession(p),
     'session.move': (p) => model.moveSession(p),
     'session.close': (p) => model.closeSession(p),
+    'session.fold': (p) => model.foldSession(p),
+    // The window selects the session (and shows itself when hidden); run-core has no window.
+    'session.select': (p) => {
+      const session = model.resolveSession(p);
+      if (!onSelect) throw new MindalError('no_window', 'Mindal has no window');
+      onSelect(session.id);
+      return session;
+    },
     'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => model.setStatus(p))),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),

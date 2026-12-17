@@ -189,6 +189,7 @@ describe('parseArgs', () => {
       'session rename',
       'session move',
       'session close',
+      'session select',
       'status set',
       'bar set',
       'bar show',
@@ -241,7 +242,7 @@ describe('exit codes', () => {
     expect(exitCodeFor('not_found')).toBe(3);
     expect(exitCodeFor('ambiguous')).toBe(3);
     expect(exitCodeFor('not_running')).toBe(4);
-    for (const code of ['timeout', 'exited', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
+    for (const code of ['timeout', 'exited', 'no_window', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
   });
 });
 
@@ -305,6 +306,8 @@ describe('formatting', () => {
       mode: 'exec',
       exec: 'false',
       owner: 'user',
+      parent: null,
+      folded: false,
       userInput: 'unlocked',
       state: 'exited',
       exitCode: 1,

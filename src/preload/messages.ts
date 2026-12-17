@@ -11,6 +11,34 @@ export const OUTPUT_CHANNEL = 'mindal:output';
 /** Renderer → main (`ipcRenderer.send`): `(session, chars)` of output the terminal has parsed. */
 export const ACK_CHANNEL = 'mindal:ack';
 
+/**
+ * Main → renderer: a `SelectMessage` (`mindal session select`): the window unfolds the sessions
+ * above the session and selects it.
+ */
+export const SELECT_CHANNEL = 'mindal:select';
+
+/** The session `SELECT_CHANNEL` asks the window to select. */
+export interface SelectMessage {
+  session: SessionId;
+  /**
+   * Main has just shown the hidden or minimized window (`showInactive`), which moved the page's
+   * focus to its first button: the terminal takes the keyboard back.
+   */
+  shown: boolean;
+}
+
+/**
+ * Main → renderer (Windows): a `BadgeMessage`. The page draws the badge and returns it as a PNG
+ * data URL (`app.badgeImage`), which main shows as the taskbar button's overlay icon.
+ */
+export const BADGE_CHANNEL = 'mindal:badge';
+
+/** The badge `BADGE_CHANNEL` asks the page to draw: the count and its text (`9+` above 9). */
+export interface BadgeMessage {
+  count: number;
+  text: string;
+}
+
 /** What the window sends for Enter (`session.input`): in a locked session it unlocks it and is not sent. */
 export const UNLOCK_KEY = '\r';
 
@@ -95,6 +123,18 @@ export type PageMenuItem =
 
 /** An item of a submenu: an item or a separator (a submenu holds no submenu). */
 export type PageMenuLeaf = Exclude<PageMenuItem, { kind: 'submenu' }>;
+
+/**
+ * The renderer's command-line switch that carries the terminal theme's background when the window
+ * is made (`--mindal-terminal-bg=#rrggbb`): the page paints it before `app.state` answers.
+ */
+export const TERMINAL_BG_SWITCH = '--mindal-terminal-bg=';
+
+/** The background a `TERMINAL_BG_SWITCH` in `argv` names (`#rrggbb`), or null. */
+export function terminalBackgroundArg(argv: readonly string[]): string | null {
+  const value = argv.find((arg) => arg.startsWith(TERMINAL_BG_SWITCH))?.slice(TERMINAL_BG_SWITCH.length);
+  return value !== undefined && /^#[0-9a-f]{6}$/i.test(value) ? value : null;
+}
 
 /** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */
 export const WINDOW_STATE_CHANNEL = 'mindal:window-state';

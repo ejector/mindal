@@ -1,6 +1,7 @@
 // The wire shapes of the model, event names, error codes and `MindalError`. Pure
 // TypeScript without Node APIs, so the renderer can use these types too; `protocol.ts` re-exports
 // everything here.
+import type { TerminalTheme } from './terminal-theme';
 
 // ---------------------------------------------------------------------------------------------
 // Model shapes (as they appear on the wire and in events)
@@ -36,6 +37,7 @@ export interface Workspace {
   id: WorkspaceId;
   name: string;
   cwd: string;
+  /** The sessions in display order: pre-order, each session followed by its descendants. */
   sessions: SessionId[];
 }
 
@@ -51,6 +53,13 @@ export interface Session {
   mode: SessionMode;
   exec: string | null;
   owner: 'user' | SessionId;
+  /**
+   * The session it was started under (a live session of the same workspace), or null for a
+   * top-level session. Separate from `owner`, which drives the input lock.
+   */
+  parent: SessionId | null;
+  /** Whether the sidebar hides its descendants (saved). */
+  folded: boolean;
   userInput: UserInput;
   state: SessionState;
   exitCode: number | null;
@@ -131,12 +140,37 @@ export interface AppSettings {
     /** The colour of the session bar's text without a colour of its own: `#rgb` / `#rrggbb`, lower-case. */
     color: string;
   };
+  restore: {
+    /** Whether the commands saved when Mindal quit are typed into the new shells after a restart. */
+    enabled: boolean;
+    /** The programs whose command lines are saved (`claude`). */
+    commands: string[];
+  };
+  notifications: {
+    /** The statuses a session not looked at raises a system notification for. */
+    statuses: ('blocked' | 'done')[];
+    /** Whether a notification plays a sound. */
+    sound: boolean;
+  };
+  terminal: {
+    /** The terminal's font list (CSS `font-family`). */
+    'font-family': string;
+    /** The terminal's text size in CSS pixels (6–48). */
+    'font-size': number;
+    /** `dark`, `light` or the name of `<data folder>/themes/<name>.json`. */
+    theme: string;
+  };
 }
 
 /** The settings in use and the file's problems (each naming the file, the key and the value used). */
 export interface SettingsState {
   values: AppSettings;
   errors: string[];
+  /**
+   * The colours `terminal.theme` names: a built-in theme, or its theme file's (`dark` when the
+   * file is missing or invalid, with the problem in `errors`).
+   */
+  terminalTheme: TerminalTheme;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -176,7 +210,7 @@ export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 // ---------------------------------------------------------------------------------------------
 // Errors
 
-export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'internal'] as const;
+export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'no_window', 'internal'] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export interface ErrorPayload {

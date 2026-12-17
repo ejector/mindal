@@ -27,8 +27,9 @@ mindal session new --workspace demo --name worker   # prints the session ID; run
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
-mindal session move <s> --after <other-s>   # only inside its own workspace
+mindal session move <s> --after <other-s>   # only among its siblings (same parent)
 mindal session close <s>            # kills its processes
+mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
 
@@ -36,12 +37,28 @@ A `--name` already used in the workspace is an error (as for `rename`): pick ano
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
-`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; `--to` is the final
-position after the move. Prefer `--before`/`--after` to `list` + `--to N`: the user or another
+`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; for `workspace move`
+`--to` is the final position after the move (for `session move` see the tree below). Prefer `--before`/`--after` to `list` + `--to N`: the user or another
 agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere). `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. Close the sessions you no longer need.
+
+Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
+your session (its `parent` in `--json`; null for a top-level session). `--parent <s>` shows it
+under another session of `--workspace`, `--top` makes it top-level (not both). `session move`
+moves a session with its children among its siblings (the sessions with the same parent):
+`--before`/`--after` must name a sibling, and `--to N` is always the place among the session's
+siblings (the top-level sessions for a top-level session), not its `position`: the two are equal
+only in a workspace without children.
+
+Do not build deep trees: at most 3 levels of helpers below the user's session (your helper's
+helper's helper). A helper that would need a fourth level should report back instead, so the
+user can still follow the sidebar. To know your level, follow `parent` up from your own session
+(`$MINDAL_SESSION_ID`) in `mindal session list --workspace <W> --json` to the session the user
+works in (the first one whose `owner` is `"user"`): each step is one level. At level 3, do not
+create sessions. Or say in each child's task which level it is at ("you are helper level 2 of
+3").
 
 ## Run a command in a session
 
@@ -86,9 +103,12 @@ Waiting:
   the child is still working: run the same wait command again.
 - `wait` returns at once if the status was already reached since your last `write`/`press` into
   that session, so you never miss it.
-- After `blocked`: tell the user that the session needs them (name it), then wait with
-  `--status working,done --timeout 540` until they have answered it. Do not wait for
-  `done,blocked` again right away: it would return `blocked` at once.
+- After `blocked`: show the user that session with `mindal session select "$S"` (the window
+  selects it and unfolds its parents, without taking the focus from another app), tell them that
+  it needs them (name it), then wait with `--status working,done --timeout 540` until they have
+  answered it. Do not wait for `done,blocked` again right away: it would return `blocked` at
+  once. Select a session only when the user should look at it: it changes what their window
+  shows.
 - After `done`: read the result with `mindal session read "$S" --lines 80`.
 
 Follow-up messages: write into a running Claude Code only after `wait` returned `done` or
@@ -101,6 +121,31 @@ mindal session wait "$S" --status done,blocked --timeout 540
 ```
 
 Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
+
+## After a restart of Mindal
+
+When Mindal quits (or the machine restarts) and starts again, every session comes back with its
+ID, its parent, its owner and input lock (as they were) and its output, followed by a line
+`── restarted · <date> ──`; a session whose shell was running gets a new shell, while sessions
+that had exited and `--exec` sessions stay exited. Statuses start `idle`. Your child Claude Code
+sessions do not keep working:
+
+- With the setting `restore.enabled` (off by default; it saves only the lines started while it
+  is on), a child that ran `claude` comes back resumed: Mindal types `claude --resume <id>` with the child's flags (the task argument is
+  dropped) into its new shell. This happens in the background once the new shell shows its
+  prompt, and Claude Code then takes a while to start: `session read` the child until it shows
+  Claude Code's input box with the resumed conversation, and only then write the next message
+  and wait as above. The child waits for a message: its status stays `idle`, so
+  `session wait --status done,blocked` would only time out.
+- This needs the status line `mindal setup claude` installs (it tells Mindal the Claude session
+  id) and a child that got at least one message. Only a plain `claude [flags] [prompt]` line or
+  a `claude attach …` line is typed again (and lines of other programs in `restore.commands`, as
+  typed); not `claude -p`, `claude --cloud`, `claude -w`/`--worktree`, other `claude` subcommands, a `claude` line with a
+  redirection (`>`, `<`) or chained lines (`&&`, `||`, `;`, `|`, `&`), nor a `claude` that had
+  exited.
+- Otherwise the child is a plain shell again: start a new `claude` there if you still need it.
+  A session made with `--exec` gets no new process: it shows
+  `Session exited: the app was restarted`.
 
 ## Statuses
 
@@ -341,7 +386,8 @@ there is nothing to pass. Outside Mindal it runs only the user's command.
 ## Settings
 
 Mindal's app settings are in `settings.yaml` in its data folder (Mindal creates it with the
-defaults and comments at its first start). Where each bar setting lives: the bar's height, text
+defaults and comments at its first start; a file of an older Mindal without the newer keys gives
+them their defaults). Where each bar setting lives: the bar's height, text
 size and text colour are here (`mindal settings`); its meters and blocks are in the bar template
 (`bar.txt`, see above).
 
@@ -349,6 +395,9 @@ size and text colour are here (`mindal settings`); its meters and blocks are in 
 mindal settings                         # the file's path, each value with its default and range, problems
 mindal settings set bar.height 30       # changes one value, keeping the file's comments
 mindal settings set bar.color '#ffffff'
+mindal settings set restore.enabled true              # true or false
+mindal settings set notifications.statuses blocked,done   # a list: words separated by commas (or '[blocked, done]')
+mindal settings set notifications.statuses ''         # the empty list
 ```
 
 | Key | Default | Value |
@@ -356,6 +405,13 @@ mindal settings set bar.color '#ffffff'
 | `bar.height` | 28 | the session bar's height, a whole number of px from 20 to 48 |
 | `bar.font-size` | 12 | the session bar's text size, a whole number of px from 9 to 20 |
 | `bar.color` | `#d4d4d4` | the colour of the bar's text without a colour of its own, `#rgb` or `#rrggbb`; dim text, separators and the level colours keep theirs |
+| `restore.enabled` | `false` | `true` types the commands that were running when Mindal quit into the sessions' new shells after a restart |
+| `restore.commands` | `[claude]` | the programs whose command lines are kept for that, a list of program names |
+| `notifications.statuses` | `[]` | the statuses that raise a system notification when a session not looked at reaches one: a list of `blocked`, `done` |
+| `notifications.sound` | `false` | `true` makes the notifications play a sound |
+| `terminal.font-family` | `Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` | the terminal's font list (CSS `font-family`) |
+| `terminal.font-size` | 13 | the terminal's text size, a whole number of px from 6 to 48 |
+| `terminal.theme` | `dark` | the terminal's colours: `dark`, `light`, or `<name>` for `themes/<name>.json` in the data folder |
 
 The open window applies a saved change at once; both commands work without a running Mindal.
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
@@ -365,8 +421,23 @@ the file. A hand edit with a problem shows a message at the bottom of the window
 `mindal settings` lists the problems: a wrong value gives that setting's default, broken YAML
 gives all the defaults, and an unknown key is only reported.
 `mindal settings --json` prints `{"path", "values", "errors"}`, with the values under the file's
-keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}}`.
-In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment.
+keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}, "restore": {"enabled": false,
+"commands": ["claude"]}, …}`.
+In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment. A list is
+a YAML sequence (`statuses: [blocked, done]`), `true`/`false` are written bare.
+
+A theme file (`<data folder>/themes/<name>.json`, used with `terminal.theme <name>`) is a JSON
+object of colours, each `"#rgb"` or `"#rrggbb"`: `background`, `foreground`, `cursor`,
+`cursorAccent`, `selectionBackground`, `selectionForeground` and the 16 ANSI colours `black`,
+`red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `brightBlack`, `brightRed`,
+`brightGreen`, `brightYellow`, `brightBlue`, `brightMagenta`, `brightCyan`, `brightWhite`, and
+`base`: `"dark"` or `"light"`, the built-in theme the colours it leaves out (or gets wrong) come
+from. Without `base`, a light `background` gives `light` and anything else `dark`. Edits apply at
+once.
+
+```json
+{ "base": "light", "background": "#fdf6e3", "foreground": "#586e75", "red": "#dc322f" }
+```
 
 ## Output and exit codes
 

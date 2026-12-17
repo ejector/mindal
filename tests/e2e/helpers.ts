@@ -76,6 +76,8 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   // The sidebar's context menu reads Claude's session folder: never the real one.
   env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
+  // Notifications are recorded in main, never shown (`globalThis.mindalTestNotifications`).
+  env.MINDAL_TEST_NOTIFICATIONS = '1';
   env.MINDAL_TEST_SHELL = testShell();
   env.BASH_SILENCE_DEPRECATION_WARNING = '1'; // macOS's bash 3.2 notice
   return { ...env, ...extra };
@@ -177,6 +179,19 @@ interface MindalDebug {
   terminalSize(session: string): { cols: number; rows: number } | null;
   /** The session bar's text ('' when hidden). */
   bar(): string;
+  /** The font, text size and background colour of the session's terminal (null when the window has not opened it). */
+  look(session: string): TerminalLook | null;
+}
+
+export interface TerminalLook {
+  fontFamily: string;
+  fontSize: number;
+  background: string;
+}
+
+/** The font, text size and background of the session's terminal in the window (null when not opened). */
+export function terminalLook(window: Page, session: string): Promise<TerminalLook | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.look(id), session);
 }
 
 /** The ID of the session selected in the window. */

@@ -4,9 +4,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { atomicWrite, atomicWriteAsync } from './atomic-write';
+import { isClaudeSessionId } from './claude-id';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
-import { nameProblem, type ModelState, type SavedSession } from './model';
+import { nameProblem, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
 import { isObject, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
@@ -72,6 +73,11 @@ function parseWorkspace(value: unknown, index: number): Workspace {
   return { id, name, cwd, sessions: [...sessions] };
 }
 
+function parseRestoreLine(value: unknown, what: string): RestoreLine {
+  check(isObject(value) && isString(value.line) && value.line !== '' && isCwd(value.cwd), `${what}: restoreLine is invalid`);
+  return { line: value.line, cwd: value.cwd };
+}
+
 function parseSession(value: unknown, index: number): SavedSession {
   check(isObject(value), `sessions[${index}] is not an object`);
   const v = value;
@@ -88,7 +94,13 @@ function parseSession(value: unknown, index: number): SavedSession {
   check(v.state === 'running' || v.state === 'exited', `${what}: state is invalid`);
   check(v.exitCode === null || (typeof v.exitCode === 'number' && Number.isInteger(v.exitCode)), `${what}: exitCode is invalid`);
   check(v.title === undefined || isString(v.title), `${what}: title is invalid`);
-  return {
+  // `parent` and `folded` came with 0.2.0: a 0.1.1 file has neither (a top-level, unfolded session).
+  check(v.parent === undefined || v.parent === null || isSessionId(v.parent), `${what}: parent is invalid`);
+  check(v.folded === undefined || typeof v.folded === 'boolean', `${what}: folded is invalid`);
+  // The restore line and the Claude session id came with 0.2.0 too, and only a session that has one saves it.
+  const restoreLine = v.restoreLine === undefined ? undefined : parseRestoreLine(v.restoreLine, what);
+  check(v.claudeSession === undefined || isClaudeSessionId(v.claudeSession), `${what}: claudeSession is invalid`);
+  const saved: SavedSession = {
     id: v.id,
     workspace: v.workspace,
     name: v.name,
@@ -96,18 +108,25 @@ function parseSession(value: unknown, index: number): SavedSession {
     mode: v.mode,
     exec: v.exec,
     owner: v.owner,
+    parent: v.parent ?? null,
+    folded: v.folded ?? false,
     userInput: v.userInput,
     state: v.state,
     exitCode: v.exitCode,
     title: v.title ?? '',
   };
+  if (restoreLine !== undefined) saved.restoreLine = restoreLine;
+  if (v.claudeSession !== undefined) saved.claudeSession = v.claudeSession;
+  return saved;
 }
 
 /**
  * Checks a parsed `state.json` and returns the model state; throws (with the reason) when its
  * shape is wrong, it breaks a rule the Model keeps (ID shapes, names, absolute cwds, session
  * names unique per workspace) or it is inconsistent (sessions and workspaces must reference
- * each other).
+ * each other). A session's parent that is not a session listed before it in the same workspace
+ * is dropped (the session becomes top-level) rather than making the file corrupt, and each
+ * workspace's list is then put in pre-order (each session followed by its descendants).
  */
 export function parseSavedState(value: unknown): ModelState {
   check(isObject(value), 'the state is not an object');
@@ -142,6 +161,18 @@ export function parseSavedState(value: unknown): ModelState {
       names.add(s.name);
     }
   }
+  for (const ws of workspaces) {
+    const before = new Set<string>();
+    for (const id of ws.sessions) {
+      const s = sessionById.get(id)!;
+      if (s.parent !== null && !before.has(s.parent)) s.parent = null;
+      before.add(id);
+    }
+    ws.sessions = treeOrder(ws.sessions, (id) => sessionById.get(id)!.parent);
+  }
+  // A session without children is never folded (a child created later would be hidden).
+  const parents = new Set(sessions.map((s) => s.parent));
+  for (const s of sessions) if (s.folded && !parents.has(s.id)) s.folded = false;
   // Sessions in sidebar order (the workspaces' lists), whatever the order in the file.
   const ordered = workspaces.flatMap((ws) => ws.sessions.map((id) => sessionById.get(id)!));
   return { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };

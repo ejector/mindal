@@ -11,13 +11,17 @@ import {
   ensureSettingsFile,
   linkTarget,
   parseSettings,
-  readSettings,
+  readSettingsChoice,
+  restoreTurnedOff,
   SETTINGS,
   setSettingInText,
   settingsPath,
+  themeFileName,
 } from '../../src/core/settings';
-import { MindalError, type EventMessage } from '../../src/core/types';
-import { settingsMessage, settingsProperties } from '../../src/renderer/app-settings';
+import { DEFAULT_TERMINAL_FONT_FAMILY, sameValue, showValue } from '../../src/core/settings-table';
+import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
+import { MindalError, type AppSettings, type EventMessage } from '../../src/core/types';
+import { MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE, settingsMessage, settingsProperties, TerminalZoom } from '../../src/renderer/app-settings';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-settings-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -29,7 +33,29 @@ function dataDir(): string {
   return dir;
 }
 
-const DEFAULTS = { bar: { height: 28, 'font-size': 12, color: '#d4d4d4' } };
+const DEFAULTS: AppSettings = {
+  bar: { height: 28, 'font-size': 12, color: '#d4d4d4' },
+  restore: { enabled: false, commands: ['claude'] },
+  notifications: { statuses: [], sound: false },
+  terminal: { 'font-family': DEFAULT_TERMINAL_FONT_FAMILY, 'font-size': 13, theme: 'dark' },
+};
+
+/** The defaults with some sections changed. */
+function withValues(changes: { [S in keyof AppSettings]?: Partial<AppSettings[S]> }): AppSettings {
+  const values = structuredClone(DEFAULTS);
+  for (const [section, fields] of Object.entries(changes)) Object.assign(values[section as keyof AppSettings], fields);
+  return values;
+}
+
+/** A settings.yaml of Mindal 0.1.1: the bar settings only. */
+const TEXT_0_1_1 = [
+  '# Mindal settings. Saved changes apply at once.',
+  'bar:',
+  '  height: 30      # session bar height, 20–48 px',
+  '  font-size: 12   # session bar text, 9–20 px',
+  '  color: "#d4d4d4"  # session bar text colour, #rgb or #rrggbb',
+  '',
+].join('\n');
 
 /** The error `setSettingInText` throws. */
 function refusal(text: string, key: string, value: string): MindalError {
@@ -43,13 +69,40 @@ function refusal(text: string, key: string, value: string): MindalError {
 }
 
 describe('settings table and default file', () => {
-  it('has the three bar settings with their defaults', () => {
+  it('has the bar, restore, notification and terminal settings with their defaults', () => {
     expect(SETTINGS.map((s) => [s.key, s.default])).toEqual([
       ['bar.height', 28],
       ['bar.font-size', 12],
       ['bar.color', '#d4d4d4'],
+      ['restore.enabled', false],
+      ['restore.commands', ['claude']],
+      ['notifications.statuses', []],
+      ['notifications.sound', false],
+      ['terminal.font-family', DEFAULT_TERMINAL_FONT_FAMILY],
+      ['terminal.font-size', 13],
+      ['terminal.theme', 'dark'],
     ]);
     expect(defaultSettings()).toEqual(DEFAULTS);
+  });
+
+  it('gives fresh defaults each time: a list is never shared', () => {
+    const first = defaultSettings();
+    first.restore.commands.push('aider');
+    expect(defaultSettings().restore.commands).toEqual(['claude']);
+    expect(SETTINGS.find((s) => s.key === 'restore.commands')!.default).toEqual(['claude']);
+  });
+
+  it('shows and compares values, a list by its items', () => {
+    expect(showValue(['blocked', 'done'])).toBe('[blocked, done]');
+    expect(showValue([])).toBe('[]');
+    expect(showValue(false)).toBe('false');
+    expect(showValue(13)).toBe('13');
+    expect(sameValue(['a', 'b'], ['a', 'b'])).toBe(true);
+    expect(sameValue(['a', 'b'], ['b', 'a'])).toBe(false);
+    expect(sameValue([], [])).toBe(true);
+    expect(sameValue([], '')).toBe(false);
+    expect(sameValue(true, true)).toBe(true);
+    expect(sameValue(1, '1')).toBe(false);
   });
 
   it('writes the default file of the spec, which parses to the defaults', () => {
@@ -60,22 +113,37 @@ describe('settings table and default file', () => {
         '  height: 28      # session bar height, 20–48 px',
         '  font-size: 12   # session bar text, 9–20 px',
         '  color: "#d4d4d4"  # session bar text colour, #rgb or #rrggbb',
+        'restore:',
+        '  enabled: false  # retype the saved commands after a restart, true or false',
+        '  commands: [claude]  # the programs restore.enabled retypes',
+        'notifications:',
+        '  statuses: []    # notify when a session becomes blocked or done: [blocked, done]',
+        '  sound: false    # notifications play a sound, true or false',
+        'terminal:',
+        `  font-family: '${DEFAULT_TERMINAL_FONT_FAMILY}'  # terminal font list (CSS font-family)`,
+        '  font-size: 13   # terminal text, 6–48 px',
+        '  theme: "dark"   # dark, light or <name> of themes/<name>.json',
         '',
       ].join('\n'),
     );
-    expect(parseSettings(DEFAULT_SETTINGS_TEXT)).toEqual({ values: DEFAULTS, errors: [] });
+    expect(parseSettings(DEFAULT_SETTINGS_TEXT)).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+  });
+
+  it('reads a 0.1.1 file without the new settings: they are their defaults, without problems', () => {
+    expect(parseSettings(TEXT_0_1_1)).toEqual({ values: withValues({ bar: { height: 30 } }), errors: [], terminalTheme: DARK_THEME });
   });
 });
 
 describe('parseSettings', () => {
   it('gives the defaults for an empty file, a comment or an empty section', () => {
-    for (const text of ['', '\n', '# nothing yet\n', 'bar:\n']) expect(parseSettings(text)).toEqual({ values: DEFAULTS, errors: [] });
+    for (const text of ['', '\n', '# nothing yet\n', 'bar:\n']) expect(parseSettings(text)).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
   });
 
   it('reads the values, a hex colour lower-cased', () => {
     expect(parseSettings('bar:\n  height: 40\n  font-size: 16\n  color: "#FFF"\n')).toEqual({
-      values: { bar: { height: 40, 'font-size': 16, color: '#fff' } },
+      values: withValues({ bar: { height: 40, 'font-size': 16, color: '#fff' } }),
       errors: [],
+      terminalTheme: DARK_THEME,
     });
     expect(parseSettings('bar: {height: 20}\n').values.bar.height).toBe(20);
   });
@@ -100,10 +168,74 @@ describe('parseSettings', () => {
     expect(state.errors).toHaveLength(1);
   });
 
+  it('reads booleans, strings and lists, flow or block, aliases resolved and duplicates dropped', () => {
+    const text = [
+      'restore:',
+      '  enabled: true',
+      '  commands:',
+      '    - claude',
+      '    - &tool aider',
+      '    - claude',
+      'notifications:',
+      '  statuses: [done, blocked]',
+      '  sound: true',
+      'terminal:',
+      '  font-family: "  JetBrains Mono, monospace "',
+      '  font-size: 16',
+      '  theme: solarized_dark-2',
+      'extra:',
+      '  list: [*tool]',
+      '',
+    ].join('\n');
+    const state = parseSettings(text);
+    expect(state.values).toEqual(
+      withValues({
+        restore: { enabled: true, commands: ['claude', 'aider'] },
+        notifications: { statuses: ['done', 'blocked'], sound: true },
+        terminal: { 'font-family': 'JetBrains Mono, monospace', 'font-size': 16, theme: 'solarized_dark-2' },
+      }),
+    );
+    expect(state.errors).toEqual(['settings.yaml: unknown setting extra']);
+    expect(parseSettings('restore:\n  commands: []\nnotifications:\n  statuses: []\n').values.restore.commands).toEqual([]);
+  });
+
+  it('gives a wrong boolean, string or list its default and says so', () => {
+    const state = parseSettings(
+      [
+        'restore:',
+        '  enabled: yes',
+        '  commands: claude',
+        'notifications:',
+        '  statuses: [blocked, working]',
+        '  sound: 1',
+        'terminal:',
+        '  font-family: ""',
+        '  font-size: 5',
+        '  theme: ../dark',
+        '',
+      ].join('\n'),
+    );
+    expect(state.values).toEqual(DEFAULTS);
+    expect(state.errors).toEqual([
+      'settings.yaml: restore.enabled must be true or false; false is used',
+      'settings.yaml: restore.commands must be a list of program names (like [claude] or []); [claude] is used',
+      'settings.yaml: notifications.statuses must be a list of blocked, done (like [blocked, done] or []); [] is used',
+      'settings.yaml: notifications.sound must be true or false; false is used',
+      `settings.yaml: terminal.font-family must be a font list (CSS font-family); ${DEFAULT_TERMINAL_FONT_FAMILY} is used`,
+      'settings.yaml: terminal.font-size must be a whole number from 6 to 48; 13 is used',
+      'settings.yaml: terminal.theme must be dark, light or the name of a theme file in themes/ (letters, digits, _ and -); dark is used',
+    ]);
+    // Items that are not words: a number, a nested list, a map, a word with a space.
+    for (const list of ['[1]', '[[claude]]', '[{a: b}]', '["two words"]', '[null]', '["[claude]"]', '["#x"]', '["-c"]']) {
+      expect(parseSettings(`restore:\n  commands: ${list}\n`).errors).toHaveLength(1);
+    }
+  });
+
   it('names unknown keys', () => {
     expect(parseSettings('bar:\n  width: 3\ntheme: dark\n')).toEqual({
       values: DEFAULTS,
       errors: ['settings.yaml: unknown setting bar.width', 'settings.yaml: unknown setting theme'],
+      terminalTheme: DARK_THEME,
     });
   });
 
@@ -115,20 +247,58 @@ describe('parseSettings', () => {
   });
 
   it('refuses a root or section that is not a map', () => {
-    expect(parseSettings('- bar\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: the file must be a map of settings (like "bar:"); the defaults are used'] });
-    expect(parseSettings('bar: 30\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: bar must be a map of settings; its defaults are used'] });
+    expect(parseSettings('- bar\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: the file must be a map of settings (like "bar:"); the defaults are used'], terminalTheme: DARK_THEME });
+    expect(parseSettings('bar: 30\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: bar must be a map of settings; its defaults are used'], terminalTheme: DARK_THEME });
+  });
+});
+
+describe('the terminal theme', () => {
+  it('is the built-in theme terminal.theme names, dark for a file name until the file is read', () => {
+    expect(parseSettings('terminal:\n  theme: light\n').terminalTheme).toEqual(LIGHT_THEME);
+    expect(parseSettings('terminal:\n  theme: dark\n').terminalTheme).toEqual(DARK_THEME);
+    expect(parseSettings('terminal:\n  theme: solarized\n').terminalTheme).toEqual(DARK_THEME);
+    expect(themeFileName(parseSettings('terminal:\n  theme: solarized\n').values)).toBe('solarized.json');
+    expect(themeFileName(parseSettings('terminal:\n  theme: light\n').values)).toBeNull();
+  });
+
+  it('reads the theme file in themes/, or uses dark and says why', () => {
+    const dir = dataDir();
+    writeFileSync(settingsPath(dir), 'terminal:\n  theme: paper\n');
+    expect(readSettingsChoice(dir).state).toMatchObject({
+      terminalTheme: DARK_THEME,
+      errors: ['themes/paper.json: not found (terminal.theme is paper); the dark theme is used'],
+    });
+    mkdirSync(join(dir, 'themes'));
+    writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#FFF", "foreground": "#000000", "red": "#a00"}');
+    expect(readSettingsChoice(dir).state).toEqual({
+      values: withValues({ terminal: { theme: 'paper' } }),
+      errors: [],
+      terminalTheme: { ...LIGHT_THEME, background: '#ffffff', foreground: '#000000', cursor: '#000000', red: '#aa0000' },
+    });
+    writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff",');
+    const broken = readSettingsChoice(dir).state;
+    expect(broken.terminalTheme).toEqual(DARK_THEME);
+    expect(broken.errors).toEqual([expect.stringMatching(/^themes\/paper\.json: not valid JSON \(.+\); the dark theme is used$/)]);
+    writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff", "glow": "#000", "blue": "blue"}');
+    expect(readSettingsChoice(dir).state).toMatchObject({
+      terminalTheme: { background: '#ffffff' },
+      errors: ['themes/paper.json: unknown key glow', 'themes/paper.json: blue must be a hex colour "#rgb" or "#rrggbb"; the light theme\'s is used'],
+    });
+    // Problems of settings.yaml come first.
+    writeFileSync(settingsPath(dir), 'terminal:\n  theme: paper\n  font-size: 99\n');
+    expect(readSettingsChoice(dir).state.errors[0]).toMatch(/^settings\.yaml: terminal\.font-size/);
   });
 });
 
 describe('the file in the data folder', () => {
   it('reads the defaults without a file and creates the default file once', () => {
     const dir = dataDir();
-    expect(readSettings(dir)).toEqual({ values: DEFAULTS, errors: [] });
+    expect(readSettingsChoice(dir).state).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
     expect(ensureSettingsFile(dir)).toBe(true);
     expect(readFileSync(settingsPath(dir), 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
     writeFileSync(settingsPath(dir), 'bar:\n  height: 33\n');
     expect(ensureSettingsFile(dir)).toBe(false);
-    expect(readSettings(dir).values.bar.height).toBe(33);
+    expect(readSettingsChoice(dir).state.values.bar.height).toBe(33);
   });
 
   it('creates a missing data folder', () => {
@@ -140,7 +310,7 @@ describe('the file in the data folder', () => {
   it('gives the defaults with an error for a settings.yaml that is not a file', () => {
     const dir = dataDir();
     mkdirSync(settingsPath(dir));
-    const state = readSettings(dir);
+    const state = readSettingsChoice(dir).state;
     expect(state.values).toEqual(DEFAULTS);
     expect(state.errors).toEqual([expect.stringMatching(/^settings\.yaml: .*; the defaults are used$/)]);
   });
@@ -171,10 +341,109 @@ describe('setSettingInText', () => {
     expect(setSettingInText('', 'bar.color', '#123')).toContain('"#123"');
   });
 
+  it('sets booleans, strings and lists, a list as a flow sequence, and reads each back', () => {
+    const cases: [string, string, unknown][] = [
+      ['restore.enabled', 'true', true],
+      ['restore.enabled', ' false ', false],
+      ['restore.commands', 'claude, aider,codex', ['claude', 'aider', 'codex']],
+      ['restore.commands', '', []],
+      ['restore.commands', 'claude,claude', ['claude']],
+      ['notifications.statuses', 'blocked,done', ['blocked', 'done']],
+      ['notifications.statuses', 'done', ['done']],
+      ['notifications.statuses', '', []],
+      ['notifications.statuses', '[blocked, done]', ['blocked', 'done']],
+      ['notifications.statuses', ' [] ', []],
+      ['restore.commands', '[claude]', ['claude']],
+      ['restore.commands', '[claude,codex]', ['claude', 'codex']],
+      ['notifications.sound', 'true', true],
+      ['terminal.font-family', 'JetBrains Mono, "Fira Code", monospace', 'JetBrains Mono, "Fira Code", monospace'],
+      ['terminal.font-family', "Bob's Mono", "Bob's Mono"],
+      ['terminal.font-size', '16', 16],
+      ['terminal.theme', 'light', 'light'],
+      ['terminal.theme', 'my-theme_2', 'my-theme_2'],
+    ];
+    for (const [key, value, expected] of cases) {
+      for (const text of [DEFAULT_SETTINGS_TEXT, TEXT_0_1_1, '']) {
+        const edited = setSettingInText(text, key, value);
+        const spec = SETTINGS.find((s) => s.key === key)!;
+        expect(parseSettings(edited).errors).toEqual([]);
+        expect(spec.get(parseSettings(edited).values)).toEqual(expected);
+      }
+    }
+    expect(setSettingInText(DEFAULT_SETTINGS_TEXT, 'notifications.statuses', 'blocked,done')).toContain(
+      '  statuses: [blocked, done] # notify when a session becomes blocked or done',
+    );
+    expect(setSettingInText(DEFAULT_SETTINGS_TEXT, 'restore.commands', '')).toContain('  commands: []        # the programs restore.enabled retypes');
+    expect(setSettingInText(DEFAULT_SETTINGS_TEXT, 'restore.enabled', 'true')).toContain('  enabled: true   # retype the saved commands');
+    // A key missing from a 0.1.1 file is added under its section; the user's comments stay.
+    const added = setSettingInText(TEXT_0_1_1, 'notifications.statuses', 'blocked');
+    expect(added).toContain('# session bar height, 20–48 px');
+    expect(added).toContain('notifications:\n  statuses: [blocked]');
+    // Items that would read back as another type are quoted.
+    const odd = setSettingInText('', 'restore.commands', 'true,1,null,c#,!foo');
+    expect(parseSettings(odd).values.restore.commands).toEqual(['true', '1', 'null', 'c#', '!foo']);
+    // A block sequence is replaced by a flow one.
+    const block = setSettingInText('restore:\n  commands:\n    - claude\n    - aider\nbar:\n  height: 30 # mine\n', 'restore.commands', 'codex');
+    expect(parseSettings(block).values).toEqual(withValues({ bar: { height: 30 }, restore: { commands: ['codex'] } }));
+    expect(block).toContain('height: 30 # mine');
+  });
+
+  it('refuses a wrong boolean, string or list', () => {
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.enabled', 'yes').message).toBe('restore.enabled must be true or false: yes');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'notifications.sound', 'True').code).toBe('invalid_params');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'notifications.statuses', 'blocked,working').message).toBe(
+      "notifications.statuses must be a list of blocked, done separated by commas (like blocked,done or ''): blocked,working",
+    );
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.commands', 'my tool').code).toBe('invalid_params');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.commands', 'x y').message).toBe(
+      "restore.commands must be a list of program names separated by commas (like claude or ''): x y",
+    );
+    // Not program names: brackets left inside an item, a leading # or -.
+    for (const bad of ['[claude', 'claude]', '[[claude]]', '#x', 'claude, -c']) {
+      expect(refusal(DEFAULT_SETTINGS_TEXT, 'restore.commands', bad).code).toBe('invalid_params');
+    }
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.font-family', '  ').code).toBe('invalid_params');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.theme', '../x').code).toBe('invalid_params');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.font-size', '49').code).toBe('invalid_params');
+  });
+
+  it('reads a list through one alias level and never expands nested ones', () => {
+    // An alias to a list, and items that are aliases to scalars, read as their values.
+    expect(parseSettings('x: &c [claude]\nrestore:\n  commands: *c\n').values.restore.commands).toEqual(['claude']);
+    expect(parseSettings('x: &c claude\nrestore:\n  commands: [*c, codex]\n').values.restore.commands).toEqual(['claude', 'codex']);
+    // A list that holds an alias to itself is a wrong value, not a stack overflow.
+    const cycle = parseSettings('restore:\n  commands: &a [*a]\n');
+    expect(cycle.values).toEqual(DEFAULTS);
+    expect(cycle.errors).toEqual(['settings.yaml: restore.commands must be a list of program names (like [claude] or []); [claude] is used']);
+    expect(parseSettings(setSettingInText('restore:\n  commands: &a [*a]\nbar:\n  height: 30\n', 'bar.height', '31')).values.bar.height).toBe(31);
+    expect(parseSettings(setSettingInText('restore:\n  commands: &a [*a]\n', 'restore.commands', 'claude')).values.restore.commands).toEqual(['claude']);
+    // Nested anchors (a "billion laughs" file) are read at once.
+    const lines = [`l0: &l0 [${Array(10).fill('a').join(', ')}]`];
+    for (let i = 1; i <= 8; i++) lines.push(`l${i}: &l${i} [${Array(10).fill(`*l${i - 1}`).join(', ')}]`);
+    const laughs = `${lines.join('\n')}\nrestore:\n  commands: *l8\n`;
+    const started = Date.now();
+    const state = parseSettings(laughs);
+    expect(state.values.restore.commands).toEqual(['claude']);
+    expect(state.errors).toContain('settings.yaml: restore.commands must be a list of program names (like [claude] or []); [claude] is used');
+    expect(parseSettings(setSettingInText(laughs, 'bar.height', '30')).values.bar.height).toBe(30);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('refuses a list shared with another setting through a YAML anchor', () => {
+    const text = 'restore:\n  commands: &l [claude]\nnotifications:\n  statuses: *l\n';
+    // The alias is wrong for notifications.statuses anyway: its default is used.
+    expect(parseSettings(text).values.notifications.statuses).toEqual([]);
+    const shared = 'restore:\n  commands: &l [blocked]\nnotifications:\n  statuses: *l\n';
+    expect(parseSettings(shared).values.notifications.statuses).toEqual(['blocked']);
+    expect(refusal(shared, 'restore.commands', 'claude').message).toBe(
+      'settings.yaml: restore.commands shares its value with notifications.statuses (a YAML anchor); edit the file by hand; settings.yaml was not changed',
+    );
+  });
+
   it('refuses an unknown key and a wrong value', () => {
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'bar.width', '3')).toMatchObject({
       code: 'invalid_params',
-      message: 'Unknown setting: bar.width (the settings are bar.height, bar.font-size, bar.color)',
+      message: `Unknown setting: bar.width (the settings are ${SETTINGS.map((s) => s.key).join(', ')})`,
     });
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'bar.height', '100').message).toBe('bar.height must be a whole number from 20 to 48: 100');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'bar.height', '30.5').code).toBe('invalid_params');
@@ -233,10 +502,56 @@ describe('linkTarget', () => {
   });
 });
 
+describe('restoreTurnedOff', () => {
+  it('is true only when the file sets restore.enabled to false', () => {
+    expect(restoreTurnedOff('restore:\n  enabled: false\n')).toBe(true);
+    expect(restoreTurnedOff(DEFAULT_SETTINGS_TEXT)).toBe(true);
+    expect(restoreTurnedOff('restore: {enabled: false}\n')).toBe(true);
+    // Another key's problem does not hide the choice.
+    expect(restoreTurnedOff('restore:\n  enabled: false\nbar:\n  height: x\nnope: 1\n')).toBe(true);
+    expect(restoreTurnedOff('restore:\n  enabled: true\n')).toBe(false);
+  });
+
+  it('is false when restore.enabled is false only as a default', () => {
+    // No file, an empty one, no restore section or key, a misspelt key, a wrong value, broken YAML.
+    expect(restoreTurnedOff(null)).toBe(false);
+    for (const text of [
+      '',
+      'bar:\n  height: 1\n',
+      'restore:\n  commands: [claude]\n',
+      'restore:\n',
+      'restore:\n  enable: true\n',
+      'restore:\n  Enabled: true\n',
+      'restore:\n  enabeld: false\n',
+      'restore:\n  enabled: yes\n',
+      'restore:\n  enabled: "false"\n',
+      'restore: [\n',
+      'restore: on\n',
+      'restore:\n  enabled: false\n  enabled: false\n',
+      '- a\n',
+    ]) {
+      expect(restoreTurnedOff(text), text).toBe(false);
+    }
+  });
+
+  it('keeps the lines when a working enabled: true becomes enable: true', () => {
+    const dir = dataDir();
+    writeFileSync(settingsPath(dir), 'restore:\n  enabled: true\n');
+    expect(readSettingsChoice(dir)).toMatchObject({ state: { values: { restore: { enabled: true } } }, restoreOff: false });
+    writeFileSync(settingsPath(dir), 'restore:\n  enable: true\n');
+    const read = readSettingsChoice(dir);
+    expect(read.state.values.restore.enabled).toBe(false);
+    expect(read.state.errors).toEqual(['settings.yaml: unknown setting restore.enable']);
+    expect(read.restoreOff).toBe(false);
+    writeFileSync(settingsPath(dir), 'restore:\n  enabled: false\n');
+    expect(readSettingsChoice(dir).restoreOff).toBe(true);
+  });
+});
+
 describe('the Model keeps the settings', () => {
   it('starts with the defaults and sends settings.changed on every read', () => {
     const model = new Model();
-    expect(model.getSettings()).toEqual({ values: DEFAULTS, errors: [] });
+    expect(model.getSettings()).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
     const events: EventMessage[] = [];
     model.subscribe((m) => events.push(m));
     const state = parseSettings('bar:\n  height: 1\n');
@@ -259,18 +574,55 @@ describe('the skill', () => {
     const section = skill.slice(start, skill.indexOf('\n## ', start + 1));
     expect(start).toBeGreaterThan(0);
     const keys = [...section.matchAll(/^\| `([a-z.-]+)` \| `?([^`|]+?)`? \|/gm)].map((m) => [m[1], m[2]]);
-    expect(keys).toEqual(SETTINGS.map((spec) => [spec.key, String(spec.default)]));
+    expect(keys).toEqual(SETTINGS.map((spec) => [spec.key, showValue(spec.default)]));
   });
 });
 
 describe('the window applies the settings', () => {
-  it('sets the bar variables and shows the problems', () => {
-    expect(settingsProperties({ bar: { height: 40, 'font-size': 16, color: '#ffffff' } })).toEqual([
+  it('sets the bar and terminal variables and shows the problems', () => {
+    const state = { values: withValues({ bar: { height: 40, 'font-size': 16, color: '#ffffff' }, terminal: { 'font-family': 'Fira Code' } }), errors: [], terminalTheme: LIGHT_THEME };
+    expect(settingsProperties(state)).toEqual([
       ['--session-bar-height', '40px'],
       ['--session-bar-font-size', '16px'],
       ['--session-bar-color', '#ffffff'],
+      ['--terminal-font', 'Fira Code'],
+      ['--terminal-bg', '#ffffff'],
     ]);
-    expect(settingsMessage({ values: DEFAULTS, errors: [] })).toBeNull();
-    expect(settingsMessage({ values: DEFAULTS, errors: ['a', 'b'] })).toBe('a\nb');
+    expect(settingsMessage({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME })).toBeNull();
+    expect(settingsMessage({ values: DEFAULTS, errors: ['a', 'b'], terminalTheme: DARK_THEME })).toBe('a\nb');
+  });
+
+  it('zooms the terminal text within 6–48 px; a new terminal.font-size ends the zoom', () => {
+    const zoom = new TerminalZoom(13);
+    expect(zoom.size).toBe(13);
+    expect(zoom.step(1)).toBe(true);
+    expect(zoom.step(1)).toBe(true);
+    expect(zoom.size).toBe(15);
+    expect(zoom.step(-1)).toBe(true);
+    expect(zoom.size).toBe(14);
+    expect(zoom.reset()).toBe(true);
+    expect(zoom.size).toBe(13);
+    expect(zoom.reset()).toBe(false);
+    // The limits.
+    for (let i = 0; i < 50; i++) zoom.step(1);
+    expect(zoom.size).toBe(MAX_TERMINAL_FONT_SIZE);
+    expect(zoom.step(1)).toBe(false);
+    for (let i = 0; i < 50; i++) zoom.step(-1);
+    expect(zoom.size).toBe(MIN_TERMINAL_FONT_SIZE);
+    expect(zoom.step(-1)).toBe(false);
+    // The same setting read again keeps the zoom; a new one ends it.
+    expect(zoom.setBase(13)).toBe(false);
+    expect(zoom.size).toBe(6);
+    expect(zoom.setBase(16)).toBe(true);
+    expect(zoom.size).toBe(16);
+    zoom.step(1);
+    expect(zoom.setBase(17)).toBe(false); // 16 + 1 = 17: the same size, the zoom ended
+    expect(zoom.size).toBe(17);
+    expect(zoom.reset()).toBe(false);
+    // At the top, zooming out goes below the setting.
+    const big = new TerminalZoom(48);
+    expect(big.step(1)).toBe(false);
+    expect(big.step(-1)).toBe(true);
+    expect(big.size).toBe(47);
   });
 });

@@ -5,12 +5,17 @@ import type { MindalApi } from './api';
 import { COMMAND_CHANNEL, isAppCommand, type AppCommand } from './commands';
 import {
   ACK_CHANNEL,
+  BADGE_CHANNEL,
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
+  SELECT_CHANNEL,
+  terminalBackgroundArg,
   WINDOW_STATE_CHANNEL,
+  type BadgeMessage,
   type InvokeReply,
   type OutputMessage,
+  type SelectMessage,
   type WindowStateMessage,
 } from './messages';
 
@@ -24,6 +29,7 @@ function listen<T>(channel: string, listener: (message: T) => void): () => void 
 
 const api: MindalApi = {
   platform: process.platform,
+  terminalBackground: terminalBackgroundArg(process.argv),
   async invoke<T>(method: string, params?: Record<string, unknown>): Promise<T> {
     const reply = (await ipcRenderer.invoke(INVOKE_CHANNEL, method, params)) as InvokeReply;
     if ('error' in reply) {
@@ -42,6 +48,16 @@ const api: MindalApi = {
   onWindowState: (listener) =>
     listen<WindowStateMessage>(WINDOW_STATE_CHANNEL, (state) => {
       if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') listener({ fullScreen: state.fullScreen });
+    }),
+  onSelect: (listener) =>
+    listen<SelectMessage>(SELECT_CHANNEL, (message) => {
+      if (message && typeof message === 'object' && typeof message.session === 'string') listener({ session: message.session, shown: message.shown === true });
+    }),
+  onBadge: (listener) =>
+    listen<BadgeMessage>(BADGE_CHANNEL, (message) => {
+      if (message && typeof message === 'object' && typeof message.count === 'number' && typeof message.text === 'string') {
+        listener({ count: message.count, text: message.text });
+      }
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);
