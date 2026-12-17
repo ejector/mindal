@@ -7,6 +7,11 @@
 // 1.5 s or on a failure); picking one from the `Claude Sessions` submenu resumes it and
 // selects it; its `New` item starts a new Claude session.
 //
+// Splits: a session in a split carries a split mark with its split's number in its workspace
+// (1, 2, … in the order of `Workspace.splits`), so the members of each split can be told apart
+// wherever their rows are; the rows of the shown split get a light highlight (the selected row
+// keeps the strong one).
+//
 // Tree: a session started under another one shows under it, indented by its depth (`tree.ts`); a
 // session with children has a fold arrow (`session.fold`, saved by the Model). A folded session
 // hides its descendants and shows the status of a hidden blocked/done one. Folding a session
@@ -31,8 +36,9 @@
 import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
-import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
+import { CONTEXT_ITEM, sessionMenu, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
 import { isRenameKey } from './shortcuts';
+import { splitNumbers } from './split-layout';
 import type { AppState } from './state';
 import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
 
@@ -45,6 +51,10 @@ export interface SidebarActions {
   newSession(workspace: WorkspaceId): void;
   newWorkspace(): void;
   closeSession(id: SessionId): void;
+  /** A new shell pane right of the session, in a split with it: selected and focused. */
+  splitSession(id: SessionId): void;
+  /** Takes the session out of its split (it keeps running). */
+  unsplitSession(id: SessionId): void;
   closeWorkspace(id: WorkspaceId): void;
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
@@ -112,6 +122,8 @@ interface SessionItem {
   fold: HTMLButtonElement;
   name: HTMLSpanElement;
   title: HTMLSpanElement;
+  /** The split mark: the number of the session's split in its workspace (hidden outside a split). */
+  split: HTMLSpanElement;
   status: HTMLSpanElement;
 }
 
@@ -409,6 +421,9 @@ export class Sidebar {
     // The keyboard cursor shows only while the list has the focus (computed once per render).
     const cursor = document.activeElement === this.list ? this.current() : null;
     const isCursor = (kind: Item['kind'], id: string): boolean => cursor !== null && cursor.kind === kind && cursor.id === id;
+    // The panes of the shown split (none while a session shows alone).
+    const shown = this.state.panes();
+    const shownSplit = new Set(shown.split === null ? [] : shown.panes.map((pane) => pane.session));
     const groups = workspaces.map((ws) => {
       liveWorkspaces.add(ws.id);
       const item = this.renderWorkspace(ws, isCursor('workspace', ws.id));
@@ -416,9 +431,13 @@ export class Sidebar {
       // A hidden selected session marks the visible row it is under.
       const selected = this.state.selected;
       const shownSelected = selected !== null && sessions.some((s) => s.id === selected) ? shownAs(sessions, selected) : null;
+      const numbers = splitNumbers(ws.splits);
+      // While a session of the workspace is in a split, rows outside one keep the mark's place.
+      const reserveMark = numbers.size > 0;
       const rows = treeRows(sessions).map((row) => {
-        liveSessions.add(row.session.id);
-        return this.renderSession(row, isCursor('session', row.session.id), row.session.id === shownSelected);
+        const id = row.session.id;
+        liveSessions.add(id);
+        return this.renderSession(row, isCursor('session', id), id === shownSelected, numbers.get(id) ?? null, shownSplit.has(id), reserveMark);
       });
       arrange(item.group, [item.row, ...rows]);
       return item.group;
@@ -463,7 +482,20 @@ export class Sidebar {
     return item;
   }
 
-  private renderSession(tree: TreeRow, cursor: boolean, selected: boolean): HTMLElement {
+  /**
+   * A session's row. `split`: the number of the session's split in its workspace (null outside a
+   * split); `inShownSplit`: whether it is a pane of the split the terminal area shows;
+   * `reserveMark`: whether a row outside a split keeps the mark's width (a session of the
+   * workspace is in a split).
+   */
+  private renderSession(
+    tree: TreeRow,
+    cursor: boolean,
+    selected: boolean,
+    split: number | null,
+    inShownSplit: boolean,
+    reserveMark: boolean,
+  ): HTMLElement {
     const session = tree.session;
     let item = this.sessionItems.get(session.id);
     if (!item) {
@@ -478,6 +510,11 @@ export class Sidebar {
       const title = document.createElement('span');
       title.className = 'session-title';
       text.append(name, title);
+      const splitMark = document.createElement('span');
+      splitMark.className = 'split-mark';
+      // A role, so screen readers read its label ("Split n") rather than the bare number.
+      splitMark.setAttribute('role', 'img');
+      splitMark.hidden = true;
       const status = document.createElement('span');
       status.className = 'status';
       const fold = button('fold', '', '', () => {
@@ -486,14 +523,14 @@ export class Sidebar {
       });
       // The arrow is not a drag handle: a press on it never starts the row's drag.
       fold.draggable = false;
-      row.append(fold, text, status, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
+      row.append(fold, text, status, splitMark, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
       row.addEventListener('click', () => {
         this.cursor = null;
         this.actions.selectSession(session.id, true);
       });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
       this.listenForContextMenu(row, 'session', session.id);
-      item = { row, fold, name, title, status };
+      item = { row, fold, name, title, split: splitMark, status };
       this.sessionItems.set(session.id, item);
     }
     const { row, fold, name, title } = item;
@@ -515,6 +552,8 @@ export class Sidebar {
     if (row.dataset.state !== session.state) row.dataset.state = session.state;
     row.classList.toggle('exited', session.state === 'exited');
     row.classList.toggle('selected', selected);
+    row.classList.toggle('in-shown-split', inShownSplit);
+    this.renderSplitMark(item.split, split, reserveMark);
     if (selected) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');
     if (name.textContent !== session.name) name.textContent = session.name;
@@ -553,7 +592,7 @@ export class Sidebar {
       const rows = await withTimeout(this.actions.claudeSessions(target), CLAUDE_ROWS_TIMEOUT_MS, []);
       // A newer menu opened, the item is being renamed or an agent closed it while main answered.
       if (open !== this.contextOpens || this.editing || !exists()) return;
-      const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;
+      const base = kind === 'session' ? sessionMenu(this.state.splitOf(id) !== undefined) : WORKSPACE_MENU;
       picked = await this.actions.contextMenu([...base, ...claudeSubmenu(rows, Date.now())], x, y);
     } finally {
       // Only the latest open owns the outline; a newer one has moved it to its own row.
@@ -576,6 +615,12 @@ export class Sidebar {
       case CONTEXT_ITEM.sessionRename:
         this.startRename('session', id);
         break;
+      case CONTEXT_ITEM.sessionSplit:
+        this.actions.splitSession(id);
+        break;
+      case CONTEXT_ITEM.sessionUnsplit:
+        this.actions.unsplitSession(id);
+        break;
       case CONTEXT_ITEM.sessionClose:
         this.actions.closeSession(id);
         break;
@@ -588,6 +633,26 @@ export class Sidebar {
       case CONTEXT_ITEM.workspaceClose:
         this.actions.closeWorkspace(id);
         break;
+    }
+  }
+
+  /**
+   * The split mark: the split's number. Outside a split it is invisible but keeps its width while
+   * `reserve` (a session of the workspace is in a split), so the status badges of all rows line
+   * up; otherwise it is hidden.
+   */
+  private renderSplitMark(mark: HTMLSpanElement, split: number | null, reserve: boolean): void {
+    const hidden = split === null && !reserve;
+    if (mark.hidden !== hidden) mark.hidden = hidden;
+    mark.classList.toggle('reserved', split === null && reserve);
+    // A reserved mark holds one digit, as wide as any (tabular numbers).
+    const text = split !== null ? String(split) : reserve ? '0' : '';
+    if (mark.textContent !== text) mark.textContent = text;
+    const label = split === null ? '' : `Split ${split}`;
+    if (mark.title !== label) mark.title = label;
+    if ((mark.getAttribute('aria-label') ?? '') !== label) {
+      if (label) mark.setAttribute('aria-label', label);
+      else mark.removeAttribute('aria-label');
     }
   }
 

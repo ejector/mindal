@@ -34,7 +34,7 @@ describe('workspaces', () => {
     const { model, events, names } = setup();
     const a = model.createWorkspace({ name: 'mindal', cwd: '/p/mindal' });
     const b = model.createWorkspace({ name: ' demo ' });
-    expect(a).toEqual({ id: a.id, name: 'mindal', cwd: '/p/mindal', sessions: [] });
+    expect(a).toEqual({ id: a.id, name: 'mindal', cwd: '/p/mindal', sessions: [], splits: [] });
     expect(a.id).toMatch(/^ws_/);
     expect(b.name).toBe('demo');
     expect(b.cwd).toBe(HOME);
@@ -198,6 +198,8 @@ describe('sessions', () => {
       title: '',
       status: { state: 'idle', msg: null, at: 1000 },
       bar: [],
+      split: null,
+      splitPlace: null,
     });
     expect(s.id).toMatch(/^s_/);
     expect(events).toEqual([
@@ -511,7 +513,7 @@ describe('Model state export and load', () => {
     model.closeSession({ session: gone.id });
     model.setStatus({ session: a.id, state: 'done' });
     const state = model.exportState();
-    expect(state.workspaces).toEqual([{ id: ws.id, name: 'w', cwd: '/w', sessions: [a.id, b.id] }]);
+    expect(state.workspaces).toEqual([{ id: ws.id, name: 'w', cwd: '/w', sessions: [a.id, b.id], splits: [] }]);
     expect(state.sessions.map((s) => s.id)).toEqual([a.id, b.id]);
     expect(state.sessions[0]).not.toHaveProperty('status');
     expect(state.sessions[1]).toMatchObject({ owner: a.id, userInput: 'locked' });

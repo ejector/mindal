@@ -23,6 +23,9 @@ read them and wait for their statuses, which the sidebar shows.
 - 0.2.0 features (restore of Claude sessions after a restart, notifications and the badge,
   terminal font, size, theme and zoom, the session tree, `session select`) plan and decisions:
   [`docs/plans/2026-12-11-v0-2-features.md`](docs/plans/2026-12-11-v0-2-features.md)
+- Splits (several sessions side by side: `session new --split-of`, `session unsplit`, Split
+  Session, the pane focus keys, dividers, the sidebar's split marks) plan and decisions:
+  [`docs/plans/2026-12-12-splits.md`](docs/plans/2026-12-12-splits.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -101,7 +104,7 @@ Tests must never touch the real user setup:
 src/
   core/                 host-free: plain Node, no `electron` imports
     ids.ts              short prefixed IDs, never reused
-    model.ts            workspaces, sessions, operations, events, name resolution
+    model.ts            workspaces, sessions, splits, operations, events, name resolution
     protocol.ts         NDJSON framing, request/response/event types; re-exports types.ts
     types.ts            wire shapes, event names, error codes (no Node APIs: the
                         renderer imports its types from here)
@@ -187,15 +190,18 @@ src/
                         among siblings, no DOM),
                         tree.ts (the session tree's rows: depth, fold, hidden, a folded
                         row's status, ancestors, descendants; no DOM),
+                        split-layout.ts (the panes a selection shows, next/previous pane, the
+                        pane after a close, widths after a divider drag, the sidebar's split
+                        numbers; no DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
                         title-bar.ts and popup-menu.ts),
                         sidebar-width.ts (the sidebar's width limits and saved value,
                         no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
-                        kept in localStorage), column-pacer.ts (the terminal's column
-                        changes paced during a sidebar drag, no DOM), title-bar.ts (the
+                        kept in localStorage), column-pacer.ts (the terminals' column
+                        changes paced during a sidebar or divider drag, no DOM), title-bar.ts (the
                         title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, session-bar.ts (the selected session's bar under the
-                        terminal), styles.css (own tsconfig with DOM types)
+                        lock-line.ts, session-bar.ts (a pane's session bar under its
+                        terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
                         (`status set --hook`: the nested-claude check over `ps`), report-target.ts (which
@@ -276,7 +282,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
-  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`,
+  `split-layout.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -293,8 +300,18 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
-  `terminalSize(session)` its cols and rows, `bar()` the session bar's text, `terminalLook(window,
-  session)` (`look(session)`) its font, text size and background).
+  `terminalSize(session)` its cols and rows, `bar(session?)` a session bar's text (the selected
+  session's by default; `barText(window, session?)`), `terminalLook(window, session)`
+  (`look(session)`) its font, text size and background, `panes()` / `shownPanes(window)` the
+  sessions shown side by side and `paneWidths()` their widths in CSS px); `sessionBar(window,
+  session?)` locates a pane's bar (`.pane[data-session] .session-bar`, by default the focused
+  pane's).
+- Split E2E (`tests/e2e/split.spec.ts`): splits made by `session new --split-of` (the window
+  changes only for the shown split), divider drags with Playwright's mouse on `.split-sash`, the
+  relaunch on the same data folder (`launchApp({ dataDir })`); the focused pane is the one whose
+  `.pane` holds `document.activeElement`. The focused pane's outline is a pseudo-element: read it
+  with `getComputedStyle(pane, '::after')`; the sidebar's marks are `.split-mark` in a row and
+  the shown split's rows carry `.in-shown-split`.
 - Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`

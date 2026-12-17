@@ -1,12 +1,12 @@
 // The renderer's DOM-free parts: the window's state and selection (`AppState`), the ordering
 // of output around snapshots (`OutputGate`) and the navigation rules (`navigation.ts`).
 import { describe, expect, it, vi } from 'vitest';
-import type { EventMessage, Session, Workspace } from '../../src/core/protocol';
+import type { EventMessage, Session, Split, Workspace } from '../../src/core/protocol';
 import { needsAttention, nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from '../../src/renderer/navigation';
 import { OutputGate, type OutputBatch } from '../../src/renderer/output-gate';
 import { AppState } from '../../src/renderer/state';
 
-const ws = (id: string, sessions: string[], name = id): Workspace => ({ id, name, cwd: '/tmp', sessions });
+const ws = (id: string, sessions: string[], name = id): Workspace => ({ id, name, cwd: '/tmp', sessions, splits: [] });
 const session = (id: string, workspace: string, extra: Partial<Session> = {}): Session => ({
   id,
   workspace,
@@ -23,6 +23,8 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   title: '',
   status: { state: 'idle', msg: null, at: 0 },
   bar: [],
+  split: null,
+  splitPlace: null,
   ...extra,
 });
 
@@ -194,6 +196,107 @@ describe('AppState', () => {
     });
     expect(state.visibleFlat().map((s) => s.id)).toEqual(['s_1', 's_3', 's_4', 's_5']);
     expect(state.flat().map((s) => s.id)).toEqual(['s_1', 's_2', 's_3', 's_4', 's_5']);
+  });
+});
+
+describe('AppState splits', () => {
+  const split = (id: string, sessions: string[], sizes = sessions.map(() => 1 / sessions.length)): Split => ({ id, sessions, sizes });
+  /** ws_a: s_1, s_2, s_3, s_4 with the split sp_1 = [s_3, s_1, s_4]; ws_b: s_5. */
+  function withSplit(): AppState {
+    const state = new AppState();
+    state.load({
+      workspaces: [{ ...ws('ws_a', ['s_1', 's_2', 's_3', 's_4']), splits: [split('sp_1', ['s_3', 's_1', 's_4'], [0.5, 0.25, 0.25])] }, ws('ws_b', ['s_5'])],
+      sessions: [session('s_1', 'ws_a'), session('s_2', 'ws_a'), session('s_3', 'ws_a'), session('s_4', 'ws_a'), session('s_5', 'ws_b')],
+    });
+    return state;
+  }
+
+  it('keeps each workspace’s splits from app.state and shows the selected session’s split', () => {
+    const state = withSplit();
+    expect(state.workspace('ws_a')?.splits.map((sp) => sp.id)).toEqual(['sp_1']);
+    expect(state.splitOf('s_1')?.id).toBe('sp_1');
+    expect(state.splitOf('s_2')).toBeUndefined();
+    expect(state.splitOf('s_none')).toBeUndefined();
+    expect(state.panes()).toEqual({
+      split: 'sp_1',
+      panes: [
+        { session: 's_3', size: 0.5 },
+        { session: 's_1', size: 0.25 },
+        { session: 's_4', size: 0.25 },
+      ],
+    });
+    expect(state.panes('s_2')).toEqual({ split: null, panes: [{ session: 's_2', size: 1 }] });
+    expect(state.panes('s_none')).toEqual({ split: null, panes: [] });
+  });
+
+  it('follows workspace.updated: a new split, new sizes, an ended split', () => {
+    const state = loaded();
+    expect(state.panes()).toEqual({ split: null, panes: [{ session: 's_1', size: 1 }] });
+    state.apply({ event: 'workspace.updated', data: { ...ws('ws_a', ['s_1', 's_2']), splits: [split('sp_1', ['s_1', 's_2'])] } });
+    expect(state.panes().panes.map((p) => [p.session, p.size])).toEqual([
+      ['s_1', 0.5],
+      ['s_2', 0.5],
+    ]);
+    state.apply({ event: 'workspace.updated', data: { ...ws('ws_a', ['s_1', 's_2']), splits: [split('sp_1', ['s_1', 's_2'], [0.7, 0.3])] } });
+    expect(state.panes('s_2').panes.map((p) => p.size)).toEqual([0.7, 0.3]);
+    state.apply({ event: 'workspace.updated', data: ws('ws_a', ['s_1', 's_2']) });
+    expect(state.panes()).toEqual({ split: null, panes: [{ session: 's_1', size: 1 }] });
+  });
+
+  it('leaves out a pane whose session the window does not know yet', () => {
+    const state = loaded();
+    state.apply({ event: 'workspace.updated', data: { ...ws('ws_a', ['s_1', 's_2', 's_9']), splits: [split('sp_1', ['s_1', 's_9', 's_2'], [0.5, 0.25, 0.25])] } });
+    expect(state.panes()).toEqual({
+      split: 'sp_1',
+      panes: [
+        { session: 's_1', size: 2 / 3 },
+        { session: 's_2', size: 1 / 3 },
+      ],
+    });
+    state.apply({ event: 'workspace.updated', data: { ...ws('ws_a', ['s_1', 's_2', 's_9']), splits: [split('sp_1', ['s_1', 's_9'])] } });
+    expect(state.panes()).toEqual({ split: null, panes: [{ session: 's_1', size: 1 }] });
+  });
+
+  it('passes the selection of a closed pane to its right neighbour, else its left one', () => {
+    const state = withSplit();
+    state.select('s_1');
+    // session.closed comes before the workspace.updated that drops it from the split.
+    state.apply({ event: 'session.closed', data: session('s_1', 'ws_a') });
+    expect(state.selected).toBe('s_4');
+    expect(state.selectedWorkspace).toBe('ws_a');
+    state.apply({ event: 'workspace.updated', data: { ...ws('ws_a', ['s_2', 's_3', 's_4']), splits: [split('sp_1', ['s_3', 's_4'], [2 / 3, 1 / 3])] } });
+    state.apply({ event: 'session.closed', data: session('s_4', 'ws_a') });
+    expect(state.selected).toBe('s_3');
+    state.apply({ event: 'workspace.updated', data: ws('ws_a', ['s_2', 's_3']) });
+    // Alone now: the sidebar rule again (the session that takes its place).
+    state.apply({ event: 'session.closed', data: session('s_3', 'ws_a') });
+    expect(state.selected).toBe('s_5');
+  });
+
+  it('passes the selection to the neighbour pane even when its row is under a folded session', () => {
+    const state = new AppState();
+    state.load({
+      workspaces: [{ ...ws('ws_a', ['s_1', 's_P', 's_C']), splits: [split('sp_1', ['s_1', 's_C'])] }],
+      sessions: [session('s_1', 'ws_a'), session('s_P', 'ws_a', { folded: true }), session('s_C', 'ws_a', { parent: 's_P' })],
+    });
+    state.select('s_1');
+    state.apply({ event: 'session.closed', data: session('s_1', 'ws_a') });
+    expect(state.selected).toBe('s_C');
+  });
+
+  it('a closed pane that is not selected keeps the selection', () => {
+    const state = withSplit();
+    state.select('s_3');
+    state.apply({ event: 'session.closed', data: session('s_1', 'ws_a') });
+    expect(state.selected).toBe('s_3');
+  });
+
+  it('closing a workspace with a split leaves the selection in another workspace', () => {
+    const state = withSplit();
+    state.select('s_1');
+    state.apply({ event: 'workspace.closed', data: withSplit().workspace('ws_a')! });
+    expect(state.selected).toBe('s_5');
+    expect(state.selectedWorkspace).toBe('ws_b');
   });
 });
 

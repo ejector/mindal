@@ -600,6 +600,39 @@ describe('WindowBridge', () => {
     expect(created.session).toMatchObject({ workspace: created.workspace.id, name: 'shell', cwd: picked, owner: 'user' });
   });
 
+  it("splits a session: a shell in its current folder, right after it in the sidebar and in its split", async () => {
+    const { core, bridge, session, root } = await setup();
+    const folder = join(root, 'home');
+    core.model.setCwd(session.id, folder);
+    const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
+
+    const first = (await bridge.invoke('app.splitSession', { session: session.id })) as Session;
+    expect(first).toMatchObject({ workspace: session.workspace, name: expect.stringMatching(/^shell/), cwd: folder, parent: null, exec: null });
+    // After the session's block (its child stays under it), same parent; a new split of the two.
+    let workspace = core.model.getWorkspace(session.workspace)!;
+    expect(workspace.sessions).toEqual([session.id, child.id, first.id]);
+    expect(workspace.splits).toHaveLength(1);
+    expect(workspace.splits[0]).toMatchObject({ sessions: [session.id, first.id], sizes: [0.5, 0.5] });
+    expect(first).toMatchObject({ split: workspace.splits[0]!.id, splitPlace: 2 });
+
+    // Splitting it again puts the new pane right of it, before the pane split off earlier.
+    const second = (await bridge.invoke('app.splitSession', { session: session.id })) as Session;
+    workspace = core.model.getWorkspace(session.workspace)!;
+    expect(workspace.splits[0]!.sessions).toEqual([session.id, second.id, first.id]);
+    for (const size of workspace.splits[0]!.sizes) expect(size).toBeCloseTo(1 / 3);
+    expect(second.cwd).toBe(folder);
+
+    // A child session's split takes its parent; another split of its own.
+    const childSplit = (await bridge.invoke('app.splitSession', { session: child.id })) as Session;
+    expect(childSplit.parent).toBe(session.id);
+    workspace = core.model.getWorkspace(session.workspace)!;
+    expect(workspace.sessions.indexOf(childSplit.id)).toBe(workspace.sessions.indexOf(child.id) + 1);
+    expect(workspace.splits.map((split) => split.sessions)).toEqual([[session.id, second.id, first.id], [child.id, childSplit.id]]);
+
+    await expect(bridge.invoke('app.splitSession', { session: 's_gone' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(bridge.invoke('app.splitSession', {})).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
   describe('closing from the window', () => {
     /** A `confirmClose` that records the questions and answers them with `answer` (a pending promise: never). */
     function asker(answer: boolean | 'pending' = true) {

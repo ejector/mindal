@@ -100,6 +100,12 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         item('view.zoomIn'),
         item('view.zoomOut'),
         { type: 'separator' },
+        // Splits: the window acts on its selected session (the pane commands on its shown split;
+        // without one they do nothing, so an accelerator that fires anyway changes nothing).
+        item('session.split'),
+        item('pane.next'),
+        item('pane.previous'),
+        { type: 'separator' },
         // F11 is Electron's default for the role off macOS: written out so that the installed
         // menu carries it and the page menu can show it.
         mac

@@ -13,7 +13,7 @@ import { atomicWrite } from '../core/atomic-write';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
 import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath, withTerminalTheme } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import { customizeBar, readBarTemplate } from './bar-template-file';
@@ -394,14 +394,25 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'new',
     summary: 'Create a session and print its ID',
-    usage: 'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command>] [--parent <s> | --top] [--json]',
+    usage:
+      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command>] [--parent <s> | --top] [--split-of <s>] [--json]',
     details: [
       'The session runs your login shell, or the program of --exec instead of a shell.',
       'Created from inside a Mindal session, the new session belongs to the calling session',
-      'and its keyboard input is locked until the user unlocks it.',
+      'and its keyboard input is locked until the user unlocks it (except a --split-of session',
+      'without --parent/--top; see below).',
       'It is shown under its parent: by default the calling session when that is in the same',
       'workspace (else it is a top-level session); --parent names another parent in --workspace,',
       '--top makes a top-level session. Give at most one of --parent and --top.',
+      '--split-of shows it side by side with a session of --workspace: right after that session in',
+      'its split, or in a new split of the two. The window shows the new pane at once only when that',
+      'session is the selected one or a pane of the split shown; the selected session and the focus',
+      'stay as they are. `mindal session unsplit` takes a session out again.',
+      "Without --parent and --top, a --split-of session goes where the window's Split Session puts",
+      "it: under that session's parent (top-level when that session is), right after that session",
+      'and its children. It belongs to the session it is shown under, or to the user when it is',
+      'top-level (input unlocked): to the calling session only when the session it splits is the',
+      "calling session's child. With --parent or --top it is placed and owned as without --split-of.",
     ],
     args: [],
     options: [
@@ -409,8 +420,9 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
-      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session)' },
+      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
       { name: 'top', help: 'make a top-level session, also when called from inside a session' },
+      { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
     ],
     run: async (ctx) => {
       const help = 'mindal session new';
@@ -422,6 +434,9 @@ export const COMMANDS: Command[] = [
       const top = ctx.options.top === true;
       if (parent !== undefined && top) throw new UsageError('Give either --parent or --top, not both', help);
       if (parent === '') throw new UsageError('--parent needs a session', help);
+      const splitOf = stringOption(ctx, 'split-of');
+      if (splitOf === '') throw new UsageError('--split-of needs a session', help);
+      if (splitOf !== undefined) params.splitOf = splitOf;
       if (name !== undefined) params.name = name;
       if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
       if (exec !== undefined) params.exec = exec;
@@ -430,8 +445,25 @@ export const COMMANDS: Command[] = [
       else if (parent !== undefined) {
         // Looked up in --workspace: an unknown parent, or one of another workspace, is not found (exit 3).
         params.parent = ((await ctx.call('session.get', { session: parent, workspace: ctx.options.workspace })) as Session).id;
-      } else if (ctx.env.MINDAL_SESSION_ID) params.parent = ctx.env.MINDAL_SESSION_ID;
-      const session = (await ctx.call('session.create', params)) as Session;
+      } else if (ctx.env.MINDAL_SESSION_ID && splitOf === undefined) {
+        // A split helper alone is placed by the Model, as the window's split of that session.
+        params.parent = ctx.env.MINDAL_SESSION_ID;
+      }
+      let session: Session;
+      try {
+        session = (await ctx.call('session.create', params)) as Session;
+      } catch (error) {
+        // The Model names its parameter: the same message with the option's name instead.
+        if (
+          splitOf !== undefined &&
+          error instanceof RemoteError &&
+          error.payload.code === 'invalid_params' &&
+          error.message === foreignSessionMessage('splitOf', splitOf)
+        ) {
+          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
+        }
+        throw error;
+      }
       return { json: session, text: session.id };
     },
   },
@@ -559,6 +591,21 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE],
     run: async (ctx) => silent(await ctx.call('session.close', sessionRef(ctx))),
+  },
+  {
+    noun: 'session',
+    verb: 'unsplit',
+    summary: 'Take a session out of its split (it keeps running)',
+    details: [
+      'The session leaves the split it is shown in side by side with other sessions; the other',
+      'panes take its width, and a split left with one session ends. Nothing changes for a session',
+      'in no split. When it is the selected session the window shows it alone; otherwise the window',
+      'keeps showing what it showed, without that pane.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.unsplit', sessionRef(ctx))),
   },
   {
     noun: 'session',

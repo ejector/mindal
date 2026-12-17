@@ -31,6 +31,8 @@ const session = (id: string, state: StatusState = 'idle', extra: Partial<Session
   title: '',
   status: { state, msg: null, at: 0 },
   bar: [],
+  split: null,
+  splitPlace: null,
   ...extra,
 });
 

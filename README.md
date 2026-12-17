@@ -59,15 +59,37 @@ a note that its sessions will be closed. Closing a session (its `×`, the right-
 `Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
 at once. `mindal session close` and `mindal workspace close` never ask.
 
-Right-click a session in the sidebar to rename or close it, or a workspace to add a session to
-it, rename or close it.
+Right-click a session in the sidebar to rename, split or close it (or move it out of its split),
+or a workspace to add a session to it, rename or close it.
 
 Sessions form a tree: a session an agent creates with `mindal session new` from inside its own
-session is shown under that session, indented, and its own helpers under it. A session with
+session is shown under that session, indented, and its own helpers under it (a session it opens
+with `--split-of` alone is placed as Split Session places it, below). A session with
 children has a fold arrow (▸/▾; Left and Right on the focused sidebar fold and unfold); the fold
 is kept across a restart, and a folded session shows the blocked or done status of a hidden
 session below it. Closing a session keeps its children: they move up one level, in place. A
 dragged session moves with its children among its siblings.
+
+Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
+View menu or a session's right-click menu) opens a new shell in the session's current folder
+(the selected one, or the one right-clicked) to the right of it and focuses it; in the sidebar
+it comes after that session and its children, at the same level. A
+split takes any number of panes, each an ordinary session with its own sidebar row, status, bar
+and lock. Selecting any of them (a click, the keyboard, ⌘J, `mindal session select`) shows the
+whole split and focuses that pane; Focus Next / Previous Pane (⌥⌘→ / ⌥⌘←, Alt+Right / Alt+Left
+on Windows and Linux) or a click moves the focus, and typing, ⌘W and the title follow the
+focused pane. Drag the divider between two panes to change their widths. Move Out of Split
+(right-click menu) or `mindal session unsplit` takes a session out: it keeps running and is shown
+alone, and a split left with one session ends; closing a pane gives its width to the others. In
+the sidebar the sessions of a split carry a mark with the split's number in its workspace, and
+the rows of the split shown are tinted. A blocked or done status is reset only when you focus
+that pane, not while it is merely visible. Splits and their widths are kept across a restart.
+Agents open sessions in a split with `mindal session new --split-of <s>`. Without `--parent` or
+`--top` such a session lands in the sidebar where Split Session puts it (after `<s>` and its
+children, at the same level) and belongs to the session it is shown under, or to you when it is
+at the top level (then it is not locked); the agent that opened it is its owner only when `<s>` is
+that agent's child. The window shows the new pane at once only when that session is the one you
+look at, and your selection and focus stay where they are.
 
 The same menus list the recent Claude Code conversations of that folder (a workspace's folder, or
 the session's own) in a `Claude Sessions` submenu, newest first by activity (as `claude --resume` orders them), up to 200
@@ -108,8 +130,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace rename <W> <name>` | rename a workspace |
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
-| `mindal session list [--workspace W]` | list sessions with their state and status |
-| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"] [--parent s \| --top]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level |
+| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, and `splitPlace`, its 1-based place from the left) |
+| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
 | `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
@@ -118,6 +140,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
 | `mindal session close <s>` | close a session (its processes are stopped) |
+| `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; `mindal bar set --help` lists their fields) |
@@ -333,6 +356,8 @@ The OS decides whether the notifications show. Allow them in:
 | Session 1–9 of the workspace | ⌘1…⌘9 | Alt+1…Alt+9 |
 | Next blocked or done session (unfolds its parents) | ⌘J | Ctrl+Shift+J |
 | Terminal text larger / smaller / default size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| Split the selected session | ⌘\ | Ctrl+Shift+5 |
+| Focus next / previous pane of a split | ⌥⌘→ / ⌥⌘← | Alt+Right / Alt+Left (only while a split is shown) |
 | Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
@@ -344,7 +369,9 @@ shell it is not Enter, whatever the shell (zsh inserts a line break, bash beeps 
 editing mode, PowerShell reads it as Alt+Enter); press Enter to run the command.
 
 A session an agent created is locked: your keys are not sent until you press Enter on the line
-`Session locked by an agent. Press Enter to unlock`.
+`Session locked by an agent. Press Enter to unlock`. A session an agent opened with `--split-of`
+alone is locked only when it is shown under another session (it belongs to that one); at the top
+level it is yours and unlocked.
 
 ## Where data is stored
 

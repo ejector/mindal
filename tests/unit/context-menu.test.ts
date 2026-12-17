@@ -1,7 +1,7 @@
 // The sidebar's context menus (`src/renderer/context-menu.ts`): the item lists and the popup's state.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
-import { CONTEXT_ITEM, PopupModel, ago, claudePick, claudeSubmenu, withTimeout, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
+import { CONTEXT_ITEM, PopupModel, ago, claudePick, claudeSubmenu, withTimeout, sessionMenu, WORKSPACE_MENU } from '../../src/renderer/context-menu';
 
 const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
 const separator: PageMenuLeaf = { kind: 'separator' };
@@ -12,9 +12,19 @@ const ITEMS: PageMenuItem[] = [item('a'), separator, item('b', false), item('c')
 const labels = (items: readonly PageMenuItem[]) => items.map((i) => (i.kind === 'item' ? [i.id, i.label] : '-'));
 
 describe('context menu items', () => {
-  it("a session's menu renames and closes it", () => {
-    expect(labels(SESSION_MENU)).toEqual([
+  it("a session's menu renames, splits and closes it", () => {
+    expect(labels(sessionMenu(false))).toEqual([
       [CONTEXT_ITEM.sessionRename, 'Rename…'],
+      [CONTEXT_ITEM.sessionSplit, 'Split Session'],
+      [CONTEXT_ITEM.sessionClose, 'Close Session'],
+    ]);
+  });
+
+  it("a session in a split also moves out of it", () => {
+    expect(labels(sessionMenu(true))).toEqual([
+      [CONTEXT_ITEM.sessionRename, 'Rename…'],
+      [CONTEXT_ITEM.sessionSplit, 'Split Session'],
+      [CONTEXT_ITEM.sessionUnsplit, 'Move Out of Split'],
       [CONTEXT_ITEM.sessionClose, 'Close Session'],
     ]);
   });
@@ -28,7 +38,7 @@ describe('context menu items', () => {
   });
 
   it('every item is enabled and has no shortcut', () => {
-    for (const i of [...SESSION_MENU, ...WORKSPACE_MENU]) expect(i).toMatchObject({ kind: 'item', enabled: true, accelerator: null });
+    for (const i of [...sessionMenu(true), ...WORKSPACE_MENU]) expect(i).toMatchObject({ kind: 'item', enabled: true, accelerator: null });
   });
 });
 
