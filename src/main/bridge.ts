@@ -3,18 +3,19 @@
 //
 // - Requests: the core's dispatch (the same methods as the agent API) plus the window-only
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
-//   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions` (the folder's recent Claude
-//   sessions and where each is open) and `app.resumeClaude` (switch, or type `claude --resume`
-//   in the background after the session is chosen) and `app.newClaude` (type `claude` the same way). `session.input`
-//   honours the agent lock: a locked session drops the user's input (focus reports aside), and
-//   Enter unlocks it. `app.state` carries the app's notice (a corrupted state was reset) until the
-//   user dismisses it in any window, and the app settings in use. `app.openLink` opens an
-//   http(s) or mailto link (a terminal hyperlink) with the system's handler. For the title bar:
-//   `app.menu` (the page's description of the app menu, or null when the page draws none),
-//   `app.runMenuItem` (runs one of its items as the native menu does) and `app.windowState` (full
-//   screen or not). The sidebar's context menu is drawn by the page on every OS (no request). The
-//   window closes sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask
-//   the user first (`confirmClose`) when a program runs in a session that would close; the agent
+//   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions`
+//   (the folder's recent Claude sessions and where each is open), `app.resumeClaude` (switch,
+//   or type `claude --resume` in the background after the session is chosen) and
+//   `app.newClaude` (type `claude` the same way). `session.input` honours the agent lock: a
+//   locked session drops the user's input (focus reports aside), and Enter unlocks it.
+//   `app.state` carries the app's notice (a corrupted state was reset) until the user dismisses
+//   it in any window, and the app settings in use. `app.openLink` opens an http(s) or mailto
+//   link (a terminal hyperlink) with the system's handler. For the title bar: `app.menu` (the
+//   page's description of the app menu, or null when the page draws none), `app.runMenuItem`
+//   (runs one of its items as the native menu does) and `app.windowState` (full screen or not).
+//   The sidebar's context menu is drawn by the page on every OS (no request). The window closes
+//   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the
+//   user first (`confirmClose`) when a program runs in a session that would close; the agent
 //   API's `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
@@ -138,17 +139,19 @@ const ESC_PAUSE_MS = 50;
 
 /**
  * A gate that opens once the file `path` exists, checked every `intervalMs` (the tests' slow
- * Claude sessions listing, `claudeSessionsGate`).
+ * Claude sessions listing, `claudeSessionsGate`). The first call starts the one check that
+ * every call waits for, so a gate never runs more than one timer.
  */
 export function fileGate(path: string, intervalMs = 50): () => Promise<void> {
+  let opened: Promise<void> | null = null;
   return () =>
-    new Promise((resolve) => {
+    (opened ??= new Promise((resolve) => {
       const check = (): void => {
         if (existsSync(path)) resolve();
         else setTimeout(check, intervalMs);
       };
       check();
-    });
+    }));
 }
 
 /** The link schemes `app.openLink` opens (as VS Code's terminal: web pages and mail). */

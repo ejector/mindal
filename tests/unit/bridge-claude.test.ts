@@ -170,7 +170,10 @@ describe('app.claudeSessions', () => {
     // `fileGate`: opens once the file exists, checked every few milliseconds.
     const file = join(cwd, 'gate');
     let passed = false;
-    const waiting = fileGate(file, 5)().then(() => (passed = true));
+    const fileGated = fileGate(file, 5);
+    // Every call waits for the same check (one timer per gate).
+    expect(fileGated()).toBe(fileGated());
+    const waiting = fileGated().then(() => (passed = true));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(passed).toBe(false);
     writeFileSync(file, '');

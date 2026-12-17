@@ -64,7 +64,10 @@ export interface SidebarActions {
 /** What a Claude sessions menu belongs to. */
 export type ClaudeTarget = { workspace: WorkspaceId } | { session: SessionId };
 
-/** An open context menu: the picked item's id once it has closed (null without a pick), and a way to fill a submenu while it is open. */
+/**
+ * An open context menu: the picked item's id once it has closed (null without a pick), and a
+ * way to fill a submenu while it is open.
+ */
 export interface ContextMenu extends ReplaceableMenu {
   readonly picked: Promise<string | null>;
 }
@@ -467,11 +470,13 @@ export class Sidebar {
     row.classList.add('context-target');
     let picked: string | null;
     try {
-      // The menu opens with `Loading…` in its Claude Sessions submenu (the row after the base
-      // items and a separator); main's rows replace it whenever they arrive while it is open.
+      // The menu opens with `Loading…` in its Claude Sessions submenu; main's rows replace it
+      // whenever they arrive while it is open.
       const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;
-      const menu = this.actions.contextMenu([...base, ...claudeSubmenu(null, Date.now())], x, y);
-      void fillClaudeSubmenu(this.actions.claudeSessions(target), menu, base.length + 1, Date.now);
+      const claude = claudeSubmenu(null, Date.now());
+      const submenu = base.length + claude.findIndex((item) => item.kind === 'submenu');
+      const menu = this.actions.contextMenu([...base, ...claude], x, y);
+      void fillClaudeSubmenu(this.actions.claudeSessions(target), menu, submenu, Date.now);
       picked = await menu.picked;
     } finally {
       // Only the latest open owns the outline; a newer one has moved it to its own row.
