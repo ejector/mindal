@@ -43,10 +43,13 @@ Order: `list --json` gives each object a 1-based `position` (a session's within 
 agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere). `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
-the user unlocks it. Close the sessions you no longer need.
+the user unlocks it. The exception is a split helper (`--split-of` without `--parent`/`--top`, see
+Splits below): it belongs to the session it is shown under, or to the user. Close the sessions you
+no longer need.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
-your session (its `parent` in `--json`; null for a top-level session). `--parent <s>` shows it
+your session (its `parent` in `--json`; null for a top-level session), except a split helper,
+which is shown beside the session it splits (see Splits below). `--parent <s>` shows it
 under another session of `--workspace`, `--top` makes it top-level (not both). `session move`
 moves a session with its children among its siblings (the sessions with the same parent):
 `--before`/`--after` must name a sibling, and `--to N` is always the place among the session's
@@ -139,11 +142,19 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
 - `--split-of <s>` puts the new session right after `<s>` in its split (or makes a new split of
   the two). So to keep your helpers left to right in creation order, split the next one off the
   last helper (`--split-of "$S"`), not off your own session again.
-- It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
-  a name in `--workspace`, and a session of another workspace is an error.
-- When a helper is done, close it (`mindal session close "$S"`) or take it out of the split
+- In the sidebar a split helper is placed as when the user splits `<s>` in the window: under
+  `<s>`'s parent (top-level when `<s>` is), right after `<s>` and its children. So it is at the
+  level of the session it splits: a split of your own session is at your level, not below you.
+- It belongs to the session it is shown under, or to the user when it is top-level (then the
+  user's input in it is not locked), not to you. The owner only decides the input lock: `write`,
+  `press`, `read`, `wait`, `close` and `unsplit` work on a split helper as on any session.
+- It is not closed with your session, and nothing else closes it: keep its ID and close it
+  yourself when it is done (`mindal session close "$S"`), or take it out of the split
   (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). Closing or
   unsplitting gives its width to the other panes; a split left with one session ends.
+- It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
+  a name in `--workspace`, and a session of another workspace is an error. `--parent` or `--top`
+  places it as without `--split-of` and makes it yours (locked), like any session you create.
 - `--json` of `session list` and `session new` gives each session `split` (`sp_…`, or null when
   it is in none) and `splitPlace` (its 1-based place from the left, or null).
 - Agent commands never change which session the window shows or where the user's keyboard goes:

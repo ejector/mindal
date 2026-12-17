@@ -9,9 +9,11 @@
 // blocked until it is focused; a sidebar drag refits every shown pane while it goes on. The user's
 // split commands: Cmd+\ (Ctrl+Shift+5) opens a focused pane in the session's folder, the pane keys
 // move the focus (wrapping), Alt+Right reaches the program when no split is shown, and the
-// sidebar's context menu splits a session and moves one out of its split. The sidebar marks each
-// split's sessions with the split's number and highlights the shown split's rows; the focused
-// pane of a shown split is outlined.
+// sidebar's context menu splits a session and moves one out of its split. An agent's
+// `--split-of` lands in the sidebar where Cmd+\ on the same session lands: unlocked on a
+// top-level session, owned by the parent and locked on a child. The sidebar marks each split's
+// sessions with the split's number and highlights the shown split's rows; the focused pane of a
+// shown split is outlined.
 import { realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -510,6 +512,71 @@ test("the sidebar's context menu splits a session and moves one out of its split
   await expect.poll(() => shownPanes(window)).toEqual([shell]);
   expect(await selectedSession(window)).toBe(shell);
   await expect(window.locator('.split-sash')).toHaveCount(0);
+});
+
+test("an agent's --split-of lands where Cmd+\\ on the same session lands: unlocked at the top level, under the parent and locked on a child", async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const lead = await readySelectedSession(launched);
+  /** `session new` run by the agent in session `caller` (`MINDAL_SESSION_ID`). */
+  const agentNew = (caller: string, name: string, ...args: string[]) =>
+    mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', name, ...args], { MINDAL_SESSION_ID: caller });
+  const lockLine = (id: string) => window.locator(`.terminal-view[data-session="${id}"] .lock-line`);
+  /** The sidebar's session rows in order, and a row's tree depth. */
+  const rows = () => window.locator('.session').evaluateAll((list) => list.map((row) => (row as HTMLElement).dataset.id ?? ''));
+  const depth = (id: string) => rowOf(window, id).evaluate((row) => row.style.getPropertyValue('--depth') || '0');
+
+  // lead ─ w ─ g, then v under lead; `other` is top-level after lead's block.
+  const w = await agentNew(lead, 'w');
+  const g = await agentNew(w.id, 'g');
+  const v = await agentNew(lead, 'v');
+  const other = await newSession(dataDir, 'other');
+  await expect.poll(rows).toEqual([lead, w.id, g.id, v.id, other.id]);
+
+  // A top-level session: the user's Cmd+\ first, then (once that pane is closed) the agent's split.
+  await window.keyboard.press(SPLIT_KEY);
+  await expect.poll(async () => (await shownPanes(window)).length).toBe(2);
+  const userSplit = (await shownPanes(window))[1]!;
+  await expect.poll(rows).toEqual([lead, w.id, g.id, v.id, userSplit, other.id]);
+  expect((await sessions(dataDir)).find((s) => s.id === userSplit)).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked' });
+  const userDepth = await depth(userSplit);
+  await expect(lockLine(userSplit)).toBeHidden();
+  expect((await mindal(dataDir, ['session', 'close', userSplit])).code).toBe(0);
+  await expect.poll(() => shownPanes(window)).toEqual([lead]);
+
+  const agentSplit = await agentNew(lead, 'helper', '--split-of', lead);
+  expect(agentSplit).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked', splitPlace: 2 });
+  await expect.poll(rows).toEqual([lead, w.id, g.id, v.id, agentSplit.id, other.id]);
+  expect(await depth(agentSplit.id)).toBe(userDepth);
+  // The split shows at once beside lead, which the user looks at; no lock line, like the user's.
+  await expect.poll(() => shownPanes(window)).toEqual([lead, agentSplit.id]);
+  await expectTerminalText(window, agentSplit.id, new RegExp(`${PROMPT}$`));
+  await expect(lockLine(agentSplit.id)).toBeHidden();
+  expect(await selectedSession(window)).toBe(lead);
+
+  // A child session `w`: Cmd+\ on it lands right after w's block (after g), under lead, the user's.
+  await rowOf(window, w.id).click();
+  await expect.poll(() => shownPanes(window)).toEqual([w.id]);
+  await window.keyboard.press(SPLIT_KEY);
+  await expect.poll(async () => (await shownPanes(window)).length).toBe(2);
+  const userChildSplit = (await shownPanes(window))[1]!;
+  await expect.poll(rows).toEqual([lead, w.id, g.id, userChildSplit, v.id, agentSplit.id, other.id]);
+  expect((await sessions(dataDir)).find((s) => s.id === userChildSplit)).toMatchObject({ parent: lead, owner: 'user', userInput: 'unlocked' });
+  const userChildDepth = await depth(userChildSplit);
+  expect(userChildDepth).toBe('1');
+  expect((await mindal(dataDir, ['session', 'close', userChildSplit])).code).toBe(0);
+  await expect.poll(() => shownPanes(window)).toEqual([w.id]);
+
+  // The agent in w splits w: the same place and level, but owned by w's parent and locked.
+  const childSplit = await agentNew(w.id, 'child-helper', '--split-of', w.id);
+  expect(childSplit).toMatchObject({ parent: lead, owner: lead, userInput: 'locked', splitPlace: 2 });
+  await expect.poll(rows).toEqual([lead, w.id, g.id, childSplit.id, v.id, agentSplit.id, other.id]);
+  expect(await depth(childSplit.id)).toBe(userChildDepth);
+  await expect.poll(() => shownPanes(window)).toEqual([w.id, childSplit.id]);
+  await expect(lockLine(childSplit.id)).toBeVisible();
+  await expect(lockLine(childSplit.id)).toHaveText('Session locked by an agent. Press Enter to unlock');
+  await window.mouse.move(0, 0);
+  await screenshot(window, 'split-agent-placement');
 });
 
 /** Whether a session's pane carries the focused pane's outline (its `::after` border is drawn). */

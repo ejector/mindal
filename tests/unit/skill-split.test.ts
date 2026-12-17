@@ -1,10 +1,11 @@
 // The skill's "Splits" section says what the CLI does: every `mindal` command it quotes parses,
-// with the options it names, and the JSON fields it names are the session's split fields. Pure:
-// no files but the skill.
+// with the options it names, and the JSON fields it names are the session's split fields; it says
+// where a split helper lands, who owns it and that the agent closes it by ID, and the general
+// ownership and tree rules name the split helper as their exception. Pure: no files but the skill.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseArgs } from '../../src/cli/main';
+import { COMMANDS, parseArgs } from '../../src/cli/main';
 import type { Session } from '../../src/core/types';
 
 // A Windows checkout may give the file CRLF line ends: the test reads it with LF.
@@ -52,5 +53,40 @@ describe("the skill's splits section", () => {
     for (const field of fields) expect(section).toContain(`\`${field}\``);
     expect(section).toContain('`sp_…`');
     expect(section).toContain('`session select`');
+  });
+
+  it("places a split helper as the window's Split Session does, at the level of the session it splits", () => {
+    const flat = section.replace(/\s+/g, ' ');
+    expect(flat).toContain('placed as when the user splits `<s>` in the window');
+    expect(flat).toContain("under `<s>`'s parent (top-level when `<s>` is), right after `<s>` and its children");
+    expect(flat).toContain('at the level of the session it splits');
+  });
+
+  it('gives a split helper to the session it is shown under (or the user), not to the agent; the owner only decides the lock', () => {
+    const flat = section.replace(/\s+/g, ' ');
+    expect(flat).toContain('It belongs to the session it is shown under, or to the user when it is top-level');
+    expect(flat).toContain('not to you');
+    expect(flat).toContain('The owner only decides the input lock');
+    // Each command it says works on a split helper is a session command of the CLI.
+    for (const verb of ['write', 'press', 'read', 'wait', 'close', 'unsplit']) {
+      expect(flat).toContain(`\`${verb}\``);
+      expect(COMMANDS.some((command) => command.noun === 'session' && command.verb === verb), verb).toBe(true);
+    }
+    // `--parent` / `--top` bring back the caller as the owner.
+    expect(flat).toContain('`--parent` or `--top` places it as without `--split-of` and makes it yours (locked)');
+  });
+
+  it('tells the agent to close its split helpers by ID itself', () => {
+    const flat = section.replace(/\s+/g, ' ');
+    expect(flat).toContain('It is not closed with your session, and nothing else closes it');
+    expect(flat).toContain('keep its ID and close it yourself');
+    expect(commands()).toContain('session close "$S"');
+  });
+
+  it('names the split helper as the exception to the ownership and tree rules', () => {
+    const flat = skill.slice(0, start).replace(/\s+/g, ' ');
+    expect(flat).toContain('The exception is a split helper (`--split-of` without `--parent`/`--top`, see Splits below)');
+    expect(flat).toContain('it belongs to the session it is shown under, or to the user');
+    expect(flat).toContain('except a split helper, which is shown beside the session it splits');
   });
 });

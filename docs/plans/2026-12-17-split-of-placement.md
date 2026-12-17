@@ -137,10 +137,10 @@ placement as `after = X`, owner = X.parent ?? user → events → window and CLI
 - [x] ARCHITECTURE.md: the Model's splits note and `createSession` rules, the CLI table row of `session new`; README's `session new` row, splits paragraph, tree paragraph (where an agent's session is shown) and window paragraph (an agent's session is locked), each with the `--split-of` exception
 
 ### Task 2: The skill and the window check (user-facing)
-- [ ] `src/cli/skill.md`: the exception in the opening ownership rule and the tree paragraph; the Splits section on placement, owner, not closed with the agent, close by ID yourself; the level rule unchanged, a split helper at the level of the session it splits; the owner only decides the input lock (write/press/read/wait/close/unsplit work as on any session)
-- [ ] `tests/unit/skill-split.test.ts` pins the placement, owner and close-by-ID statements
-- [ ] E2E in `tests/e2e/split.spec.ts`: an agent's `--split-of` (CLI run with `MINDAL_SESSION_ID` of a session) on a top-level session lands where Cmd+\ on it lands, unlocked like it; on a child session at the same sidebar place as Cmd+\ on it, but owned by the child's parent and locked; screenshot
-- [ ] ARCHITECTURE.md's skill line and tests table follow
+- [x] `src/cli/skill.md`: the exception in the opening ownership rule and the tree paragraph; the Splits section on placement, owner, not closed with the agent, close by ID yourself; the level rule unchanged, a split helper at the level of the session it splits; the owner only decides the input lock (write/press/read/wait/close/unsplit work as on any session)
+- [x] `tests/unit/skill-split.test.ts` pins the placement, owner and close-by-ID statements
+- [x] E2E in `tests/e2e/split.spec.ts`: an agent's `--split-of` (CLI run with `MINDAL_SESSION_ID` of a session) on a top-level session lands where Cmd+\ on it lands, unlocked like it; on a child session at the same sidebar place as Cmd+\ on it, but owned by the child's parent and locked; screenshot
+- [x] ARCHITECTURE.md's skill line and tests table follow
 
 ## Decisions
 
