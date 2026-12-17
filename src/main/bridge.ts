@@ -12,9 +12,8 @@
 //   http(s) or mailto link (a terminal hyperlink) with the system's handler. For the title bar:
 //   `app.menu` (the page's description of the app menu, or null when the page draws none),
 //   `app.runMenuItem` (runs one of its items as the native menu does) and `app.windowState` (full
-//   screen or not). Where the page draws no menu (macOS), `app.contextMenu` pops up a sidebar
-//   row's context menu as a native menu and answers the picked item's id (null: none). The window
-//   closes sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask
+//   screen or not). The sidebar's context menu is drawn by the page on every OS (no request). The
+//   window closes sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask
 //   the user first (`confirmClose`) when a program runs in a session that would close; the agent
 //   API's `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
@@ -27,9 +26,10 @@
 //   a random part of a frame later. Output the window cannot keep up with piles up, and past 4 MiB
 //   it is dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never
 //   throttled.
+import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
-import { CLAUDE_SESSION_LIMIT, isClaudeSessionId } from '../core/claude-sessions';
+import { isClaudeSessionId } from '../core/claude-sessions';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
@@ -48,8 +48,6 @@ import {
   UNLOCK_KEY,
   type OutputMessage,
   type PageMenu,
-  type PageMenuItem,
-  type PageMenuLeaf,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -86,10 +84,10 @@ export interface BridgeOptions {
   /** The window's state for the title bar. */
   windowState?: () => WindowStateMessage;
   /**
-   * Pops up `items` as a native context menu at (`x`, `y`) in the window: the picked item's id
-   * once the menu has closed, or null. Not used where the page draws its menus (`appMenu`).
+   * Settles when `app.claudeSessions` may answer (tests only: `MINDAL_TEST_CLAUDE_SESSIONS_GATE`
+   * holds the listing back, so the menu's `Loading…` is seen). Absent: answers at once.
    */
-  popupMenu?: (items: PageMenuItem[], x: number, y: number) => Promise<string | null>;
+  claudeSessionsGate?: () => Promise<void>;
   /**
    * Asks the user whether to close a session or workspace a program runs in: true closes it.
    * `signal` aborts the question (an agent closed the target meanwhile). Absent: closes without asking.
@@ -135,52 +133,22 @@ function requiredNumber(params: Params, key: string): number {
   return value;
 }
 
-/** A coordinate in the window (`app.contextMenu`): a finite number, rounded to a pixel. */
-function coordinate(params: Params, key: string): number {
-  const value = params?.[key];
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new MindalError('invalid_params', `${key} must be a number`);
-  return Math.round(value);
-}
-
-/** The most items a context menu takes. */
-const MAX_MENU_ITEMS = 64;
-/** The most items a submenu takes: the Claude Sessions submenu holds "New", a separator and the session rows. */
-const MAX_SUBMENU_ITEMS = CLAUDE_SESSION_LIMIT + 2;
 /** The pause between Esc and the text when a Windows PowerShell line is cleared. */
 const ESC_PAUSE_MS = 50;
 
-/** The items of a context menu (`app.contextMenu`), checked: separators, items with an id and a label, and submenus. */
-function menuItems(value: unknown, nested: true): PageMenuLeaf[];
-function menuItems(value: unknown, nested?: false): PageMenuItem[];
-function menuItems(value: unknown, nested = false): PageMenuItem[] {
-  const max = nested ? MAX_SUBMENU_ITEMS : MAX_MENU_ITEMS;
-  if (!Array.isArray(value) || value.length === 0 || value.length > max) {
-    throw new MindalError('invalid_params', `items must be a list of 1 to ${max} menu items`);
-  }
-  return value.map((raw: unknown): PageMenuItem => {
-    const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-    if (item.kind === 'separator') return { kind: 'separator' };
-    if (item.kind === 'submenu') {
-      // One level: a submenu holds items and separators only.
-      if (nested || typeof item.label !== 'string' || item.label === '' || !(item.enabled === undefined || typeof item.enabled === 'boolean')) {
-        throw new MindalError('invalid_params', 'a submenu must have a label, and cannot be inside a submenu');
-      }
-      return { kind: 'submenu', label: item.label, enabled: item.enabled ?? true, items: menuItems(item.items, true) };
-    }
-    const { id, label, accelerator, enabled } = item;
-    if (
-      item.kind !== 'item' ||
-      typeof id !== 'string' ||
-      id === '' ||
-      typeof label !== 'string' ||
-      label === '' ||
-      !(accelerator === null || accelerator === undefined || typeof accelerator === 'string') ||
-      !(enabled === undefined || typeof enabled === 'boolean')
-    ) {
-      throw new MindalError('invalid_params', 'each item must be a separator, an item with an id and a label, or a submenu');
-    }
-    return { kind: 'item', id, label, accelerator: accelerator ?? null, enabled: enabled ?? true };
-  });
+/**
+ * A gate that opens once the file `path` exists, checked every `intervalMs` (the tests' slow
+ * Claude sessions listing, `claudeSessionsGate`).
+ */
+export function fileGate(path: string, intervalMs = 50): () => Promise<void> {
+  return () =>
+    new Promise((resolve) => {
+      const check = (): void => {
+        if (existsSync(path)) resolve();
+        else setTimeout(check, intervalMs);
+      };
+      check();
+    });
 }
 
 /** The link schemes `app.openLink` opens (as VS Code's terminal: web pages and mail). */
@@ -270,8 +238,6 @@ export class WindowBridge {
         return this.runMenuItem(params);
       case 'app.windowState':
         return this.options.windowState?.() ?? { fullScreen: false };
-      case 'app.contextMenu':
-        return this.contextMenu(params);
       case 'app.claudeSessions':
         return this.claudeSessions(params);
       case 'app.resumeClaude':
@@ -441,16 +407,6 @@ export class WindowBridge {
     return { ok: true };
   }
 
-  /** A context menu popped up natively (macOS): the picked item's id, or null. */
-  private async contextMenu(params: Params): Promise<string | null> {
-    if (this.options.appMenu?.()) throw new MindalError('invalid_params', 'The page draws its own menus');
-    const items = menuItems(params?.items);
-    const x = coordinate(params, 'x');
-    const y = coordinate(params, 'y');
-    if (!this.options.popupMenu) throw new MindalError('internal', 'Menus cannot be shown here');
-    return this.options.popupMenu(items, x, y);
-  }
-
   /** The folder and workspace a Claude menu is about: a session's (its workspace's when empty) or a workspace's. */
   private claudeTarget(params: Params): { workspace: Workspace; session: Session | null; cwd: string } {
     if (params?.session !== undefined && params.session !== null && params.session !== '') {
@@ -474,6 +430,7 @@ export class WindowBridge {
   /** `app.claudeSessions {workspace?|session?}`: the folder's recent Claude sessions, each with where it is open. */
   private async claudeSessions(params: Params): Promise<{ rows: ClaudeSessionOffer[] }> {
     const { cwd } = this.claudeTarget(params);
+    await this.options.claudeSessionsGate?.();
     const rows = await this.core.claudeSessions(cwd);
     const open = await this.openClaudes(rows.map((row) => row.id));
     return { rows: rows.map((row) => ({ ...row, open: open.get(row.id) ?? null })) };

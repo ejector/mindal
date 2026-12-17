@@ -3,9 +3,10 @@
 // double-click renames inline (Enter or leaving the field saves, Esc cancels). Right-click opens
 // a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
 // without selecting the row or moving the focus; the row is outlined while the menu is open. The
-// menu first asks main for the folder's recent Claude sessions (it opens without them after about
-// 1.5 s or on a failure); picking one from the `Claude Sessions` submenu resumes it and
-// selects it; its `New` item starts a new Claude session.
+// menu (drawn by the page on every OS) opens at once, its `Claude Sessions` submenu showing
+// `Loading…` until main has listed the folder's recent Claude sessions, which then replace it,
+// also while the submenu is open (none on a failure); picking one resumes it and selects it; its
+// `New` item starts a new Claude session.
 //
 // Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
 // Up/Down then move through workspaces and sessions (a session is selected as it is reached),
@@ -22,7 +23,15 @@
 import type { ClaudeSessionOffer, Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
-import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudePick, claudeSubmenu, type ClaudeRow } from './context-menu';
+import {
+  CONTEXT_ITEM,
+  SESSION_MENU,
+  WORKSPACE_MENU,
+  claudePick,
+  claudeSubmenu,
+  fillClaudeSubmenu,
+  type ReplaceableMenu,
+} from './context-menu';
 import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
 
@@ -42,8 +51,8 @@ export interface SidebarActions {
   /** Moves a workspace / a session of its workspace to the final 1-based position `to`. */
   moveWorkspace(id: WorkspaceId, to: number): void;
   moveSession(id: SessionId, to: number): void;
-  /** Shows a context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
-  contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null>;
+  /** Shows a context menu at (`x`, `y`) at once (a newer one closes it). */
+  contextMenu(items: readonly PageMenuItem[], x: number, y: number): ContextMenu;
   /** The recent Claude sessions of a workspace's or a session's folder (rejects on failure). */
   claudeSessions(target: ClaudeTarget): Promise<ClaudeSessionOffer[]>;
   /** Resumes a Claude session from the menu: selects the session it runs in and focuses its terminal. */
@@ -55,16 +64,9 @@ export interface SidebarActions {
 /** What a Claude sessions menu belongs to. */
 export type ClaudeTarget = { workspace: WorkspaceId } | { session: SessionId };
 
-/** How long the menu waits for the Claude sessions before it shows without them. */
-const CLAUDE_ROWS_TIMEOUT_MS = 1500;
-
-/** The rows, or none on a failure or when main takes longer than `CLAUDE_ROWS_TIMEOUT_MS`. */
-function claudeRowsInTime(listing: Promise<readonly ClaudeRow[]>): Promise<readonly ClaudeRow[]> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<readonly ClaudeRow[]>((resolve) => {
-    timer = setTimeout(() => resolve([]), CLAUDE_ROWS_TIMEOUT_MS);
-  });
-  return Promise.race([listing.catch(() => []), timeout]).finally(() => clearTimeout(timer));
+/** An open context menu: the picked item's id once it has closed (null without a pick), and a way to fill a submenu while it is open. */
+export interface ContextMenu extends ReplaceableMenu {
+  readonly picked: Promise<string | null>;
 }
 
 type Editing = { kind: 'workspace' | 'session'; id: string };
@@ -120,7 +122,7 @@ function arrange(parent: HTMLElement, children: HTMLElement[]): void {
 export class Sidebar {
   /** A name being edited: renders wait until it is done (the field must survive them). */
   private editing: Editing | null = null;
-  /** Counts the context menu opens: a menu waiting for its Claude sessions gives way to a newer one. */
+  /** Counts the context menu opens: the latest one owns the row's outline. */
   private contextOpens = 0;
   /** The row outlined by the latest context menu open. */
   private contextRow: HTMLElement | null = null;
@@ -456,19 +458,21 @@ export class Sidebar {
   }
 
   private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
-    const open = ++this.contextOpens;
     const exists = (): boolean => (kind === 'session' ? !!this.state.session(id) : !!this.state.workspace(id));
+    if (this.editing || !exists()) return;
+    const open = ++this.contextOpens;
     const target: ClaudeTarget = kind === 'session' ? { session: id } : { workspace: id };
     this.contextRow?.classList.remove('context-target');
     this.contextRow = row;
     row.classList.add('context-target');
     let picked: string | null;
     try {
-      const rows = await claudeRowsInTime(this.actions.claudeSessions(target));
-      // A newer menu opened, the item is being renamed or an agent closed it while main answered.
-      if (open !== this.contextOpens || this.editing || !exists()) return;
+      // The menu opens with `Loading…` in its Claude Sessions submenu (the row after the base
+      // items and a separator); main's rows replace it whenever they arrive while it is open.
       const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;
-      picked = await this.actions.contextMenu([...base, ...claudeSubmenu(rows, Date.now())], x, y);
+      const menu = this.actions.contextMenu([...base, ...claudeSubmenu(null, Date.now())], x, y);
+      void fillClaudeSubmenu(this.actions.claudeSessions(target), menu, base.length + 1, Date.now);
+      picked = await menu.picked;
     } finally {
       // Only the latest open owns the outline; a newer one has moved it to its own row.
       if (open === this.contextOpens) {

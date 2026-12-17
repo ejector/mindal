@@ -18,7 +18,7 @@ import { settingsMessage, settingsProperties } from './app-settings';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
-import { Sidebar } from './sidebar';
+import { Sidebar, type ContextMenu } from './sidebar';
 import { SessionBar } from './session-bar';
 import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
@@ -160,21 +160,28 @@ async function closeAsking(method: string, params: Record<string, unknown>): Pro
   else terminals.focus();
 }
 
-/**
- * The page menu (Windows and Linux): main describes the installed app menu, or null on macOS. It
- * also decides how context menus are shown: drawn by the page where it draws the app menu, native
- * otherwise.
- */
+/** The page menu (Windows and Linux): main describes the installed app menu, or null on macOS. */
 const pageMenuAnswer = run<PageMenu | null>('app.menu');
 
-/** A context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
-async function contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null> {
-  if (await pageMenuAnswer) {
-    return new Promise((resolve) =>
-      showPopupMenu(items, x, y, { run: resolve, closed: () => resolve(null), focusFallback: () => terminals.focus() }),
-    );
-  }
-  return (await run<string | null>('app.contextMenu', { items, x, y })) ?? null;
+/**
+ * The sidebar's context menu at (`x`, `y`), drawn by the page on every OS: it opens at once, and
+ * its handle replaces a submenu's items while it is open (the Claude Sessions rows).
+ */
+function contextMenu(items: readonly PageMenuItem[], x: number, y: number): ContextMenu {
+  let resolvePicked!: (id: string | null) => void;
+  const picked = new Promise<string | null>((resolve) => (resolvePicked = resolve));
+  const menu = showPopupMenu(items, x, y, {
+    run: resolvePicked,
+    closed: () => resolvePicked(null),
+    focusFallback: () => terminals.focus(),
+  });
+  return {
+    picked,
+    get open() {
+      return menu.open;
+    },
+    setSubmenuItems: (parent, submenuItems) => menu.setSubmenuItems(parent, submenuItems),
+  };
 }
 
 const actions = {

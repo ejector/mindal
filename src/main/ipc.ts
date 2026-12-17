@@ -12,7 +12,6 @@ import {
   OUTPUT_CHANNEL,
   type InvokeReply,
   type PageMenu,
-  type PageMenuItem,
   type WindowStateMessage,
 } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
@@ -35,8 +34,8 @@ export interface IpcOptions {
   runMenuItem?: (id: string, contents: WebContents, window: BrowserWindow | null) => boolean;
   /** The state of a request's window (`windowOf`) for its title bar. */
   windowState?: (window: BrowserWindow | null) => WindowStateMessage;
-  /** A native context menu over a request's window (`windowOf`): the picked item's id, or null. */
-  popupMenu?: (items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null) => Promise<string | null>;
+  /** Holds `app.claudeSessions` back until it settles (tests only, `BridgeOptions.claudeSessionsGate`). */
+  claudeSessionsGate?: () => Promise<void>;
   /** The close confirmation over a request's window (`windowOf`): true closes; `signal` takes it away. */
   confirmClose?: (question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null) => Promise<boolean>;
   /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
@@ -47,7 +46,7 @@ export interface IpcOptions {
 /** Registers the IPC handlers; one bridge per window contents. Returns the function that removes them. */
 export function setupIpc(options: IpcOptions): () => void {
   const bridges = new Map<number, WindowBridge>();
-  const { runMenuItem, windowState, popupMenu, confirmClose } = options;
+  const { runMenuItem, windowState, confirmClose } = options;
 
   const bridgeFor = (contents: WebContents): WindowBridge => {
     const existing = bridges.get(contents.id);
@@ -65,7 +64,7 @@ export function setupIpc(options: IpcOptions): () => void {
       appMenu: options.appMenu,
       runMenuItem: runMenuItem && ((id) => runMenuItem(id, contents, options.windowOf(contents))),
       windowState: windowState && (() => windowState(options.windowOf(contents))),
-      popupMenu: popupMenu && ((items, x, y) => popupMenu(items, x, y, options.windowOf(contents))),
+      claudeSessionsGate: options.claudeSessionsGate,
       confirmClose: confirmClose && ((question, signal) => confirmClose(question, signal, options.windowOf(contents))),
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearClaudeSessionCache } from '../../src/core/claude-sessions';
 import { startCore, type Core } from '../../src/core/core';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
-import { WindowBridge } from '../../src/main/bridge';
+import { fileGate, WindowBridge } from '../../src/main/bridge';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -146,6 +146,38 @@ describe('app.claudeSessions', () => {
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
     expect(rows.find((r) => r.id === B)!.open).toBeNull();
+  });
+
+  it('answers only once its gate opens (the tests\' slow listing)', async () => {
+    const { core, workspace, cwd } = await setup();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const gated = new WindowBridge({
+      core,
+      sendEvent: () => {},
+      sendOutput: () => {},
+      pickFolder: async () => null,
+      claudeSessionsGate: () => gate,
+    });
+    bridges.push(gated);
+    let answered = false;
+    const answer = gated.invoke('app.claudeSessions', { workspace: workspace.id }).then((rows) => ((answered = true), rows as Rows));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(answered).toBe(false);
+    open();
+    expect((await answer).rows.map((r) => r.id).sort()).toEqual([A, B]);
+
+    // `fileGate`: opens once the file exists, checked every few milliseconds.
+    const file = join(cwd, 'gate');
+    let passed = false;
+    const waiting = fileGate(file, 5)().then(() => (passed = true));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(passed).toBe(false);
+    writeFileSync(file, '');
+    await waiting;
+    expect(passed).toBe(true);
+    // Already there: opens at once.
+    await fileGate(file, 5)();
   });
 
   it('rejects an unknown or missing target', async () => {

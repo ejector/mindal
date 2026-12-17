@@ -1,4 +1,4 @@
-// A context menu drawn by the page (Windows and Linux; on macOS with `MINDAL_TEST_PAGE_MENU=1`),
+// A context menu drawn by the page on every OS (the sidebar's; on macOS too, where the app menu is native),
 // like VS Code's custom context menus: a list at the mouse, kept inside the window, with rows
 // like the page menu's (`title-bar.ts`). `PopupModel` keeps its state. It takes the keys while
 // open and closes on Escape, a press outside it, the window losing the focus or being resized,
