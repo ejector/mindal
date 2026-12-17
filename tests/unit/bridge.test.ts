@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
+import { defaultSettings } from '../../src/core/settings-table';
+import { DARK_THEME } from '../../src/core/terminal-theme';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
@@ -126,11 +128,12 @@ describe('WindowBridge', () => {
   it('carries the app settings in the window state and forwards settings.changed when settings.yaml changes', async () => {
     const { bridge, events, core } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
-    expect(state.settings).toEqual({ values: { bar: { height: 28, 'font-size': 12, color: '#d4d4d4' } }, errors: [] });
+    expect(state.settings).toEqual({ values: defaultSettings(), errors: [], terminalTheme: DARK_THEME });
     writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n  font-size: 99\n');
     const expected = {
-      values: { bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
+      values: { ...defaultSettings(), bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
       errors: ['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used'],
+      terminalTheme: DARK_THEME,
     };
     // The last one: the file's creation at the start may still bring an earlier settings.changed.
     await vi.waitFor(() => expect(events.filter((e) => e.event === 'settings.changed').at(-1)?.data).toEqual(expected), { timeout: 5000 });
@@ -323,6 +326,20 @@ describe('WindowBridge', () => {
     await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
+  it('counts typing after the first prompt mark, not focus or binary mouse reports (a saved line is not typed onto it)', async () => {
+    const { core, bridge, session, pty } = await setup();
+    const hosted = core.host.get(session.id)!;
+    await bridge.invoke('session.input', { session: session.id, data: 'y\r' });
+    expect(hosted.typedAtPrompt).toBe(false); // before the first prompt mark
+    pty.output('\x1b]133;A\x07$ ');
+    await hosted.flush();
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[I' });
+    await bridge.invoke('session.input', { session: session.id, data: '\x1b[M !!', binary: true });
+    expect(hosted.typedAtPrompt).toBe(false);
+    await bridge.invoke('session.input', { session: session.id, data: 'g' });
+    expect(hosted.typedAtPrompt).toBe(true);
+  });
+
   it('writes binary input (X10 mouse reports) byte for byte', async () => {
     const { bridge, session, pty } = await setup();
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[M \xa1\xff', binary: true });
@@ -481,6 +498,35 @@ describe('WindowBridge', () => {
     expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
   });
 
+  it('passes on what the window shows and the badge it drew', async () => {
+    const views: unknown[] = [];
+    const images: Array<[number, string]> = [];
+    const { bridge, session } = await setup({ onViewState: (view) => views.push(view), badgeImage: (count, image) => images.push([count, image]) });
+    expect(await bridge.invoke('app.viewState', { selected: session.id, focused: true })).toEqual({ ok: true });
+    await bridge.invoke('app.viewState', { selected: null, focused: false });
+    expect(views).toEqual([
+      { selected: session.id, focused: true },
+      { selected: null, focused: false },
+    ]);
+    for (const params of [{ selected: 3, focused: true }, { selected: null }, undefined]) {
+      await expect(bridge.invoke('app.viewState', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(await bridge.invoke('app.badgeImage', { count: 3, image: png })).toEqual({ ok: true });
+    expect(images).toEqual([[3, png]]);
+    for (const params of [
+      { count: 0, image: png },
+      { count: 1.5, image: png },
+      { count: 2, image: 'data:image/jpeg;base64,AAAA' },
+      { count: 2, image: `data:image/png;base64,${'A'.repeat(300 * 1024)}` },
+    ]) {
+      await expect(bridge.invoke('app.badgeImage', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(images).toHaveLength(1);
+    // Without the options: accepted, nothing happens.
+    expect(await (await setup()).bridge.invoke('app.viewState', { selected: null, focused: true })).toEqual({ ok: true });
+  });
+
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {
     const { core, backend, bridge, events, session, pty } = await setup();
     const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;
@@ -552,6 +598,39 @@ describe('WindowBridge', () => {
     const created = (await bridge.invoke('workspace.new', undefined)) as { workspace: Workspace; session: Session };
     expect(created.workspace).toMatchObject({ name: 'home', cwd: picked, sessions: [created.session.id] });
     expect(created.session).toMatchObject({ workspace: created.workspace.id, name: 'shell', cwd: picked, owner: 'user' });
+  });
+
+  it("splits a session: a shell in its current folder, right after it in the sidebar and in its split", async () => {
+    const { core, bridge, session, root } = await setup();
+    const folder = join(root, 'home');
+    core.model.setCwd(session.id, folder);
+    const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
+
+    const first = (await bridge.invoke('app.splitSession', { session: session.id })) as Session;
+    expect(first).toMatchObject({ workspace: session.workspace, name: expect.stringMatching(/^shell/), cwd: folder, parent: null, exec: null });
+    // After the session's block (its child stays under it), same parent; a new split of the two.
+    let workspace = core.model.getWorkspace(session.workspace)!;
+    expect(workspace.sessions).toEqual([session.id, child.id, first.id]);
+    expect(workspace.splits).toHaveLength(1);
+    expect(workspace.splits[0]).toMatchObject({ sessions: [session.id, first.id], sizes: [0.5, 0.5] });
+    expect(first).toMatchObject({ split: workspace.splits[0]!.id, splitPlace: 2 });
+
+    // Splitting it again puts the new pane right of it, before the pane split off earlier.
+    const second = (await bridge.invoke('app.splitSession', { session: session.id })) as Session;
+    workspace = core.model.getWorkspace(session.workspace)!;
+    expect(workspace.splits[0]!.sessions).toEqual([session.id, second.id, first.id]);
+    for (const size of workspace.splits[0]!.sizes) expect(size).toBeCloseTo(1 / 3);
+    expect(second.cwd).toBe(folder);
+
+    // A child session's split takes its parent; another split of its own.
+    const childSplit = (await bridge.invoke('app.splitSession', { session: child.id })) as Session;
+    expect(childSplit.parent).toBe(session.id);
+    workspace = core.model.getWorkspace(session.workspace)!;
+    expect(workspace.sessions.indexOf(childSplit.id)).toBe(workspace.sessions.indexOf(child.id) + 1);
+    expect(workspace.splits.map((split) => split.sessions)).toEqual([[session.id, second.id, first.id], [child.id, childSplit.id]]);
+
+    await expect(bridge.invoke('app.splitSession', { session: 's_gone' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(bridge.invoke('app.splitSession', {})).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
   describe('closing from the window', () => {

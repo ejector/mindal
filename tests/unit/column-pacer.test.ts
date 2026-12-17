@@ -113,4 +113,32 @@ describe('ColumnPacer', () => {
     pacer.setPacing(true);
     expect(pacer.mayChangeColumns()).toBe(false);
   });
+
+  it('gives every terminal of one pass the same answer: all change together, in the same interval', () => {
+    const { clock, pacer, refits } = setup();
+    pacer.setPacing(true);
+    const pass = (): boolean[] => {
+      const answers: boolean[] = [];
+      pacer.pass(() => {
+        answers.push(pacer.mayChangeColumns());
+        answers.push(pacer.mayChangeColumns());
+      });
+      return answers;
+    };
+    expect(pass()).toEqual([true, true]);
+    clock.advance(16);
+    expect(pass()).toEqual([false, false]);
+    expect(clock.pending).toBe(1);
+    // The held refit fits both terminals again, in one pass: both change.
+    clock.advance(COLUMN_CHANGE_INTERVAL_MS);
+    expect(refits).toHaveLength(1);
+    expect(pass()).toEqual([true, true]);
+    // A pass inside a pass is the same pass; outside a pass every ask decides again.
+    clock.advance(COLUMN_CHANGE_INTERVAL_MS);
+    pacer.pass(() => {
+      expect(pacer.mayChangeColumns()).toBe(true);
+      pacer.pass(() => expect(pacer.mayChangeColumns()).toBe(true));
+    });
+    expect(pacer.mayChangeColumns()).toBe(false);
+  });
 });

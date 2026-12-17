@@ -13,8 +13,9 @@ import { atomicWrite } from '../core/atomic-write';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
-import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath } from '../core/settings';
+import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath, withTerminalTheme } from '../core/settings';
+import { showValue } from '../core/settings-table';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
@@ -155,6 +156,11 @@ const MOVE_OPTIONS: OptionSpec[] = [
 const MOVE_DETAILS = [
   'Give exactly one of --to, --before and --after. --to is the position the item has after the',
   'move (1 is the first). Prefer --before/--after to `list` + --to: the order can change between calls.',
+];
+/** `session move`'s options: its `--to` counts the session's siblings, not its `position`. */
+const SESSION_MOVE_OPTIONS: OptionSpec[] = [
+  { name: 'to', value: 'N|last', help: 'the final 1-based place among its siblings (a whole number from 1, or `last`)' },
+  ...MOVE_OPTIONS.filter((option) => option.name !== 'to'),
 ];
 
 /** The position part of a move request: `{to}`, `{before}` or `{after}`; a usage error for none, several or a bad `--to`. */
@@ -317,6 +323,9 @@ async function skipGoneRouted(background: boolean, update: () => Promise<void>):
   }
 }
 
+/** The width of the longest setting key, for the settings' listings. */
+const KEY_WIDTH = Math.max(...SETTINGS.map((spec) => spec.key.length));
+
 export const COMMANDS: Command[] = [
   {
     noun: 'workspace',
@@ -385,10 +394,25 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'new',
     summary: 'Create a session and print its ID',
+    usage:
+      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command>] [--parent <s> | --top] [--split-of <s>] [--json]',
     details: [
       'The session runs your login shell, or the program of --exec instead of a shell.',
       'Created from inside a Mindal session, the new session belongs to the calling session',
-      'and its keyboard input is locked until the user unlocks it.',
+      'and its keyboard input is locked until the user unlocks it (except a --split-of session',
+      'without --parent/--top; see below).',
+      'It is shown under its parent: by default the calling session when that is in the same',
+      'workspace (else it is a top-level session); --parent names another parent in --workspace,',
+      '--top makes a top-level session. Give at most one of --parent and --top.',
+      '--split-of shows it side by side with a session of --workspace: right after that session in',
+      'its split, or in a new split of the two. The window shows the new pane at once only when that',
+      'session is the selected one or a pane of the split shown; the selected session and the focus',
+      'stay as they are. `mindal session unsplit` takes a session out again.',
+      "Without --parent and --top, a --split-of session goes where the window's Split Session puts",
+      "it: under that session's parent (top-level when that session is), right after that session",
+      'and its children. It belongs to the session it is shown under, or to the user when it is',
+      'top-level (input unlocked): to the calling session only when the session it splits is the',
+      "calling session's child. With --parent or --top it is placed and owned as without --split-of.",
     ],
     args: [],
     options: [
@@ -396,17 +420,50 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
+      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
+      { name: 'top', help: 'make a top-level session, also when called from inside a session' },
+      { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
     ],
     run: async (ctx) => {
+      const help = 'mindal session new';
       const params: Record<string, unknown> = { workspace: ctx.options.workspace };
       const name = stringOption(ctx, 'name');
       const cwd = stringOption(ctx, 'cwd');
       const exec = stringOption(ctx, 'exec');
+      const parent = stringOption(ctx, 'parent');
+      const top = ctx.options.top === true;
+      if (parent !== undefined && top) throw new UsageError('Give either --parent or --top, not both', help);
+      if (parent === '') throw new UsageError('--parent needs a session', help);
+      const splitOf = stringOption(ctx, 'split-of');
+      if (splitOf === '') throw new UsageError('--split-of needs a session', help);
+      if (splitOf !== undefined) params.splitOf = splitOf;
       if (name !== undefined) params.name = name;
       if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
       if (exec !== undefined) params.exec = exec;
       if (ctx.env.MINDAL_SESSION_ID) params.owner = ctx.env.MINDAL_SESSION_ID;
-      const session = (await ctx.call('session.create', params)) as Session;
+      if (top) params.top = true;
+      else if (parent !== undefined) {
+        // Looked up in --workspace: an unknown parent, or one of another workspace, is not found (exit 3).
+        params.parent = ((await ctx.call('session.get', { session: parent, workspace: ctx.options.workspace })) as Session).id;
+      } else if (ctx.env.MINDAL_SESSION_ID && splitOf === undefined) {
+        // A split helper alone is placed by the Model, as the window's split of that session.
+        params.parent = ctx.env.MINDAL_SESSION_ID;
+      }
+      let session: Session;
+      try {
+        session = (await ctx.call('session.create', params)) as Session;
+      } catch (error) {
+        // The Model names its parameter: the same message with the option's name instead.
+        if (
+          splitOf !== undefined &&
+          error instanceof RemoteError &&
+          error.payload.code === 'invalid_params' &&
+          error.message === foreignSessionMessage('splitOf', splitOf)
+        ) {
+          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
+        }
+        throw error;
+      }
       return { json: session, text: session.id };
     },
   },
@@ -510,10 +567,20 @@ export const COMMANDS: Command[] = [
   {
     noun: 'session',
     verb: 'move',
-    summary: "Move a session to another place in its workspace's list",
-    details: [...MOVE_DETAILS, 'A session moves only inside its own workspace; --before/--after given by name are looked up there (not_found otherwise).', ...SESSION_REF_DETAILS],
+    summary: 'Move a session to another place among its siblings',
+    details: [
+      'Give exactly one of --to, --before and --after. A session moves among its siblings (the',
+      'sessions with the same parent; for a top-level session, the top-level sessions) and takes its',
+      'descendants along. --to is always its place among its siblings after the move (1 is the',
+      "first), not the `position` that `session list --json` shows (the place in the workspace's",
+      'whole list, children included): the two are equal only in a workspace without children.',
+      '--before/--after must name a sibling (exit 2 otherwise); given by name, they are looked up in',
+      "the session's workspace (not_found otherwise). Prefer --before/--after to `list` + --to: the",
+      'order can change between calls.',
+      ...SESSION_REF_DETAILS,
+    ],
     args: [SESSION_ARG],
-    options: [SESSION_WORKSPACE, ...MOVE_OPTIONS],
+    options: [SESSION_WORKSPACE, ...SESSION_MOVE_OPTIONS],
     run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...moveTarget(ctx, 'mindal session move') })),
   },
   {
@@ -524,6 +591,35 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE],
     run: async (ctx) => silent(await ctx.call('session.close', sessionRef(ctx))),
+  },
+  {
+    noun: 'session',
+    verb: 'unsplit',
+    summary: 'Take a session out of its split (it keeps running)',
+    details: [
+      'The session leaves the split it is shown in side by side with other sessions; the other',
+      'panes take its width, and a split left with one session ends. Nothing changes for a session',
+      'in no split. When it is the selected session the window shows it alone; otherwise the window',
+      'keeps showing what it showed, without that pane.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.unsplit', sessionRef(ctx))),
+  },
+  {
+    noun: 'session',
+    verb: 'select',
+    summary: "Select a session in Mindal's window (shows a hidden window)",
+    details: [
+      "Selects the session in Mindal's window, unfolding the sessions above it, as if the user had",
+      'clicked it. A hidden or minimized window is shown without taking the focus from the app the',
+      'user works in. Fails (exit 1) when Mindal runs without a window.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(await ctx.call('session.select', sessionRef(ctx))),
   },
   {
     noun: 'status',
@@ -748,7 +844,7 @@ export const COMMANDS: Command[] = [
       "Change one with 'mindal settings set <key> <value>'. Works without a running Mindal.",
       '',
       'Settings:',
-      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.comment} (default ${String(spec.default)})`),
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(KEY_WIDTH)} ${spec.comment} (default ${showValue(spec.default)})`),
     ],
     args: [],
     options: [],
@@ -770,9 +866,14 @@ export const COMMANDS: Command[] = [
       'is left as it is. Works without a running Mindal.',
       '',
       'Settings:',
-      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(14)} ${spec.range} (default ${String(spec.default)})`),
+      ...SETTINGS.map((spec) => `  ${spec.key.padEnd(KEY_WIDTH)} ${spec.range} (default ${showValue(spec.default)})`),
       '',
-      "Example: mindal settings set bar.height 30; mindal settings set bar.color '#ffffff'",
+      'A true/false setting takes true or false; a list takes its words separated by commas',
+      "(blocked,done) or in brackets as in the file ('[blocked, done]', [] for none), and",
+      "'' sets the empty list.",
+      '',
+      "Example: mindal settings set bar.height 30; mindal settings set bar.color '#ffffff';",
+      'mindal settings set notifications.statuses blocked,done; mindal settings set restore.enabled true',
     ],
     args: [
       { name: 'key', help: `the setting: ${SETTINGS.map((spec) => spec.key).join(', ')}` },
@@ -793,7 +894,7 @@ export const COMMANDS: Command[] = [
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
       // Through a symbolic link to the linked file, so the link stays.
       atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
-      const state = parseSettings(edited);
+      const state = withTerminalTheme(dataDir, parseSettings(edited));
       const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
       return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };
     },
@@ -829,7 +930,7 @@ export const COMMANDS: Command[] = [
 
 const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
 
-/** The settings file's text (null when there is none) and the settings it gives; a file that cannot be read is an error. */
+/** The settings file's text (null when there is none) and the settings it gives (the theme file read); a file that cannot be read is an error. */
 function readSettingsFile(dataDir: string): { text: string | null; state: SettingsState } {
   let text: string | null;
   try {
@@ -837,7 +938,7 @@ function readSettingsFile(dataDir: string): { text: string | null; state: Settin
   } catch (error) {
     throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
   }
-  return { text, state: parseSettings(text ?? '') };
+  return { text, state: withTerminalTheme(dataDir, parseSettings(text ?? '')) };
 }
 
 /** A file's permission bits, or undefined when it does not exist. */
@@ -852,9 +953,8 @@ function fileMode(path: string): number | undefined {
 /** `mindal settings`' text: the path, each setting's value, default and range, the problems. */
 function settingsReport(path: string, missing: boolean, state: SettingsState): string {
   const lines = [`Settings: ${path}${missing ? ' (not there yet: the defaults)' : ''}`];
-  const width = Math.max(...SETTINGS.map((spec) => spec.key.length));
   for (const spec of SETTINGS) {
-    lines.push(`  ${`${spec.key}:`.padEnd(width + 1)} ${String(spec.get(state.values))}  (default ${String(spec.default)}, ${spec.range})`);
+    lines.push(`  ${`${spec.key}:`.padEnd(KEY_WIDTH + 1)} ${showValue(spec.get(state.values))}  (default ${showValue(spec.default)}, ${spec.range})`);
   }
   if (state.errors.length > 0) lines.push('Problems:', ...state.errors.map((e) => `  ${e}`));
   return lines.join('\n');

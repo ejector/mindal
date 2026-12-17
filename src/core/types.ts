@@ -1,12 +1,14 @@
 // The wire shapes of the model, event names, error codes and `MindalError`. Pure
 // TypeScript without Node APIs, so the renderer can use these types too; `protocol.ts` re-exports
 // everything here.
+import type { TerminalTheme } from './terminal-theme';
 
 // ---------------------------------------------------------------------------------------------
 // Model shapes (as they appear on the wire and in events)
 
 export type WorkspaceId = string;
 export type SessionId = string;
+export type SplitId = string;
 
 /** A recent Claude Code session of a folder, as the context menu lists it. */
 export interface ClaudeSessionRow {
@@ -36,7 +38,21 @@ export interface Workspace {
   id: WorkspaceId;
   name: string;
   cwd: string;
+  /** The sessions in display order: pre-order, each session followed by its descendants. */
   sessions: SessionId[];
+  /** The workspace's splits; a session is in at most one. */
+  splits: Split[];
+}
+
+/**
+ * Sessions of one workspace shown side by side in the terminal area: 2 or more, left to right, and
+ * their widths as fractions (each > 0, summing to 1). Its own order: moving sidebar rows never
+ * reorders panes.
+ */
+export interface Split {
+  id: SplitId;
+  sessions: SessionId[];
+  sizes: number[];
 }
 
 export type SessionMode = 'shell' | 'exec';
@@ -51,6 +67,13 @@ export interface Session {
   mode: SessionMode;
   exec: string | null;
   owner: 'user' | SessionId;
+  /**
+   * The session it was started under (a live session of the same workspace), or null for a
+   * top-level session. Separate from `owner`, which drives the input lock.
+   */
+  parent: SessionId | null;
+  /** Whether the sidebar hides its descendants (saved). */
+  folded: boolean;
   userInput: UserInput;
   state: SessionState;
   exitCode: number | null;
@@ -58,6 +81,10 @@ export interface Session {
   status: SessionStatus;
   /** The session's bar (`session.setBar`): empty when it has none. Never saved. */
   bar: BarItem[];
+  /** The split it is a pane of (`sp_…`), or null. Derived from its workspace's `splits`, never saved. */
+  split: SplitId | null;
+  /** Its 1-based place in that split, left to right, or null. Derived, never saved. */
+  splitPlace: number | null;
 }
 
 /** The colours a bar item may name; the window maps them to its palette. */
@@ -137,12 +164,37 @@ export interface AppSettings {
     /** The colour of the session bar's text without a colour of its own: `#rgb` / `#rrggbb`, lower-case. */
     color: string;
   };
+  restore: {
+    /** Whether the commands saved when Mindal quit are typed into the new shells after a restart. */
+    enabled: boolean;
+    /** The programs whose command lines are saved (`claude`). */
+    commands: string[];
+  };
+  notifications: {
+    /** The statuses a session not looked at raises a system notification for. */
+    statuses: ('blocked' | 'done')[];
+    /** Whether a notification plays a sound. */
+    sound: boolean;
+  };
+  terminal: {
+    /** The terminal's font list (CSS `font-family`). */
+    'font-family': string;
+    /** The terminal's text size in CSS pixels (6–48). */
+    'font-size': number;
+    /** `dark`, `light` or the name of `<data folder>/themes/<name>.json`. */
+    theme: string;
+  };
 }
 
 /** The settings in use and the file's problems (each naming the file, the key and the value used). */
 export interface SettingsState {
   values: AppSettings;
   errors: string[];
+  /**
+   * The colours `terminal.theme` names: a built-in theme, or its theme file's (`dark` when the
+   * file is missing or invalid, with the problem in `errors`).
+   */
+  terminalTheme: TerminalTheme;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -182,7 +234,7 @@ export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 // ---------------------------------------------------------------------------------------------
 // Errors
 
-export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'internal'] as const;
+export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'no_window', 'internal'] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export interface ErrorPayload {
@@ -203,6 +255,36 @@ export class MindalError extends Error {
   toPayload(): ErrorPayload {
     return { code: this.code, message: this.message };
   }
+}
+
+/**
+ * The `invalid_params` message for a session of another workspace given to a parameter: the
+ * Model builds it with the parameter's name (`splitOf`), the CLI matches it and builds its own
+ * with the option's name (`--split-of`).
+ */
+export function foreignSessionMessage(param: string, ref: string): string {
+  return `${param} names a session of another workspace: ${ref}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Split widths (the Model, persistence and the window share these rules)
+
+/** Equal widths for `count` panes. */
+export function equalSizes(count: number): number[] {
+  return Array.from({ length: count }, () => 1 / count);
+}
+
+/**
+ * `sizes` as fractions summing to 1, or null when they are not all finite numbers above 0 (also
+ * when one would round down to 0). Callers fall back to `equalSizes`.
+ */
+export function normalizeSizes(sizes: readonly unknown[]): number[] | null {
+  if (sizes.length === 0 || !sizes.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0)) return null;
+  const max = Math.max(...sizes);
+  const scaled = sizes.map((x) => x / max);
+  const sum = scaled.reduce((a, b) => a + b, 0);
+  const result = scaled.map((x) => x / sum);
+  return result.every((x) => Number.isFinite(x) && x > 0) ? result : null;
 }
 
 /** Any thrown value as an error payload; unknown errors become `internal`. */

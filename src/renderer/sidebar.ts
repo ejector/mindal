@@ -7,24 +7,40 @@
 // 1.5 s or on a failure); picking one from the `Claude Sessions` submenu resumes it and
 // selects it; its `New` item starts a new Claude session.
 //
+// Splits: a session in a split carries a split mark with its split's number in its workspace
+// (1, 2, … in the order of `Workspace.splits`), so the members of each split can be told apart
+// wherever their rows are; the rows of the shown split get a light highlight (the selected row
+// keeps the strong one).
+//
+// Tree: a session started under another one shows under it, indented by its depth (`tree.ts`); a
+// session with children has a fold arrow (`session.fold`, saved by the Model). A folded session
+// hides its descendants and shows the status of a hidden blocked/done one. Folding a session
+// whose descendant is selected selects the folded session; a hidden selected session (folded by
+// an API client) marks the visible row it is under as selected.
+//
 // Keyboard: clicking a workspace row (or the list's empty space) gives the sidebar the focus;
-// Up/Down then move through workspaces and sessions (a session is selected as it is reached),
+// Up/Down then move through workspaces and the visible sessions (a session is selected as it is
+// reached), Left folds a session or goes to its parent, Right unfolds it or goes to its first child,
 // Enter on macOS / F2 on Windows and Linux renames the item, Esc goes back to the terminal (as
 // does Enter on Windows and Linux). Clicking a session puts the focus into its terminal.
 //
 // Dragging: rows are draggable (not while renamed). A workspace row drags its whole group within
-// the workspace list, a session row within its own workspace only. HTML5 drag and drop with the
+// the workspace list, a session row among its siblings only, with its descendants. HTML5 drag and drop with the
 // custom mime type `ROW_MIME` (no `text/plain`, so a drop on the terminal inserts nothing, and a
 // document-level guard refuses every drag that is neither a file drag nor a sidebar drag over
 // the list; it stays here, next to the drag state it needs). The dragged item
-// is dimmed, a line shows where it lands (`drop-before` / `drop-after`), and the "not allowed"
+// is dimmed, a line shows where it lands (`drop-before` / `drop-after`; after a sibling's last
+// visible descendant when it lands after the sibling's block, where the lower half of that row
+// lands it too), and the "not allowed"
 // cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
-import type { ClaudeSessionOffer, Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
-import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
+import { CONTEXT_ITEM, sessionMenu, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
 import { isRenameKey } from './shortcuts';
+import { splitNumbers } from './split-layout';
 import type { AppState } from './state';
+import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
 
 export interface SidebarActions {
   /** The user picked a session (`focusTerminal`: by mouse; the keyboard keeps the focus in the sidebar). */
@@ -35,13 +51,20 @@ export interface SidebarActions {
   newSession(workspace: WorkspaceId): void;
   newWorkspace(): void;
   closeSession(id: SessionId): void;
+  /** A new shell pane right of the session, in a split with it: selected and focused. */
+  splitSession(id: SessionId): void;
+  /** Takes the session out of its split (it keeps running). */
+  unsplitSession(id: SessionId): void;
   closeWorkspace(id: WorkspaceId): void;
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
   renameWorkspace(id: WorkspaceId, name: string): Promise<void>;
-  /** Moves a workspace / a session of its workspace to the final 1-based position `to`. */
+  /** Moves a workspace to the final 1-based position `to`. */
   moveWorkspace(id: WorkspaceId, to: number): void;
-  moveSession(id: SessionId, to: number): void;
+  /** Moves a session just before / after `anchor`, a session of its workspace (a sibling, or refused). */
+  moveSession(id: SessionId, anchor: SessionId, after: boolean): void;
+  /** Folds (hides its descendants) or unfolds a session. */
+  foldSession(id: SessionId, folded: boolean): void;
   /** Shows a context menu at (`x`, `y`): the picked item's id once it has closed, or null. */
   contextMenu(items: readonly PageMenuItem[], x: number, y: number): Promise<string | null>;
   /** The recent Claude sessions of a workspace's or a session's folder (rejects on failure). */
@@ -95,8 +118,12 @@ interface WorkspaceItem {
 
 interface SessionItem {
   row: HTMLDivElement;
+  /** The fold arrow, shown on a session with children. */
+  fold: HTMLButtonElement;
   name: HTMLSpanElement;
   title: HTMLSpanElement;
+  /** The split mark: the number of the session's split in its workspace (hidden outside a split). */
+  split: HTMLSpanElement;
   status: HTMLSpanElement;
 }
 
@@ -125,8 +152,8 @@ export class Sidebar {
   private readonly sessionItems = new Map<SessionId, SessionItem>();
   /** The item the keyboard acts on while the sidebar has the focus (the selected session otherwise). */
   private cursor: Item | null = null;
-  /** The drag in progress (started in this sidebar) and where it would land now. */
-  private drag: { item: DragItem; element: HTMLElement } | null = null;
+  /** The drag in progress (started in this sidebar): the item and its dimmed elements (a session's descendants too). */
+  private drag: { item: DragItem; elements: HTMLElement[] } | null = null;
   private indicator: HTMLElement | null = null;
 
   constructor(
@@ -162,8 +189,17 @@ export class Sidebar {
     return item.kind === 'workspace' ? this.workspaceItems.get(item.id)?.group : this.sessionItems.get(item.id)?.row;
   }
 
+  /** The rows a session's drag dims: its own and its descendants'. */
+  private blockRows(id: SessionId): HTMLElement[] {
+    const session = this.state.session(id);
+    if (!session) return [];
+    return [id, ...descendants(this.state.sessionsOf(session.workspace), id)]
+      .map((s) => this.sessionItems.get(s)?.row)
+      .filter((row): row is HTMLDivElement => row !== undefined);
+  }
+
   private clearDrag(): void {
-    this.drag?.element.classList.remove('dragging');
+    for (const element of this.drag?.elements ?? []) element.classList.remove('dragging');
     this.clearIndicator();
     this.drag = null;
   }
@@ -184,7 +220,7 @@ export class Sidebar {
     const rect = element.getBoundingClientRect();
     const workspaces = this.state.workspaceList().map((w) => ({
       id: w.id,
-      sessions: this.state.sessionsOf(w.id).map((s) => s.id),
+      sessions: treeRows(this.state.sessionsOf(w.id)).map((row) => ({ id: row.session.id, parent: row.parent, hidden: row.hidden })),
     }));
     // A session drag hovering a workspace row's group finds no session row: no plan.
     const over = { kind: drag.item.kind, id } as DragItem;
@@ -209,15 +245,18 @@ export class Sidebar {
       }
       event.dataTransfer.setData(ROW_MIME, id);
       event.dataTransfer.effectAllowed = 'move';
-      this.drag = { item, element };
+      const elements = item.kind === 'session' ? this.blockRows(item.id) : [element];
+      this.drag = { item, elements };
       // After the browser took the drag image, so the image itself is not dimmed.
-      setTimeout(() => this.drag?.element === element && element.classList.add('dragging'), 0);
+      setTimeout(() => {
+        if (this.drag?.elements === elements) for (const e of elements) e.classList.add('dragging');
+      }, 0);
     });
     list.addEventListener('dragover', (event) => {
       const drag = this.drag;
       if (!drag || !event.dataTransfer) return;
       const plan = this.planFor(event);
-      const anchor = plan ? this.elementOf(plan.anchor) : undefined;
+      const anchor = plan ? this.elementOf(plan.indicator) : undefined;
       if (this.indicator !== anchor) this.clearIndicator();
       if (!plan || !anchor) {
         event.dataTransfer.dropEffect = 'none';
@@ -237,8 +276,9 @@ export class Sidebar {
       event.preventDefault();
       this.clearDrag();
       if (!plan) return;
-      if (drag.item.kind === 'workspace') this.actions.moveWorkspace(drag.item.id, plan.to);
-      else this.actions.moveSession(drag.item.id, plan.to);
+      if (drag.item.kind === 'workspace') {
+        if (plan.to !== undefined) this.actions.moveWorkspace(drag.item.id, plan.to);
+      } else if (plan.anchor.kind === 'session') this.actions.moveSession(drag.item.id, plan.anchor.id, plan.after);
     });
     // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
     // On the document, so a dragend that bubbles past the list is caught too (a source removed
@@ -288,22 +328,67 @@ export class Sidebar {
     this.render();
   }
 
-  /** Every item in sidebar order. */
+  /** Every visible item in sidebar order. */
   private items(): Item[] {
     return this.state.workspaceList().flatMap((ws): Item[] => [
       { kind: 'workspace', id: ws.id },
-      ...this.state.sessionsOf(ws.id).map((s): Item => ({ kind: 'session', id: s.id })),
+      ...visibleSessions(this.state.sessionsOf(ws.id)).map((s): Item => ({ kind: 'session', id: s.id })),
     ]);
   }
 
-  /** The item the keyboard acts on: the cursor if it still exists, else the selected session. */
+  /**
+   * The item the keyboard acts on: the cursor if it is still shown, else the selected session's
+   * row (a hidden one's visible ancestor).
+   */
   private current(): Item | null {
     const items = this.items();
     const cursor = this.cursor;
     if (cursor && items.some((i) => i.kind === cursor.kind && i.id === cursor.id)) return cursor;
-    const selected = this.state.selected;
-    if (selected !== null && this.state.session(selected)) return { kind: 'session', id: selected };
+    const selected = this.state.selected === null ? undefined : this.state.session(this.state.selected);
+    if (selected) return { kind: 'session', id: shownAs(this.state.sessionsOf(selected.workspace), selected.id) };
     return items[0] ?? null;
+  }
+
+  /** Moves the keyboard cursor to `item`; a session is selected as it is reached. */
+  private moveCursor(item: Item): void {
+    this.cursor = item;
+    if (item.kind === 'session') this.actions.selectSession(item.id, false);
+    else this.actions.selectWorkspace(item.id);
+    this.render();
+  }
+
+  /**
+   * Folds or unfolds a session. A fold that hides the selected session (or the keyboard cursor)
+   * moves it to the folded session.
+   */
+  private setFolded(id: SessionId, folded: boolean): void {
+    const session = this.state.session(id);
+    if (!session) return;
+    if (folded) {
+      const hidden = new Set(descendants(this.state.sessionsOf(session.workspace), id));
+      if (this.state.selected !== null && hidden.has(this.state.selected)) this.actions.selectSession(id, false);
+      if (this.cursor?.kind === 'session' && hidden.has(this.cursor.id)) this.cursor = { kind: 'session', id };
+    }
+    this.actions.foldSession(id, folded);
+  }
+
+  /** Left / Right on a session: fold or go to its parent, unfold or go to its first child (as VS Code's trees). */
+  private foldKey(item: Item | null, right: boolean): void {
+    if (item?.kind !== 'session') return;
+    const session = this.state.session(item.id);
+    if (!session) return;
+    const rows = treeRows(this.state.sessionsOf(session.workspace));
+    const index = rows.findIndex((r) => r.session.id === session.id);
+    const row = rows[index];
+    if (!row) return;
+    if (!right) {
+      if (row.hasChildren && !session.folded) this.setFolded(session.id, true);
+      else if (row.parent !== null) this.moveCursor({ kind: 'session', id: row.parent });
+    } else if (row.hasChildren) {
+      const child = rows[index + 1];
+      if (session.folded) this.setFolded(session.id, false);
+      else if (child) this.moveCursor({ kind: 'session', id: child.session.id });
+    }
   }
 
   private onKeyDown(event: KeyboardEvent): void {
@@ -315,11 +400,10 @@ export class Sidebar {
       if (items.length === 0) return;
       const index = current ? items.findIndex((i) => i.kind === current.kind && i.id === current.id) : -1;
       const delta = event.key === 'ArrowDown' ? 1 : -1;
-      const next = items[Math.min(Math.max(index + delta, 0), items.length - 1)]!;
-      this.cursor = next;
-      if (next.kind === 'session') this.actions.selectSession(next.id, false);
-      else this.actions.selectWorkspace(next.id);
-      this.render();
+      this.moveCursor(items[Math.min(Math.max(index + delta, 0), items.length - 1)]!);
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      this.foldKey(current, event.key === 'ArrowRight');
     } else if (isRenameKey(event, this.platform)) {
       event.preventDefault();
       if (current) this.startRename(current.kind, current.id);
@@ -337,12 +421,23 @@ export class Sidebar {
     // The keyboard cursor shows only while the list has the focus (computed once per render).
     const cursor = document.activeElement === this.list ? this.current() : null;
     const isCursor = (kind: Item['kind'], id: string): boolean => cursor !== null && cursor.kind === kind && cursor.id === id;
+    // The panes of the shown split (none while a session shows alone).
+    const shown = this.state.panes();
+    const shownSplit = new Set(shown.split === null ? [] : shown.panes.map((pane) => pane.session));
     const groups = workspaces.map((ws) => {
       liveWorkspaces.add(ws.id);
       const item = this.renderWorkspace(ws, isCursor('workspace', ws.id));
-      const rows = this.state.sessionsOf(ws.id).map((session) => {
-        liveSessions.add(session.id);
-        return this.renderSession(session, isCursor('session', session.id));
+      const sessions = this.state.sessionsOf(ws.id);
+      // A hidden selected session marks the visible row it is under.
+      const selected = this.state.selected;
+      const shownSelected = selected !== null && sessions.some((s) => s.id === selected) ? shownAs(sessions, selected) : null;
+      const numbers = splitNumbers(ws.splits);
+      // While a session of the workspace is in a split, rows outside one keep the mark's place.
+      const reserveMark = numbers.size > 0;
+      const rows = treeRows(sessions).map((row) => {
+        const id = row.session.id;
+        liveSessions.add(id);
+        return this.renderSession(row, isCursor('session', id), id === shownSelected, numbers.get(id) ?? null, shownSplit.has(id), reserveMark);
       });
       arrange(item.group, [item.row, ...rows]);
       return item.group;
@@ -387,7 +482,21 @@ export class Sidebar {
     return item;
   }
 
-  private renderSession(session: Session, cursor: boolean): HTMLElement {
+  /**
+   * A session's row. `split`: the number of the session's split in its workspace (null outside a
+   * split); `inShownSplit`: whether it is a pane of the split the terminal area shows;
+   * `reserveMark`: whether a row outside a split keeps the mark's width (a session of the
+   * workspace is in a split).
+   */
+  private renderSession(
+    tree: TreeRow,
+    cursor: boolean,
+    selected: boolean,
+    split: number | null,
+    inShownSplit: boolean,
+    reserveMark: boolean,
+  ): HTMLElement {
+    const session = tree.session;
     let item = this.sessionItems.get(session.id);
     if (!item) {
       const row = document.createElement('div');
@@ -401,25 +510,50 @@ export class Sidebar {
       const title = document.createElement('span');
       title.className = 'session-title';
       text.append(name, title);
+      const splitMark = document.createElement('span');
+      splitMark.className = 'split-mark';
+      // A role, so screen readers read its label ("Split n") rather than the bare number.
+      splitMark.setAttribute('role', 'img');
+      splitMark.hidden = true;
       const status = document.createElement('span');
       status.className = 'status';
-      row.append(text, status, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
+      const fold = button('fold', '', '', () => {
+        const folded = this.state.session(session.id)?.folded;
+        if (folded !== undefined) this.setFolded(session.id, !folded);
+      });
+      // The arrow is not a drag handle: a press on it never starts the row's drag.
+      fold.draggable = false;
+      row.append(fold, text, status, splitMark, button('close', '×', 'Close session', () => this.actions.closeSession(session.id)));
       row.addEventListener('click', () => {
         this.cursor = null;
         this.actions.selectSession(session.id, true);
       });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
       this.listenForContextMenu(row, 'session', session.id);
-      item = { row, name, title, status };
+      item = { row, fold, name, title, split: splitMark, status };
       this.sessionItems.set(session.id, item);
     }
-    const { row, name, title } = item;
-    this.renderStatus(item, session);
+    const { row, fold, name, title } = item;
+    this.renderStatus(item, tree.status);
+    if (row.hidden !== tree.hidden) row.hidden = tree.hidden;
+    const depth = String(tree.depth);
+    if (row.style.getPropertyValue('--depth') !== depth) row.style.setProperty('--depth', depth);
+    if (fold.hidden !== !tree.hasChildren) fold.hidden = !tree.hasChildren;
+    const arrow = session.folded ? '▸' : '▾';
+    if (fold.textContent !== arrow) fold.textContent = arrow;
+    const foldLabel = session.folded ? 'Unfold' : 'Fold';
+    if (fold.title !== foldLabel) {
+      fold.title = foldLabel;
+      fold.setAttribute('aria-label', foldLabel);
+    }
+    if (tree.hasChildren) row.setAttribute('aria-expanded', String(!session.folded));
+    else row.removeAttribute('aria-expanded');
     row.classList.toggle('cursor', cursor);
     if (row.dataset.state !== session.state) row.dataset.state = session.state;
     row.classList.toggle('exited', session.state === 'exited');
-    const selected = session.id === this.state.selected;
     row.classList.toggle('selected', selected);
+    row.classList.toggle('in-shown-split', inShownSplit);
+    this.renderSplitMark(item.split, split, reserveMark);
     if (selected) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');
     if (name.textContent !== session.name) name.textContent = session.name;
@@ -458,7 +592,7 @@ export class Sidebar {
       const rows = await withTimeout(this.actions.claudeSessions(target), CLAUDE_ROWS_TIMEOUT_MS, []);
       // A newer menu opened, the item is being renamed or an agent closed it while main answered.
       if (open !== this.contextOpens || this.editing || !exists()) return;
-      const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;
+      const base = kind === 'session' ? sessionMenu(this.state.splitOf(id) !== undefined) : WORKSPACE_MENU;
       picked = await this.actions.contextMenu([...base, ...claudeSubmenu(rows, Date.now())], x, y);
     } finally {
       // Only the latest open owns the outline; a newer one has moved it to its own row.
@@ -481,6 +615,12 @@ export class Sidebar {
       case CONTEXT_ITEM.sessionRename:
         this.startRename('session', id);
         break;
+      case CONTEXT_ITEM.sessionSplit:
+        this.actions.splitSession(id);
+        break;
+      case CONTEXT_ITEM.sessionUnsplit:
+        this.actions.unsplitSession(id);
+        break;
       case CONTEXT_ITEM.sessionClose:
         this.actions.closeSession(id);
         break;
@@ -496,9 +636,32 @@ export class Sidebar {
     }
   }
 
-  /** The status indicator: animated for `working`, a badge for `blocked`, `done` and `error`, nothing for `idle`. */
-  private renderStatus(item: SessionItem, session: Session): void {
-    const { state, msg } = session.status;
+  /**
+   * The split mark: the split's number. Outside a split it is invisible but keeps its width while
+   * `reserve` (a session of the workspace is in a split), so the status badges of all rows line
+   * up; otherwise it is hidden.
+   */
+  private renderSplitMark(mark: HTMLSpanElement, split: number | null, reserve: boolean): void {
+    const hidden = split === null && !reserve;
+    if (mark.hidden !== hidden) mark.hidden = hidden;
+    mark.classList.toggle('reserved', split === null && reserve);
+    // A reserved mark holds one digit, as wide as any (tabular numbers).
+    const text = split !== null ? String(split) : reserve ? '0' : '';
+    if (mark.textContent !== text) mark.textContent = text;
+    const label = split === null ? '' : `Split ${split}`;
+    if (mark.title !== label) mark.title = label;
+    if ((mark.getAttribute('aria-label') ?? '') !== label) {
+      if (label) mark.setAttribute('aria-label', label);
+      else mark.removeAttribute('aria-label');
+    }
+  }
+
+  /**
+   * The status indicator: animated for `working`, a badge for `blocked`, `done` and `error`,
+   * nothing for `idle`. A folded row shows a hidden descendant's blocked/done (`tree.ts`).
+   */
+  private renderStatus(item: SessionItem, shown: SessionStatus): void {
+    const { state, msg } = shown;
     const { row, status } = item;
     if (row.dataset.status !== state) row.dataset.status = state;
     if (status.dataset.state !== state) status.dataset.state = state;

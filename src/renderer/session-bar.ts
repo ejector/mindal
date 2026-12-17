@@ -1,4 +1,4 @@
-// The session bar: one line under the terminal that draws the selected session's bar items
+// The session bar: one line under a pane's terminal that draws its session's bar items
 // (`Session.bar`, set by `session.setBar`; Claude Code fills it through `mindal bar report`). Each
 // item is a `span` drawn back to back: text as written (its spaces kept), `│` for a separator,
 // `▰▱` for a meter (a graphic one, `style: 'graphic'`, keeps that text invisible and is drawn by
@@ -48,18 +48,36 @@ export class SessionBar {
   /** Each item's span, for the redraws. */
   private spans: { span: HTMLSpanElement; item: BarItem }[] = [];
   private timer = 0;
+  private readonly observer: ResizeObserver;
 
-  constructor(private readonly element: HTMLElement) {
+  constructor(
+    private readonly element: HTMLElement,
+    /** Called when the line comes or goes (also by its timer). */
+    private readonly onShownChange: () => void = () => {},
+  ) {
     element.hidden = true;
     element.setAttribute('aria-label', 'Session bar');
     // A click on the line does not take the keyboard focus.
     element.addEventListener('mousedown', (event) => event.preventDefault());
     // The free width changes with the window, the sidebar and the fonts once they load.
-    new ResizeObserver(() => this.layout()).observe(element);
+    this.observer = new ResizeObserver(() => this.layout());
+    this.observer.observe(element);
     void document.fonts.ready.then(() => this.layout());
   }
 
-  /** Draws `items` (the selected session's bar); an empty list hides the line. */
+  /** Whether the line is shown. */
+  get shown(): boolean {
+    return !this.element.hidden;
+  }
+
+  /** Stops the timer and the observer (the pane's session closed). */
+  dispose(): void {
+    clearTimeout(this.timer);
+    this.timer = 0;
+    this.observer.disconnect();
+  }
+
+  /** Draws `items` (the pane's session's bar); an empty list hides the line. */
   show(items: readonly BarItem[]): void {
     this.items = items;
     const json = JSON.stringify(items);
@@ -159,13 +177,13 @@ export class SessionBar {
     }
     // The line goes while no item but separators and spacers is shown, as for an empty bar.
     const shown = barShown(this.items, now);
-    if (this.element.hidden === shown) {
+    const toggled = this.element.hidden === shown;
+    if (toggled) {
       this.element.hidden = !shown;
       changed = true;
     }
-    // The error message keeps clear of the line only while it is shown.
-    document.body.classList.toggle('has-session-bar', shown);
     if (changed) this.layout();
+    if (toggled) this.onShownChange();
     clearTimeout(this.timer);
     this.timer = 0;
     const next = nextBarChange(this.items, now);

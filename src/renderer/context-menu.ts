@@ -1,5 +1,6 @@
-// The sidebar's context menus (no DOM, unit-tested): the items of a session's and a workspace's
-// right-click menu, the Claude Sessions submenu (`New`, then main's rows) (`claudeSubmenu`, `ago`,
+// The sidebar's context menus (no DOM, unit-tested): the items of a session's (`sessionMenu`:
+// Split Session, and Move Out of Split for a session in a split) and a workspace's right-click
+// menu, the Claude Sessions submenu (`New`, then main's rows) (`claudeSubmenu`, `ago`,
 // `CLAUDE_ITEM_PREFIX`), the helpers the sidebar uses with it (`withTimeout`, `claudePick`), and
 // `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`). The
 // popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),
@@ -15,6 +16,8 @@ import { navigable, runnable, stepItem, type MenuAction } from './menu-model';
 /** The ids of the context menus' items: the sidebar runs them. */
 export const CONTEXT_ITEM = {
   sessionRename: 'session.rename',
+  sessionSplit: 'session.split',
+  sessionUnsplit: 'session.unsplit',
   sessionClose: 'session.close',
   workspaceNewSession: 'workspace.newSession',
   workspaceRename: 'workspace.rename',
@@ -24,11 +27,15 @@ export const CONTEXT_ITEM = {
 
 const item = (id: string, label: string): PageMenuLeaf => ({ kind: 'item', id, label, accelerator: null, enabled: true });
 
-/** A session row's menu. */
-export const SESSION_MENU: readonly PageMenuItem[] = [
-  item(CONTEXT_ITEM.sessionRename, 'Rename…'),
-  item(CONTEXT_ITEM.sessionClose, 'Close Session'),
-];
+/** A session row's menu: Move Out of Split only for a session in a split (`inSplit`). */
+export function sessionMenu(inSplit: boolean): PageMenuItem[] {
+  return [
+    item(CONTEXT_ITEM.sessionRename, 'Rename…'),
+    item(CONTEXT_ITEM.sessionSplit, 'Split Session'),
+    ...(inSplit ? [item(CONTEXT_ITEM.sessionUnsplit, 'Move Out of Split')] : []),
+    item(CONTEXT_ITEM.sessionClose, 'Close Session'),
+  ];
+}
 
 /** A workspace row's menu. */
 export const WORKSPACE_MENU: readonly PageMenuItem[] = [

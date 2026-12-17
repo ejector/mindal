@@ -355,7 +355,7 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     await expect(terminalFocused(window)).toHaveCount(1);
 
     await rightClickSession(window, 'other');
-    expect(await contextLabels(window)).toEqual(['Rename…', 'Close Session', 'Claude Sessions']);
+    expect(await contextLabels(window)).toEqual(['Rename…', 'Split Session', 'Close Session', 'Claude Sessions']);
     await expect(sessionRow(window, 'other')).toHaveClass(/context-target/);
     await expect(contextMenu(window)).toBeFocused();
     expect(await selectedSession(window)).toBe(shell);
@@ -553,7 +553,7 @@ test('on macOS the context menu is a native menu', async () => {
   // Ctrl+click is the secondary click: it shows the menu and leaves the focus and the selection.
   await stubPopup(null, false);
   await sessionRow(window, 'other').locator('.session-name').click({ modifiers: ['Control'] });
-  await expect.poll(popups).toEqual([['Rename…', 'Close Session', '-', 'Claude Sessions']]);
+  await expect.poll(popups).toEqual([['Rename…', 'Split Session', 'Close Session', '-', 'Claude Sessions']]);
   await expect(terminalFocused(window)).toHaveCount(1);
   await expect(window.locator('.sidebar-list')).not.toBeFocused();
   expect(await selectedSession(window)).toBe(shell);

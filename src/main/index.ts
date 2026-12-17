@@ -7,11 +7,15 @@
 // Quitting saves the history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu, powerMonitor, type Tray, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
+import { MindalError } from '../core/protocol';
+import { DARK_THEME } from '../core/terminal-theme';
+import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import type { PageMenu, PageMenuItem } from '../preload/messages';
+import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type PageMenuItem, type SelectMessage } from '../preload/messages';
 import { appPage } from './app-page';
+import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
 import type { AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
@@ -54,9 +58,53 @@ let confirmingQuit = false;
 let quitting = false;
 /** The shutdown that ends with the exit, once started. */
 let exiting: Promise<void> | null = null;
+/** The main window's page for `mindal session select`: loaded or not, and the selection waiting for it. */
+let selectPage: { ready: boolean; pending: SelectMessage | null } = { ready: false, pending: null };
+/** What the main window's page last reported it shows (`app.viewState`); reset when the page goes away. */
+let view: ViewState = { selected: null, focused: false };
+/** The notifications and the badge (once the core has started). */
+let attention: AttentionWatch<unknown> | null = null;
+/**
+ * `MINDAL_TEST_NOTIFICATIONS=1` (tests): notifications are recorded in
+ * `globalThis.mindalTestNotifications` instead of shown, `globalThis.mindalTestClicks[i]()` clicks
+ * the `i`th one (the same handler as a real click), and the badge's number is kept in
+ * `globalThis.mindalTestBadge` too (Linux CI has no notification daemon; tests show nothing).
+ */
+const testNotifications = process.env.MINDAL_TEST_NOTIFICATIONS === '1';
 
 function openWindow(): BrowserWindow {
-  return createMainWindow({ page, quitting: () => quitting, onSessionEnd: () => void shutdownAndExit() });
+  const window = createMainWindow({
+    page,
+    quitting: () => quitting,
+    onSessionEnd: () => void shutdownAndExit(),
+    terminalBackground: core?.settings().terminalTheme.background ?? DARK_THEME.background,
+  });
+  // Whether the page can receive a selection: not while it loads (at start, a reload after a
+  // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:
+  // `main.ts` has no top-level await), the selection that waited is sent.
+  selectPage = { ready: false, pending: null };
+  const target = selectPage;
+  const contents = window.webContents;
+  // When the page goes away (a navigation or its renderer gone), the user looks at no session
+  // until the new page reports what it shows (it may report before `did-finish-load`).
+  contents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    target.ready = false;
+    view = { selected: null, focused: false };
+  });
+  contents.on('render-process-gone', () => {
+    target.ready = false;
+    view = { selected: null, focused: false };
+  });
+  contents.on('did-finish-load', () => {
+    target.ready = true;
+    const message = target.pending;
+    target.pending = null;
+    if (message && !window.isDestroyed()) contents.send(SELECT_CHANNEL, message);
+    // A new page draws the Windows badge again.
+    if (attention && process.platform === 'win32') setBadge(attention.badgeCount);
+  });
+  return window;
 }
 
 function showWindow(): void {
@@ -73,6 +121,92 @@ function reveal(window: BrowserWindow): void {
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+}
+
+/**
+ * `mindal session select`: the window selects the session (unfolding the sessions above it). A
+ * hidden or minimized window is shown without the focus (`showInactive`), so an agent does not
+ * take it from the app the user works in.
+ */
+function selectInWindow(session: SessionId): void {
+  const window = mainWindow;
+  if (quitting || !window || window.isDestroyed()) throw new MindalError('no_window', 'Mindal has no window');
+  const shown = !window.isVisible() || window.isMinimized();
+  if (shown) window.showInactive();
+  sendSelect(window, { session, shown });
+}
+
+/** Sends a selection to the window's page; a page that is not ready gets the last one once it has loaded. */
+function sendSelect(window: BrowserWindow, message: SelectMessage): void {
+  if (selectPage.ready) window.webContents.send(SELECT_CHANNEL, message);
+  else selectPage.pending = message;
+}
+
+/** A notification's click: the window is shown and focused and selects the session. */
+function openFromNotification(session: SessionId): void {
+  showWindow();
+  const window = mainWindow;
+  if (quitting || !window || window.isDestroyed() || !core?.model.getSession(session)) return;
+  // The user asked for the session: the terminal takes the keyboard.
+  sendSelect(window, { session, shown: true });
+}
+
+/** What the user looks at: the main window shown and focused, and the session its page shows. */
+function look(): LookState {
+  const window = mainWindow;
+  const visible = !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  return { selected: view.selected, focused: visible && view.focused && window.isFocused(), visible };
+}
+
+/** Shows a system notification (recorded instead under `MINDAL_TEST_NOTIFICATIONS=1`). */
+function showNotification(notice: Notice, release: () => void): unknown {
+  const click = (): void => {
+    release();
+    openFromNotification(notice.session);
+  };
+  if (testNotifications) {
+    const test = globalThis as { mindalTestNotifications?: Notice[]; mindalTestClicks?: (() => void)[] };
+    (test.mindalTestNotifications ??= []).push({ ...notice });
+    (test.mindalTestClicks ??= []).push(click);
+    return notice;
+  }
+  if (!Notification.isSupported()) {
+    release();
+    return notice;
+  }
+  const notification = new Notification({ title: notice.title, body: notice.body, silent: notice.silent });
+  notification.on('click', click);
+  // On Windows `close` also comes when the toast times out (`timedOut`) or the app is hidden
+  // (`applicationHidden`), while the notification stays in the Action Center and can still be
+  // clicked: it stays referenced then.
+  notification.on('close', ({ reason }) => {
+    if (reason !== 'timedOut' && reason !== 'applicationHidden') release();
+  });
+  notification.on('failed', release);
+  notification.show();
+  return notification;
+}
+
+/**
+ * The badge: the dock's (macOS) or the launcher's (Linux, where the desktop supports a count)
+ * number; on Windows the taskbar button's overlay icon, which the page draws.
+ */
+function setBadge(count: number): void {
+  if (testNotifications) (globalThis as { mindalTestBadge?: number }).mindalTestBadge = count;
+  if (process.platform !== 'win32') {
+    app.setBadgeCount(count);
+    return;
+  }
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (count === 0) window.setOverlayIcon(null, '');
+  else if (selectPage.ready) window.webContents.send(BADGE_CHANNEL, { count, text: badgeText(count) } satisfies BadgeMessage);
+}
+
+/** The badge the page drew: shown when it is still the badge's number. */
+function showBadgeImage(count: number, image: string, window: BrowserWindow | null): void {
+  if (process.platform !== 'win32' || !window || window !== mainWindow || window.isDestroyed() || attention?.badgeCount !== count) return;
+  window.setOverlayIcon(nativeImage.createFromDataURL(image), badgeDescription(count));
 }
 
 /** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
@@ -189,6 +323,7 @@ async function start(): Promise<void> {
       api: true,
       // The tests' shell (a command line used as is); the user's login shell otherwise.
       shellOverride: process.env.MINDAL_TEST_SHELL || undefined,
+      onSelect: selectInWindow,
       // Only once the socket is ours: a Mindal already serving this folder keeps its shim.
       beforeStart: () => {
         writeElectronCliShim(join(dataDir, 'bin'), dataDir);
@@ -208,6 +343,10 @@ async function start(): Promise<void> {
       windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
       popupMenu,
       confirmClose,
+      onViewState: (next, window) => {
+        if (window && window === mainWindow) view = next;
+      },
+      badgeImage: showBadgeImage,
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
@@ -216,7 +355,23 @@ async function start(): Promise<void> {
     // The unpackaged app has Electron's dock icon otherwise. `icon-mac.png` follows Apple's icon
     // grid (padding and shadow), so the icon is as large as the other apps' icons.
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(resourcePath('icon-mac.png'));
+    // The window's background follows the terminal theme (what a reload shows before the page paints).
+    core.model.subscribe((message) => {
+      if (message.event !== 'settings.changed' || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.setBackgroundColor(message.data.terminalTheme.background);
+    });
     mainWindow = openWindow();
+    const started = core;
+    attention = new AttentionWatch({
+      sessions: () => started.model.listSessions(),
+      workspaceName: (id) => started.model.getWorkspace(id)?.name,
+      settings: () => started.model.getSettings().values,
+      look,
+      show: showNotification,
+      setBadge,
+    });
+    const watch = attention;
+    core.model.subscribe((message) => watch.onEvent(message));
     tray = createTray({ show: showWindow, quit: () => app.quit() });
   } catch (error) {
     await failStart(error);

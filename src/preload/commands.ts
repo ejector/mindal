@@ -15,7 +15,13 @@ export type CommandName =
   | 'session.next'
   | 'session.previous'
   | 'session.number'
-  | 'session.nextAttention';
+  | 'session.nextAttention'
+  | 'session.split'
+  | 'pane.next'
+  | 'pane.previous'
+  | 'view.zoomIn'
+  | 'view.zoomOut'
+  | 'view.zoomReset';
 
 /** A menu command; `number` (1–9) is the session's position in the selected workspace. */
 export interface AppCommand {
@@ -30,6 +36,14 @@ export interface Shortcut extends AppCommand {
   mac: string;
   /** Accelerator on Windows and Linux. */
   other: string;
+  /** More keys the window takes for the command (the menu shows only the first), per OS. */
+  alternates?: { mac: readonly string[]; other: readonly string[] };
+  /**
+   * Off macOS the keys are the app's only while the window shows a split (as VS Code's split
+   * terminal keys); otherwise the program in the terminal gets them (Alt+Left/Right are word
+   * jumps in readline, zsh and fish).
+   */
+  splitOnly?: boolean;
 }
 
 export const SHORTCUTS: readonly Shortcut[] = [
@@ -42,6 +56,23 @@ export const SHORTCUTS: readonly Shortcut[] = [
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(
     (n): Shortcut => ({ command: 'session.number', number: n, label: `Session ${n}`, mac: `Cmd+${n}`, other: `Alt+${n}` }),
   ),
+  // The terminals' text size (not the sidebar's or the session bar's). Off macOS these take
+  // Ctrl+=, Ctrl+- (readline's undo) and Ctrl+0 from the programs, as the specification asks.
+  // Like VS Code, Zoom In takes Shift+= ("+") and the keypad's + too, Zoom Out the keypad's -.
+  {
+    command: 'view.zoomIn',
+    label: 'Zoom In',
+    mac: 'Cmd+=',
+    other: 'Ctrl+=',
+    alternates: { mac: ['Cmd+Shift+=', 'Cmd+numadd'], other: ['Ctrl+Shift+=', 'Ctrl+numadd'] },
+  },
+  { command: 'view.zoomOut', label: 'Zoom Out', mac: 'Cmd+-', other: 'Ctrl+-', alternates: { mac: ['Cmd+numsub'], other: ['Ctrl+numsub'] } },
+  { command: 'view.zoomReset', label: 'Actual Size', mac: 'Cmd+0', other: 'Ctrl+0' },
+  // Splits, with VS Code's split terminal keys: a new pane right of the selected session, and
+  // the focus moved to the next / previous pane (wrapping around).
+  { command: 'session.split', label: 'Split Session', mac: 'Cmd+\\', other: 'Ctrl+Shift+5' },
+  { command: 'pane.next', label: 'Focus Next Pane', mac: 'Alt+Cmd+Right', other: 'Alt+Right', splitOnly: true },
+  { command: 'pane.previous', label: 'Focus Previous Pane', mac: 'Alt+Cmd+Left', other: 'Alt+Left', splitOnly: true },
 ];
 
 /** Copy and paste (menu roles acting on the terminal's selection and the clipboard). */
@@ -58,11 +89,30 @@ export function acceleratorFor(entry: { mac: string; other: string }, platform: 
   return platform === 'darwin' ? entry.mac : entry.other;
 }
 
-/** Every app accelerator on `platform`: the shortcuts, copy, paste, reload, developer tools and quit. */
-export function appAccelerators(platform: string): string[] {
-  return [...SHORTCUTS, COPY_ACCELERATOR, PASTE_ACCELERATOR, RELOAD_ACCELERATOR, DEVTOOLS_ACCELERATOR, QUIT_ACCELERATOR].map(
-    (entry) => acceleratorFor(entry, platform),
-  );
+/** Every key of a shortcut on `platform`: its accelerator (the menu's), then its alternates. */
+export function shortcutAccelerators(shortcut: Shortcut, platform: string): string[] {
+  const alternates = shortcut.alternates === undefined ? [] : platform === 'darwin' ? shortcut.alternates.mac : shortcut.alternates.other;
+  return [acceleratorFor(shortcut, platform), ...alternates];
+}
+
+/**
+ * Whether a shortcut's keys are the app's on `platform`: always, but for a `splitOnly` one off
+ * macOS, which is the app's only while the window shows a split (`splitShown`).
+ */
+export function shortcutTaken(shortcut: Shortcut, platform: string, splitShown: boolean): boolean {
+  return platform === 'darwin' || shortcut.splitOnly !== true || splitShown;
+}
+
+/**
+ * Every app accelerator on `platform`: the shortcuts (alternates too), copy, paste, reload,
+ * developer tools and quit. Without a split shown (`splitShown` false) the `splitOnly` keys are
+ * left out off macOS; with it true, every key the menu may carry is listed.
+ */
+export function appAccelerators(platform: string, splitShown: boolean): string[] {
+  return [
+    ...SHORTCUTS.filter((shortcut) => shortcutTaken(shortcut, platform, splitShown)).flatMap((shortcut) => shortcutAccelerators(shortcut, platform)),
+    ...[COPY_ACCELERATOR, PASTE_ACCELERATOR, RELOAD_ACCELERATOR, DEVTOOLS_ACCELERATOR, QUIT_ACCELERATOR].map((entry) => acceleratorFor(entry, platform)),
+  ];
 }
 
 /** Checks a value received over IPC. */

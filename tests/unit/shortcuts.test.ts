@@ -31,6 +31,14 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(parseAccelerator('Alt+3')).toMatchObject({ alt: true, code: 'Digit3' });
     expect(parseAccelerator('Ctrl+Tab')).toMatchObject({ ctrl: true, code: 'Tab' });
     expect(parseAccelerator('F2')).toMatchObject({ ctrl: false, code: 'F2' });
+    expect(parseAccelerator('Cmd+=')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Equal' });
+    expect(parseAccelerator('Ctrl+-')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'Minus' });
+    expect(parseAccelerator('Cmd+numadd')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'NumpadAdd' });
+    expect(parseAccelerator('Ctrl+numsub')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'NumpadSubtract' });
+    expect(parseAccelerator('Ctrl+0')).toMatchObject({ ctrl: true, code: 'Digit0' });
+    expect(parseAccelerator('Cmd+\\')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Backslash' });
+    expect(parseAccelerator('Alt+Cmd+Right')).toEqual({ ctrl: false, shift: false, alt: true, meta: true, code: 'ArrowRight' });
+    expect(parseAccelerator('Alt+Left')).toEqual({ ctrl: false, shift: false, alt: true, meta: false, code: 'ArrowLeft' });
   });
 
   it('needs exactly the same modifiers', () => {
@@ -72,11 +80,30 @@ describe('commandFor', () => {
     expect(mac(key('BracketLeft', { metaKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
     expect(mac(key('Digit4', { metaKey: true }))).toEqual({ command: 'session.number', number: 4 });
     expect(mac(key('KeyJ', { metaKey: true }))).toEqual({ command: 'session.nextAttention' });
+    // The terminal's text size.
+    expect(mac(key('Equal', { metaKey: true }, '='))).toEqual({ command: 'view.zoomIn' });
+    expect(mac(key('Minus', { metaKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+    expect(mac(key('Digit0', { metaKey: true }))).toEqual({ command: 'view.zoomReset' });
+    // "Cmd +" as users press it (Shift+=), and the keypad's + and -, as in VS Code.
+    expect(mac(key('Equal', { metaKey: true, shiftKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+    expect(mac(key('NumpadAdd', { metaKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+    expect(mac(key('NumpadSubtract', { metaKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+    expect(mac(key('Minus', { metaKey: true, shiftKey: true }, '_'))).toBeNull();
     // The other platforms' keys are the program's on macOS.
     expect(mac(key('KeyT', { ctrlKey: true, shiftKey: true }))).toBeNull();
+    expect(mac(key('Equal', { ctrlKey: true }, '='))).toBeNull();
     expect(mac(key('Digit4', { altKey: true }))).toBeNull();
     // Copy and paste are menu roles, not window commands.
     expect(mac(key('KeyC', { metaKey: true }))).toBeNull();
+    // Splits: Cmd+\ (a physical key: any layout), and the pane keys with or without a split.
+    expect(mac(key('Backslash', { metaKey: true }, '\\'))).toEqual({ command: 'session.split' });
+    for (const split of [false, true]) {
+      expect(commandFor(key('ArrowRight', { metaKey: true, altKey: true }, 'ArrowRight'), 'darwin', split)).toEqual({ command: 'pane.next' });
+      expect(commandFor(key('ArrowLeft', { metaKey: true, altKey: true }, 'ArrowLeft'), 'darwin', split)).toEqual({ command: 'pane.previous' });
+      // Alt+Left/Right without ⌘ are the program's on macOS (word jumps).
+      expect(commandFor(key('ArrowRight', { altKey: true }, 'ArrowRight'), 'darwin', split)).toBeNull();
+    }
+    expect(mac(key('ArrowRight', { metaKey: true }, 'ArrowRight'))).toBeNull();
   });
 
   it('maps the design doc table on Windows and Linux', () => {
@@ -89,10 +116,39 @@ describe('commandFor', () => {
       expect(other(key('Tab', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
       expect(other(key('Digit9', { altKey: true }))).toEqual({ command: 'session.number', number: 9 });
       expect(other(key('KeyJ', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.nextAttention' });
+      expect(other(key('Equal', { ctrlKey: true }, '='))).toEqual({ command: 'view.zoomIn' });
+      expect(other(key('Minus', { ctrlKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+      expect(other(key('Digit0', { ctrlKey: true }))).toEqual({ command: 'view.zoomReset' });
+      expect(other(key('Equal', { ctrlKey: true, shiftKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+      expect(other(key('NumpadAdd', { ctrlKey: true }, '+'))).toEqual({ command: 'view.zoomIn' });
+      expect(other(key('NumpadSubtract', { ctrlKey: true }, '-'))).toEqual({ command: 'view.zoomOut' });
+      expect(other(key('NumpadAdd', {}, '+'))).toBeNull();
+      expect(other(key('Equal', { metaKey: true }, '='))).toBeNull();
+      expect(other(key('Digit0', { altKey: true }))).toBeNull();
       // Ctrl+<letter> belongs to the program.
       expect(other(key('KeyT', { ctrlKey: true }))).toBeNull();
       expect(other(key('KeyW', { ctrlKey: true }))).toBeNull();
       expect(other(key('KeyT', { metaKey: true }))).toBeNull();
+      // Splits: Ctrl+Shift+5 (Shift gives `%`: the physical key matches).
+      expect(other(key('Digit5', { ctrlKey: true, shiftKey: true }, '%'))).toEqual({ command: 'session.split' });
+      expect(other(key('Backslash', { ctrlKey: true }, '\\'))).toBeNull();
+    }
+  });
+
+  it('takes Alt+Left/Right on Windows and Linux only while a split is shown', () => {
+    for (const platform of ['linux', 'win32']) {
+      const right = key('ArrowRight', { altKey: true }, 'ArrowRight');
+      const left = key('ArrowLeft', { altKey: true }, 'ArrowLeft');
+      expect(commandFor(right, platform, true)).toEqual({ command: 'pane.next' });
+      expect(commandFor(left, platform, true)).toEqual({ command: 'pane.previous' });
+      expect(commandFor(right, platform, false)).toBeNull();
+      expect(commandFor(left, platform)).toBeNull();
+      // The other keys do not depend on the split.
+      expect(commandFor(key('Digit5', { ctrlKey: true, shiftKey: true }, '%'), platform, false)).toEqual({ command: 'session.split' });
+      expect(commandFor(key('Tab', { ctrlKey: true }), platform, true)).toEqual({ command: 'session.next' });
+      // Plain arrows and Ctrl+Alt+arrows stay the program's.
+      expect(commandFor(key('ArrowRight', {}, 'ArrowRight'), platform, true)).toBeNull();
+      expect(commandFor(key('ArrowRight', { altKey: true, ctrlKey: true }, 'ArrowRight'), platform, true)).toBeNull();
     }
   });
 });
@@ -112,15 +168,46 @@ describe('isAppShortcut', () => {
     expect(isAppShortcut(key('Tab', { ctrlKey: true }), 'linux')).toBe(true);
     expect(isAppShortcut(key('Digit1', { altKey: true }), 'win32')).toBe(true);
     expect(isAppShortcut(key('KeyR', { ctrlKey: true, shiftKey: true }), 'win32')).toBe(true);
+    // The zoom keys: xterm.js does not send them (Ctrl+- is readline's undo otherwise).
+    expect(isAppShortcut(key('Minus', { ctrlKey: true }, '-'), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Equal', { ctrlKey: true }, '='), 'win32')).toBe(true);
+    expect(isAppShortcut(key('Digit0', { ctrlKey: true }), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Equal', { ctrlKey: true, shiftKey: true }, '+'), 'linux')).toBe(true);
+    expect(isAppShortcut(key('NumpadAdd', { ctrlKey: true }, '+'), 'win32')).toBe(true);
+    expect(isAppShortcut(key('NumpadSubtract', { ctrlKey: true }, '-'), 'linux')).toBe(true);
+    expect(isAppShortcut(key('NumpadAdd', {}, '+'), 'linux')).toBe(false);
+    expect(isAppShortcut(key('Minus', {}, '-'), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyC', { ctrlKey: true }), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyR', { ctrlKey: true }), 'linux')).toBe(false);
     expect(isAppShortcut(key('Tab'), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyB', { altKey: true }), 'linux')).toBe(false);
+    expect(isAppShortcut(key('Digit5', { ctrlKey: true, shiftKey: true }, '%'), 'win32')).toBe(true);
+  });
+
+  it('lets Alt+Left/Right through to the menu on Windows and Linux only while a split is shown', () => {
+    for (const platform of ['linux', 'win32']) {
+      for (const code of ['ArrowLeft', 'ArrowRight']) {
+        const alt = key(code, { altKey: true }, code);
+        expect(isAppShortcut(alt, platform, true)).toBe(true);
+        // Without a split xterm.js sends them to the program (word jumps).
+        expect(isAppShortcut(alt, platform, false)).toBe(false);
+        expect(isAppShortcut(alt, platform)).toBe(false);
+      }
+    }
+    // On macOS the pane keys carry ⌘, the app's always; Alt+arrows alone are the program's.
+    expect(isAppShortcut(key('ArrowRight', { altKey: true, metaKey: true }, 'ArrowRight'), 'darwin', false)).toBe(true);
+    expect(isAppShortcut(key('ArrowRight', { altKey: true }, 'ArrowRight'), 'darwin', true)).toBe(false);
   });
 
   it('covers every command and copy/paste on each platform', () => {
-    expect(appAccelerators('darwin')).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9']));
-    expect(appAccelerators('linux')).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9']));
+    expect(appAccelerators('darwin', true)).toEqual(expect.arrayContaining(['Cmd+C', 'Cmd+V', 'Cmd+J', 'Cmd+9', 'Cmd+=', 'Cmd+-', 'Cmd+0']));
+    expect(appAccelerators('linux', true)).toEqual(expect.arrayContaining(['Ctrl+Shift+C', 'Ctrl+Shift+V', 'Ctrl+Shift+J', 'Alt+9', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0']));
+    expect(appAccelerators('darwin', true)).toEqual(expect.arrayContaining(['Cmd+\\', 'Alt+Cmd+Right', 'Alt+Cmd+Left']));
+    expect(appAccelerators('darwin', false)).toEqual(expect.arrayContaining(['Alt+Cmd+Right', 'Alt+Cmd+Left']));
+    expect(appAccelerators('linux', true)).toEqual(expect.arrayContaining(['Ctrl+Shift+5', 'Alt+Right', 'Alt+Left']));
+    expect(appAccelerators('linux', false)).toContain('Ctrl+Shift+5');
+    expect(appAccelerators('linux', false)).not.toContain('Alt+Right');
+    expect(appAccelerators('win32', false)).not.toContain('Alt+Left');
   });
 });
 
@@ -139,6 +226,8 @@ describe('isAppCommand', () => {
     expect(isAppCommand({ command: 'session.new' })).toBe(true);
     expect(isAppCommand({ command: 'session.number', number: 3 })).toBe(true);
     expect(isAppCommand({ command: 'session.number' })).toBe(false);
+    expect(isAppCommand({ command: 'view.zoomIn' })).toBe(true);
+    expect(isAppCommand({ command: 'view.zoomReset', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);
     expect(isAppCommand({ command: 'session.new', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'app.quit' })).toBe(false);
@@ -226,7 +315,7 @@ describe('menuTemplate', () => {
       expect(accelerators).toContain('Ctrl+Shift+Q');
       expect(accelerators.filter((a) => /^(Ctrl|Control|CommandOrControl|CmdOrCtrl)\+[A-Z]$/i.test(a))).toEqual([]);
       // Every accelerator is one the terminal lets through to the menu (or a function key).
-      const appKeys = appAccelerators(platform);
+      const appKeys = appAccelerators(platform, true);
       expect(accelerators.filter((a) => !appKeys.includes(a) && !/^F\d+$/.test(a))).toEqual([]);
     });
   }

@@ -189,6 +189,8 @@ describe('parseArgs', () => {
       'session rename',
       'session move',
       'session close',
+      'session unsplit',
+      'session select',
       'status set',
       'bar set',
       'bar show',
@@ -249,7 +251,7 @@ describe('exit codes', () => {
     expect(exitCodeFor('not_found')).toBe(3);
     expect(exitCodeFor('ambiguous')).toBe(3);
     expect(exitCodeFor('not_running')).toBe(4);
-    for (const code of ['timeout', 'exited', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
+    for (const code of ['timeout', 'exited', 'no_window', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
   });
 });
 
@@ -303,7 +305,7 @@ describe('formatting', () => {
 
   it('lists workspaces and sessions, nothing for empty lists', () => {
     expect(formatWorkspaces([])).toBeNull();
-    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
+    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'], splits: [] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
     expect(formatSessions([], new Map())).toBeNull();
     const session: Session = {
       id: 's_a',
@@ -313,12 +315,16 @@ describe('formatting', () => {
       mode: 'exec',
       exec: 'false',
       owner: 'user',
+      parent: null,
+      folded: false,
       userInput: 'unlocked',
       state: 'exited',
       exitCode: 1,
       title: 'a\ttitle',
       status: { state: 'blocked', msg: 'needs input', at: 0 },
       bar: [],
+      split: null,
+      splitPlace: null,
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');

@@ -161,6 +161,15 @@ describe('Persistence state', () => {
       { ...good, sessions: [{ ...good.sessions[0], name: '  ' }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], cwd: 'relative/dir' }, good.sessions[1]] },
       { ...good, sessions: [good.sessions[0], { ...good.sessions[1], name: good.sessions[0].name }] },
+      // The tree's fields: a parent must look like a session ID, folded must be a boolean.
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], parent: '../x' }] },
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], parent: 5 }] },
+      { ...good, sessions: [{ ...good.sessions[0], folded: 'yes' }, good.sessions[1]] },
+      // The restore fields: a line and an absolute folder, a Claude session UUID.
+      { ...good, sessions: [{ ...good.sessions[0], restoreLine: 'claude' }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: '', cwd: '/w' } }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: 'claude', cwd: 'w' } }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], claudeSession: 'nope' }, good.sessions[1]] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -184,6 +193,180 @@ describe('Persistence state', () => {
     const parsed = parseSavedState(raw);
     expect(parsed.sessions.map((s) => s.id)).toEqual(state.sessions.map((s) => s.id));
     expect(parsed.retiredIds).toEqual([]);
+  });
+});
+
+describe('Persistence session tree', () => {
+  const saved = (id: string, workspace: string, extra: Record<string, unknown> = {}) => ({
+    id, workspace, name: `n-${id}`, cwd: '/w', mode: 'shell', exec: null, owner: 'user', userInput: 'unlocked', state: 'running', exitCode: null, title: '', ...extra,
+  });
+
+  it('loads a 0.1.1 state.json (no parent, no folded) unchanged: top-level, unfolded, in its order', () => {
+    const file = {
+      version: 1,
+      workspaces: [{ id: 'ws_aaaa', name: 'w', cwd: '/w', sessions: ['s_bbbb', 's_aaaa', 's_cccc'] }],
+      sessions: [saved('s_aaaa', 'ws_aaaa', { owner: 's_bbbb', userInput: 'locked' }), saved('s_bbbb', 'ws_aaaa'), saved('s_cccc', 'ws_aaaa')],
+      retiredIds: ['s_dddd'],
+    };
+    const state = parseSavedState(file);
+    expect(state.workspaces[0]!.sessions).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
+    expect(state.sessions.map((s) => [s.id, s.parent, s.folded, s.owner])).toEqual([
+      ['s_bbbb', null, false, 'user'],
+      ['s_aaaa', null, false, 's_bbbb'],
+      ['s_cccc', null, false, 'user'],
+    ]);
+    const model = new Model({ defaultCwd: '/w' });
+    model.load(state);
+    expect(model.listSessions().map((s) => s.id)).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
+  });
+
+  it('drops a parent that is unknown, in another workspace or after the child, re-sorts into pre-order and unfolds a session without children', () => {
+    const file = {
+      version: 1,
+      workspaces: [
+        { id: 'ws_aaaa', name: 'w', cwd: '/w', sessions: ['s_aaaa', 's_bbbb', 's_a1a1', 's_cccc', 's_dddd', 's_eeee'] },
+        { id: 'ws_bbbb', name: 'o', cwd: '/w', sessions: ['s_ffff'] },
+      ],
+      sessions: [
+        saved('s_aaaa', 'ws_aaaa', { folded: true }),
+        saved('s_bbbb', 'ws_aaaa', { folded: true }), // no children: unfolded
+        saved('s_a1a1', 'ws_aaaa', { parent: 's_aaaa' }), // kept: moves up under s_aaaa
+        saved('s_cccc', 'ws_aaaa', { parent: 's_zzzz' }), // unknown parent
+        saved('s_dddd', 'ws_aaaa', { parent: 's_eeee' }), // parent after the child
+        saved('s_eeee', 'ws_aaaa', { parent: 's_ffff' }), // parent in another workspace
+        saved('s_ffff', 'ws_bbbb', { parent: null, folded: false }),
+      ],
+    };
+    const state = parseSavedState(file);
+    expect(state.workspaces[0]!.sessions).toEqual(['s_aaaa', 's_a1a1', 's_bbbb', 's_cccc', 's_dddd', 's_eeee']);
+    expect(state.sessions.map((s) => [s.id, s.parent, s.folded])).toEqual([
+      ['s_aaaa', null, true],
+      ['s_a1a1', 's_aaaa', false],
+      ['s_bbbb', null, false],
+      ['s_cccc', null, false],
+      ['s_dddd', null, false],
+      ['s_eeee', null, false],
+      ['s_ffff', null, false],
+    ]);
+  });
+
+  it('saves parent and folded and reads them back', () => {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    model.createSession({ workspace: ws.id, parent: a.id });
+    model.foldSession({ session: a.id, folded: true });
+    const state = model.exportState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.sessions.map((s: { parent: unknown; folded: unknown }) => [s.parent, s.folded])).toEqual([
+      [null, true],
+      [a.id, false],
+    ]);
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+  });
+});
+
+describe('Persistence splits', () => {
+  const saved = (id: string, workspace: string) => ({
+    id, workspace, name: `n-${id}`, cwd: '/w', mode: 'shell', exec: null, owner: 'user', userInput: 'unlocked', state: 'running', exitCode: null, title: '',
+  });
+  const file = (splits: unknown, extra: Record<string, unknown> = {}) => ({
+    version: 1,
+    workspaces: [
+      { id: 'ws_aaaa', name: 'w', cwd: '/w', sessions: ['s_aaaa', 's_bbbb', 's_cccc', 's_dddd'], splits },
+      { id: 'ws_bbbb', name: 'o', cwd: '/w', sessions: ['s_eeee'] },
+    ],
+    sessions: ['s_aaaa', 's_bbbb', 's_cccc', 's_dddd'].map((id) => saved(id, 'ws_aaaa')).concat(saved('s_eeee', 'ws_bbbb')),
+    ...extra,
+  });
+
+  it('loads a 0.2.0 state.json (no splits) unchanged, with no splits', () => {
+    const state = parseSavedState(file(undefined));
+    expect(state.workspaces.map((w) => w.splits)).toEqual([[], []]);
+    expect(state).not.toHaveProperty('retiredSplitIds');
+    const model = new Model({ defaultCwd: '/w' });
+    model.load(state);
+    expect(model.listSessions().map((s) => [s.split, s.splitPlace])).toEqual(Array(5).fill([null, null]));
+  });
+
+  it('saves splits and the ended split IDs and reads them back', () => {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    const b = model.createSession({ workspace: ws.id, splitOf: a.id });
+    const c = model.createSession({ workspace: ws.id, splitOf: b.id });
+    model.resizeSplit({ split: b.split, sizes: [2, 1, 1] });
+    const d = model.createSession({ workspace: ws.id });
+    const e = model.createSession({ workspace: ws.id, splitOf: d.id });
+    model.closeSession({ session: e.id });
+    const state = model.exportState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.workspaces[0].splits).toEqual([{ id: b.split, sessions: [a.id, b.id, c.id], sizes: [0.5, 0.25, 0.25] }]);
+    expect(raw.retiredSplitIds).toEqual([e.split]);
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+  });
+
+  it('drops missing, foreign and repeated sessions from splits, and splits left with fewer than 2', () => {
+    const state = parseSavedState(
+      file([
+        { id: 'sp_aaaa', sessions: ['s_aaaa', 's_zzzz', 's_bbbb', 's_aaaa'], sizes: [1, 1, 2, 1] }, // missing and repeated
+        { id: 'sp_bbbb', sessions: ['s_bbbb', 's_cccc', 's_dddd'], sizes: [1, 1, 1] }, // s_bbbb is in sp_aaaa
+        { id: 'sp_cccc', sessions: ['s_eeee', 's_cccc'], sizes: [1, 1] }, // s_eeee is foreign: one left
+        { id: 'sp_aaaa', sessions: ['s_cccc', 's_dddd'], sizes: [1, 1] }, // a repeated split ID
+      ]),
+    );
+    expect(state.workspaces[0]!.splits).toEqual([
+      { id: 'sp_aaaa', sessions: ['s_aaaa', 's_bbbb'], sizes: [1 / 3, 2 / 3] },
+      { id: 'sp_bbbb', sessions: ['s_cccc', 's_dddd'], sizes: [0.5, 0.5] },
+    ]);
+  });
+
+  it('makes bad widths equal and drops splits of a wrong shape, never treating the file as corrupt', () => {
+    const state = parseSavedState(
+      file(
+        [
+          { id: 'sp_aaaa', sessions: ['s_aaaa', 's_bbbb'], sizes: [1, 0] }, // not above 0
+          { id: 'sp_bbbb', sessions: ['s_cccc', 's_dddd'], sizes: [1] }, // wrong length
+          'nonsense',
+          { id: 'bad', sessions: ['s_aaaa', 's_bbbb'], sizes: [1, 1] }, // not an sp_ ID
+          { id: 'sp_cccc', sessions: 's_aaaa', sizes: [1, 1] },
+        ],
+        { retiredSplitIds: ['sp_dddd', 's_aaaa', 7] },
+      ),
+    );
+    expect(state.workspaces[0]!.splits).toEqual([
+      { id: 'sp_aaaa', sessions: ['s_aaaa', 's_bbbb'], sizes: [0.5, 0.5] },
+      { id: 'sp_bbbb', sessions: ['s_cccc', 's_dddd'], sizes: [0.5, 0.5] },
+    ]);
+    expect(state.retiredSplitIds).toEqual(['sp_dddd']);
+    expect(parseSavedState(file('not an array')).workspaces[0]!.splits).toEqual([]);
+  });
+});
+
+describe('Persistence restore lines', () => {
+  it('saves a restore line and a Claude session id and reads them back; a file without them has none', () => {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id });
+    const b = model.createSession({ workspace: ws.id });
+    const id = '11111111-2222-4333-8444-555555555555';
+    model.setRestoreLine(a.id, { line: 'claude --model opus "x"', cwd: '/w/p' });
+    model.setClaudeSession(a.id, id);
+    const state = model.exportState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.sessions[0]).toMatchObject({ restoreLine: { line: 'claude --model opus "x"', cwd: '/w/p' }, claudeSession: id });
+    expect(Object.keys(raw.sessions[1])).not.toContain('restoreLine');
+    expect(Object.keys(raw.sessions[1])).not.toContain('claudeSession');
+    const loaded = persistence.load();
+    expect(loaded).toEqual({ kind: 'loaded', state });
+    if (loaded.kind !== 'loaded') return;
+    expect(loaded.state.sessions.find((s) => s.id === b.id)).not.toHaveProperty('restoreLine');
   });
 });
 

@@ -192,12 +192,12 @@ describe('app.resumeClaude', () => {
   it('a typing error is logged, not thrown', async () => {
     const { core, bridge, workspace } = await setup();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const dispatch = vi.spyOn(core, 'dispatch').mockRejectedValue(new Error('boom'));
+    const typeLine = vi.spyOn(core, 'typeLine').mockRejectedValue(new Error('boom'));
     try {
       await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
       await vi.waitFor(() => expect(log).toHaveBeenCalled());
     } finally {
-      dispatch.mockRestore();
+      typeLine.mockRestore();
       log.mockRestore();
     }
   });
