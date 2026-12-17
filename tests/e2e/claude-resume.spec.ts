@@ -3,7 +3,10 @@
 // (`CLAUDE_CONFIG_DIR`, never the real `~/.claude`) and `claude` is a fake script on PATH that
 // prints a marker (`New` runs it without arguments). A click on a workspace's menu opens a new session that runs the command; a click
 // on a session's menu types into an idle shell, and opens a new session when a program runs; an
-// already open Claude session (its id reported through `mindal bar report`) is switched to.
+// already open Claude session (its id reported through `mindal bar report`) is switched to. The
+// menu opens at once with `Loading…` in the submenu: `MINDAL_TEST_CLAUDE_SESSIONS_GATE` holds the
+// listing back until the test creates the gate file, and the rows then replace it in the open
+// submenu.
 import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -93,8 +96,17 @@ interface Prepared extends LaunchedApp {
  * The app with page-drawn menus, a fake `claude` first on PATH, a temp Claude config folder with
  * three sessions of the workspace `proj` (when `history`), and the workspace `proj` itself.
  */
-async function prepare({ history = true, more }: { history?: boolean; more?: (configDir: string, project: string) => void } = {}): Promise<Prepared> {
-  root = tempDir('mindal-resume-');
+async function prepare({
+  history = true,
+  more,
+  gate,
+}: {
+  history?: boolean;
+  more?: (configDir: string, project: string) => void;
+  /** The listing waits until this file exists (`MINDAL_TEST_CLAUDE_SESSIONS_GATE`). */
+  gate?: string;
+} = {}): Promise<Prepared> {
+  root ??= tempDir('mindal-resume-');
   const project = join(root, 'proj');
   const bin = join(root, 'bin');
   const configDir = join(root, 'claude');
@@ -116,6 +128,7 @@ async function prepare({ history = true, more }: { history?: boolean; more?: (co
       MINDAL_TEST_PAGE_MENU: '1',
       CLAUDE_CONFIG_DIR: configDir,
       PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+      ...(gate ? { MINDAL_TEST_CLAUDE_SESSIONS_GATE: gate } : {}),
     },
   });
   await readySelectedSession(launched);
@@ -141,10 +154,14 @@ async function rightClickSession(window: Page, name: string): Promise<void> {
   await expect(submenuRow(window)).toBeVisible();
 }
 
-/** Opens the submenu by hover and waits for it. */
+/** The submenu's `Loading…` row (shown until main's rows arrive). */
+const loadingRow = (window: Page) => submenu(window).locator('.menu-entry', { hasText: /^Loading…$/ });
+
+/** Opens the submenu by hover and waits for it and for main's rows (no `Loading…`). */
 async function openByHover(window: Page): Promise<void> {
   await submenuRow(window).hover();
   await expect(submenu(window)).toBeVisible();
+  await expect(loadingRow(window)).toHaveCount(0);
 }
 
 async function clickClaude(window: Page, title: string): Promise<void> {
@@ -205,8 +222,7 @@ test('the submenu opens by keys and by hover, a diagonal move keeps it, and it s
 
   // Hover: the submenu opens after a short wait; newest first, with ages.
   await rightClickWorkspace(window, 'proj');
-  await submenuRow(window).hover();
-  await expect(submenu(window)).toBeVisible();
+  await openByHover(window);
   expect(await submenuLabels(window)).toEqual(['New', 'Write the docs · 30m ago', 'Fix the login bug · 2h ago', 'Refactor the parser · 3d ago']);
   await expect(contextMenu(window).locator('.menu-entry.menu-submenu .menu-label')).toHaveText('Claude Sessions');
   await screenshot(window, 'claude-resume-submenu');
@@ -234,6 +250,83 @@ test('the submenu opens by keys and by hover, a diagonal move keeps it, and it s
   // Staying on the sibling row past the delay closes it.
   await window.mouse.move(middle(siblingBox).x, middle(siblingBox).y, { steps: 3 });
   await expect(submenu(window)).toHaveCount(0);
+  await window.keyboard.press('Escape');
+});
+
+test('the menu opens at once with Loading… in the submenu, and the rows replace it while it is open', async () => {
+  root = tempDir('mindal-resume-');
+  const gate = join(root, 'gate');
+  const { window, dataDir, workspace } = await prepare({ gate });
+  // The listing is held back: the menu is shown all the same.
+  await rightClickWorkspace(window, 'proj');
+  await submenuRow(window).hover();
+  await expect(submenu(window)).toBeVisible();
+  expect(await submenuLabels(window)).toEqual(['New', 'Loading…']);
+  await expect(loadingRow(window)).toHaveClass(/disabled/);
+  await expect(submenu(window).locator('.menu-separator')).toHaveCount(1);
+  await screenshot(window, 'claude-loading');
+  // Still loading a while later: there is no time limit.
+  await staysFor(500, () => expect(loadingRow(window)).toHaveCount(1));
+
+  // The listing goes on: the rows replace `Loading…` in the open submenu.
+  writeFileSync(gate, '');
+  await expect.poll(() => submenuLabels(window)).toEqual(['New', 'Write the docs · 30m ago', 'Fix the login bug · 2h ago', 'Refactor the parser · 3d ago']);
+  await expect(submenu(window)).toBeVisible();
+  await screenshot(window, 'claude-loading-rows');
+
+  // A row picked resumes as usual.
+  if (windows) {
+    await window.keyboard.press('Escape');
+    return;
+  }
+  const before = await sessionIds(dataDir);
+  await clickClaude(window, 'Fix the login bug');
+  const added = await addedSession(dataDir, before);
+  expect(added.workspace).toBe(workspace.id);
+  await expectTerminalText(window, added.id, new RegExp(`FAKE-CLAUDE resumed ${FIRST}`));
+});
+
+test('a submenu on the left of its menu stays there, under the pointer, when the rows arrive', async () => {
+  root = tempDir('mindal-resume-');
+  const gate = join(root, 'gate');
+  const { window } = await prepare({ gate });
+  // The widest sidebar (the terminal keeps 300 px), and the menu opened at its right edge: no room
+  // for the submenu on the menu's right.
+  const sash = (await window.locator('#sidebar-sash').boundingBox())!;
+  const width = await window.evaluate(() => document.documentElement.clientWidth);
+  await window.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2);
+  await window.mouse.down();
+  await window.mouse.move(width - 250, sash.y + sash.height / 2, { steps: 5 });
+  await window.mouse.up();
+  const row = (await workspaceGroup(window, 'proj').locator('.workspace-row').boundingBox())!;
+  expect(row.x + row.width).toBeGreaterThan(width - 320);
+  await window.mouse.click(row.x + row.width - 8, row.y + row.height / 2, { button: 'right' });
+  await expect(contextMenu(window)).toBeVisible();
+  await submenuRow(window).hover();
+  await expect(submenu(window)).toBeVisible();
+  const parent = (await contextMenu(window).boundingBox())!;
+  const left = (await submenu(window).boundingBox())!;
+  // On the left: its right edge overlaps the menu's left edge.
+  expect(left.x + left.width).toBeLessThan(parent.x + 10);
+
+  // The pointer rests on `Loading…` while the rows arrive.
+  const loading = (await loadingRow(window).boundingBox())!;
+  const pointer = { x: loading.x + loading.width / 2, y: loading.y + loading.height / 2 };
+  await window.mouse.move(pointer.x, pointer.y, { steps: 3 });
+  writeFileSync(gate, '');
+  await expect(submenu(window).locator('.menu-entry')).toHaveCount(4);
+  await staysFor(HOVER_DELAY_MS * 2, () => expect(submenu(window)).toBeVisible());
+  const filled = (await submenu(window).boundingBox())!;
+  // The same side: the right edge still next to the menu's left edge, grown to the left.
+  expect(Math.abs(filled.x + filled.width - (left.x + left.width))).toBeLessThanOrEqual(1);
+  expect(filled.width).toBeGreaterThanOrEqual(left.width);
+  expect(filled.y).toBeCloseTo(left.y, 0);
+  // The pointer is still inside the submenu.
+  expect(pointer.x).toBeGreaterThan(filled.x);
+  expect(pointer.x).toBeLessThan(filled.x + filled.width);
+  expect(pointer.y).toBeGreaterThan(filled.y);
+  expect(pointer.y).toBeLessThan(filled.y + filled.height);
+  await screenshot(window, 'claude-loading-left');
   await window.keyboard.press('Escape');
 });
 
@@ -393,6 +486,7 @@ test('a long list is as tall as ten rows, scrolls by the wheel, and keys bring t
   await expect(submenuRow(window)).toHaveClass(/active/);
   await window.keyboard.press('ArrowRight');
   await expect(submenu(window)).toBeVisible();
+  await expect(submenu(window).locator('.menu-entry')).toHaveCount(total + 1);
   await window.keyboard.press('End');
   const last = submenu(window).locator('.menu-entry').last();
   await expect(last).toHaveClass(/active/);

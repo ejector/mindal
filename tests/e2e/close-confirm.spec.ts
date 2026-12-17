@@ -1,9 +1,9 @@
 // Closing a workspace from the window always asks; closing a session asks while a program runs in
 // it, an idle shell closes at once (the × buttons, the Close Session shortcut, the sidebar's
-// context menu). The CLI never asks. The native question is replaced in main through `app.evaluate`, as in
-// `lifecycle.spec.ts`. The sidebar's context menu is tested as the page draws it
-// (`MINDAL_TEST_PAGE_MENU=1` on macOS too), and on macOS as a native menu with `Menu.popup`
-// replaced in main.
+// context menu). The CLI never asks. The native question is replaced in main through
+// `app.evaluate`, as in `lifecycle.spec.ts`. The page draws the sidebar's context menu on every
+// OS: its tests run with `MINDAL_TEST_PAGE_MENU=1` (the page menu, which they use too, then shows
+// on macOS as well), and one test checks it on macOS without that switch (the app menu native).
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
@@ -509,20 +509,13 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
   });
 });
 
-/** What the replaced `Menu.prototype.popup` records and does (in main). */
-interface PopupStub {
-  popups?: string[][];
-  /** The label of the item it clicks (null: none). */
-  pick?: string | null;
-  /** Whether it calls the close callback before the item's click. */
-  callbackFirst?: boolean;
-}
-
-test('on macOS the context menu is a native menu', async () => {
-  test.skip(!mac, 'the page draws the context menu off macOS');
+test('on macOS the context menu is drawn by the page', async () => {
+  test.skip(!mac, 'the page draws the app menu off macOS: the menu tests above cover it');
   const launch = await launchAsking();
   const { app, window, dataDir } = launch;
   const shell = await readySelectedSession(launch);
+  // The app menu stays native: the page draws no title bar menu.
+  await expect(window.locator('.titlebar-menu-top')).toHaveCount(0);
   for (const name of ['other', 'third']) {
     await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', name]);
     await expect(sessionRow(window, name)).toBeVisible();
@@ -530,42 +523,26 @@ test('on macOS the context menu is a native menu', async () => {
   await sessionRow(window, 'shell').click();
   await expect(terminalFocused(window)).toHaveCount(1);
   await stubQuestion(app, null);
-  // The native popup records its labels, clicks the item `pick` names and closes, in either order.
-  await app.evaluate(({ Menu }) => {
-    const g = globalThis as PopupStub;
-    g.popups = [];
-    Menu.prototype.popup = function (this: Electron.Menu, options?: Electron.PopupOptions) {
-      g.popups!.push(this.items.map((item) => (item.type === 'separator' ? '-' : item.label)));
-      const click = () => (this.items.find((item) => item.label === g.pick)?.click as (() => void) | undefined)?.();
-      if (g.callbackFirst) {
-        options?.callback?.();
-        click();
-      } else {
-        click();
-        options?.callback?.();
-      }
-    };
-  });
-  const stubPopup = (pick: string | null, callbackFirst: boolean) =>
-    app.evaluate((_, [pick, callbackFirst]) => Object.assign(globalThis as PopupStub, { pick, callbackFirst }), [pick, callbackFirst] as const);
-  const popups = () => app.evaluate(() => (globalThis as PopupStub).popups);
 
-  // Ctrl+click is the secondary click: it shows the menu and leaves the focus and the selection.
-  await stubPopup(null, false);
+  // Ctrl+click is the secondary click: it shows the menu and leaves the selection.
   await sessionRow(window, 'other').locator('.session-name').click({ modifiers: ['Control'] });
-  await expect.poll(popups).toEqual([['Rename…', 'Split Session', 'Close Session', '-', 'Claude Sessions']]);
-  await expect(terminalFocused(window)).toHaveCount(1);
-  await expect(window.locator('.sidebar-list')).not.toBeFocused();
+  await expect(contextMenu(window)).toBeVisible();
+  expect(await contextLabels(window)).toEqual(['Rename…', 'Split Session', 'Close Session', 'Claude Sessions']);
+  await expect(sessionRow(window, 'other')).toHaveClass(/context-target/);
   expect(await selectedSession(window)).toBe(shell);
+  await screenshot(window, 'context-menu-macos');
+  await window.keyboard.press('Escape');
+  await expect(contextMenu(window)).toHaveCount(0);
+  await expect(terminalFocused(window)).toHaveCount(1);
 
-  // Close Session runs whichever of the click and the close callback comes first.
-  await stubPopup('Close Session', false);
-  await sessionRow(window, 'other').locator('.session-name').click({ button: 'right' });
+  // A right-click shows it too, and its item runs: an idle shell closes without a question.
+  await rightClickSession(window, 'other');
+  await contextItem(window, 'Close Session').click();
   await expect(sessionRow(window, 'other')).toHaveCount(0);
-  await stubPopup('Close Session', true);
-  await sessionRow(window, 'third').locator('.session-name').click({ button: 'right' });
+  await sessionRow(window, 'third').locator('.session-name').click({ modifiers: ['Control'] });
+  await contextItem(window, 'Close Session').click();
   await expect(sessionRow(window, 'third')).toHaveCount(0);
-  expect(await popups()).toHaveLength(3);
   await expect(contextMenu(window)).toHaveCount(0);
   expect(await sessionNames(dataDir)).toEqual(['shell']);
+  expect(await asked(app)).toEqual([]);
 });

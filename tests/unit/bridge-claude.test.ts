@@ -8,7 +8,7 @@ import { clearClaudeSessionCache } from '../../src/core/claude-sessions';
 import { startCore, type Core } from '../../src/core/core';
 import type { ProcessEntry } from '../../src/core/process-table';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
-import { WindowBridge } from '../../src/main/bridge';
+import { fileGate, WindowBridge } from '../../src/main/bridge';
 
 class FakePty implements PtyProcess {
   static nextPid = 4242;
@@ -157,6 +157,52 @@ describe('app.claudeSessions', () => {
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
     expect(rows.find((r) => r.id === B)!.open).toBeNull();
+  });
+
+  it('answers only once its gate opens (the tests\' slow listing)', async () => {
+    const { bridge, core, workspace, cwd } = await setup();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const gated = new WindowBridge({
+      core,
+      sendEvent: () => {},
+      sendOutput: () => {},
+      pickFolder: async () => null,
+      claudeSessionsGate: () => gate,
+    });
+    bridges.push(gated);
+    let answered = false;
+    const answer = gated.invoke('app.claudeSessions', { workspace: workspace.id }).then((rows) => ((answered = true), rows as Rows));
+    // The same listing without a gate answers, and the queued work after it runs: the gate still
+    // holds the gated one back.
+    await bridge.invoke('app.claudeSessions', { workspace: workspace.id });
+    for (let i = 0; i < 10; i++) await new Promise(setImmediate);
+    expect(answered).toBe(false);
+    open();
+    expect((await answer).rows.map((r) => r.id).sort()).toEqual([A, B]);
+
+    // `fileGate`: opens once the file exists, checked every few milliseconds.
+    const file = join(cwd, 'gate');
+    let passed = false;
+    vi.useFakeTimers();
+    try {
+      const fileGated = fileGate(file, 5);
+      // Every call waits for the same check (one timer per gate).
+      expect(fileGated()).toBe(fileGated());
+      const waiting = fileGated().then(() => (passed = true));
+      // Several checks without the file: still closed.
+      await vi.advanceTimersByTimeAsync(5 * 10);
+      expect(passed).toBe(false);
+      writeFileSync(file, '');
+      // The next check finds it.
+      await vi.advanceTimersByTimeAsync(5);
+      await waiting;
+      expect(passed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    // Already there: opens at once.
+    await fileGate(file, 5)();
   });
 
   it('rejects an unknown or missing target', async () => {

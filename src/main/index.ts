@@ -13,14 +13,14 @@ import { MindalError } from '../core/protocol';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type PageMenuItem, type SelectMessage } from '../preload/messages';
+import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
 import { appPage } from './app-page';
 import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
-import type { AppNotice } from './bridge';
+import { fileGate, type AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
 import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
-import { applyRoleAction, findMenuItem, menuTemplate, nativeTemplate, pageMenu, roleAction } from './menu';
+import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
@@ -255,20 +255,6 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
 }
 
 /**
- * A sidebar row's context menu as a native menu (macOS) at (`x`, `y`) in `window`: resolves with
- * the picked item's id (null: none) once the menu has closed, so the page runs the item after it.
- * A pick resolves from its `click`; the close `callback` resolves null a turn later, so the result
- * does not depend on which of the two Electron calls first (a later resolve does nothing).
- */
-function popupMenu(items: PageMenuItem[], x: number, y: number, window: BrowserWindow | null): Promise<string | null> {
-  return new Promise((resolve) => {
-    const menu = Menu.buildFromTemplate(nativeTemplate(items, resolve));
-    const target = window && !window.isDestroyed() ? window : undefined;
-    menu.popup({ window: target, x, y, callback: () => setImmediate(() => resolve(null)) });
-  });
-}
-
-/**
  * Asks before closing a session or workspace a program runs in: Close (the default, as VS Code's
  * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS, on the window
  * shown first when it is hidden or minimized. `signal` takes the question away (an agent closed
@@ -315,6 +301,12 @@ function testLimit(name: string): number | undefined {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
+/** `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<path>`: the listing waits for that file (unpackaged app only). */
+function claudeSessionsGate(): (() => Promise<void>) | undefined {
+  const path = process.env.MINDAL_TEST_CLAUDE_SESSIONS_GATE;
+  return path && !app.isPackaged ? fileGate(path) : undefined;
+}
+
 async function start(): Promise<void> {
   try {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -341,12 +333,13 @@ async function start(): Promise<void> {
       appMenu,
       runMenuItem,
       windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
-      popupMenu,
       confirmClose,
       onViewState: (next, window) => {
         if (window && window === mainWindow) view = next;
       },
       badgeImage: showBadgeImage,
+      // E2E holds the Claude sessions listing back until this file exists (the menu's `Loading…`).
+      claudeSessionsGate: claudeSessionsGate(),
       // Lower flow-control limits let E2E tests force a resync.
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),

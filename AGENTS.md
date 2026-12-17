@@ -27,6 +27,7 @@ read them and wait for their statuses, which the sidebar shows.
   Session, the pane focus keys, dividers, the sidebar's split marks) plan and decisions:
   [`docs/plans/2026-12-12-splits.md`](docs/plans/2026-12-12-splits.md)
 - Session bar graphic meters (a meter's `style`, the template's `meter style: graphic`, meters drawn as rounded bars) plan and decisions: [`docs/plans/2026-12-11-graphic-meters.md`](docs/plans/2026-12-11-graphic-meters.md)
+- Claude sessions menu loading (`Loading…` in the submenu, grown session files read from where the last read stopped) plan and decisions: [`docs/plans/2026-12-17-claude-menu-loading.md`](docs/plans/2026-12-17-claude-menu-loading.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -164,8 +165,7 @@ src/
                         values), attention.ts (when a notification shows, its text, the
                         badge's number; `AttentionWatch`, no Electron values),
                         menu.ts (app menu template, the page menu's description,
-                        item lookup, role actions, nativeTemplate(): page items as Electron's
-                        template, no Electron values), title-bar.ts
+                        item lookup, role actions, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
                         resources.ts (paths of the icons in `resources/`)
@@ -337,17 +337,22 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   off macOS only, with keys sent from main by `webContents.sendInputEvent` (Playwright's CDP
   keys never reach accelerators; on macOS synthesized keys do not reach the app menu's key
   equivalents either); those tests and the window-buttons checks run only in CI.
-- Claude resume submenu E2E (`tests/e2e/claude-resume.spec.ts`): `MINDAL_TEST_PAGE_MENU=1`, a temp
+- Claude resume submenu E2E (`tests/e2e/claude-resume.spec.ts`): `MINDAL_TEST_PAGE_MENU=1` (the
+  sidebar's menu is page-drawn everywhere anyway; the switch keeps the page menu the same), a temp
   `CLAUDE_CONFIG_DIR` with prepared `.jsonl` session files (ages inside their buckets, so labels do
   not depend on timing) and a fake `claude`, a shell script first on `PATH` that echoes
   `FAKE-CLAUDE resumed <id>`; the tests wait for that marker. Tests that run the script skip
   themselves on Windows (a Windows fake `claude` is not done: PowerShell's Esc line clearing is
   covered by unit tests over a fake PTY); the menu's own tests (keys, hover, scrolling) run
   everywhere. An already open Claude session is made by `mindal bar report` fed a status line
-  JSON with `session_id` under `claudeEnv()` while a program runs in that session. Unit tests:
+  JSON with `session_id` under `claudeEnv()` while a program runs in that session. The menu's
+  `Loading…` is seen with `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<file>` (honoured only when the app is
+  not packaged): `app.claudeSessions` answers once the test creates that file. `openByHover()`
+  waits until `Loading…` is gone, so tests that read the rows do not race the listing. Unit tests:
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
-  (`app.claudeSessions` / `app.resumeClaude` over a fake PTY), and the submenu cases of
-  `context-menu.test.ts`, `menu-model.test.ts`, `menu.test.ts` and `bridge.test.ts`.
+  (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases
+  of `context-menu.test.ts` (`Loading…`, `setSubmenuItems`, `fillClaudeSubmenu`) and
+  `menu-model.test.ts`.
 - Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
   `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` as an extra
   option; `--parent` is covered by `tests/integration/cli.test.ts`); read the visible rows with `.session:visible`. `session select` E2E
@@ -373,10 +378,10 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   session seen there; use an unselected session where a status must stay.
 - Close confirmation and context menu E2E (`tests/e2e/close-confirm.spec.ts`): launched with
   `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
-  (it records the questions). `MINDAL_TEST_PAGE_MENU=1` makes the page draw the sidebar's context
-  menu too, so its tests and screenshots run on every OS; the native context menu (macOS) is
-  tested with `Menu.prototype.popup` replaced in main (it records the labels and clicks an item,
-  before or after the close callback); Ctrl+click is checked there as macOS's secondary click.
+  (it records the questions). The page draws the sidebar's context menu on every OS;
+  `MINDAL_TEST_PAGE_MENU=1` matters only for the app menu (some menu tests use its list). One test
+  runs on macOS without that switch and checks the page-drawn menu there (right-click, and
+  Ctrl+click as macOS's secondary click).
 
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
