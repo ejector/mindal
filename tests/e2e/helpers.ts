@@ -272,6 +272,7 @@ export async function readySelectedSession(launch: LaunchedApp): Promise<string>
   await expect(launch.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
   const id = await selectedSession(launch.window);
   expect(id).toMatch(/^s_/);
-  await expectTerminalText(launch.window, id!, PROMPT_AT_END, windows ? 20_000 : 10_000);
+  // The selected session may be a narrow split pane (after a relaunch): its prompt may wrap.
+  await expectTerminalText(launch.window, id!, PROMPT_AT_END_WRAPPED, windows ? 20_000 : 10_000);
   return id!;
 }
