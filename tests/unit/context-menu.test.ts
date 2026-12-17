@@ -440,6 +440,20 @@ describe('Claude sessions loading', () => {
     expect(model.submenu?.active).toBeNull();
   });
 
+  it('an active row whose index now names another row becomes none', () => {
+    const model = new PopupModel([...WORKSPACE_MENU, ...claudeSubmenu(ROWS, now)]);
+    model.openSubmenu(PARENT, true);
+    model.key('End');
+    expect(model.submenu?.active).toBe(3);
+    const others: ClaudeRow[] = [
+      { id: 'c3', title: 'Third', mtime: now },
+      { id: 'd4', title: 'Fourth', mtime: now },
+    ];
+    model.setSubmenuItems(PARENT, rowItems(others));
+    expect(model.submenu).toEqual({ parent: PARENT, active: null });
+    expect(model.key('Enter')).toEqual({ kind: 'none' });
+  });
+
   /** A fake open menu that records what it is given. */
   const fakeMenu = (): { open: boolean; calls: [number, readonly PageMenuLeaf[]][]; setSubmenuItems(p: number, i: readonly PageMenuLeaf[]): void } => {
     const menu = {
