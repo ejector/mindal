@@ -12,6 +12,7 @@
 // If the chain cannot be read, the hook reports; on Windows it always reports (unverified there).
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
+import { parsePsOutput, psTableArgs } from '../core/process-table';
 import type { EnvVars } from '../core/shell-env';
 
 export interface ProcessInfo {
@@ -28,15 +29,10 @@ export function psColumn(platform: NodeJS.Platform = process.platform): 'comm' |
   return platform === 'darwin' ? 'comm' : 'args';
 }
 
-/** Parses `ps -A -o pid=,ppid=,<column>=` output. */
+/** Parses `ps -A -ww -o pid=,ppid=,<column>=` output (`parsePsOutput`), keyed by pid. */
 export function parseProcessTable(output: string): Map<number, ProcessInfo> {
   const table = new Map<number, ProcessInfo>();
-  for (const line of output.split('\n')) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (!match) continue;
-    const pid = Number(match[1]);
-    table.set(pid, { pid, ppid: Number(match[2]), command: match[3]!.trim() });
-  }
+  for (const { pid, ppid, commandLine } of parsePsOutput(output)) table.set(pid, { pid, ppid, command: commandLine });
   return table;
 }
 
@@ -115,12 +111,12 @@ export interface HookGuardOptions {
   platform?: NodeJS.Platform;
   /** The hook process's parent (the shell Claude Code ran the hook command in). */
   startPid?: number;
-  /** Reads `ps -A -o pid=,ppid=,<column>=`; throws when `ps` fails. */
+  /** Reads `ps -A -ww -o pid=,ppid=,<column>=`; throws when `ps` fails. */
   readTable?: (column: 'comm' | 'args') => string;
 }
 
 function readProcessTable(column: 'comm' | 'args'): string {
-  return execFileSync('ps', ['-A', '-o', `pid=,ppid=,${column}=`], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  return execFileSync('ps', psTableArgs(column), { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
 }
 
 /** Whether a hook's `status set` should reach Mindal: false for a nested `claude` and outside Mindal. */

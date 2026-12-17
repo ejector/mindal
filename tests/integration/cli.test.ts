@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MindalClient } from '../../src/cli/client';
-import type { EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
-import { DEFAULT_SETTINGS_TEXT } from '../../src/core/settings';
+import type { AppSettings, EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
+import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
+import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { sanitizedEnv } from '../test-env';
 
@@ -130,6 +131,169 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(child).toMatchObject({ owner: parent.id, userInput: 'locked', name: 'shell-2', cwd: join(home, 'sub') });
   });
 
+  it('builds a session tree: the calling session as parent, --parent, --top, sibling moves, fold over the API', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'tree-ws', '--cwd', home]);
+    const a = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'a']);
+    expect(a).toMatchObject({ parent: null, folded: false });
+    await ok(['session', 'new', '--workspace', 'tree-ws', '--name', 'b']);
+    // Called from inside a: a child, shown after a's block (before b).
+    const a1 = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'a1'], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(a1).toMatchObject({ parent: a.id, owner: a.id });
+    // From inside a1, --parent names another parent of the workspace (by name), the owner stays the caller.
+    const a2 = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'a2', '--parent', 'a'], { env: { MINDAL_SESSION_ID: a1.id } });
+    expect(a2).toMatchObject({ parent: a.id, owner: a1.id });
+    const a1x = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'a1x', '--parent', a1.id]);
+    expect(a1x).toMatchObject({ parent: a1.id, owner: 'user' });
+    // --top: a top-level session even from inside a session.
+    const top = await json<Session>(['session', 'new', '--workspace', 'tree-ws', '--name', 'top', '--top'], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(top).toMatchObject({ parent: null, owner: a.id });
+    // A caller in another workspace gives a top-level session.
+    const elsewhere = await json<Workspace>(['workspace', 'new', 'tree-other', '--cwd', home]);
+    const foreign = await json<Session>(['session', 'new', '--workspace', elsewhere.id], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(foreign).toMatchObject({ parent: null, owner: a.id });
+
+    const listed = async () =>
+      (await json<Array<Session & { position: number }>>(['session', 'list', '--workspace', 'tree-ws'])).map((s) => `${s.name}:${s.position}:${s.parent === null ? '-' : s.parent === a.id ? 'a' : 'a1'}`);
+    expect(await listed()).toEqual(['a:1:-', 'a1:2:a', 'a1x:3:a1', 'a2:4:a', 'b:5:-', 'top:6:-']);
+    // The text list is unchanged.
+    expect(await ok(['session', 'list', '--workspace', 'tree-ws'])).toMatch(/^ID\s+WORKSPACE\s+NAME/m);
+
+    // --to counts among the siblings; the session moves with its descendants.
+    expect(await json<{ position: number }>(['session', 'move', a1.id, '--to', 'last'])).toMatchObject({ position: 3 });
+    expect(await listed()).toEqual(['a:1:-', 'a2:2:a', 'a1:3:a', 'a1x:4:a1', 'b:5:-', 'top:6:-']);
+    await ok(['session', 'move', 'a', '--workspace', 'tree-ws', '--after', 'b']);
+    expect(await listed()).toEqual(['b:1:-', 'a:2:-', 'a2:3:a', 'a1:4:a', 'a1x:5:a1', 'top:6:-']);
+    // Not a sibling, or past the siblings: exit 2.
+    expect(await jsonError(['session', 'move', a1.id, '--before', 'b', '--workspace', 'tree-ws'])).toMatchObject({ exit: 2, message: expect.stringContaining('not a sibling') });
+    expect((await jsonError(['session', 'move', a1.id, '--to', '3'])).exit).toBe(2);
+
+    // --parent with --top: exit 2; an unknown parent or one of another workspace: exit 3.
+    expect((await jsonError(['session', 'new', '--workspace', 'tree-ws', '--parent', 'a', '--top'])).exit).toBe(2);
+    expect((await jsonError(['session', 'new', '--workspace', 'tree-ws', '--parent', 'none'])).exit).toBe(3);
+    expect((await jsonError(['session', 'new', '--workspace', 'tree-ws', '--parent', foreign.id])).exit).toBe(3);
+
+    // Fold (the window's arrow) goes through the same API; closing a parent keeps its children.
+    const client = await MindalClient.connect(core!.socket);
+    try {
+      expect(await client.call('session.fold', { session: a.id, folded: true })).toMatchObject({ folded: true });
+    } finally {
+      client.close();
+    }
+    expect((await json<Session>(['session', 'close', a.id])).id).toBe(a.id);
+    expect(await listed()).toEqual(['b:1:-', 'a2:2:-', 'a1:3:-', 'a1x:4:a1', 'top:5:-']);
+    await ok(['workspace', 'close', ws.id]);
+    await ok(['workspace', 'close', elsewhere.id]);
+  });
+
+  it('opens sessions in a split with --split-of and takes them out with session unsplit', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'split-ws', '--cwd', home]);
+    const a = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'a']);
+    expect(a).toMatchObject({ split: null, splitPlace: null });
+    await ok(['session', 'new', '--workspace', ws.id, '--name', 'z']);
+    const order = async () => (await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).map((s) => s.name);
+    // From inside a, by ID: placed as the window's split of a (top-level, right after a's block),
+    // owned by the user and unlocked, not by a; in a new split [a, b].
+    const b = await json<Session>(['session', 'new', '--workspace', 'split-ws', '--name', 'b', '--split-of', a.id], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(b.split).toMatch(/^sp_[a-z0-9]+$/);
+    expect(b).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked', splitPlace: 2 });
+    expect(await order()).toEqual(['a', 'b', 'z']);
+    // By name in --workspace, with --exec, --cwd and --top: a top-level session at the end, owned
+    // by the caller; right after a in the split, before b.
+    mkdirSync(join(home, 'split-sub'), { recursive: true });
+    const c = await json<Session>(
+      ['session', 'new', '--workspace', 'split-ws', '--name', 'c', '--split-of', 'a', '--exec', 'sleep 60', '--cwd', 'split-sub', '--top'],
+      { cwd: home, env: { MINDAL_SESSION_ID: a.id } },
+    );
+    expect(c).toMatchObject({ parent: null, owner: a.id, userInput: 'locked', split: b.split, splitPlace: 2, cwd: join(home, 'split-sub') });
+    expect(await order()).toEqual(['a', 'b', 'z', 'c']);
+    // --parent works with it too, owned by the caller; the plain output is the ID.
+    const d = await ok(['session', 'new', '--workspace', 'split-ws', '--name', 'd', '--split-of', 'b', '--parent', 'c'], { env: { MINDAL_SESSION_ID: a.id } });
+    expect(d).toMatch(/^s_[a-z0-9]+$/);
+    expect((await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).find((s) => s.id === d)).toMatchObject({
+      parent: c.id,
+      owner: a.id,
+      userInput: 'locked',
+    });
+    expect(await order()).toEqual(['a', 'b', 'z', 'c', 'd']);
+
+    const panes = async () =>
+      (await json<Session[]>(['session', 'list', '--workspace', 'split-ws']))
+        .filter((s) => s.split !== null)
+        .sort((x, y) => x.splitPlace! - y.splitPlace!)
+        .map((s) => s.name);
+    expect(await panes()).toEqual(['a', 'c', 'b', 'd']);
+    const all = await json<Session[]>(['session', 'list', '--workspace', 'split-ws']);
+    expect(new Set(all.map((s) => s.split))).toEqual(new Set([b.split, null])); // z is in none
+    expect((await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === ws.id)?.splits).toEqual([
+      { id: b.split, sessions: [a.id, c.id, b.id, d], sizes: [0.25, 0.25, 0.25, 0.25] },
+    ]);
+    // The text list is unchanged.
+    expect(await ok(['session', 'list', '--workspace', 'split-ws'])).toMatch(/^ID\s+WORKSPACE\s+NAME\s+STATE\s+STATUS\s+TITLE$/m);
+
+    // unsplit by name and by ID; a session in no split stays as it is.
+    expect(await ok(['session', 'unsplit', 'c', '--workspace', 'split-ws'])).toBe('');
+    expect(await panes()).toEqual(['a', 'b', 'd']);
+    expect(await json<Session>(['session', 'unsplit', c.id])).toMatchObject({ id: c.id, split: null, splitPlace: null });
+    expect(await json<Session>(['session', 'unsplit', b.id])).toMatchObject({ split: null, splitPlace: null });
+    expect(await panes()).toEqual(['a', 'd']);
+    // A split left with one session ends.
+    await ok(['session', 'unsplit', d]);
+    expect(await panes()).toEqual([]);
+    expect((await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === ws.id)?.splits).toEqual([]);
+
+    // Errors: an empty --split-of exits 2 before connecting, an unknown session 3, an ID of
+    // another workspace 2, unsplit without a session 2 and of an unknown one 3.
+    expect((await jsonError(['session', 'new', '--workspace', 'split-ws', '--split-of', ''])).exit).toBe(2);
+    expect(await jsonError(['session', 'new', '--workspace', 'split-ws', '--split-of', 'none'])).toMatchObject({ exit: 3, code: 'not_found' });
+    const other = await json<Workspace>(['workspace', 'new', 'split-other', '--cwd', home]);
+    const foreign = await json<Session>(['session', 'new', '--workspace', other.id]);
+    expect(await jsonError(['session', 'new', '--workspace', 'split-ws', '--split-of', foreign.id])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: `--split-of names a session of another workspace: ${foreign.id}`,
+    });
+    const plain = await cli(['session', 'new', '--workspace', 'split-ws', '--split-of', foreign.id]);
+    expect(plain).toMatchObject({ code: 2, stdout: '' });
+    expect(plain.stderr).toContain('--split-of names a session of another workspace');
+    expect((await jsonError(['session', 'unsplit'])).exit).toBe(2);
+    expect((await jsonError(['session', 'unsplit', 's_zzzz'])).exit).toBe(3);
+    // Nothing was created by the failed calls.
+    expect((await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).map((s) => s.name).sort()).toEqual(['a', 'b', 'c', 'd', 'z']);
+    await ok(['workspace', 'close', ws.id]);
+    await ok(['workspace', 'close', other.id]);
+  });
+
+  it("places a --split-of session of a child under the child's parent, owned by that parent", async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'split-child-ws', '--cwd', home]);
+    const lead = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'lead']);
+    const w = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'w'], { env: { MINDAL_SESSION_ID: lead.id } });
+    expect(w).toMatchObject({ parent: lead.id, owner: lead.id });
+    await ok(['session', 'new', '--workspace', ws.id, '--name', 'wx'], { env: { MINDAL_SESSION_ID: w.id } });
+    await ok(['session', 'new', '--workspace', ws.id, '--name', 'w2'], { env: { MINDAL_SESSION_ID: lead.id } });
+    // From inside w: lead's child right after w's block (w, wx), owned by lead and locked.
+    const n = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'n', '--split-of', 'w'], { env: { MINDAL_SESSION_ID: w.id } });
+    expect(n).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked', splitPlace: 2 });
+    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).map((s) => s.name)).toEqual(['lead', 'w', 'wx', 'n', 'w2']);
+    // Outside any session: the same place and owner.
+    const m = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'm', '--split-of', w.id]);
+    expect(m).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked', splitPlace: 2 });
+    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).map((s) => s.name)).toEqual(['lead', 'w', 'wx', 'm', 'n', 'w2']);
+    expect((await json<Workspace[]>(['workspace', 'list'])).find((x) => x.id === ws.id)?.splits[0]?.sessions).toEqual([w.id, m.id, n.id]);
+    await ok(['workspace', 'close', ws.id]);
+  });
+
+  it('fails session select without a window (exit 1), an unknown session with 3', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'select-ws', '--cwd', home]);
+    const session = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'pick']);
+    expect(await jsonError(['session', 'select', session.id])).toEqual({ exit: 1, code: 'no_window', message: 'Mindal has no window' });
+    const plain = await cli(['session', 'select', 'pick', '--workspace', 'select-ws']);
+    expect(plain).toMatchObject({ code: 1, stdout: '' });
+    expect(plain.stderr).toContain('Mindal has no window');
+    expect((await jsonError(['session', 'select', 'none', '--workspace', 'select-ws'])).exit).toBe(3);
+    expect((await cli(['session', 'select'])).code).toBe(2);
+    await ok(['workspace', 'close', ws.id]);
+  });
+
   it('waits for an exec session to exit and prints its code', async () => {
     await ok(['workspace', 'new', 'exec-ws', '--cwd', home]);
     const id = await ok(['session', 'new', '--workspace', 'exec-ws', '--exec', "sh -c 'sleep 0.3; exit 3'"]);
@@ -199,6 +363,20 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await jsonError(['bar', 'set', id, '--items', '[{"type": "meter"}]'])).toMatchObject({ exit: 2, code: 'invalid_params', message: 'items[0]: value must be a number' });
     expect(await jsonError(['bar', 'set', id, '--items', 'nope'])).toMatchObject({ exit: 2, code: 'invalid_params' });
     expect(await ok(['bar', 'show', id])).toBe('API');
+
+    // A graphic meter: `bar show` prints it as ▰▱, --json keeps its style; an unknown style is
+    // dropped (the meter is text).
+    const graphic = [
+      { type: 'meter', value: 0.42, width: 10, style: 'graphic', color: 'yellow' },
+      { type: 'text', text: ' ' },
+      { type: 'meter', value: 0.5, width: 4, style: 'text' },
+    ];
+    expect(await ok(['bar', 'set', id, '--items', JSON.stringify(graphic)])).toBe('');
+    expect(await ok(['bar', 'show', id])).toBe('▰▰▰▰▱▱▱▱▱▱ ▰▰▱▱');
+    expect(await json<unknown[]>(['bar', 'show', id])).toEqual(graphic);
+    expect(await ok(['bar', 'set', id, '--items', '[{"type": "text", "text": "ok "}, {"type": "meter", "value": 0.5, "width": 4, "style": "round"}]'])).toBe('');
+    expect(await ok(['bar', 'show', id])).toBe('ok ▰▰▱▱');
+    expect(await json<unknown[]>(['bar', 'show', id])).toEqual([{ type: 'text', text: 'ok ' }, { type: 'meter', value: 0.5, width: 4 }]);
 
     // Nothing shown now (every item past its until): (empty), and --json still has the items.
     await ok(['bar', 'set', id, '--items', '[{"type": "meter", "value": 0.5, "until": 1}, {"type": "separator"}]']);
@@ -379,6 +557,12 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(listed.length).toBeGreaterThan(0);
   });
 
+  it('falls back to socket-path when MINDAL_SOCKET names a socket nobody listens on', async () => {
+    // A session of an earlier run: its MINDAL_SOCKET is gone, MINDAL_DATA_DIR names the running core's folder.
+    const listed = await json<Session[]>(['session', 'list'], { env: { MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
+    expect(Array.isArray(listed)).toBe(true);
+  });
+
   it('exits 3 for unknown or ambiguous targets', async () => {
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
@@ -441,6 +625,7 @@ describe('mindal CLI without a running Mindal', () => {
     ['session', 'wait', 's_abcd', '--exit'],
     ['session', 'rename', 's_abcd', 'y'],
     ['session', 'close', 's_abcd'],
+    ['session', 'unsplit', 's_abcd'],
     ['status', 'set', 's_abcd', 'done'],
     ['events'],
   ];
@@ -454,7 +639,7 @@ describe('mindal CLI without a running Mindal', () => {
   });
 
   it('exits 4 when MINDAL_SOCKET names a socket nobody listens on', async () => {
-    const result = await cli(['session', 'list'], { env: { MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
+    const result = await cli(['session', 'list'], { env: { ...env, MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
     expect(result.code).toBe(4);
   });
 
@@ -482,21 +667,68 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await ok(['settings'], { env: senv })).toBe(
       [
         `Settings: ${path} (not there yet: the defaults)`,
-        '  bar.height:    28  (default 28, 20–48 px)',
-        '  bar.font-size: 12  (default 12, 9–20 px)',
-        '  bar.color:     #d4d4d4  (default #d4d4d4, #rgb or #rrggbb)',
+        '  bar.height:             28  (default 28, 20–48 px)',
+        '  bar.font-size:          12  (default 12, 9–20 px)',
+        '  bar.color:              #d4d4d4  (default #d4d4d4, #rgb or #rrggbb)',
+        '  restore.enabled:        false  (default false, true or false)',
+        '  restore.commands:       [claude]  (default [claude], list of program names)',
+        '  notifications.statuses: []  (default [], list of blocked, done)',
+        '  notifications.sound:    false  (default false, true or false)',
+        `  terminal.font-family:   ${DEFAULT_TERMINAL_FONT_FAMILY}  (default ${DEFAULT_TERMINAL_FONT_FAMILY}, a font list)`,
+        '  terminal.font-size:     13  (default 13, 6–48 px)',
+        '  terminal.theme:         dark  (default dark, dark, light or a theme file)',
       ].join('\n'),
     );
     // `set` writes the default file with the one change.
     expect(await json(['settings', 'set', 'bar.font-size', '16'], { env: senv })).toEqual({
       path,
-      values: { bar: { height: 28, 'font-size': 16, color: '#d4d4d4' } },
+      values: { ...defaultSettings(), bar: { height: 28, 'font-size': 16, color: '#d4d4d4' } },
       errors: [],
     });
     expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT.replace('font-size: 12', 'font-size: 16'));
     expect(await ok(['settings', 'set', 'bar.color', '#FFFFFF'], { env: senv })).toBe(`bar.color set in ${path}`);
-    expect(await json(['settings'], { env: senv })).toEqual({ path, values: { bar: { height: 28, 'font-size': 16, color: '#ffffff' } }, errors: [] });
+    expect(await json(['settings'], { env: senv })).toEqual({
+      path,
+      values: { ...defaultSettings(), bar: { height: 28, 'font-size': 16, color: '#ffffff' } },
+      errors: [],
+    });
     expect(readFileSync(path, 'utf8')).toContain('# session bar text colour');
+
+    // Booleans, lists (comma-separated, '' for the empty list) and strings.
+    expect(await ok(['settings', 'set', 'notifications.statuses', 'blocked,done'], { env: senv })).toBe(`notifications.statuses set in ${path}`);
+    expect(readFileSync(path, 'utf8')).toContain('  statuses: [blocked, done] # notify when');
+    expect(await ok(['settings', 'set', 'restore.enabled', 'true'], { env: senv })).toBe(`restore.enabled set in ${path}`);
+    expect(await ok(['settings', 'set', 'restore.commands', ''], { env: senv })).toBe(`restore.commands set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.theme', 'light'], { env: senv })).toBe(`terminal.theme set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.font-family', 'JetBrains Mono, monospace'], { env: senv })).toBe(`terminal.font-family set in ${path}`);
+    const lists = await json<{ values: AppSettings }>(['settings'], { env: senv });
+    expect(lists.values.restore).toEqual({ enabled: true, commands: [] });
+    expect(lists.values.notifications).toEqual({ statuses: ['blocked', 'done'], sound: false });
+    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light' });
+    const shownLists = await ok(['settings'], { env: senv });
+    expect(shownLists).toContain('  notifications.statuses: [blocked, done]  (default [], list of blocked, done)');
+    expect(shownLists).toContain('  restore.commands:       []  (default [claude], list of program names)');
+    const badList = await cli(['settings', 'set', 'notifications.statuses', 'blocked,working'], { env: senv });
+    expect(badList).toMatchObject({
+      code: 2,
+      stderr: "mindal: notifications.statuses must be a list of blocked, done separated by commas (like blocked,done or ''): blocked,working\nRun 'mindal settings set --help' for usage.\n",
+    });
+    // The file's bracket form works on the command line too; brackets never end up in an item.
+    expect(await ok(['settings', 'set', 'notifications.statuses', '[done]'], { env: senv })).toBe(`notifications.statuses set in ${path}`);
+    expect(await ok(['settings', 'set', 'restore.commands', '[claude, codex]'], { env: senv })).toBe(`restore.commands set in ${path}`);
+    const bracketed = await json<{ values: AppSettings }>(['settings'], { env: senv });
+    expect(bracketed.values.notifications.statuses).toEqual(['done']);
+    expect(bracketed.values.restore.commands).toEqual(['claude', 'codex']);
+    expect(await ok(['settings', 'set', 'restore.commands', '[]'], { env: senv })).toBe(`restore.commands set in ${path}`);
+    expect((await json<{ values: AppSettings }>(['settings'], { env: senv })).values.restore.commands).toEqual([]);
+    for (const bad of ['[claude', '#x', 'claude, -c']) expect((await cli(['settings', 'set', 'restore.commands', bad], { env: senv })).code).toBe(2);
+    expect((await cli(['settings', 'set', 'restore.enabled', 'yes'], { env: senv })).code).toBe(2);
+    // The help lists every key with its default.
+    const help = await ok(['settings', 'set', '--help'], { env: senv });
+    for (const spec of SETTINGS) expect(help).toContain(`  ${spec.key.padEnd(22)} ${spec.range} (default ${showValue(spec.default)})`);
+    expect(help).toContain("'' sets the empty list");
+    const listHelp = await ok(['settings', '--help'], { env: senv });
+    for (const spec of SETTINGS) expect(listHelp).toContain(`  ${spec.key.padEnd(22)} ${spec.comment} (default ${showValue(spec.default)})`);
 
     // Refusals are usage errors and write nothing.
     const before = readFileSync(path, 'utf8');
@@ -504,7 +736,9 @@ describe('mindal CLI without a running Mindal', () => {
     expect(tall).toMatchObject({ code: 2, stdout: '', stderr: "mindal: bar.height must be a whole number from 20 to 48: 100\nRun 'mindal settings set --help' for usage.\n" });
     const unknown = await cli(['settings', 'set', 'bar.width', '3', '--json'], { env: senv });
     expect(unknown.code).toBe(2);
-    expect(JSON.parse(unknown.stdout)).toEqual({ error: { code: 'invalid_params', message: 'Unknown setting: bar.width (the settings are bar.height, bar.font-size, bar.color)' } });
+    expect(JSON.parse(unknown.stdout)).toEqual({
+      error: { code: 'invalid_params', message: `Unknown setting: bar.width (the settings are ${SETTINGS.map((spec) => spec.key).join(', ')})` },
+    });
     expect(readFileSync(path, 'utf8')).toBe(before);
 
     // A file that does not parse is left as it is.
@@ -517,6 +751,22 @@ describe('mindal CLI without a running Mindal', () => {
     const shown = await cli(['settings'], { env: senv });
     expect(shown.code).toBe(0);
     expect(shown.stdout).toContain('Problems:\n  settings.yaml: All mapping items must start at the same column at line 3, column 1; the defaults are used');
+  });
+
+  it('names a missing or broken theme file in settings set and settings', async () => {
+    const settingsDir = join(root, 'settings-theme');
+    const path = join(settingsDir, 'settings.yaml');
+    const senv = { MINDAL_DATA_DIR: settingsDir };
+    expect(await ok(['settings', 'set', 'terminal.theme', 'paper'], { env: senv })).toBe(
+      `terminal.theme set in ${path}\nthemes/paper.json: not found (terminal.theme is paper); the dark theme is used`,
+    );
+    mkdirSync(join(settingsDir, 'themes'));
+    writeFileSync(join(settingsDir, 'themes', 'paper.json'), '{"background": "#fff", "glow": "#000"}');
+    expect(await ok(['settings'], { env: senv })).toContain('Problems:\n  themes/paper.json: unknown key glow');
+    writeFileSync(join(settingsDir, 'themes', 'paper.json'), '{"background": "#fff"}');
+    expect(await json(['settings'], { env: senv })).toMatchObject({ errors: [] });
+    // A bad theme name is refused before anything is written.
+    expect((await cli(['settings', 'set', 'terminal.theme', '../x'], { env: senv })).code).toBe(2);
   });
 
   it('settings set writes through a symbolic link, which stays a link', async () => {
@@ -535,6 +785,10 @@ describe('mindal CLI without a running Mindal', () => {
 
   it('exits 2 for bad arguments before looking for Mindal', async () => {
     expect((await cli(['session', 'read'], { env })).code).toBe(2);
+    expect(await cli(['session', 'new', '--workspace', 'x', '--parent', 's_abcd', '--top'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--parent or --top') });
+    expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
+    expect(await cli(['session', 'new', '--workspace', 'x', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect((await cli(['session', 'unsplit'], { env })).code).toBe(2);
     expect((await cli(['nope'], { env })).code).toBe(2);
   });
 });

@@ -7,10 +7,14 @@ import { isAbsolute } from 'node:path';
 import { isId, newId } from './ids';
 import { splitShellWords } from './shell';
 import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
-import { isClaudeSessionId } from './claude-sessions';
+import { isClaudeSessionId } from './claude-id';
 import { defaultSettings } from './settings-table';
+import { DARK_THEME } from './terminal-theme';
 import {
+  equalSizes,
+  foreignSessionMessage,
   MindalError,
+  normalizeSizes,
   STATUS_STATES,
   type BarItem,
   type EventData,
@@ -19,6 +23,8 @@ import {
   type Session,
   type SessionId,
   type SettingsState,
+  type Split,
+  type SplitId,
   type StatusState,
   type UserInput,
   type Workspace,
@@ -27,8 +33,25 @@ import {
 
 export type Params = Record<string, unknown> | undefined;
 
-/** A session as it is saved: everything but its status and its bar (neither is persisted). */
-export type SavedSession = Omit<Session, 'status' | 'bar'>;
+/**
+ * A command line kept for a restart (`restore.commands`): the line as typed and the folder it was
+ * started in.
+ */
+export interface RestoreLine {
+  line: string;
+  cwd: string;
+}
+
+/**
+ * A session as it is saved: everything but its status, its bar (neither is persisted) and its
+ * split fields (derived from its workspace's `splits`), with what a restart needs that is not in
+ * the wire shape: the kept command line running in it and the Claude Code session id it last
+ * reported (or its `claude` line named).
+ */
+export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace'> & {
+  restoreLine?: RestoreLine;
+  claudeSession?: string;
+};
 
 /** The model's persistent state: what `state.json` holds. */
 export interface ModelState {
@@ -38,6 +61,11 @@ export interface ModelState {
   sessions: SavedSession[];
   /** IDs of closed workspaces and sessions, never handed out again. */
   retiredIds: string[];
+  /**
+   * IDs of ended splits, never handed out again; only when there are some. Kept apart from
+   * `retiredIds` so that an older Mindal still reads the file (it refuses IDs it does not know there).
+   */
+  retiredSplitIds?: string[];
 }
 
 export interface ModelOptions {
@@ -47,6 +75,11 @@ export interface ModelOptions {
   now?: () => number;
   /** IDs used by earlier, already closed workspaces and sessions: never handed out again. */
   retiredIds?: Iterable<string>;
+  /**
+   * Called when a saved field that sends no event changed (a session's restore line or Claude
+   * session id): the core schedules a state save.
+   */
+  onSavedChange?: (id: SessionId) => void;
   /**
    * Called when an event listener throws. The error never reaches the operation's caller nor
    * stops the other listeners; defaults to `console.error`.
@@ -166,7 +199,12 @@ function moveTarget(
       throw new MindalError('invalid_params', 'to must be a whole number from 1, or "last"');
     }
     const position = to === 'last' ? order.length : (to as number);
-    if (position > order.length) throw new MindalError('invalid_params', `position ${position} out of range 1..${order.length}`);
+    if (position > order.length) {
+      // A session's `to` counts its siblings, not the `position` that `session list` shows.
+      const problem =
+        kind === 'session' ? `to ${position} is past the session's ${order.length} siblings` : `position ${position} out of range 1..${order.length}`;
+      throw new MindalError('invalid_params', problem);
+    }
     index = position - 1;
   } else {
     const key: 'before' | 'after' = given[0] === 'before' ? 'before' : 'after';
@@ -178,6 +216,34 @@ function moveTarget(
   }
   const next = [...rest.slice(0, index), id, ...rest.slice(index)];
   return { order: next, position: index + 1, moved: next.some((x, i) => x !== order[i]) };
+}
+
+/**
+ * `ids` in pre-order: each session followed by its descendants, siblings in their order in `ids`.
+ * A session whose parent is null or not in `ids` is top-level. Sessions on a parent cycle (never
+ * made by the Model) are appended at the end in their order.
+ */
+export function treeOrder(ids: readonly SessionId[], parentOf: (id: SessionId) => SessionId | null): SessionId[] {
+  const present = new Set(ids);
+  const children = new Map<SessionId | null, SessionId[]>();
+  for (const id of ids) {
+    const parent = parentOf(id);
+    const key = parent !== null && present.has(parent) && parent !== id ? parent : null;
+    const list = children.get(key);
+    if (list) list.push(id);
+    else children.set(key, [id]);
+  }
+  const order: SessionId[] = [];
+  const visited = new Set<SessionId>();
+  const visit = (id: SessionId): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    order.push(id);
+    for (const child of children.get(id) ?? []) visit(child);
+  };
+  for (const id of children.get(null) ?? []) visit(id);
+  for (const id of ids) visit(id);
+  return order;
 }
 
 /**
@@ -206,15 +272,29 @@ export class Model {
    */
   private readonly barMemos = new Map<SessionId, unknown>();
   /**
-   * The Claude Code session id each Mindal session last reported through `setBar`'s `claudeSession`
-   * (insertion order = report order). Not in the wire shape, events or `state.json`; unrelated to
+   * The Claude Code session id each Mindal session last reported through `setBar`'s `claudeSession`,
+   * or that the `claude` line it runs named (`setClaudeSession`; insertion order = report order).
+   * Not in the wire shape or events; saved in `state.json` (a restart resumes it); unrelated to
    * `memo`, so clearing the bar never drops it.
    */
   private readonly claudeSessions = new Map<SessionId, string>();
   /**
-   * IDs of closed workspaces and sessions, never pruned: an agent may still hold one, and it must
-   * never name a new session. Grows by one short ID per close (about 14 bytes of `state.json`,
-   * some 0.5 MB after 36,000 closes), which the debounced state save writes in full.
+   * The command line running in each session that a restart types again (`restore.commands`),
+   * from its start to its end. Not in the wire shape or events; saved in `state.json`.
+   */
+  private readonly restoreLines = new Map<SessionId, RestoreLine>();
+  /**
+   * Sessions whose restore line (`line`) or Claude id (`claudeId`) is still the one `load` read:
+   * any `setRestoreLine` or `setClaudeSession` call for the session ends that, also one that sets
+   * the same value (a command started, a status line reported).
+   */
+  private readonly loadedFields = new Map<SessionId, { line: boolean; claudeId: boolean }>();
+  private readonly onSavedChange: (id: SessionId) => void;
+  /**
+   * IDs of closed workspaces and sessions and of ended splits, never pruned: an agent may still
+   * hold one, and it must never name a new one. `exportState` saves the split IDs apart, in
+   * `retiredSplitIds`. Grows by one short ID per close or ended split (about 14 bytes of
+   * `state.json`, some 0.5 MB after 36,000 of them), which the debounced state save writes in full.
    */
   private readonly retired = new Set<string>();
   private readonly defaultCwd: string;
@@ -227,10 +307,11 @@ export class Model {
   private settings: SettingsState;
 
   constructor(options: ModelOptions = {}) {
-    this.settings = { values: defaultSettings(), errors: [] };
+    this.settings = { values: defaultSettings(), errors: [], terminalTheme: { ...DARK_THEME } };
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
+    this.onSavedChange = options.onSavedChange ?? (() => undefined);
     this.onListenerError =
       options.onListenerError ?? ((error, message) => console.error(`Model: a ${message.event} listener failed:`, error));
   }
@@ -243,9 +324,9 @@ export class Model {
     };
   }
 
-  /** True if the ID is used by a live or an earlier closed workspace or session. */
+  /** True if the ID is used by a live or an earlier closed workspace, session or split. */
   isIdTaken(id: string): boolean {
-    return this.workspaces.has(id) || this.sessions.has(id) || this.retired.has(id);
+    return this.workspaces.has(id) || this.sessions.has(id) || this.retired.has(id) || this.findSplit(id) !== undefined;
   }
 
   retiredIds(): string[] {
@@ -254,23 +335,44 @@ export class Model {
 
   /**
    * Fills an empty model with a saved state (restore at startup), without events. Every session
-   * starts with the status `idle` and an empty bar. The state must be consistent (see `parseSavedState`).
+   * starts with the status `idle` and an empty bar, and keeps its saved restore line and Claude
+   * session id. The state must be consistent (see `parseSavedState`).
    */
   load(state: ModelState): void {
     if (this.workspaces.size > 0 || this.sessions.size > 0) throw new Error('Model.load needs an empty model');
     for (const id of state.retiredIds) this.retired.add(id);
+    for (const id of state.retiredSplitIds ?? []) this.retired.add(id);
     const at = this.now();
     for (const ws of state.workspaces) this.workspaces.set(ws.id, clone(ws));
-    for (const saved of state.sessions) {
-      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at }, bar: [] });
+    for (const { restoreLine, claudeSession, ...saved } of state.sessions) {
+      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null });
       this.reported.set(saved.id, null);
+      if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
+      if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
+      this.loadedFields.set(saved.id, { line: true, claudeId: true });
     }
+    for (const ws of this.workspaces.values()) this.syncSplitFields(ws);
   }
 
-  /** The persistent state: workspaces and sessions (without statuses and bars) in order, and the retired IDs. */
+  /**
+   * The persistent state: workspaces (with their splits) and sessions (without statuses, bars and
+   * split fields, with their restore lines and Claude session ids when they have them) in order,
+   * and the retired IDs.
+   */
   exportState(): ModelState {
-    const sessions = this.listSessions().map(({ status: _status, bar: _bar, ...saved }) => saved);
-    return { workspaces: this.listWorkspaces(), sessions, retiredIds: this.retiredIds() };
+    const sessions = this.listSessions().map(({ status: _status, bar: _bar, split: _split, splitPlace: _place, ...rest }) => {
+      const saved: SavedSession = rest;
+      const restoreLine = this.restoreLines.get(saved.id);
+      const claudeSession = this.claudeSessions.get(saved.id);
+      if (restoreLine) saved.restoreLine = { ...restoreLine };
+      if (claudeSession) saved.claudeSession = claudeSession;
+      return saved;
+    });
+    const retired = this.retiredIds();
+    const state: ModelState = { workspaces: this.listWorkspaces(), sessions, retiredIds: retired.filter((id) => !isId('sp', id)) };
+    const splitIds = retired.filter((id) => isId('sp', id));
+    if (splitIds.length > 0) state.retiredSplitIds = splitIds;
+    return state;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -360,7 +462,7 @@ export class Model {
     const name = requiredName(params);
     const cwd = optionalCwd(params) ?? this.defaultCwd;
     const id = newId('ws', (candidate) => this.isIdTaken(candidate));
-    const ws: Workspace = { id, name, cwd, sessions: [] };
+    const ws: Workspace = { id, name, cwd, sessions: [], splits: [] };
     this.workspaces.set(id, ws);
     this.emitEvent('workspace.created', ws);
     return clone(ws);
@@ -401,6 +503,7 @@ export class Model {
     const ws = this.findWorkspace(params?.workspace);
     const closed = clone(ws); // `workspace.closed` carries the workspace as it was
     for (const id of [...ws.sessions]) this.removeSession(id, false);
+    for (const split of ws.splits) this.retired.add(split.id);
     this.workspaces.delete(ws.id);
     this.retired.add(ws.id);
     this.emitEvent('workspace.closed', closed);
@@ -419,13 +522,51 @@ export class Model {
   }
 
   /**
-   * `{workspace, name?, cwd?, exec?, owner?}`. A given name already used in the workspace is
-   * rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the program's
-   * basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller session
-   * if it exists, else `user`; input locked iff the owner is not the user.
+   * `{workspace, name?, cwd?, exec?, owner?, parent? | top? | after?, splitOf?}`. A given name already used in the
+   * workspace is rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the
+   * program's basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller
+   * session if it exists, else `user`; input locked iff the owner is not the user.
+   * `parent` (a session ID) makes it that session's child when it is a live session of the same
+   * workspace, else (closed, another workspace: a caller elsewhere) a top-level session; a `parent`
+   * that is not ID-shaped is a name, looked up in the workspace (`not_found` otherwise). `top: true`
+   * makes a top-level session and excludes `parent`. A child goes after its parent's last
+   * descendant, a top-level session at the end.
+   * `after` (a session of the workspace, by ID or name; excludes `parent` and `top`) gives the new
+   * session that session's parent and puts it right after that session's block (it and its
+   * descendants), so the order stays a pre-order (the window's split).
+   * `splitOf` (a session of the workspace, by ID or name) puts the new session right after that
+   * session in its split, or makes a new split of the two; the split's widths become equal.
+   * `splitOf` alone (none of `parent`, `top`, `after`) places the session as `after = splitOf` does
+   * (as the window's Split Session), and its owner is that session's parent, or `user` when that
+   * session is top-level: the `owner` param is ignored, so the caller does not matter.
+   * A session of another workspace given to `after` / `splitOf` is `invalid_params`.
+   * Emits `session.created`, `session.updated` for every other session whose split fields changed,
+   * then `workspace.updated`.
    */
   createSession(params: Params): Session {
     const ws = this.findWorkspace(params?.workspace);
+    const parentParam = optionalString(params, 'parent');
+    const top = params?.top;
+    if (top !== undefined && top !== null && typeof top !== 'boolean') throw new MindalError('invalid_params', 'top must be a boolean');
+    if (top === true && parentParam !== undefined) throw new MindalError('invalid_params', 'Give either parent or top, not both');
+    const afterParam = optionalString(params, 'after');
+    if (afterParam !== undefined && (parentParam !== undefined || top === true)) {
+      throw new MindalError('invalid_params', 'Give either after or parent / top, not both');
+    }
+    const givenAfter = afterParam === undefined ? undefined : this.sessionInWorkspace(ws, afterParam, 'after');
+    const splitOfParam = optionalString(params, 'splitOf');
+    const splitOf = splitOfParam === undefined ? undefined : this.sessionInWorkspace(ws, splitOfParam, 'splitOf');
+    // A split helper alone lands, and is owned, as the window's split of that session.
+    const splitAlone = splitOf !== undefined && givenAfter === undefined && parentParam === undefined && top !== true;
+    const after = splitAlone ? splitOf : givenAfter;
+    let parent: SessionId | null = null;
+    if (after) parent = after.parent;
+    else if (parentParam !== undefined) {
+      const byId = this.sessions.get(parentParam);
+      if (byId) parent = byId.workspace === ws.id ? byId.id : null;
+      // An ID of a closed session stays lenient (the caller's default); an explicit name must exist.
+      else if (!isId('s', parentParam)) parent = this.findSession({ session: parentParam, workspace: ws.id }).id;
+    }
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
     const givenName = optionalName(params);
@@ -441,7 +582,11 @@ export class Model {
     }
     const cwd = optionalCwd(params) ?? ws.cwd;
     const ownerParam = optionalString(params, 'owner');
-    const owner = ownerParam !== undefined && this.sessions.has(ownerParam) ? ownerParam : 'user';
+    const owner = splitAlone
+      ? (splitOf.parent ?? 'user')
+      : ownerParam !== undefined && this.sessions.has(ownerParam)
+        ? ownerParam
+        : 'user';
 
     const id = newId('s', (candidate) => this.isIdTaken(candidate));
     const session: Session = {
@@ -452,19 +597,67 @@ export class Model {
       mode: exec ? 'exec' : 'shell',
       exec,
       owner,
+      parent,
+      folded: false,
       userInput: owner === 'user' ? 'unlocked' : 'locked',
       state: 'running',
       exitCode: null,
       title: '',
       status: { state: 'idle', msg: null, at: this.now() },
       bar: [],
+      split: null,
+      splitPlace: null,
     };
     this.sessions.set(id, session);
     this.reported.set(id, null);
-    ws.sessions.push(id);
+    if (after) ws.sessions.splice(this.blockEnd(ws, after.id), 0, id);
+    else if (parent === null) ws.sessions.push(id);
+    else ws.sessions.splice(this.blockEnd(ws, parent), 0, id);
+    if (splitOf) {
+      const split = this.splitIn(ws, splitOf.id);
+      if (split) {
+        split.sessions.splice(split.sessions.indexOf(splitOf.id) + 1, 0, id);
+        split.sizes = equalSizes(split.sessions.length);
+      } else {
+        const splitId = newId('sp', (candidate) => this.isIdTaken(candidate));
+        ws.splits.push({ id: splitId, sessions: [splitOf.id, id], sizes: equalSizes(2) });
+      }
+    }
+    const changed = this.syncSplitFields(ws);
     this.emitEvent('session.created', session);
+    for (const other of changed) if (other !== session) this.emitEvent('session.updated', other);
     this.emitEvent('workspace.updated', ws);
     return clone(session);
+  }
+
+  /**
+   * A session of `ws` given to `key` by ID or name: `invalid_params` for a session of another
+   * workspace, `not_found` for none.
+   */
+  private sessionInWorkspace(ws: Workspace, ref: string, key: string): Session {
+    const byId = this.sessions.get(ref);
+    if (byId && byId.workspace !== ws.id) {
+      throw new MindalError('invalid_params', foreignSessionMessage(key, ref));
+    }
+    return byId ?? this.findSession({ session: ref, workspace: ws.id });
+  }
+
+  /** The index in `ws.sessions` just past the session's block (it and its descendants). */
+  private blockEnd(ws: Workspace, id: SessionId): number {
+    const start = ws.sessions.indexOf(id);
+    let end = start + 1;
+    while (end < ws.sessions.length && this.isDescendant(ws.sessions[end]!, id)) end++;
+    return end;
+  }
+
+  /** Whether `id` is below `ancestor` in the tree. */
+  private isDescendant(id: SessionId, ancestor: SessionId): boolean {
+    const seen = new Set<SessionId>();
+    for (let p = this.sessions.get(id)?.parent ?? null; p !== null && !seen.has(p); p = this.sessions.get(p)?.parent ?? null) {
+      if (p === ancestor) return true;
+      seen.add(p);
+    }
+    return false;
   }
 
   private uniqueName(ws: Workspace, base: string, except?: SessionId): string {
@@ -491,25 +684,128 @@ export class Model {
   }
 
   /**
-   * `{session, workspace?, to? | before? | after?}`: as `moveWorkspace`, within the session's
-   * workspace; `before` / `after` must be sessions of that workspace. Emits `workspace.updated`
-   * (its `sessions` in the new order) unless the session stays where it is.
+   * `{session, workspace?, to? | before? | after?}`: as `moveWorkspace`, among the session's
+   * siblings (the sessions of its parent, or the top-level sessions of its workspace): `to` is the
+   * final 1-based place among them, `before` / `after` must name a sibling. The session moves with
+   * its descendants. Emits `workspace.updated` (its `sessions` in the new order) unless nothing
+   * moves. Returns the session with its `position` in the workspace's display order.
    */
   moveSession(params: Params): Session & { position: number } {
     const s = this.findSession(params);
     const ws = this.workspaces.get(s.workspace)!;
-    const target = moveTarget(ws.sessions, s.id, params ?? {}, 'session', (ref) => {
+    const isSibling = (id: SessionId): boolean => this.sessions.get(id)!.parent === s.parent;
+    const siblings = ws.sessions.filter(isSibling);
+    const target = moveTarget(siblings, s.id, params ?? {}, 'session', (ref) => {
       const byId = this.sessions.get(ref);
       if (byId && byId.workspace !== s.workspace) {
         throw new MindalError('invalid_params', `Session ${byId.id} is not in workspace ${ws.name}`);
       }
-      return this.findSession({ session: ref, workspace: s.workspace }).id;
+      const anchor = this.findSession({ session: ref, workspace: s.workspace });
+      if (anchor.id !== s.id && anchor.parent !== s.parent) {
+        throw new MindalError('invalid_params', `Session ${anchor.name} (${anchor.id}) is not a sibling of ${s.name}: a session moves only among the sessions of its parent`);
+      }
+      return anchor.id;
     });
-    if (target.moved) {
-      ws.sessions = target.order;
+    // The siblings take their new order in their own slots; each block follows its session.
+    let next = 0;
+    const permuted = ws.sessions.map((id) => (isSibling(id) ? target.order[next++]! : id));
+    const order = treeOrder(permuted, (id) => this.sessions.get(id)!.parent);
+    if (order.some((id, i) => id !== ws.sessions[i])) {
+      ws.sessions = order;
       this.emitEvent('workspace.updated', ws);
     }
-    return { ...clone(s), position: target.position };
+    return { ...clone(s), position: ws.sessions.indexOf(s.id) + 1 };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Splits
+
+  /** The live split with this ID and its workspace, or undefined. */
+  private findSplit(id: SplitId): { ws: Workspace; split: Split } | undefined {
+    for (const ws of this.workspaces.values()) {
+      const split = ws.splits.find((sp) => sp.id === id);
+      if (split) return { ws, split };
+    }
+    return undefined;
+  }
+
+  /** The split of `ws` that the session is in, or undefined. */
+  private splitIn(ws: Workspace, id: SessionId): Split | undefined {
+    return ws.splits.find((sp) => sp.sessions.includes(id));
+  }
+
+  /**
+   * Takes the session out of its split, if any: the others share its width in proportion to
+   * their own; a split left with one session ends (its ID retired). No events.
+   */
+  private dropFromSplit(ws: Workspace, id: SessionId): void {
+    const split = this.splitIn(ws, id);
+    if (!split) return;
+    const index = split.sessions.indexOf(id);
+    const sessions = split.sessions.filter((sid) => sid !== id);
+    if (sessions.length < 2) {
+      ws.splits = ws.splits.filter((sp) => sp !== split);
+      this.retired.add(split.id);
+      return;
+    }
+    split.sessions = sessions;
+    split.sizes = normalizeSizes(split.sizes.filter((_, i) => i !== index)) ?? equalSizes(sessions.length);
+  }
+
+  /**
+   * Sets the derived `split` / `splitPlace` of every session of `ws` from its splits; returns the
+   * sessions whose fields changed, in display order.
+   */
+  private syncSplitFields(ws: Workspace): Session[] {
+    const places = new Map<SessionId, { split: SplitId; place: number }>();
+    for (const split of ws.splits) split.sessions.forEach((id, i) => places.set(id, { split: split.id, place: i + 1 }));
+    const changed: Session[] = [];
+    for (const id of ws.sessions) {
+      const s = this.sessions.get(id);
+      if (!s) continue;
+      const place = places.get(id);
+      const split = place?.split ?? null;
+      const splitPlace = place?.place ?? null;
+      if (s.split === split && s.splitPlace === splitPlace) continue;
+      s.split = split;
+      s.splitPlace = splitPlace;
+      changed.push(s);
+    }
+    return changed;
+  }
+
+  /**
+   * `{session, workspace?}`: takes the session out of its split (nothing changes when it is in
+   * none); the other panes share its width in proportion, and a split left with one session ends.
+   * Emits `session.updated` for every session whose split fields changed, then `workspace.updated`.
+   */
+  unsplitSession(params: Params): Session {
+    const s = this.findSession(params);
+    if (s.split === null) return clone(s);
+    const ws = this.workspaces.get(s.workspace)!;
+    this.dropFromSplit(ws, s.id);
+    for (const changed of this.syncSplitFields(ws)) this.emitEvent('session.updated', changed);
+    this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  /**
+   * `{split, sizes}`: the split's widths, left to right: as many numbers as it has panes, each
+   * above 0, normalised to sum to 1. Emits `workspace.updated` when they changed. Returns the split.
+   */
+  resizeSplit(params: Params): Split {
+    const id = requiredString(params, 'split');
+    const found = this.findSplit(id);
+    if (!found) throw new MindalError('not_found', `Split not found: ${id}`);
+    const { ws, split } = found;
+    const given = params?.sizes;
+    const sizes = Array.isArray(given) && given.length === split.sessions.length ? normalizeSizes(given) : null;
+    if (!sizes) throw new MindalError('invalid_params', `sizes must be ${split.sessions.length} numbers above 0`);
+    if (sizes.some((x, i) => x !== split.sizes[i])) {
+      split.sizes = sizes;
+      this.emitEvent('workspace.updated', ws);
+    }
+    return clone(split);
   }
 
   /** `{session, workspace?}`: removes the session (`session.closed`, then `workspace.updated`). */
@@ -518,17 +814,66 @@ export class Model {
     return this.removeSession(s.id, true);
   }
 
+  /**
+   * Removes a session. With `updateWorkspace` (not when the whole workspace closes: its children
+   * close right after, with the parent they had, and its splits go with it) its children move up
+   * to its parent (or the top level) and keep their place: their blocks stay where they are, which
+   * keeps the order a pre-order. It leaves its split (see `dropFromSplit`). Each child then gets
+   * `session.updated`; a folded parent left without children is unfolded (`session.updated`), so a
+   * child created later under it is not hidden; every other session whose split fields changed gets
+   * `session.updated`; then the workspace gets `workspace.updated`.
+   */
   private removeSession(id: SessionId, updateWorkspace: boolean): Session {
     const s = this.sessionById(id);
     const ws = this.workspaces.get(s.workspace);
+    // A parent is always in its children's workspace.
+    const children = updateWorkspace && ws ? ws.sessions.map((sid) => this.sessions.get(sid)!).filter((c) => c.parent === id) : [];
+    for (const child of children) child.parent = s.parent;
     this.sessions.delete(id);
     this.reported.delete(id);
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
+    this.restoreLines.delete(id);
+    this.loadedFields.delete(id);
     this.retired.add(id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
+    if (ws && updateWorkspace) this.dropFromSplit(ws, id);
+    const splitChanged = ws && updateWorkspace ? this.syncSplitFields(ws) : [];
     this.emitEvent('session.closed', s);
+    const updated = new Set<Session>();
+    if (updateWorkspace) for (const child of children) updated.add(child);
+    for (const child of updated) this.emitEvent('session.updated', child);
+    const parent = updateWorkspace && s.parent !== null ? this.sessions.get(s.parent) : undefined;
+    if (parent?.folded && !this.hasChildren(parent)) {
+      parent.folded = false;
+      updated.add(parent);
+      this.emitEvent('session.updated', parent);
+    }
+    for (const changed of splitChanged) if (!updated.has(changed)) this.emitEvent('session.updated', changed);
     if (ws && updateWorkspace) this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  /** Whether a session has children. */
+  private hasChildren(s: Session): boolean {
+    const ws = this.workspaces.get(s.workspace);
+    return ws !== undefined && ws.sessions.some((id) => this.sessions.get(id)?.parent === s.id);
+  }
+
+  /**
+   * `{session, workspace?, folded}`: whether the sidebar hides the session's descendants
+   * (`session.updated` on a change). A session without children stays unfolded: folding it changes
+   * nothing, so a child created later is not hidden.
+   */
+  foldSession(params: Params): Session {
+    const s = this.findSession(params);
+    const asked = params?.folded;
+    if (typeof asked !== 'boolean') throw new MindalError('invalid_params', 'folded must be true or false');
+    const folded = asked && this.hasChildren(s);
+    if (s.folded !== folded) {
+      s.folded = folded;
+      this.emitEvent('session.updated', s);
+    }
     return clone(s);
   }
 
@@ -603,7 +948,8 @@ export class Model {
    * `getBar` (never shown, sent or saved): replaced on every call, removed when absent or null and
    * whenever the bar is cleared (`[]`, exit).
    * `claudeSession` is internal to `bar report`: only a UUID is accepted, it is ignored for an exited
-   * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared).
+   * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared);
+   * `null` clears it (the core's routed background reports).
    */
   setBar(params: Params): Session {
     const s = this.findSession(params);
@@ -614,16 +960,68 @@ export class Model {
     }
     if (memo === undefined || items.length === 0) this.barMemos.delete(s.id);
     else this.barMemos.set(s.id, memo);
-    // Internal param of `bar report`: a valid UUID sets, anything else (or absent) leaves as is.
-    if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') {
-      this.claudeSessions.delete(s.id);
-      this.claudeSessions.set(s.id, params.claudeSession);
-    }
+    // Internal param of `bar report`: a valid UUID sets, null clears, anything else (or absent) leaves as is.
+    if (params?.claudeSession === null) this.setClaudeSession(s.id, null);
+    else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') this.setClaudeSession(s.id, params.claudeSession);
     if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
       s.bar = items;
       this.emitEvent('session.bar', s);
     }
     return clone(s);
+  }
+
+  /**
+   * Sets (a UUID, the latest report: it moves to the end of the report order) or clears (null) the
+   * Claude Code session id of a running session; `onSavedChange` when it changed.
+   */
+  setClaudeSession(id: SessionId, claudeId: string | null): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const loaded = this.loadedFields.get(id);
+    if (loaded) loaded.claudeId = false;
+    const before = this.claudeSessions.get(id);
+    this.claudeSessions.delete(id);
+    if (claudeId !== null && isClaudeSessionId(claudeId) && s.state !== 'exited') this.claudeSessions.set(id, claudeId);
+    if (this.claudeSessions.get(id) !== before) this.onSavedChange(id);
+  }
+
+  /** The Claude Code session id a session last reported or its `claude` line named, or null. */
+  claudeSessionOf(id: SessionId): string | null {
+    return this.claudeSessions.get(id) ?? null;
+  }
+
+  /**
+   * Sets (a kept command line started) or clears (it ended) the line a restart types again into a
+   * running session; `onSavedChange` when it changed.
+   */
+  setRestoreLine(id: SessionId, restoreLine: RestoreLine | null): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const loaded = this.loadedFields.get(id);
+    if (loaded) loaded.line = false;
+    const before = this.restoreLines.get(id);
+    if (restoreLine === null || s.state === 'exited') {
+      if (!before) return;
+      this.restoreLines.delete(id);
+    } else {
+      if (before && before.line === restoreLine.line && before.cwd === restoreLine.cwd) return;
+      this.restoreLines.set(id, { line: restoreLine.line, cwd: restoreLine.cwd });
+    }
+    this.onSavedChange(id);
+  }
+
+  /**
+   * Whether a session's restore line (`line`) or Claude id (`claudeId`) is still the one the saved
+   * state held at startup: nothing set it since (see `loadedFields`).
+   */
+  isLoaded(id: SessionId, field: 'line' | 'claudeId'): boolean {
+    return this.loadedFields.get(id)?.[field] ?? false;
+  }
+
+  /** The command line a restart would type again into a session, or null. */
+  restoreLineOf(id: SessionId): RestoreLine | null {
+    const line = this.restoreLines.get(id);
+    return line ? { ...line } : null;
   }
 
   /** Every Mindal session that holds this Claude session id, the most recently reported last. */
@@ -647,9 +1045,13 @@ export class Model {
   /**
    * The app settings were read again (the core watches `settings.yaml`): kept and sent as
    * `settings.changed`, also when nothing changed, so every save of a file with errors shows them.
+   * With `restoreOff` (the file sets `restore.enabled: false`: see `restoreTurnedOff`; a false that
+   * is only the default does not count), every session's restore line is cleared (Claude ids
+   * stay).
    */
-  setSettings(state: SettingsState): void {
+  setSettings(state: SettingsState, options: { restoreOff?: boolean } = {}): void {
     this.settings = clone(state);
+    if (options.restoreOff) for (const id of [...this.restoreLines.keys()]) this.setRestoreLine(id, null);
     this.emitEvent('settings.changed', this.settings);
   }
 
@@ -673,9 +1075,11 @@ export class Model {
   setExited(id: SessionId, exitCode: number | null): void {
     const s = this.sessions.get(id);
     if (!s || s.state === 'exited') return;
-    // The program that drew the bar is gone with the process.
+    // The program that drew the bar is gone with the process, and nothing runs to restart.
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
+    this.restoreLines.delete(id);
+    this.loadedFields.delete(id);
     if (s.bar.length > 0) {
       s.bar = [];
       this.emitEvent('session.bar', s);

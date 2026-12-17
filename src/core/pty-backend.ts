@@ -60,13 +60,21 @@ export interface PtyProcess {
    * The name of the program in the PTY's foreground other than the process itself (the shell):
    * `null` when the shell is in the foreground (or has exited), `undefined` when this OS cannot
    * tell (Windows: ConPTY has no foreground process group) or the process table cannot be read.
+   * `cached`: a process table read up to `FOREGROUND_CACHE_MS` ago (by any session) may be used
+   * (background report routing, which runs per status line tick); without it the table is read
+   * anew (the close confirmation).
    */
-  foreground?(): Promise<string | null | undefined>;
+  foreground?(options?: { cached?: boolean }): Promise<string | null | undefined>;
 }
 
 export interface PtyBackend {
   /** Starts a process in a new PTY; throws when the PTY cannot be created. */
   spawn(options: PtySpawnOptions): PtyProcess;
+  /**
+   * Forgets the table `foreground({ cached: true })` reuses (the core calls it on every session's
+   * OSC 133 C and D/A: a program started or ended there shows in the next read).
+   */
+  clearForegroundCache?(): void;
 }
 
 const isWindows = process.platform === 'win32';
@@ -78,13 +86,21 @@ const isWindows = process.platform === 'win32';
  */
 function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
   let run: Promise<T | undefined> | null = null;
+  const read = psReader(columns, parse);
   return () =>
-    (run ??= new Promise<T | undefined>((resolve) => {
+    (run ??= read().finally(() => {
+      run = null;
+    }));
+}
+
+/** One run of `ps -A -o <columns>` per call, parsed; undefined when `ps` fails. */
+function psReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
+  return () =>
+    new Promise<T | undefined>((resolve) => {
       execFile('ps', ['-A', '-o', columns], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
-        run = null;
         resolve(error ? undefined : parse(stdout));
       });
-    }));
+    });
 }
 
 /** The process table as `pid ppid pgid start` lines (start: the start time, `lstart`); undefined when `ps` fails. */
@@ -191,6 +207,50 @@ export function parseForegroundTable(psOutput: string): ForegroundRow[] {
  */
 const readForegroundRows = sharedPsReader('pid=,pgid=,tpgid=,comm=', parseForegroundTable);
 
+/** How long `foreground({ cached: true })` reuses a foreground table (from when its read finished). */
+export const FOREGROUND_CACHE_MS = 1000;
+
+/**
+ * Foreground rows with a short cache, shared by every PTY: a read that finished less than `cacheMs`
+ * ago, else a new read (shared with one in flight; `read` itself must not share runs). `clear`
+ * forgets the table: a read in flight when it is called does not fill the cache, and the next read
+ * starts a new run instead of joining it (an OSC 133 C clears it, so a `claude attach` just
+ * started shows). A failed read is not cached.
+ */
+export function cachedReader<T>(
+  read: () => Promise<T | undefined>,
+  cacheMs: number,
+  now: () => number = Date.now,
+): { read(): Promise<T | undefined>; clear(): void } {
+  let cached: { value: T; at: number } | null = null;
+  let inFlight: Promise<T | undefined> | null = null;
+  let generation = 0;
+  return {
+    read() {
+      if (cached && now() - cached.at < cacheMs) return Promise.resolve(cached.value);
+      if (inFlight) return inFlight;
+      const started = generation;
+      const promise: Promise<T | undefined> = read()
+        .then((value) => {
+          if (value !== undefined && started === generation) cached = { value, at: now() };
+          return value;
+        })
+        .finally(() => {
+          if (inFlight === promise) inFlight = null;
+        });
+      inFlight = promise;
+      return promise;
+    },
+    clear() {
+      generation++;
+      cached = null;
+      inFlight = null;
+    },
+  };
+}
+
+const cachedForegroundRows = cachedReader(psReader('pid=,pgid=,tpgid=,comm=', parseForegroundTable), FOREGROUND_CACHE_MS);
+
 /**
  * The program name shown for a `comm`, without a login shell's leading `-`: the basename of the
  * whole `comm` when it is an existing path (`isPath`; a macOS app's path may hold spaces), else of
@@ -267,10 +327,10 @@ class NodePtyProcess implements PtyProcess {
     return this.killRound;
   }
 
-  async foreground(): Promise<string | null | undefined> {
+  async foreground(options: { cached?: boolean } = {}): Promise<string | null | undefined> {
     if (isWindows) return undefined;
     if (this.exited) return null;
-    const rows = await readForegroundRows();
+    const rows = await (options.cached === true ? cachedForegroundRows.read() : readForegroundRows());
     if (rows === undefined) return undefined;
     // Exited while `ps` ran: its PID may belong to another process now.
     return this.exited ? null : foregroundOf(rows, this.pty.pid, existsSync);
@@ -319,5 +379,9 @@ export class NodePtyBackend implements PtyBackend {
       ...(options.inheritCursor ? { conptyInheritCursor: true } : {}),
     });
     return new NodePtyProcess(child);
+  }
+
+  clearForegroundCache(): void {
+    cachedForegroundRows.clear();
   }
 }

@@ -10,7 +10,7 @@ export function needsAttention(session: Session): boolean {
 }
 
 /**
- * The session `delta` steps from `selected` in sidebar order (`flat`), wrapping around; the first
+ * The session `delta` steps from `selected` in sidebar order (`flat`: the visible rows), wrapping around; the first
  * (or last) session when nothing is selected; null when there are no sessions.
  */
 export function stepSession(flat: readonly Session[], selected: SessionId | null, delta: 1 | -1): SessionId | null {
@@ -20,13 +20,14 @@ export function stepSession(flat: readonly Session[], selected: SessionId | null
   return flat[(index + delta + flat.length) % flat.length]!.id;
 }
 
-/** The `number`th (1-based) session of a workspace, or null. */
+/** The `number`th (1-based) session of a workspace's visible rows (`sessions`), or null. */
 export function sessionByNumber(sessions: readonly Session[], number: number): SessionId | null {
   return sessions[number - 1]?.id ?? null;
 }
 
 /**
- * The next session after `selected` in sidebar order (wrapping around, the selected one last) whose
+ * The next session after `selected` in sidebar order (`flat`: every session, also one under a
+ * folded session, whose parents the caller unfolds; wrapping around, the selected one last) whose
  * status is `blocked` or `done`; null when there is none.
  */
 export function nextAttention(flat: readonly Session[], selected: SessionId | null): SessionId | null {

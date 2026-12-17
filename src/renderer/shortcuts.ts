@@ -5,7 +5,7 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
 // (Shift+Enter), and which input flashes the lock line.
-import { acceleratorFor, appAccelerators, SHORTCUTS, type AppCommand } from '../preload/commands';
+import { appAccelerators, shortcutAccelerators, shortcutTaken, SHORTCUTS, type AppCommand } from '../preload/commands';
 import { FOCUS_REPORTS, UNLOCK_KEY } from '../preload/messages';
 
 /** The parts of a `KeyboardEvent` the matcher reads. */
@@ -32,12 +32,23 @@ interface ParsedAccelerator {
 const NAMED_CODES: Record<string, string> = {
   '[': 'BracketLeft',
   ']': 'BracketRight',
+  '=': 'Equal',
+  '-': 'Minus',
+  // Electron's names of the keypad's + and -.
+  numadd: 'NumpadAdd',
+  numsub: 'NumpadSubtract',
+  '\\': 'Backslash',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
   Tab: 'Tab',
   Enter: 'Enter',
   Space: 'Space',
 };
 
-/** Parses an Electron accelerator such as `Ctrl+Shift+T`, `Cmd+Shift+]`, `Alt+1` or `F2`. */
+/**
+ * Parses an Electron accelerator such as `Ctrl+Shift+T`, `Cmd+Shift+]`, `Alt+1`, `Cmd+=`, `Ctrl+-`,
+ * `Cmd+numadd`, `Cmd+\`, `Alt+Right` or `F2`.
+ */
 export function parseAccelerator(accelerator: string): ParsedAccelerator {
   const parts = accelerator.split('+');
   const key = parts.pop() ?? '';
@@ -64,7 +75,7 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
  * Whether the event's key is the accelerator's key. A letter matches the character the layout
  * gives (AZERTY's Cmd+Z is on the `KeyW` key, Dvorak's Cmd+, on `KeyW` is no letter), and the
  * physical key only when the layout gives a letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that Cmd+key is Cmd+W).
- * Digits, brackets and Tab match the physical key.
+ * Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and - and Tab match the physical key.
  */
 function matchesKey(event: KeyLike, a: ParsedAccelerator): boolean {
   if (a.letter === undefined) return event.code === a.code;
@@ -88,16 +99,22 @@ export function matchesAccelerator(event: KeyLike, accelerator: string): boolean
 /**
  * True when the key belongs to the app, not the program in the terminal: on macOS every ⌘ key
  * (the menu's shortcuts, copy/paste, Quit, Hide…; programs never get ⌘), elsewhere exactly the
- * app's accelerators.
+ * app's accelerators; the pane keys (Alt+Left/Right) only while the window shows a split
+ * (`splitShown`).
  */
-export function isAppShortcut(event: KeyLike, platform: string): boolean {
+export function isAppShortcut(event: KeyLike, platform: string, splitShown = false): boolean {
   if (platform === 'darwin' && event.metaKey) return true;
-  return appAccelerators(platform).some((accelerator) => matchesAccelerator(event, accelerator));
+  return appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator));
 }
 
-/** The menu command of a key (the design doc's shortcut table), or null. */
-export function commandFor(event: KeyLike, platform: string): AppCommand | null {
-  const shortcut = SHORTCUTS.find((s) => matchesAccelerator(event, acceleratorFor(s, platform)));
+/**
+ * The menu command of a key (the design doc's shortcut table), or null. Off macOS the pane keys
+ * (Alt+Left/Right) are commands only while the window shows a split (`splitShown`).
+ */
+export function commandFor(event: KeyLike, platform: string, splitShown = false): AppCommand | null {
+  const shortcut = SHORTCUTS.find(
+    (s) => shortcutTaken(s, platform, splitShown) && shortcutAccelerators(s, platform).some((accelerator) => matchesAccelerator(event, accelerator)),
+  );
   if (!shortcut) return null;
   return shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number };
 }

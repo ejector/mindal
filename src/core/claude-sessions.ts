@@ -4,6 +4,9 @@
 // that read stopped (Claude Code appends to the file of a running session), not from the start.
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { isClaudeCommandLine } from './claude-attach';
+import { isClaudeSessionId } from './claude-id';
+import type { ProcessEntry } from './process-table';
 import type { ClaudeSessionRow } from './types';
 
 /** At most this many rows are returned (the 200 most recently active sessions). */
@@ -13,12 +16,6 @@ export const TITLE_MAX = 60;
 export const CLAUDE_FILE_LIMIT = 500;
 /** Claude Code cuts longer encoded folder names and adds a hash suffix (an assumed rule, see the plan's Decisions). */
 const ENCODED_MAX = 200;
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isClaudeSessionId(value: unknown): value is string {
-  return typeof value === 'string' && UUID.test(value);
-}
 
 /** The folder Claude Code keeps a project's sessions in (every non-alphanumeric character becomes `-`). */
 export async function claudeProjectDir(configDir: string, cwd: string): Promise<string> {
@@ -377,7 +374,7 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
     names.map(async (name) => {
       if (!name.endsWith('.jsonl')) return;
       const id = name.slice(0, -'.jsonl'.length);
-      if (!UUID.test(id)) return;
+      if (!isClaudeSessionId(id)) return;
       const path = join(dir, name);
       try {
         const st = await fs.stat(path);
@@ -449,4 +446,88 @@ export function claudeSessionCacheSize(): number {
   let n = 0;
   for (const m of cache.values()) n += m.size;
   return n;
+}
+
+/** A Claude Code session that runs under Claude's background supervisor (`<config>/sessions/<pid>.json`, `kind: "bg"`). */
+export interface BackgroundClaudeJob {
+  /** The background session's process. */
+  pid: number;
+  /** The Claude session UUID, lower case. */
+  sessionId: string;
+  /** What `claude attach` takes (the first 8 hex digits of the UUID). */
+  jobId: string;
+}
+
+/** A job id that is safe to type into a shell (not an option: no leading `-`). */
+const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Whether `value` is a valid background job id (`backgroundClaudeJobs` and `bar report`/hooks share this rule). */
+export function isClaudeJobId(value: unknown): value is string {
+  return typeof value === 'string' && JOB_ID.test(value);
+}
+/** More session files than this are not read (each is a few hundred bytes): the newest by mtime are. */
+const SESSION_FILE_LIMIT = 500;
+
+/** Whether a process runs (a process of another user counts: `EPERM`). */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Whether a pid is a running Claude Code process, by the process table: the pid is in it and its
+ * command line runs Claude Code (a stale session file whose pid was reused by another program does
+ * not count). Without a table (it could not be read), whether the process runs at all.
+ */
+export function claudeProcessCheck(table: readonly ProcessEntry[] | null, alive: (pid: number) => boolean = processAlive): (pid: number) => boolean {
+  if (table === null) return alive;
+  const claudePids = new Set(table.filter((row) => isClaudeCommandLine(row.commandLine)).map((row) => row.pid));
+  return (pid) => claudePids.has(pid);
+}
+
+/**
+ * The background Claude sessions that run now: entries of `<config>/sessions/*.json` with
+ * `kind: "bg"`, a live `pid` (`alive`; the core passes `claudeProcessCheck`, which also checks the
+ * process is Claude Code), a UUID `sessionId` and a `jobId`. Read-only; a missing folder or a bad
+ * file gives no rows, never an error.
+ */
+export async function backgroundClaudeJobs(configDir: string, alive: (pid: number) => boolean = processAlive): Promise<BackgroundClaudeJob[]> {
+  const dir = join(configDir, 'sessions');
+  let names: string[];
+  try {
+    names = (await fs.readdir(dir)).filter((name) => name.endsWith('.json'));
+  } catch {
+    return [];
+  }
+  if (names.length > SESSION_FILE_LIMIT) {
+    // A running session's file is among the newest; a file that cannot be stat'ed goes last.
+    const stamped = await Promise.all(
+      names.map(async (name) => ({ name, mtimeMs: await fs.stat(join(dir, name)).then((st) => st.mtimeMs, () => -Infinity) })),
+    );
+    names = stamped
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, SESSION_FILE_LIMIT)
+      .map((file) => file.name);
+  }
+  const jobs = await Promise.all(
+    names.map(async (name): Promise<BackgroundClaudeJob | null> => {
+      let entry: unknown;
+      try {
+        entry = JSON.parse(await fs.readFile(join(dir, name), 'utf8'));
+      } catch {
+        return null;
+      }
+      if (typeof entry !== 'object' || entry === null) return null;
+      const { kind, pid, sessionId, jobId } = entry as Record<string, unknown>;
+      if (kind !== 'bg' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return null;
+      if (!isClaudeSessionId(sessionId) || !isClaudeJobId(jobId)) return null;
+      if (!alive(pid)) return null;
+      return { pid, sessionId: sessionId.toLowerCase(), jobId };
+    }),
+  );
+  return jobs.filter((job): job is BackgroundClaudeJob => job !== null).sort((a, b) => a.pid - b.pid);
 }

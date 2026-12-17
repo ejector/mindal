@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { dataDirFrom, defaultDataDir, discoverSocket, NotRunningError } from '../../src/cli/client';
+import { connectDiscovered, dataDirFrom, defaultDataDir, discoverSocket, MindalClient, NotRunningError, RemoteError } from '../../src/cli/client';
 import {
   COMMANDS,
   commandHelp,
@@ -23,7 +23,7 @@ import {
   UsageError,
   type Parsed,
 } from '../../src/cli/main';
-import { barText } from '../../src/core/bar';
+import { barText, parseBarItems } from '../../src/core/bar';
 import type { Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
 
@@ -189,6 +189,8 @@ describe('parseArgs', () => {
       'session rename',
       'session move',
       'session close',
+      'session unsplit',
+      'session select',
       'status set',
       'bar set',
       'bar show',
@@ -218,6 +220,14 @@ describe('parseArgs', () => {
     expect(wait.kind === 'help' && wait.text).toContain('(--status <list> | --exit)');
   });
 
+  it('gives a graphic meter example in the bar set help that parses with its style', () => {
+    const help = parseArgs(['bar', 'set', '--help']);
+    const text = help.kind === 'help' ? help.text : '';
+    const item = /^\s*(\{"type": "meter"[^}]*"style": "graphic"\})/m.exec(text)?.[1];
+    expect(item).toBeDefined();
+    expect(parseBarItems([JSON.parse(item ?? '')])).toEqual([expect.objectContaining({ type: 'meter', style: 'graphic' })]);
+  });
+
   it('rejects bad arguments with a usage error pointing to the right help', () => {
     expect(usage([]).message).toBe('Missing command');
     expect(usage(['nope']).message).toBe('Unknown command: nope');
@@ -241,7 +251,7 @@ describe('exit codes', () => {
     expect(exitCodeFor('not_found')).toBe(3);
     expect(exitCodeFor('ambiguous')).toBe(3);
     expect(exitCodeFor('not_running')).toBe(4);
-    for (const code of ['timeout', 'exited', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
+    for (const code of ['timeout', 'exited', 'no_window', 'internal', 'anything']) expect(exitCodeFor(code)).toBe(1);
   });
 });
 
@@ -295,7 +305,7 @@ describe('formatting', () => {
 
   it('lists workspaces and sessions, nothing for empty lists', () => {
     expect(formatWorkspaces([])).toBeNull();
-    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
+    expect(formatWorkspaces([{ id: 'ws_a', name: 'demo', cwd: '/p', sessions: ['s_1', 's_2'], splits: [] }])).toBe('ID    NAME  SESSIONS  CWD\nws_a  demo  2         /p');
     expect(formatSessions([], new Map())).toBeNull();
     const session: Session = {
       id: 's_a',
@@ -305,12 +315,16 @@ describe('formatting', () => {
       mode: 'exec',
       exec: 'false',
       owner: 'user',
+      parent: null,
+      folded: false,
       userInput: 'unlocked',
       state: 'exited',
       exitCode: 1,
       title: 'a\ttitle',
       status: { state: 'blocked', msg: 'needs input', at: 0 },
       bar: [],
+      split: null,
+      splitPlace: null,
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');
@@ -342,6 +356,72 @@ describe('socket discovery', () => {
     expect(discoverSocket({ MINDAL_DATA_DIR: dataDir })).toBe('/run/mindal.sock');
     writeFileSync(join(dataDir, 'socket-path'), '\n');
     expect(() => discoverSocket({ MINDAL_DATA_DIR: dataDir })).toThrow(NotRunningError);
+  });
+
+  describe('falls back to socket-path when nothing listens on MINDAL_SOCKET', () => {
+    const client = {} as MindalClient;
+    let dirCount = 0;
+
+    /** A fresh data folder, with a socket-path file when `socketPath` is given. */
+    function dataDirWith(socketPath?: string): string {
+      const dataDir = join(root, `fallback-${++dirCount}`);
+      mkdirSync(dataDir);
+      if (socketPath !== undefined) writeFileSync(join(dataDir, 'socket-path'), `${socketPath}\n`);
+      return dataDir;
+    }
+
+    /** Runs discovery with a fake connect where only the paths in `live` answer; returns the result and the paths tried. */
+    async function run(env: Record<string, string>, live: string[]): Promise<{ result: MindalClient | Error; attempts: string[] }> {
+      const attempts: string[] = [];
+      const connect = async (path: string): Promise<MindalClient> => {
+        attempts.push(path);
+        if (live.includes(path)) return client;
+        throw new NotRunningError();
+      };
+      const result = await connectDiscovered(env, root, connect).catch((error: Error) => error);
+      return { result, attempts };
+    }
+
+    it('tries only MINDAL_SOCKET when there is no socket-path file', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith() };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/old.sock'] });
+    });
+
+    it('does not try socket-path when MINDAL_SOCKET answers', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, ['/old.sock', '/new.sock'])).toEqual({ result: client, attempts: ['/old.sock'] });
+    });
+
+    it('connects to socket-path when MINDAL_SOCKET does not answer', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, ['/new.sock'])).toEqual({ result: client, attempts: ['/old.sock', '/new.sock'] });
+    });
+
+    it('fails with NotRunningError when neither answers', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/old.sock', '/new.sock'] });
+    });
+
+    it('does not try the same path twice', async () => {
+      const env = { MINDAL_SOCKET: '/new.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/new.sock'] });
+    });
+
+    it('tries only socket-path without MINDAL_SOCKET', async () => {
+      const env = { MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      expect(await run(env, [])).toEqual({ result: expect.any(NotRunningError), attempts: ['/new.sock'] });
+    });
+
+    it('does not retry errors other than "not running"', async () => {
+      const env = { MINDAL_SOCKET: '/old.sock', MINDAL_DATA_DIR: dataDirWith('/new.sock') };
+      const attempts: string[] = [];
+      const broken = async (path: string): Promise<MindalClient> => {
+        attempts.push(path);
+        throw new Error('EACCES');
+      };
+      await expect(connectDiscovered(env, root, broken)).rejects.toThrow('EACCES');
+      expect(attempts).toEqual(['/old.sock']);
+    });
   });
 });
 
@@ -556,5 +636,104 @@ describe('reportedBarItems', () => {
     } finally {
       rmSync(join(dataDir, 'bar.txt'));
     }
+  });
+});
+
+describe('routed background reports (status set --hook, bar report)', () => {
+  const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
+  const env = claudeEnv(join(root, 'routed'), {
+    MINDAL_DATA_DIR: join(root, 'routed-data'),
+    MINDAL_SESSION_ID: 's_named',
+    // Upper case: the job folder name is compared lower case.
+    CLAUDE_JOB_DIR: join(root, 'jobs', '9CB27D19'),
+  });
+
+  /** Runs a command over a fake core: `session.route` gives three sessions, `failing` throws its error. */
+  async function runRouted(argv: string[], stdin: string, failing: Record<string, RemoteError>) {
+    const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+    const parsed = command(argv);
+    const run = parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env,
+      cwd: root,
+      print: () => {},
+      readStdin: async () => stdin,
+      call: async (method, params) => {
+        calls.push([method, params]);
+        if (method === 'session.route') return { sessions: ['s_a', 's_b', 's_c'] };
+        const error = failing[`${method} ${String(params?.session)}`];
+        if (error) throw error;
+        return method === 'session.getBar' ? { items: [], memo: null } : {};
+      },
+      connection: async () => {
+        throw new Error('no connection');
+      },
+    });
+    return { run, calls };
+  }
+  const gone = (code: 'exited' | 'not_found') => new RemoteError({ code, message: code });
+
+  it('bar report skips a routed session that is gone, and never records the Claude session on the attach session', async () => {
+    const { run, calls } = await runRouted(['bar', 'report'], JSON.stringify({ session_id: UUID }), {
+      'session.getBar s_a': gone('exited'),
+      'session.setBar s_b': gone('not_found'),
+    });
+    await run;
+    expect(calls[0]).toEqual(['session.route', { background: true, claudeSession: UUID, jobId: '9cb27d19' }]);
+    const setBars = calls.filter(([method]) => method === 'session.setBar');
+    expect(setBars.map(([, params]) => params?.session)).toEqual(['s_b', 's_c']);
+    for (const [, params] of setBars) {
+      expect(params).toMatchObject({ background: true, jobId: '9cb27d19' });
+      expect(params?.claudeSession).toBeUndefined();
+    }
+  });
+
+  it('status set --hook skips a routed session that is gone, and throws other errors', async () => {
+    const input = JSON.stringify({ session_id: UUID, reason: 'other' });
+    const { run, calls } = await runRouted(['status', 'set', 's_named', 'idle', '--hook'], input, { 'session.setStatus s_a': gone('exited') });
+    await run;
+    expect(calls.filter(([method]) => method !== 'session.route').map(([method, params]) => `${method} ${String(params?.session)}`)).toEqual([
+      'session.setStatus s_a',
+      'session.setStatus s_b',
+      'session.setBar s_b',
+      'session.setStatus s_c',
+      'session.setBar s_c',
+    ]);
+    const other = await runRouted(['status', 'set', 's_named', 'working', '--hook'], input, {
+      'session.setStatus s_a': new RemoteError({ code: 'internal', message: 'boom' }),
+    });
+    await expect(other.run).rejects.toThrow('boom');
+  });
+
+  it('status set --hook reads stdin only under the background supervisor or for idle', async () => {
+    const reads = async (state: string, hookEnv: Record<string, string | undefined>): Promise<number> => {
+      let count = 0;
+      const parsed = command(['status', 'set', 's_named', state, '--hook']);
+      await parsed.command
+        .run({
+          args: parsed.args,
+          options: parsed.options,
+          json: false,
+          env: hookEnv,
+          cwd: root,
+          print: () => {},
+          readStdin: async () => {
+            count++;
+            return '';
+          },
+          call: async () => ({ sessions: [] }),
+          connection: async () => {
+            throw new Error('no connection');
+          },
+        })
+        .catch(() => undefined);
+      return count;
+    };
+    const plain = { ...env, CLAUDE_JOB_DIR: undefined };
+    expect(await reads('working', plain)).toBe(0);
+    expect(await reads('idle', plain)).toBe(1);
+    expect(await reads('working', env)).toBe(1);
   });
 });

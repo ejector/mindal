@@ -1,5 +1,6 @@
 // `core.runningPrograms`: what closing sessions would stop (the window asks before closing them),
-// over a core with a fake PTY backend.
+// and `core.runId` (random per core start, given to every session as `MINDAL_RUN_ID`), over a core
+// with a fake PTY backend.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,14 +54,14 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function setup(loginEnv: Record<string, string> | Promise<Record<string, string>> = {}) {
+async function setup(loginEnv: Record<string, string> | Promise<Record<string, string>> = {}, dataDir?: string) {
   const root = mkdtempSync(join(tmpdir(), 'mindal-running-'));
   roots.push(root);
   const home = join(root, 'home');
   mkdirSync(home);
   const backend = new FakeBackend();
   const core = await startCore({
-    dataDir: join(root, 'data'),
+    dataDir: dataDir ?? join(root, 'data'),
     home,
     backend,
     shellOverride: '/bin/sh',
@@ -71,7 +72,7 @@ async function setup(loginEnv: Record<string, string> | Promise<Record<string, s
   });
   cores.push(core);
   const shell = core.model.listSessions(undefined)[0]!;
-  return { core, backend, shell, shellPty: backend.spawned[0]! };
+  return { core, backend, shell, shellPty: backend.spawned[0]!, root };
 }
 
 describe('core.runningPrograms', () => {
@@ -117,5 +118,22 @@ describe('core.runningPrograms', () => {
   it('is not a protocol method', async () => {
     const { core, shell } = await setup();
     await expect(core.dispatch('session.runningPrograms', { session: shell.id })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+});
+
+describe('core.runId', () => {
+  it('is a random hex id given to every session as MINDAL_RUN_ID', async () => {
+    const { core, shellPty } = await setup();
+    expect(core.runId).toMatch(/^[0-9a-f]{16}$/);
+    expect(shellPty.options.env.MINDAL_RUN_ID).toBe(core.runId);
+  });
+
+  it('differs between two starts on the same data folder', async () => {
+    const first = await setup();
+    const dataDir = join(first.root, 'data');
+    await cores.pop()!.shutdown();
+    const second = await setup({}, dataDir);
+    expect(second.core.runId).not.toBe(first.core.runId);
+    expect(second.shellPty.options.env.MINDAL_RUN_ID).toBe(second.core.runId);
   });
 });

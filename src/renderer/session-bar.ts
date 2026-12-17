@@ -1,14 +1,23 @@
-// The session bar: one line under the terminal that draws the selected session's bar items
+// The session bar: one line under a pane's terminal that draws its session's bar items
 // (`Session.bar`, set by `session.setBar`; Claude Code fills it through `mindal bar report`). Each
 // item is a `span` drawn back to back: text as written (its spaces kept), `│` for a separator,
-// `▰▱` for a meter, the time left for a countdown (in whole minutes), a clock time for a time
-// item. Items outside their `from`/`until` are hidden; one timer redraws the line at its next
-// change (a countdown's minute, a time item's rollover or midnight, an item's `from`/`until`).
+// `▰▱` for a meter (a graphic one, `style: 'graphic'`, keeps that text invisible and is drawn by
+// CSS as a rounded track filled to its value: `data-style`, `--meter-empty`), the time left for a
+// countdown (in whole minutes), a clock time for a time item. Items outside their `from`/`until`
+// are hidden; one timer redraws the line at its next change (a countdown's minute, a time item's
+// rollover or midnight, an item's `from`/`until`).
 // The line has no height when the session has no items, or none but separators and spacers shown
 // now. A spacer is an empty inline-block whose width `layout()` sets from the line's free width
 // (the line keeps its inline layout, so a too-long line is still cut at the right with `…`). See
 // `src/core/bar.ts`.
-import { barItemText, barShown, itemVisible, joinBarParts, nextBarChange } from '../core/bar';
+import {
+  barItemText,
+  barShown,
+  DEFAULT_METER_STYLE,
+  itemVisible,
+  joinBarParts,
+  nextBarChange,
+} from '../core/bar';
 import type { BarItem } from '../core/types';
 
 /** The longest wait for the timer: `setTimeout` fires at once past 2^31 − 1 ms. */
@@ -21,6 +30,17 @@ function nowSeconds(): number {
   return Date.now() / 1000;
 }
 
+/**
+ * The part of a graphic meter's track left unfilled at the right (the fill's width is the rest):
+ * exactly `(1 − value)` of the length, but for a value above 0 at least a 2 px sliver of fill;
+ * the whole track for 0.
+ */
+function meterEmpty(value: number): string {
+  if (value <= 0) return '100%';
+  const empty = `${Number(((1 - value) * 100).toFixed(4))}%`;
+  return `min(${empty}, calc(100% - 2px))`;
+}
+
 export class SessionBar {
   private items: readonly BarItem[] = [];
   /** The drawn items as JSON: a report that changes nothing rebuilds nothing. */
@@ -28,18 +48,36 @@ export class SessionBar {
   /** Each item's span, for the redraws. */
   private spans: { span: HTMLSpanElement; item: BarItem }[] = [];
   private timer = 0;
+  private readonly observer: ResizeObserver;
 
-  constructor(private readonly element: HTMLElement) {
+  constructor(
+    private readonly element: HTMLElement,
+    /** Called when the line comes or goes (also by its timer). */
+    private readonly onShownChange: () => void = () => {},
+  ) {
     element.hidden = true;
     element.setAttribute('aria-label', 'Session bar');
     // A click on the line does not take the keyboard focus.
     element.addEventListener('mousedown', (event) => event.preventDefault());
     // The free width changes with the window, the sidebar and the fonts once they load.
-    new ResizeObserver(() => this.layout()).observe(element);
+    this.observer = new ResizeObserver(() => this.layout());
+    this.observer.observe(element);
     void document.fonts.ready.then(() => this.layout());
   }
 
-  /** Draws `items` (the selected session's bar); an empty list hides the line. */
+  /** Whether the line is shown. */
+  get shown(): boolean {
+    return !this.element.hidden;
+  }
+
+  /** Stops the timer and the observer (the pane's session closed). */
+  dispose(): void {
+    clearTimeout(this.timer);
+    this.timer = 0;
+    this.observer.disconnect();
+  }
+
+  /** Draws `items` (the pane's session's bar); an empty list hides the line. */
   show(items: readonly BarItem[]): void {
     this.items = items;
     const json = JSON.stringify(items);
@@ -110,6 +148,8 @@ export class SessionBar {
         span.setAttribute('aria-valuemax', '100');
         span.setAttribute('aria-valuenow', String(Math.round(item.value * 100)));
         if (item.title !== undefined) span.setAttribute('aria-label', item.title);
+        span.dataset.style = item.style ?? DEFAULT_METER_STYLE;
+        if (item.style === 'graphic') span.style.setProperty('--meter-empty', meterEmpty(item.value));
       }
       return { span, item };
     });
@@ -137,13 +177,13 @@ export class SessionBar {
     }
     // The line goes while no item but separators and spacers is shown, as for an empty bar.
     const shown = barShown(this.items, now);
-    if (this.element.hidden === shown) {
+    const toggled = this.element.hidden === shown;
+    if (toggled) {
       this.element.hidden = !shown;
       changed = true;
     }
-    // The error message keeps clear of the line only while it is shown.
-    document.body.classList.toggle('has-session-bar', shown);
     if (changed) this.layout();
+    if (toggled) this.onShownChange();
     clearTimeout(this.timer);
     this.timer = 0;
     const next = nextBarChange(this.items, now);

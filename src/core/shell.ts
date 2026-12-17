@@ -188,13 +188,29 @@ export interface IntegratedSpawn {
  * - fish: `<dir>/fish` first on `XDG_DATA_DIRS` (a vendor conf file), the user's value kept in
  *   `MINDAL_USER_XDG_DATA_DIRS`.
  * - PowerShell: `-NoExit -Command` that loads the script after the profiles.
+ *
+ * `nonce`, the secret the scripts send with each command line (OSC 633 E), goes to an injected
+ * shell in `MINDAL_NONCE`, which each script reads and unsets before the user's startup files run
+ * (the shell's own system files that come first, such as `/etc/zshenv`, Debian's
+ * `/etc/bash.bashrc` or fish `conf.d` snippets sorted before Mindal's, still see it); PowerShell
+ * reads its profiles before any of its own command, so it gets it in the `-Command` text instead,
+ * out of the profiles' and their programs' environment (the process table shows that text to the
+ * user's own processes). The user's commands and their programs never get it.
  */
-export function shellIntegration(shell: ShellSpec, env: Env, dir: string, platform: NodeJS.Platform = process.platform): IntegratedSpawn {
+export function shellIntegration(
+  shell: ShellSpec,
+  env: Env,
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+  nonce: string | null = null,
+): IntegratedSpawn {
   const unchanged: IntegratedSpawn = { file: shell.file, args: [...shell.args], env: { ...env }, injected: false };
   const kind = shellKind(shell.file);
   const pathJoin = platform === 'win32' ? win32.join : posix.join;
   const out: Env = { ...env };
   const only = (allowed: string[]) => shell.args.every((a) => allowed.includes(a));
+  delete out.MINDAL_NONCE;
+  if (nonce !== null && kind !== 'pwsh') out.MINDAL_NONCE = nonce;
 
   switch (kind) {
     case 'zsh': {
@@ -227,7 +243,8 @@ export function shellIntegration(shell: ShellSpec, env: Env, dir: string, platfo
       const script = pathJoin(dir, 'pwsh', 'mindal.ps1').replace(/'/g, "''");
       // A script block made from the file's text is not subject to the execution policy.
       const command = `try { . ([scriptblock]::Create([IO.File]::ReadAllText('${script}'))) } catch {}`;
-      return { file: shell.file, args: [...shell.args, '-NoExit', '-Command', command], env: out, injected: true };
+      const withNonce = nonce === null ? command : `$global:__MindalNonce = '${nonce.replace(/'/g, "''")}'; ${command}`;
+      return { file: shell.file, args: [...shell.args, '-NoExit', '-Command', withNonce], env: out, injected: true };
     }
     default:
       return unchanged;

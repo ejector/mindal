@@ -7,7 +7,8 @@
 // colours and countdowns in minutes, and shows the estimate once a reset passes while shown;
 // `settings.yaml` (`mindal settings set`, a hand edit) changes the open window's bar; spacers
 // take the line's free width (a text pushed right, a middle text centred; the default line at the
-// right edge, its spacer shrinking to nothing in a narrow window). Every
+// right edge, its spacer shrinking to nothing in a narrow window); a graphic meter is a track
+// filled to its value, as long as the `▰▱` one, cut whole at the `…` in a narrow window. Every
 // `bar report` and hook run gets `claudeEnv()`: a temp Claude config and home, no API key unless
 // the test sets one.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
-import { barText, launchApp, mindal, mindalJson, readySelectedSession, screenshot, sessionRow, terminalRows, type LaunchedApp } from './helpers';
+import { barText, launchApp, mindal, mindalJson, readySelectedSession, screenshot, sessionBar, sessionRow, terminalRows, type LaunchedApp } from './helpers';
 
 let launched: LaunchedApp | null = null;
 
@@ -41,7 +42,7 @@ test('each session shows its own Claude plan line; switching sessions switches i
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
-  const bar = window.locator('#session-bar');
+  const bar = sessionBar(window);
   await expect(bar).toBeHidden();
   const shellRows = await terminalRows(window, shell);
   const shellName = (await mindalJson<Session[]>(dataDir, ['session', 'list'])).find((s) => s.id === shell)!.name;
@@ -87,12 +88,14 @@ test('each session shows its own Claude plan line; switching sessions switches i
   await expect(meters.nth(1)).toHaveCSS('color', 'rgb(241, 76, 76)');
   await expect(meters.nth(1)).toHaveAttribute('title', /^Weekly limit: 95% used, resets /);
   await expect(bar.locator('.bar-time:not([hidden])')).toHaveText([fiveHourAt, weekAt]);
-  // One line under the terminal, ending at its right edge (the default line starts with a
-  // spacer); the terminal gives up the height.
+  // One line under the terminal, at the bottom of the terminal area, ending at its right edge (the
+  // default line starts with a spacer); the terminal gives up the height.
   const area = await window.locator('#terminal-area').boundingBox();
+  const terminal = await window.locator('.pane.focused .terminal-view').boundingBox();
   const line = await bar.boundingBox();
-  expect(area && line).toBeTruthy();
-  expect(line!.y).toBeGreaterThanOrEqual(area!.y + area!.height - 1);
+  expect(area && terminal && line).toBeTruthy();
+  expect(line!.y).toBeGreaterThanOrEqual(terminal!.y + terminal!.height - 1);
+  expect(line!.y + line!.height).toBeCloseTo(area!.y + area!.height, 0);
   expect(line!.height).toBeLessThan(30);
   await expect.poll(() => endGap(window)).toBeLessThanOrEqual(2);
   expect((await barGeometry(window)).spans[0]!.spacer).toBe(true);
@@ -129,7 +132,7 @@ test('items drawn with bar set switch at their from/until, count in minutes and 
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
-  const bar = window.locator('#session-bar');
+  const bar = sessionBar(window);
   const now = Math.floor(Date.now() / 1000);
   // Far enough ahead for bar set, the checks and the screenshot before the switch on a slow runner.
   const switchAt = now + 20;
@@ -174,7 +177,7 @@ test('a bar.txt line: a hex-coloured plan, countdowns in minutes, the estimate o
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
-  const bar = window.locator('#session-bar');
+  const bar = sessionBar(window);
   writeFileSync(
     join(dataDir, 'bar.txt'),
     'meters: used\nmeter width: 10\nsubscription: {plan|#ff8800} │ 5h {5h} {5h.reset} │ Week {week} {week.reset}\n',
@@ -225,7 +228,7 @@ test("settings.yaml changes the open window's bar; a wrong value shows a message
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
-  const bar = window.locator('#session-bar');
+  const bar = sessionBar(window);
   const settingsFile = join(dataDir, 'settings.yaml');
   expect(readFileSync(settingsFile, 'utf8')).toContain('# Mindal settings.');
   const noBarRows = await terminalRows(window, shell);
@@ -295,7 +298,7 @@ test("settings.yaml changes the open window's bar; a wrong value shows a message
 /** The bar's content box (inside its padding) and the boxes of its shown spans, in page pixels. */
 async function barGeometry(window: LaunchedApp['window']): Promise<{ left: number; right: number; spans: { text: string; spacer: boolean; left: number; right: number }[] }> {
   return window.evaluate(() => {
-    const bar = document.getElementById('session-bar')!;
+    const bar = document.querySelector<HTMLElement>('.pane.focused .session-bar')!;
     const box = bar.getBoundingClientRect();
     const style = getComputedStyle(bar);
     const left = box.left + bar.clientLeft + parseFloat(style.paddingLeft);
@@ -321,7 +324,7 @@ test('spacers take the free width: a text pushed to the right end, a middle text
   launched = await launchApp();
   const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
-  const bar = window.locator('#session-bar');
+  const bar = sessionBar(window);
 
   // text, spacer, text: the second text ends at the bar's right content edge.
   const pushed = [{ type: 'text', text: 'build' }, { type: 'spacer' }, { type: 'text', text: 'ok', color: 'green' }];
@@ -373,7 +376,7 @@ test('the default line sits at the right edge; in a narrow window its spacer shr
   launched = await launchApp();
   const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
-  const bar = window.locator('#session-bar');
+  const bar = sessionBar(window);
   const now = Math.floor(Date.now() / 1000);
   const statusLine = {
     model: { display_name: 'Opus' },
@@ -414,4 +417,164 @@ test('the default line sits at the right edge; in a narrow window its spacer shr
   await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w!, h!), size);
   await expect.poll(overflows).toBe(false);
   await expect.poll(() => endGap(window)).toBeLessThanOrEqual(2);
+});
+
+/** A screenshot clip's pixels (RGBA, device pixels), decoded in the page. */
+async function clipPixels(
+  window: LaunchedApp['window'],
+  clip: { x: number; y: number; width: number; height: number },
+): Promise<{ width: number; height: number; data: number[] }> {
+  const png = await window.screenshot({ clip });
+  return window.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return { width: canvas.width, height: canvas.height, data: [...context.getImageData(0, 0, canvas.width, canvas.height).data] };
+  }, png.toString('base64'));
+}
+
+type Rgb = [number, number, number];
+
+/** `rgb(r, g, b)` as numbers. */
+function parseRgb(css: string): Rgb {
+  const parts = css.match(/\d+/g)!.map(Number);
+  return [parts[0]!, parts[1]!, parts[2]!];
+}
+
+/** Whether a pixel is within `tolerance` of `colour` in every channel. */
+function near(data: number[], offset: number, colour: Rgb, tolerance: number): boolean {
+  return colour.every((channel, i) => Math.abs(data[offset + i]! - channel) <= tolerance);
+}
+
+/**
+ * The painted fill of a meter in CSS px: the most pixels near the full `colour` in one row of a
+ * clip around the meter (its middle row; the 25 % track and antialiased edges do not count).
+ */
+async function fillWidth(window: LaunchedApp['window'], meter: ReturnType<LaunchedApp['window']['locator']>, colour: Rgb): Promise<number> {
+  const box = (await meter.boundingBox())!;
+  const pixels = await clipPixels(window, { x: box.x - 2, y: box.y - 2, width: box.width + 4, height: box.height + 4 });
+  const ratio = await window.evaluate(() => devicePixelRatio);
+  let most = 0;
+  for (let y = 0; y < pixels.height; y++) {
+    let count = 0;
+    for (let x = 0; x < pixels.width; x++) if (near(pixels.data, (y * pixels.width + x) * 4, colour, 24)) count++;
+    most = Math.max(most, count);
+  }
+  return most / ratio;
+}
+
+test('a graphic meter is a track filled to its value, as long as the text meter; bar show and the window text keep ▰▱', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('.session-bar:visible');
+  const items = [
+    { type: 'meter', value: 0.42, width: 10, color: 'yellow', style: 'graphic' },
+    { type: 'text', text: ' ' },
+    { type: 'meter', value: 0.42, width: 10, color: 'yellow' },
+    { type: 'text', text: ' ' },
+    { type: 'meter', value: 0, width: 10, color: 'yellow', style: 'graphic' },
+    { type: 'text', text: ' ' },
+    { type: 'meter', value: 0.01, width: 10, color: 'yellow', style: 'graphic' },
+    { type: 'text', text: ' ' },
+    { type: 'meter', value: 0.08, width: 10, color: 'yellow', style: 'graphic' },
+  ];
+  expect(await mindal(dataDir, ['bar', 'set', shell, '--items', JSON.stringify(items)])).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toBe('▰▰▰▰▱▱▱▱▱▱ ▰▰▰▰▱▱▱▱▱▱ ▱▱▱▱▱▱▱▱▱▱ ▰▱▱▱▱▱▱▱▱▱ ▰▱▱▱▱▱▱▱▱▱');
+  expect(await mindal(dataDir, ['bar', 'show', shell])).toEqual({ code: 0, stdout: '▰▰▰▰▱▱▱▱▱▱ ▰▰▰▰▱▱▱▱▱▱ ▱▱▱▱▱▱▱▱▱▱ ▰▱▱▱▱▱▱▱▱▱ ▰▱▱▱▱▱▱▱▱▱\n', stderr: '' });
+  await window.evaluate(() => document.fonts.ready);
+  const meters = bar.locator('.bar-meter');
+  const [graphic, text, empty, one, eight] = [0, 1, 2, 3, 4].map((i) => meters.nth(i));
+  await expect(graphic!).toHaveAttribute('data-style', 'graphic');
+  await expect(text!).toHaveAttribute('data-style', 'text');
+  await expect(graphic!).toHaveAttribute('role', 'meter');
+  await expect(graphic!).toHaveAttribute('aria-valuenow', '42');
+  // As long as the ▰▱ meter of that width.
+  const graphicBox = (await graphic!.boundingBox())!;
+  const textBox = (await text!.boundingBox())!;
+  expect(Math.abs(graphicBox.width - textBox.width)).toBeLessThanOrEqual(1);
+  // The line keeps its height.
+  expect((await bar.boundingBox())!.height).toBe(28);
+  // The fill is the value's part of the track, in the level colour.
+  const yellow = parseRgb(await graphic!.evaluate((element) => getComputedStyle(element).color));
+  expect(yellow).toEqual([233, 162, 59]);
+  const fill = await fillWidth(window, graphic!, yellow);
+  // Up to 2 px off: at a device pixel ratio of 1 (Linux CI) each end of the fill can sit on a
+  // fractional pixel, whose antialiased colour is not counted.
+  expect(Math.abs(fill - 0.42 * graphicBox.width), `fill ${fill} of ${graphicBox.width}`).toBeLessThanOrEqual(2);
+  expect(await fillWidth(window, empty!, yellow)).toBe(0);
+  const oneFill = await fillWidth(window, one!, yellow);
+  const eightFill = await fillWidth(window, eight!, yellow);
+  expect(oneFill).toBeGreaterThanOrEqual(2);
+  expect(oneFill).toBeLessThan(eightFill);
+  await screenshot(window, 'session-bar-graphic-meters');
+});
+
+test('the default line with meter style: graphic in a narrow window is cut at the … with the meter hidden whole', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const bar = window.locator('.session-bar:visible');
+  const template = readFileSync(join(__dirname, '..', '..', 'src', 'cli', 'bar-default.txt'), 'utf8');
+  expect(template).toContain('\nmeter style: text\n');
+  writeFileSync(join(dataDir, 'bar.txt'), template.replace('\nmeter style: text\n', '\nmeter style: graphic\n'));
+  const now = Math.floor(Date.now() / 1000);
+  const statusLine = {
+    model: { display_name: 'Opus' },
+    effort: { level: 'xhigh' },
+    rate_limits: {
+      five_hour: { used_percentage: 42, resets_at: now + 2 * 3600 },
+      seven_day: { used_percentage: 67, resets_at: now + 3 * 86400 },
+    },
+  };
+  const env = claudeEnv(join(dataDir, 'claude'), { MINDAL_SESSION_ID: shell }, MAX_5X);
+  expect(await mindal(dataDir, ['bar', 'report'], env, JSON.stringify(statusLine))).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => barText(window)).toMatch(/^Max 5x │ Opus ● xhigh │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% \S+ │ Week ▰▰▰▰▰▰▰▱▱▱ 67% /);
+  const meters = bar.locator('.bar-meter[data-style="graphic"]:not([hidden])');
+  await expect(meters).toHaveCount(2);
+
+  // The narrowest window, then one a little wider whose bar ends in the middle of the first meter
+  // that does not fit there (the spacer stays at 0, so the meters do not move).
+  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
+  await app.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows()[0]!.setSize(600, h), size[1]!);
+  await expect(bar.locator('.bar-spacer')).toHaveCSS('width', '0px');
+  const narrow = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize()[0]!);
+  const right = (await barGeometry(window)).right;
+  const boxes = await Promise.all((await meters.all()).map(async (element) => (await element.boundingBox())!));
+  const index = boxes.findIndex((candidate) => candidate.x + candidate.width / 2 > right + 1);
+  expect(index, 'a meter that does not fit').toBeGreaterThanOrEqual(0);
+  const meter = meters.nth(index);
+  const box = boxes[index]!;
+  const middle = box.x + box.width / 2;
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w!, h!), [Math.round(narrow + middle - right), size[1]!]);
+  await expect.poll(async () => Math.abs((await barGeometry(window)).right - middle)).toBeLessThanOrEqual(1);
+  await expect(bar.locator('.bar-spacer')).toHaveCSS('width', '0px');
+  expect((await meter.boundingBox())!.x, 'the meter has not moved').toBeCloseTo(box.x, 0);
+
+  // Between the meter's start and the bar's content edge: the … is painted (its dots sit on the
+  // baseline, below the meter's box, where no meter pixel can be), and nothing of the meter is on
+  // its middle row.
+  const background = parseRgb(await bar.evaluate((element) => getComputedStyle(element).backgroundColor));
+  const barBox = (await bar.boundingBox())!;
+  const region = { x: Math.floor(box.x), y: barBox.y + 1, width: Math.floor(middle) - Math.floor(box.x), height: barBox.height - 1 };
+  const pixels = await clipPixels(window, region);
+  const ratio = await window.evaluate(() => devicePixelRatio);
+  const painted = (y: number): number => {
+    let count = 0;
+    for (let x = 0; x < pixels.width; x++) if (!near(pixels.data, (y * pixels.width + x) * 4, background, 12)) count++;
+    return count;
+  };
+  const belowMeter = Math.ceil((box.y + box.height - region.y) * ratio) + 1;
+  let ellipsis = 0;
+  for (let y = belowMeter; y < pixels.height; y++) ellipsis += painted(y);
+  expect(ellipsis, 'the … is painted').toBeGreaterThan(0);
+  const meterRow = Math.round((box.y + box.height / 2 - region.y) * ratio);
+  await screenshot(window, 'session-bar-graphic-narrow');
+  expect(painted(meterRow), 'no meter pixels past the …').toBe(0);
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w!, h!), size);
 });

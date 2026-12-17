@@ -56,18 +56,18 @@ describe('lifecycle', () => {
   });
 
   it('asks before closing a workspace, naming the sessions and what runs in them', () => {
-    expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: 'claude' }])).toEqual({
+    expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: 'claude' }], 1)).toEqual({
       message: 'Close workspace "main"?',
       detail: '"claude" is still running in session "agent".',
     });
-    expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: '' }]).detail).toBe(
+    expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: '' }], 1).detail).toBe(
       'A program is still running in session "agent".',
     );
     expect(
       closeWorkspaceQuestion('main', [
         { session: 'agent', program: 'claude' },
         { session: 'build', program: 'npm' },
-      ]),
+      ], 2),
     ).toEqual({
       message: 'Close workspace "main"?',
       detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).',
@@ -77,8 +77,17 @@ describe('lifecycle', () => {
         { session: 'agent', program: '' },
         { session: 'build', program: 'npm' },
         { session: 'ssh', program: 'ssh' },
-      ]).detail,
+      ], 3).detail,
     ).toBe('Programs are still running in 3 sessions: "agent", "build" (npm), "ssh" (ssh).');
+  });
+
+  it('asks before closing a workspace where nothing runs, without saying a program runs', () => {
+    expect(closeWorkspaceQuestion('main', [], 0)).toEqual({
+      message: 'Close workspace "main"?',
+      detail: 'The workspace has no sessions.',
+    });
+    expect(closeWorkspaceQuestion('main', [], 1).detail).toBe('Its session will be closed.');
+    expect(closeWorkspaceQuestion('main', [], 3).detail).toBe('Its 3 sessions will be closed.');
   });
 
   it('reloads a crashed window at most three times a minute', () => {

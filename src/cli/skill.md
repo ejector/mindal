@@ -27,8 +27,10 @@ mindal session new --workspace demo --name worker   # prints the session ID; run
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
-mindal session move <s> --after <other-s>   # only inside its own workspace
+mindal session move <s> --after <other-s>   # only among its siblings (same parent)
 mindal session close <s>            # kills its processes
+mindal session unsplit <s>          # takes it out of its split (see Splits below)
+mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
 
@@ -36,12 +38,33 @@ A `--name` already used in the workspace is an error (as for `rename`): pick ano
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
-`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; `--to` is the final
-position after the move. Prefer `--before`/`--after` to `list` + `--to N`: the user or another
+`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; for `workspace move`
+`--to` is the final position after the move (for `session move` see the tree below). Prefer `--before`/`--after` to `list` + `--to N`: the user or another
 agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere). `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
-the user unlocks it. Close the sessions you no longer need.
+the user unlocks it. The exception is a split helper (`--split-of` without `--parent`/`--top`, see
+Splits below): it belongs to the session it is shown under, or to the user. So a split helper that
+one of your children opens on itself is shown under you and its `owner` is your ID, but it is that
+child's helper: leave it to the child. Close only the sessions you created, once you no longer
+need them.
+
+Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
+your session (its `parent` in `--json`; null for a top-level session), except a split helper,
+which is shown beside the session it splits (see Splits below). `--parent <s>` shows it
+under another session of `--workspace`, `--top` makes it top-level (not both). `session move`
+moves a session with its children among its siblings (the sessions with the same parent):
+`--before`/`--after` must name a sibling, and `--to N` is always the place among the session's
+siblings (the top-level sessions for a top-level session), not its `position`: the two are equal
+only in a workspace without children.
+
+Do not build deep trees: at most 3 levels of helpers below the user's session (your helper's
+helper's helper). A helper that would need a fourth level should report back instead, so the
+user can still follow the sidebar. To know your level, follow `parent` up from your own session
+(`$MINDAL_SESSION_ID`) in `mindal session list --workspace <W> --json` to the session the user
+works in (the first one whose `owner` is `"user"`): each step is one level. At level 3, do not
+create sessions. Or say in each child's task which level it is at ("you are helper level 2 of
+3").
 
 ## Run a command in a session
 
@@ -86,9 +109,12 @@ Waiting:
   the child is still working: run the same wait command again.
 - `wait` returns at once if the status was already reached since your last `write`/`press` into
   that session, so you never miss it.
-- After `blocked`: tell the user that the session needs them (name it), then wait with
-  `--status working,done --timeout 540` until they have answered it. Do not wait for
-  `done,blocked` again right away: it would return `blocked` at once.
+- After `blocked`: show the user that session with `mindal session select "$S"` (the window
+  selects it and unfolds its parents, without taking the focus from another app), tell them that
+  it needs them (name it), then wait with `--status working,done --timeout 540` until they have
+  answered it. Do not wait for `done,blocked` again right away: it would return `blocked` at
+  once. Select a session only when the user should look at it: it changes what their window
+  shows.
 - After `done`: read the result with `mindal session read "$S" --lines 80`.
 
 Follow-up messages: write into a running Claude Code only after `wait` returned `done` or
@@ -101,6 +127,68 @@ mindal session wait "$S" --status done,blocked --timeout 540
 ```
 
 Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
+
+## Splits: helpers side by side
+
+The window can show several sessions side by side in a split (panes left to right). Each pane is
+an ordinary session with its own sidebar row, status, bar and ID. Open a helper in a split of
+your own session with `--split-of`:
+
+```sh
+S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SESSION_ID" --name tester)
+```
+
+- Split only when the user wants to watch several agents work side by side (they asked for it,
+  or the work is a few agents they follow), not for every helper: each pane narrows the user's
+  own terminal. Keep a split to a few panes.
+- `--split-of <s>` puts the new session right after `<s>` in its split (or makes a new split of
+  the two). So to keep your helpers left to right in creation order, split the next one off the
+  last helper (`--split-of "$S"`), not off your own session again.
+- In the sidebar a split helper is placed as when the user splits `<s>` in the window: under
+  `<s>`'s parent (top-level when `<s>` is), right after `<s>` and its children. So it is at the
+  level of the session it splits: a split of your own session is at your level, not below you.
+- It belongs to the session it is shown under, `<s>`'s parent (you only when `<s>` is your
+  child), or to the user when it is top-level (then the user's input in it is not locked). The
+  owner only decides the input lock: `write`, `press`, `read`, `wait`, `close` and `unsplit` work
+  on a split helper as on any session.
+- Mindal does not close it for you (no session closes with the one that made it): keep its ID
+  and close it yourself when it is done (`mindal session close "$S"`), or take it out of the split
+  (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). Closing or
+  unsplitting gives its width to the other panes; a split left with one session ends.
+- It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
+  a name in `--workspace`, and a session of another workspace is an error. `--parent` or `--top`
+  places it as without `--split-of` and makes it yours (locked), like any session you create.
+- `--json` of `session list` and `session new` gives each session `split` (`sp_…`, or null when
+  it is in none) and `splitPlace` (its 1-based place from the left, or null).
+- Agent commands never change which session the window shows or where the user's keyboard goes:
+  only `session select` does. A `--split-of` the user is looking at (your own session while it is
+  shown) adds the pane next to it at once; any other split shows when the user selects one of its
+  sessions.
+
+## After a restart of Mindal
+
+When Mindal quits (or the machine restarts) and starts again, every session comes back with its
+ID, its parent, its owner and input lock (as they were) and its output, followed by a line
+`── restarted · <date> ──`; a session whose shell was running gets a new shell, while sessions
+that had exited and `--exec` sessions stay exited. Statuses start `idle`. Your child Claude Code
+sessions do not keep working:
+
+- With the setting `restore.enabled` (off by default; it saves only the lines started while it
+  is on), a child that ran `claude` comes back resumed: Mindal types `claude --resume <id>` with the child's flags (the task argument is
+  dropped) into its new shell. This happens in the background once the new shell shows its
+  prompt, and Claude Code then takes a while to start: `session read` the child until it shows
+  Claude Code's input box with the resumed conversation, and only then write the next message
+  and wait as above. The child waits for a message: its status stays `idle`, so
+  `session wait --status done,blocked` would only time out.
+- This needs the status line `mindal setup claude` installs (it tells Mindal the Claude session
+  id) and a child that got at least one message. Only a plain `claude [flags] [prompt]` line or
+  a `claude attach …` line is typed again (and lines of other programs in `restore.commands`, as
+  typed); not `claude -p`, `claude --cloud`, `claude -w`/`--worktree`, other `claude` subcommands, a `claude` line with a
+  redirection (`>`, `<`) or chained lines (`&&`, `||`, `;`, `|`, `&`), nor a `claude` that had
+  exited.
+- Otherwise the child is a plain shell again: start a new `claude` there if you still need it.
+  A session made with `--exec` gets no new process: it shows
+  `Session exited: the app was restarted`.
 
 ## Statuses
 
@@ -141,7 +229,12 @@ Mindal's status line, `bar report` replaces the items after Claude's next messag
 
 - `{"type": "text", "text": "Max 5x "}`: the text as written, spaces kept;
 - `{"type": "meter", "value": 0.4, "width": 6}`: `value` 0–1 (clamped) as `▰▰▱▱▱▱`; `width` in
-  cells, 1–20, default 6;
+  cells, 1–20, default 6; `"style"` is `text` (the `▰▱` characters, the default: a meter without
+  `style`, also in `bar show --json`, is text) or `graphic`:
+  `{"type": "meter", "value": 0.4, "width": 6, "style": "graphic"}` draws a rounded bar of the
+  same length, filled to the value, in the window (`bar show` still prints `▰▰▱▱▱▱`); `color`,
+  `title`, `from`/`until` and `width` work on both styles; an unknown `style` is dropped (the
+  meter is text), and so is `style` on another item, like any unknown key;
 - `{"type": "countdown", "to": 1798761600, "done": "—"}`: the time left until `to` (Unix
   seconds) in whole minutes as `1d 4h`, `2h 15m` or `15m` (`0m` under a minute), redrawn when the
   shown minute changes; `done` (default `—`) once the time is reached;
@@ -180,12 +273,13 @@ default; a `bar.txt` copied before a Mindal update keeps its own lines, so delet
 the new default's lines into it) to get a newer default. The template holds no code: only text
 and the blocks below, so a block that needs a new kind of data needs a Mindal update.
 
-One line per plan kind, `kind: line`, and the settings `meters` and `meter width`; lines
-starting with `#` and blank lines are ignored. The default:
+One line per plan kind, `kind: line`, and the settings `meters`, `meter width` and `meter
+style`; lines starting with `#` and blank lines are ignored. The default:
 
 ```text
 meters: used
 meter width: 10
+meter style: text
 subscription: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week}
 extra: {spacer}{plan} │ {model} {effort} │ 5h {5h} │ Week {week} │ extra {cost}
 api: {spacer}{plan} │ {model} {effort} │ {cost}
@@ -234,9 +328,12 @@ with the default settings:
 - Settings, one line each anywhere in the file: `meters: used` or `meters: left` says what the
   meters (also `{context}`) and `{5h.percent}` / `{week.percent}` show: the part used, growing,
   or the part left, shrinking (`{5h.used}`, `{5h.left}` and `{context.left}` stay as they are);
-  `meter width: <1–20>` gives the cells per meter. Without a line: `used` and 10. A wrong value or
-  a second line of a setting shows as a red item and the default is used. They apply to the
-  template only: meters drawn with `bar set` keep their own `width` (default 6) and `value`.
+  `meter width: <1–20>` gives the cells per meter; `meter style: text` draws meters as `▰▱`
+  characters and `meter style: graphic` as rounded bars of the same length, filled to the value
+  (in the window only: `bar show`, and so the examples here, print `▰▱` for both). Without a
+  line: `used`, 10 and `text`. A wrong value or a second line of a setting shows as a red item
+  and the default is used. They apply to the template only: meters drawn with `bar set` keep
+  their own `width` (default 6), `style` (default `text`) and `value`.
   Meters and blocks live in the template; nothing in it changes the bar's height, text size or
   text colour: those are app settings (see Settings).
 - Meters have level colours, the same in both modes: with `meters: used`, yellow at 75% used or
@@ -320,6 +417,9 @@ Examples of edits to `bar.txt` (change the line of each kind the user wants, usu
   `Max 5x │ Opus ◕ high │ 5h ▰▰▰▰▱▱▱▱▱▱ 42% 18:40 │ Week ▰▰▰▰▰▰▰▰▱▱ 75% Fri 18:40 │ $1.84`.
 - Meters of the part left, 6 cells: change the setting lines to `meters: left` and
   `meter width: 6` → `Max 5x │ Opus ◕ high │ 5h ▰▰▰▱▱▱ 58% 18:40 │ Week ▰▰▱▱▱▱ 25% Fri 18:40`.
+- Meters drawn as bars: change the setting line to `meter style: graphic` (or add that line: a
+  `bar.txt` copied before this setting existed has none); the window draws each meter as a
+  rounded bar, while `bar show` prints the same `▰▱` line as before.
 
 ### A status line of the user's own
 
@@ -341,7 +441,8 @@ there is nothing to pass. Outside Mindal it runs only the user's command.
 ## Settings
 
 Mindal's app settings are in `settings.yaml` in its data folder (Mindal creates it with the
-defaults and comments at its first start). Where each bar setting lives: the bar's height, text
+defaults and comments at its first start; a file of an older Mindal without the newer keys gives
+them their defaults). Where each bar setting lives: the bar's height, text
 size and text colour are here (`mindal settings`); its meters and blocks are in the bar template
 (`bar.txt`, see above).
 
@@ -349,6 +450,9 @@ size and text colour are here (`mindal settings`); its meters and blocks are in 
 mindal settings                         # the file's path, each value with its default and range, problems
 mindal settings set bar.height 30       # changes one value, keeping the file's comments
 mindal settings set bar.color '#ffffff'
+mindal settings set restore.enabled true              # true or false
+mindal settings set notifications.statuses blocked,done   # a list: words separated by commas (or '[blocked, done]')
+mindal settings set notifications.statuses ''         # the empty list
 ```
 
 | Key | Default | Value |
@@ -356,6 +460,13 @@ mindal settings set bar.color '#ffffff'
 | `bar.height` | 28 | the session bar's height, a whole number of px from 20 to 48 |
 | `bar.font-size` | 12 | the session bar's text size, a whole number of px from 9 to 20 |
 | `bar.color` | `#d4d4d4` | the colour of the bar's text without a colour of its own, `#rgb` or `#rrggbb`; dim text, separators and the level colours keep theirs |
+| `restore.enabled` | `false` | `true` types the commands that were running when Mindal quit into the sessions' new shells after a restart |
+| `restore.commands` | `[claude]` | the programs whose command lines are kept for that, a list of program names |
+| `notifications.statuses` | `[]` | the statuses that raise a system notification when a session not looked at reaches one: a list of `blocked`, `done` |
+| `notifications.sound` | `false` | `true` makes the notifications play a sound |
+| `terminal.font-family` | `Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` | the terminal's font list (CSS `font-family`) |
+| `terminal.font-size` | 13 | the terminal's text size, a whole number of px from 6 to 48 |
+| `terminal.theme` | `dark` | the terminal's colours: `dark`, `light`, or `<name>` for `themes/<name>.json` in the data folder |
 
 The open window applies a saved change at once; both commands work without a running Mindal.
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
@@ -365,8 +476,23 @@ the file. A hand edit with a problem shows a message at the bottom of the window
 `mindal settings` lists the problems: a wrong value gives that setting's default, broken YAML
 gives all the defaults, and an unknown key is only reported.
 `mindal settings --json` prints `{"path", "values", "errors"}`, with the values under the file's
-keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}}`.
-In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment.
+keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}, "restore": {"enabled": false,
+"commands": ["claude"]}, …}`.
+In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment. A list is
+a YAML sequence (`statuses: [blocked, done]`), `true`/`false` are written bare.
+
+A theme file (`<data folder>/themes/<name>.json`, used with `terminal.theme <name>`) is a JSON
+object of colours, each `"#rgb"` or `"#rrggbb"`: `background`, `foreground`, `cursor`,
+`cursorAccent`, `selectionBackground`, `selectionForeground` and the 16 ANSI colours `black`,
+`red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `brightBlack`, `brightRed`,
+`brightGreen`, `brightYellow`, `brightBlue`, `brightMagenta`, `brightCyan`, `brightWhite`, and
+`base`: `"dark"` or `"light"`, the built-in theme the colours it leaves out (or gets wrong) come
+from. Without `base`, a light `background` gives `light` and anything else `dark`. Edits apply at
+once.
+
+```json
+{ "base": "light", "background": "#fdf6e3", "foreground": "#586e75", "red": "#dc322f" }
+```
 
 ## Output and exit codes
 

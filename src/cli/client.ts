@@ -2,6 +2,8 @@
 // Discovery: `MINDAL_SOCKET` (set in every session) → else `<dataDir>/socket-path`, where the data
 // folder is `MINDAL_DATA_DIR` (a relative value resolved against the current folder, like main
 // does) or the app's default data folder (Electron's `userData` for the app name `mindal`).
+// When nothing listens on `MINDAL_SOCKET` (a session of an earlier run: the pipe name changes per
+// run on Windows), the CLI tries `<dataDir>/socket-path` once more before giving up.
 // A missing `socket-path`, a missing socket or a refused connection means Mindal is not running.
 import { readFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
@@ -63,18 +65,42 @@ export function dataDirFrom(env: EnvVars = process.env, cwd = process.cwd()): st
   return env.MINDAL_DATA_DIR ? resolve(cwd, env.MINDAL_DATA_DIR) : defaultDataDir(process.platform, env);
 }
 
+/** The path in `<dataDir>/socket-path`, or null when the file is missing or empty. */
+function socketPathFromFile(env: EnvVars, cwd: string): string | null {
+  try {
+    const path = readFileSync(join(dataDirFrom(env, cwd), SOCKET_PATH_FILE), 'utf8').trim();
+    return path === '' ? null : path;
+  } catch {
+    return null;
+  }
+}
+
 /** The socket to connect to; throws `NotRunningError` when there is none to find. */
 export function discoverSocket(env: EnvVars = process.env, cwd = process.cwd()): string {
   if (env.MINDAL_SOCKET) return env.MINDAL_SOCKET;
-  const file = join(dataDirFrom(env, cwd), SOCKET_PATH_FILE);
-  let path: string;
-  try {
-    path = readFileSync(file, 'utf8').trim();
-  } catch {
-    throw new NotRunningError();
-  }
-  if (path === '') throw new NotRunningError();
+  const path = socketPathFromFile(env, cwd);
+  if (path === null) throw new NotRunningError();
   return path;
+}
+
+/**
+ * Connects to the discovered socket. When that is `MINDAL_SOCKET` and nothing listens there, tries
+ * the path in `<dataDir>/socket-path` (if there is one and it differs) before `NotRunningError`.
+ */
+export async function connectDiscovered(
+  env: EnvVars = process.env,
+  cwd = process.cwd(),
+  connect: (path: string) => Promise<MindalClient> = (path) => MindalClient.connect(path),
+): Promise<MindalClient> {
+  const first = discoverSocket(env, cwd);
+  try {
+    return await connect(first);
+  } catch (error) {
+    if (!(error instanceof NotRunningError) || !env.MINDAL_SOCKET) throw error;
+    const fallback = socketPathFromFile(env, cwd);
+    if (fallback === null || fallback === first) throw error;
+    return connect(fallback);
+  }
 }
 
 /** Errors of `connect` that mean nothing listens on the socket. */

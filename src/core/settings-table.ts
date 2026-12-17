@@ -3,8 +3,8 @@
 // writes the file.
 import { isHexColor, type AppSettings } from './types';
 
-/** A setting's value as it is kept. */
-export type SettingValue = number | string;
+/** A setting's value as it is kept: a number, a string, a boolean or a list of words. */
+export type SettingValue = number | string | boolean | string[];
 
 export interface SettingSpec {
   /** The key in the file and on the command line: `<section>.<name>`. */
@@ -14,11 +14,16 @@ export interface SettingSpec {
   default: SettingValue;
   /** What the value may be, for messages: `a whole number from 20 to 48`. */
   allowed: string;
+  /** What the value may be on the command line, for `settings set`'s message, when it differs from `allowed`. */
+  allowedText?: string;
   /** The range in short, for `mindal settings`: `20–48 px`. */
   range: string;
   /** The comment after the key in the default file. */
   comment: string;
-  /** The value from the file, checked (a hex colour lower-cased), or undefined when it is wrong. */
+  /**
+   * The value from the file (a YAML sequence as an array), checked (a hex colour lower-cased, a
+   * list without duplicates), or undefined when it is wrong.
+   */
   check(value: unknown): SettingValue | undefined;
   /** The value given on the command line, checked, or undefined when it is wrong. */
   fromText(text: string): SettingValue | undefined;
@@ -28,63 +33,173 @@ export interface SettingSpec {
   get(values: AppSettings): SettingValue;
 }
 
-function integerSetting(
-  key: string,
-  min: number,
-  max: number,
-  defaultValue: number,
-  comment: string,
-  field: (values: AppSettings) => { get(): number; set(v: number): void },
-): SettingSpec {
-  const check = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
+/** A value as `mindal settings` and the messages show it: a list as `[a, b]`. */
+export function showValue(value: SettingValue): string {
+  return Array.isArray(value) ? `[${value.join(', ')}]` : String(value);
+}
+
+/** Whether two values are the same, a list by its items. */
+export function sameValue(a: SettingValue, b: SettingValue): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]);
+  }
+  return a === b;
+}
+
+type Sections = Record<string, Record<string, SettingValue>>;
+
+/** The parts every kind shares: the key's path, and reading and writing the value in `AppSettings`. */
+function base(key: string): Pick<SettingSpec, 'key' | 'path' | 'apply' | 'get'> {
   const [section, name] = key.split('.') as [string, string];
   return {
     key,
     path: [section, name],
-    default: defaultValue,
-    allowed: `a whole number from ${min} to ${max}`,
-    range: `${min}–${max} px`,
-    comment,
-    check,
-    fromText: (text) => (/^[+-]?\d+$/.test(text.trim()) ? check(Number(text.trim())) : undefined),
-    apply: (values, value) => field(values).set(value as number),
-    get: (values) => field(values).get(),
+    // A list is copied, so the defaults' lists are never shared.
+    apply: (values, value) => ((values as unknown as Sections)[section]![name] = Array.isArray(value) ? [...value] : value),
+    get: (values) => (values as unknown as Sections)[section]![name]!,
   };
 }
 
-function colorSetting(
-  key: string,
-  defaultValue: string,
-  comment: string,
-  field: (values: AppSettings) => { get(): string; set(v: string): void },
-): SettingSpec {
-  const check = (value: unknown): string | undefined => (isHexColor(value) ? value.toLowerCase() : undefined);
-  const [section, name] = key.split('.') as [string, string];
+function integerSetting(key: string, min: number, max: number, unit: 'px' | 'pt', defaultValue: number, comment: string): SettingSpec {
+  const check = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
   return {
-    key,
-    path: [section, name],
+    ...base(key),
+    default: defaultValue,
+    allowed: `a whole number from ${min} to ${max}`,
+    range: `${min}–${max} ${unit}`,
+    comment,
+    check,
+    fromText: (text) => (/^[+-]?\d+$/.test(text.trim()) ? check(Number(text.trim())) : undefined),
+  };
+}
+
+function colorSetting(key: string, defaultValue: string, comment: string): SettingSpec {
+  const check = (value: unknown): string | undefined => (isHexColor(value) ? value.toLowerCase() : undefined);
+  return {
+    ...base(key),
     default: defaultValue,
     allowed: 'a hex colour #rgb or #rrggbb (in quotes in the file: "#d4d4d4")',
     range: '#rgb or #rrggbb',
     comment,
     check,
     fromText: (text) => check(text.trim()),
-    apply: (values, value) => field(values).set(value as string),
-    get: (values) => field(values).get(),
   };
 }
 
+function booleanSetting(key: string, defaultValue: boolean, comment: string): SettingSpec {
+  const check = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined);
+  return {
+    ...base(key),
+    default: defaultValue,
+    allowed: 'true or false',
+    range: 'true or false',
+    comment,
+    check,
+    fromText: (text) => (text.trim() === 'true' ? true : text.trim() === 'false' ? false : undefined),
+  };
+}
+
+/** A non-empty string (spaces around it trimmed) that matches `pattern` when one is given. */
+function stringSetting(key: string, defaultValue: string, allowed: string, range: string, comment: string, pattern?: RegExp): SettingSpec {
+  const check = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const text = value.trim();
+    return text !== '' && (pattern === undefined || pattern.test(text)) ? text : undefined;
+  };
+  return { ...base(key), default: defaultValue, allowed, range, comment, check, fromText: check };
+}
+
+/**
+ * A list item: a word without spaces, commas or brackets (on the command line a comma separates
+ * items and `[a, b]` is a list) that does not start with `#` or `-` (not a program name).
+ */
+const LIST_ITEM = /^(?![#-])[^\s,[\]]+$/;
+
+/** What a list's items are: any words (`what` names them), or only some (`choices`). */
+type ListItems = { what: string } | { choices: readonly string[] };
+
+/**
+ * A list of words (a YAML sequence of strings); duplicates are dropped. With `choices`, every item
+ * must be one of them. On the command line: words separated by commas, or in brackets as in the
+ * file (`[a, b]`); `''` or `[]` for the empty list.
+ */
+function listSetting(key: string, defaultValue: string[], comment: string, items: ListItems): SettingSpec {
+  const choices = 'choices' in items ? items.choices : undefined;
+  const check = (value: unknown): string[] | undefined => {
+    if (!Array.isArray(value)) return undefined;
+    const list: string[] = [];
+    for (const item of value) {
+      if (typeof item !== 'string' || !LIST_ITEM.test(item)) return undefined;
+      if (choices !== undefined && !choices.includes(item)) return undefined;
+      if (!list.includes(item)) list.push(item);
+    }
+    return list;
+  };
+  const what = 'choices' in items ? items.choices.join(', ') : items.what;
+  const example = choices ?? defaultValue;
+  return {
+    ...base(key),
+    default: defaultValue,
+    allowed: `a list of ${what} (like [${example.join(', ')}] or [])`,
+    allowedText: `a list of ${what} separated by commas (like ${example.join(',')} or '')`,
+    range: `list of ${what}`,
+    comment,
+    check,
+    fromText: (text) => {
+      const trimmed = text.trim();
+      const inner = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+      return check(
+        inner
+          .split(',')
+          .map((item) => item.trim())
+          .filter((item) => item !== ''),
+      );
+    },
+  };
+}
+
+/** The terminal's font list by default (the one Mindal used before it was a setting). */
+export const DEFAULT_TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
+
+/** `terminal.font-size`: its limits (the zoom keeps within them too) and default, in CSS pixels. */
+export const TERMINAL_FONT_SIZE = { min: 6, max: 48, default: 13 } as const;
+
+/** The statuses `notifications.statuses` may list. */
+export const NOTIFY_STATUSES = ['blocked', 'done'] as const;
+
 /** Every setting, in the order of the default file. */
 export const SETTINGS: readonly SettingSpec[] = [
-  integerSetting('bar.height', 20, 48, 28, 'session bar height, 20–48 px', (v) => ({ get: () => v.bar.height, set: (x) => (v.bar.height = x) })),
-  integerSetting('bar.font-size', 9, 20, 12, 'session bar text, 9–20 px', (v) => ({ get: () => v.bar['font-size'], set: (x) => (v.bar['font-size'] = x) })),
-  colorSetting('bar.color', '#d4d4d4', 'session bar text colour, #rgb or #rrggbb', (v) => ({ get: () => v.bar.color, set: (x) => (v.bar.color = x) })),
+  integerSetting('bar.height', 20, 48, 'px', 28, 'session bar height, 20–48 px'),
+  integerSetting('bar.font-size', 9, 20, 'px', 12, 'session bar text, 9–20 px'),
+  colorSetting('bar.color', '#d4d4d4', 'session bar text colour, #rgb or #rrggbb'),
+  booleanSetting('restore.enabled', false, 'retype the saved commands after a restart, true or false'),
+  listSetting('restore.commands', ['claude'], 'the programs restore.enabled retypes', { what: 'program names' }),
+  listSetting('notifications.statuses', [], 'notify when a session becomes blocked or done: [blocked, done]', { choices: NOTIFY_STATUSES }),
+  booleanSetting('notifications.sound', false, 'notifications play a sound, true or false'),
+  stringSetting('terminal.font-family', DEFAULT_TERMINAL_FONT_FAMILY, 'a font list (CSS font-family)', 'a font list', 'terminal font list (CSS font-family)'),
+  integerSetting(
+    'terminal.font-size',
+    TERMINAL_FONT_SIZE.min,
+    TERMINAL_FONT_SIZE.max,
+    'px',
+    TERMINAL_FONT_SIZE.default,
+    `terminal text, ${TERMINAL_FONT_SIZE.min}–${TERMINAL_FONT_SIZE.max} px`,
+  ),
+  stringSetting(
+    'terminal.theme',
+    'dark',
+    'dark, light or the name of a theme file in themes/ (letters, digits, _ and -)',
+    'dark, light or a theme file',
+    'dark, light or <name> of themes/<name>.json',
+    /^[A-Za-z0-9_-]+$/,
+  ),
 ];
 
 /** The defaults of every setting. */
 export function defaultSettings(): AppSettings {
-  const values: AppSettings = { bar: { height: 0, 'font-size': 0, color: '' } };
-  for (const spec of SETTINGS) spec.apply(values, spec.default);
-  return values;
+  const values: Sections = {};
+  for (const spec of SETTINGS) values[spec.path[0]] ??= {};
+  for (const spec of SETTINGS) spec.apply(values as unknown as AppSettings, spec.default);
+  return values as unknown as AppSettings;
 }

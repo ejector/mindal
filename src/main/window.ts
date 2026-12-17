@@ -7,7 +7,7 @@
 // native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
 import { BrowserWindow } from 'electron';
-import { WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
+import { TERMINAL_BG_SWITCH, WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
@@ -20,6 +20,8 @@ export interface MainWindowOptions {
   quitting: () => boolean;
   /** The user logs out or the system shuts down (Windows: Electron emits no `before-quit` then). */
   onSessionEnd: () => void;
+  /** The terminal theme's background (`#rrggbb`): the window's own and the page's first one. */
+  terminalBackground: string;
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
@@ -29,7 +31,8 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     height: 800,
     minWidth: 600,
     minHeight: 400,
-    backgroundColor: '#1e1e1e',
+    // The terminal theme's, so a light theme never shows dark first (main keeps it up to date).
+    backgroundColor: options.terminalBackground,
     // Windows and Linux take the window's icon from here; macOS from the dock (`index.ts`).
     icon: resourcePath('icon.png'),
     ...titleBarOptions(process.platform),
@@ -39,6 +42,8 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The page sets `--terminal-bg` from it before `app.state` answers.
+      additionalArguments: [`${TERMINAL_BG_SWITCH}${options.terminalBackground}`],
     },
   });
 

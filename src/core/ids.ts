@@ -1,13 +1,13 @@
-// Short, prefixed, never-reused IDs (`ws_…`, `s_…`).
+// Short, prefixed, never-reused IDs (`ws_…`, `s_…`, `sp_…`).
 import { randomInt } from 'node:crypto';
 
-export type IdKind = 'ws' | 's';
+export type IdKind = 'ws' | 's' | 'sp';
 
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const BASE_LENGTH = 4;
 const TRIES_PER_LENGTH = 16;
 
-/** True for a string shaped like an ID of the given kind (`ws_k3f9`, `s_a1b2`). */
+/** True for a string shaped like an ID of the given kind (`ws_k3f9`, `s_a1b2`, `sp_c3d4`). */
 export function isId(kind: IdKind, value: string): boolean {
   return new RegExp(`^${kind}_[0-9a-z]+$`).test(value);
 }

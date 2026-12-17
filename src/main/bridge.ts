@@ -5,18 +5,21 @@
 //   methods `app.state`, `app.dismissNotice`, `app.openLink`, `session.snapshot`,
 //   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions`
 //   (the folder's recent Claude sessions and where each is open), `app.resumeClaude` (switch,
-//   or type `claude --resume` in the background after the session is chosen) and
-//   `app.newClaude` (type `claude` the same way). `session.input` honours the agent lock: a
-//   locked session drops the user's input (focus reports aside), and Enter unlocks it.
-//   `app.state` carries the app's notice (a corrupted state was reset) until the user dismisses
-//   it in any window, and the app settings in use. `app.openLink` opens an http(s) or mailto
-//   link (a terminal hyperlink) with the system's handler. For the title bar: `app.menu` (the
-//   page's description of the app menu, or null when the page draws none), `app.runMenuItem`
-//   (runs one of its items as the native menu does) and `app.windowState` (full screen or not).
-//   The sidebar's context menu is drawn by the page on every OS (no request). The window closes
-//   sessions and workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the
-//   user first (`confirmClose`) when a program runs in a session that would close; the agent
-//   API's `session.close` / `workspace.close` never ask.
+//   or type `claude --resume` / `claude attach` in the background after the session is chosen),
+//   `app.newClaude` (type `claude` the same way) and `app.splitSession` (a shell session beside a
+//   session, in a split with it). `session.input` honours the agent lock: a locked session drops
+//   the user's input (focus reports aside), and Enter unlocks it. `app.state` carries the app's
+//   notice (a corrupted state was reset) until the user dismisses it in any window, and the app
+//   settings in use. `app.openLink` opens an http(s) or mailto link (a terminal hyperlink) with
+//   the system's handler. For the title bar: `app.menu` (the page's description of the app menu,
+//   or null when the page draws none), `app.runMenuItem` (runs one of its items as the native
+//   menu does) and `app.windowState` (full screen or not). For notifications and the badge:
+//   `app.viewState` (the session the window shows and whether the page has the focus) and
+//   `app.badgeImage` (the badge the page drew for the Windows overlay icon). The sidebar's
+//   context menu is drawn by the page on every OS (no request). The window closes sessions and
+//   workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user first
+//   (`confirmClose`): a session when a program runs in it, a workspace always; the agent API's
+//   `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -30,7 +33,7 @@
 import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
-import { isClaudeSessionId } from '../core/claude-sessions';
+import { isClaudeSessionId } from '../core/claude-id';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
@@ -43,6 +46,7 @@ import {
   type WorkspaceId,
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import type { ViewState } from './attention';
 import { closeSessionQuestion, closeWorkspaceQuestion, type CloseQuestion } from './lifecycle';
 import {
   FOCUS_REPORTS,
@@ -67,7 +71,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -94,6 +98,10 @@ export interface BridgeOptions {
    * `signal` aborts the question (an agent closed the target meanwhile). Absent: closes without asking.
    */
   confirmClose?: (question: CloseQuestion, signal: AbortSignal) => Promise<boolean>;
+  /** What the window shows and whether it has the focus (`app.viewState`), for the notifications. */
+  onViewState?: (view: ViewState) => void;
+  /** The badge for `count` the page drew (`app.badgeImage`: a PNG data URL), for the Windows overlay icon. */
+  badgeImage?: (count: number, image: string) => void;
   flushMs?: number;
   quietFlushMs?: number;
   maxPendingChars?: number;
@@ -134,6 +142,8 @@ function requiredNumber(params: Params, key: string): number {
   return value;
 }
 
+/** The longest badge image (`app.badgeImage`) taken: a small icon's PNG data URL. */
+const MAX_BADGE_IMAGE_CHARS = 256 * 1024;
 /** The pause between Esc and the text when a Windows PowerShell line is cleared. */
 const ESC_PAUSE_MS = 50;
 
@@ -241,12 +251,18 @@ export class WindowBridge {
         return this.runMenuItem(params);
       case 'app.windowState':
         return this.options.windowState?.() ?? { fullScreen: false };
+      case 'app.viewState':
+        return this.viewState(params);
+      case 'app.badgeImage':
+        return this.badgeImage(params);
       case 'app.claudeSessions':
         return this.claudeSessions(params);
       case 'app.resumeClaude':
         return this.resumeClaude(params);
       case 'app.newClaude':
         return this.newClaude(params);
+      case 'app.splitSession':
+        return this.splitSession(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -385,8 +401,10 @@ export class WindowBridge {
       else if (FOCUS_REPORTS.includes(data)) this.hostedSession(session).input(data);
       return { ok: true };
     }
-    // Like VS Code: the bytes of a binary string are its characters' low bytes.
-    this.hostedSession(session).input(binary ? Buffer.from(data, 'latin1') : data);
+    // Like VS Code: the bytes of a binary string are its characters' low bytes. Binary input
+    // (mouse reports) and focus reports are no typing.
+    const typed = !binary && !FOCUS_REPORTS.includes(data);
+    this.hostedSession(session).input(binary ? Buffer.from(data, 'latin1') : data, typed);
     return { ok: true };
   }
 
@@ -399,6 +417,31 @@ export class WindowBridge {
     if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
     // The parsed form, the one the check saw: the raw text may hold characters URL parsing drops.
     await this.options.openExternal(new URL(url).href);
+    return { ok: true };
+  }
+
+  /** The window reports what it shows and whether it has the focus. */
+  private viewState(params: Params): { ok: true } {
+    const selected = params?.selected ?? null;
+    const focused = params?.focused;
+    if (!(selected === null || typeof selected === 'string') || typeof focused !== 'boolean') {
+      throw new MindalError('invalid_params', 'selected must be a session ID or null, focused true or false');
+    }
+    this.options.onViewState?.({ selected, focused });
+    return { ok: true };
+  }
+
+  /** The badge the window drew for a count: a PNG data URL. */
+  private badgeImage(params: Params): { ok: true } {
+    const count = params?.count;
+    const image = params?.image;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) {
+      throw new MindalError('invalid_params', 'count must be a positive whole number');
+    }
+    if (typeof image !== 'string' || !image.startsWith('data:image/png;base64,') || image.length > MAX_BADGE_IMAGE_CHARS) {
+      throw new MindalError('invalid_params', 'image must be a PNG data URL');
+    }
+    this.options.badgeImage?.(count, image);
     return { ok: true };
   }
 
@@ -422,12 +465,29 @@ export class WindowBridge {
     return { workspace, session: null, cwd: workspace.cwd };
   }
 
-  /** For each Claude session id: the most recent Mindal session that holds it and still runs a program, else null. */
-  private async openClaudes(claudeIds: string[]): Promise<Map<string, SessionId | null>> {
-    const holders = new Map(claudeIds.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
+  /**
+   * For each Claude session id: where it is open, else null. A Claude session that runs under
+   * Claude's background supervisor is open in the most recently started Mindal session with a
+   * `claude attach` client of it (it runs nowhere else); any other in the most recent Mindal
+   * session that holds it and still runs a program. Also gives the job id of each background
+   * session (for `claude attach`). Best effort: when the process table cannot be read, a background
+   * session counts as open nowhere (resuming it types another `claude attach`).
+   */
+  private async openClaudes(claudeIds: string[]): Promise<{ open: Map<string, SessionId | null>; jobs: Map<string, string> }> {
+    const wanted = new Set(claudeIds);
+    const jobs = new Map<string, string>();
+    for (const job of await this.core.backgroundClaudeJobs()) if (wanted.has(job.sessionId)) jobs.set(job.sessionId, job.jobId);
+    // All jobs matched in the one table `backgroundClaudeJobs` read (no fresh read for the menu).
+    const attachSessions = jobs.size === 0 ? new Map<string, SessionId[]>() : await this.core.claudeAttachSessions([...jobs].map(([sessionId, jobId]) => ({ sessionId, jobId })));
+    const attached = new Map([...jobs.keys()].map((id) => [id, attachSessions.get(id)?.at(-1) ?? null] as const));
+    const others = claudeIds.filter((id) => !jobs.has(id));
+    const holders = new Map(others.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
     const all = [...new Set([...holders.values()].flat())];
     const running = all.length === 0 ? new Map<SessionId, string>() : await this.core.runningPrograms(all);
-    return new Map(claudeIds.map((id) => [id, holders.get(id)!.findLast((sid) => running.has(sid)) ?? null]));
+    const open = new Map(
+      claudeIds.map((id) => [id, jobs.has(id) ? (attached.get(id) ?? null) : (holders.get(id)!.findLast((sid) => running.has(sid)) ?? null)] as const),
+    );
+    return { open, jobs };
   }
 
   /** `app.claudeSessions {workspace?|session?}`: the folder's recent Claude sessions, each with where it is open. */
@@ -435,14 +495,16 @@ export class WindowBridge {
     const { cwd } = this.claudeTarget(params);
     await this.options.claudeSessionsGate?.();
     const rows = await this.core.claudeSessions(cwd);
-    const open = await this.openClaudes(rows.map((row) => row.id));
+    const { open } = await this.openClaudes(rows.map((row) => row.id));
     return { rows: rows.map((row) => ({ ...row, open: open.get(row.id) ?? null })) };
   }
 
   /**
    * `app.resumeClaude {claude, workspace?|session?}`: switches to the Mindal session that runs that
-   * Claude session; else runs `claude --resume <id>` in a new session of the workspace, in the
-   * target session when it is an idle shell, or in a new session with its folder when a program runs there.
+   * Claude session; else runs `claude --resume <id>` (`claude attach <jobId>` for a session that
+   * runs under Claude's background supervisor, which `--resume` refuses) in a new session of the
+   * workspace, in the target session when it is an idle shell, or in a new session with its folder
+   * when a program runs there.
    */
   private async resumeClaude(params: Params): Promise<{ session: SessionId }> {
     const given = params?.claude;
@@ -450,12 +512,15 @@ export class WindowBridge {
     // Claude's session files are lowercase; a case-sensitive file system needs the same spelling.
     const claude = given.toLowerCase();
     const { workspace, session, cwd } = this.claudeTarget(params);
-    const open = (await this.openClaudes([claude])).get(claude) ?? null;
+    const found = await this.openClaudes([claude]);
+    const open = found.open.get(claude) ?? null;
     if (open !== null) return { session: open };
+    const jobId = found.jobs.get(claude);
+    const command = jobId === undefined ? `claude --resume ${claude}` : `claude attach ${jobId}`;
     const { target, clear } = await this.claudePlacement(workspace, session, cwd);
     // The window selects the session at once; the typing follows in the background (a new
     // shell may take a while to be ready).
-    void this.typeCommand(target, `claude --resume ${claude}`, clear).catch((error) => console.error('Mindal: typing claude --resume failed:', error));
+    void this.typeCommand(target, command, clear).catch((error) => console.error(`Mindal: typing ${command} failed:`, error));
     return { session: target };
   }
 
@@ -484,12 +549,14 @@ export class WindowBridge {
     return { target: session.id, clear: true };
   }
 
-  /** Once the shell is ready: clears the input line (an existing session only), types the command and presses Enter. */
+  /**
+   * Once the shell is ready: clears the input line (an existing session only), types the command
+   * and presses Enter (`Core.typeLine`: the user's own typing, not an agent's input).
+   */
   private async typeCommand(session: SessionId, text: string, clear: boolean): Promise<void> {
     await this.core.host.get(session)?.whenReady();
     if (clear) await this.clearLine(session);
-    await this.core.dispatch('session.write', { session, text });
-    await this.core.dispatch('session.press', { session, key: 'enter' });
+    await this.core.typeLine(session, text);
   }
 
   /**
@@ -501,8 +568,21 @@ export class WindowBridge {
     const kind = this.core.host.get(session)?.shellKind ?? null;
     const windowsPwsh = kind === 'pwsh' && this.core.host.platform === 'win32';
     const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
-    for (const key of keys) await this.core.dispatch('session.press', { session, key });
+    for (const key of keys) await this.core.host.get(session)?.press(key);
     if (windowsPwsh) await new Promise((resolve) => setTimeout(resolve, ESC_PAUSE_MS));
+  }
+
+  /**
+   * `app.splitSession {session}`: a new shell session in that session's current folder (its
+   * workspace's when it has none), right after it in the sidebar with the same parent (`after`)
+   * and right after it in its split, or in a new split with it (`splitOf`). The window selects it.
+   */
+  private splitSession(params: Params): Session {
+    const session = this.core.model.resolveSession(params);
+    const workspace = this.core.model.getWorkspace(session.workspace);
+    if (!workspace) throw new MindalError('not_found', `Workspace not found: ${session.workspace}`);
+    const cwd = session.cwd || workspace.cwd;
+    return this.core.model.createSession({ workspace: workspace.id, cwd, after: session.id, splitOf: session.id });
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
@@ -524,13 +604,14 @@ export class WindowBridge {
   }
 
   /**
-   * A workspace closed from the window: asks first when a program runs in one of its sessions.
-   * After Close is confirmed its programs are checked again: one the question did not name (an
-   * agent added a session or started a program meanwhile) asks again with the new list.
+   * A workspace closed from the window: always asks first, also when it is empty or nothing runs
+   * in it. After Close is confirmed its programs are checked again: one the question did not name
+   * (an agent added a session or started a program meanwhile) asks again with the new list.
    */
   private async closeWorkspace(params: Params): Promise<CloseResult> {
     const workspace = this.core.model.resolveWorkspace(params?.workspace);
     const close = (): Promise<CloseResult> => this.close(() => this.core.dispatch('workspace.close', { workspace: workspace.id }));
+    let asked = false; // not asked yet
     let named = new Set<string>();
     for (;;) {
       const sessions = this.core.model.listSessions({ workspace: workspace.id });
@@ -540,12 +621,13 @@ export class WindowBridge {
         return program === undefined ? [] : [{ id: s.id, session: s.name, program }];
       });
       const keys = programs.map((p) => `${p.id}\0${p.program}`);
-      // Nothing runs, or only what the user already confirmed (closed meanwhile: `close` finds nothing).
-      if (keys.every((key) => named.has(key))) return close();
+      // Asked already, and nothing runs but what the user confirmed (closed meanwhile: `close` finds nothing).
+      if (asked && keys.every((key) => named.has(key))) return close();
       const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
-      const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs));
+      const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs, sessions.length));
       if (answer !== 'close') return { closed: answer === 'gone' };
       if (!this.options.confirmClose) return close();
+      asked = true;
       named = new Set(keys);
     }
   }

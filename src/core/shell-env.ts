@@ -16,6 +16,7 @@ export function isStrippedVariable(key: string): boolean {
   return (
     key === 'CLAUDECODE' ||
     key.startsWith('CLAUDE_CODE_') ||
+    key === 'CLAUDE_JOB_DIR' ||
     key.startsWith('MINDAL_') ||
     key === 'ELECTRON_RUN_AS_NODE' ||
     key === 'ELECTRON_RENDERER_URL'
@@ -43,14 +44,17 @@ export interface SessionEnvOptions {
   binDir: string;
   /** The PID of the process that spawns sessions (`MINDAL_APP_PID`); defaults to this process. */
   appPid?: number;
+  /** The core's run id (`MINDAL_RUN_ID`, random per core start); left out when not given. */
+  runId?: string;
   platform?: NodeJS.Platform;
 }
 
 /**
  * The environment of a session: the sanitized base plus `MINDAL_SOCKET`, `MINDAL_SESSION_ID`,
- * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `MINDAL_APP_PID`, `TERM`, `COLORTERM` and PATH with the bin
- * folder first. `MINDAL_APP_PID` is where `mindal status set --hook` stops walking up the process
- * tree (the session's root process is its child).
+ * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `MINDAL_APP_PID`, `MINDAL_RUN_ID` (when `runId` is given),
+ * `TERM`, `COLORTERM` and PATH with the bin folder first. `MINDAL_APP_PID` is where
+ * `mindal status set --hook` stops walking up the process tree (the session's root process is its
+ * child). `MINDAL_RUN_ID` tells a report from this core run from one of an earlier run.
  */
 export function sessionEnv(options: SessionEnvOptions): Env {
   const platform = options.platform ?? process.platform;
@@ -64,6 +68,7 @@ export function sessionEnv(options: SessionEnvOptions): Env {
   env.MINDAL_WORKSPACE_ID = options.workspaceId;
   env.MINDAL_BIN = options.binDir;
   env.MINDAL_APP_PID = String(options.appPid ?? process.pid);
+  if (options.runId !== undefined) env.MINDAL_RUN_ID = options.runId;
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
   return env;

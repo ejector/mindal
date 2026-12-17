@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError } from '../../src/core/protocol';
-import { parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
+import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -72,6 +72,8 @@ function makeHost(
     onCwd: vi.fn(),
     onTitle: vi.fn(),
     onExit: vi.fn(),
+    onCommandStart: vi.fn(),
+    onCommandEnd: vi.fn(),
     ...options.events,
   };
   const host = new SessionHost({
@@ -120,6 +122,25 @@ describe('SessionHost (fake PTY)', () => {
     expect(() => host.start(shellSpec())).toThrow(/already started/);
   });
 
+  it('gives every session MINDAL_RUN_ID when the host has a run id, and none without one', () => {
+    const { backend, host } = makeHost({ platform: 'linux', extra: { runId: 'run123' } });
+    host.start(shellSpec());
+    expect(backend.last().options.env.MINDAL_RUN_ID).toBe('run123');
+    const plain = makeHost({ platform: 'linux' });
+    plain.host.start(shellSpec());
+    expect(plain.backend.last().options.env.MINDAL_RUN_ID).toBeUndefined();
+  });
+
+  it('rootPids gives the PTY root PID of running sessions only', () => {
+    const { backend, host } = makeHost({ platform: 'linux' });
+    host.start(shellSpec('s_aaaa'));
+    const first = backend.last();
+    host.start(shellSpec('s_cccc'));
+    expect(host.rootPids()).toEqual(new Map([['s_aaaa', first.pid], ['s_cccc', backend.last().pid]]));
+    first.exit({ exitCode: 0 });
+    expect([...host.rootPids().keys()]).toEqual(['s_cccc']);
+  });
+
   it('feeds output to the headless terminal and listeners; reports OSC 0/2 title and OSC 7 cwd', async () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec());
@@ -133,6 +154,150 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onTitle).toHaveBeenNthCalledWith(2, 's_aaaa', 'second');
     expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', '/tmp/a b');
     expect(s.serialize()).toContain('hello');
+  });
+
+  it('reports the start (OSC 133 C) and the end of a command line: OSC 133 D or A after a C, once', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    expect(events.onCommandStart).not.toHaveBeenCalled();
+    p.output('\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledWith('s_aaaa', null);
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa', 0);
+    p.output('\x1b]133;C\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    p.output('\x1b]133;C\x07');
+    await s.flush();
+    host.close('s_aaaa');
+    p.output('\x1b]133;C\x07\x1b]133;D;0\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    expect(events.onCommandStart).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports the command line of an OSC 633 E with the session's nonce with the C after it, unescaped; a C without one has none", async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const nonce = s.nonce;
+    expect(nonce).toMatch(/^[0-9a-f-]{36}$/);
+    expect(host.start(shellSpec('s_bbbb')).nonce).not.toBe(nonce);
+    p.output('\x1b]133;A\x07$ \x1b]133;B\x07');
+    p.output(`\x1b]633;E;claude --model opus "a\\x3b b\\\\c";${nonce}\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus "a; b\\c"');
+    p.output('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+    // An E whose C never came is forgotten at the next prompt.
+    p.output(`\x1b]133;D;0\x07\x1b]633;E;stale;${nonce}\x07\x1b]133;A\x07$ \x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+    // Other OSC 633 messages change nothing.
+    p.output(`\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;E;ls -l;${nonce}\x07\x1b]633;P;Cwd=/x\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'ls -l');
+    // An E without the nonce, or with another one, was printed by a program: the C has no line.
+    for (const e of ['E;claude evil', 'E;claude evil;guess', `E;claude evil;${nonce}x`]) {
+      p.output(`\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;${e}\x07\x1b]133;C\x07`);
+      await s.flush();
+      expect(events.onCommandStart, e).toHaveBeenLastCalledWith('s_aaaa', null);
+    }
+  });
+
+  it('a C while a command line runs starts nothing (a program printed it); D reports its exit code', async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output(`\x1b]133;A\x07$ \x1b]633;E;claude;${s.nonce}\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(1);
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude');
+    // Even with the right nonce (a program cannot know it): ignored while the line runs.
+    p.output(`\x1b]633;E;claude evil;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    p.output('\x1b]133;D;143\x07\x1b]133;A\x07$ ');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(events.onCommandEnd).toHaveBeenLastCalledWith('s_aaaa', 143);
+    // The E seen while the line ran is not the next line's.
+    p.output('\x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+    // An A after a C, or a D without a code, ends it with no exit code.
+    p.output('\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;D\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenNthCalledWith(2, 's_aaaa', null);
+    expect(events.onCommandEnd).toHaveBeenNthCalledWith(3, 's_aaaa', null);
+  });
+
+  it("a foreign C before the shell's own E and C (the user's shell integration) still gets the line", async () => {
+    const { backend, host, events } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    // iTerm2's or Powerlevel10k's preexec hook sends its C before Mindal's E and C.
+    p.output(`\x1b]133;A\x07$ \x1b]133;C;foreign\x07\x1b]633;E;claude --model opus;${s.nonce}\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(2);
+    expect(events.onCommandStart).toHaveBeenNthCalledWith(1, 's_aaaa', null);
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus');
+    // Once the command has its line, nothing replaces it: not even an E with the nonce.
+    p.output(`\x1b]633;E;claude evil;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C\x07`);
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(2);
+    expect(events.onCommandEnd).not.toHaveBeenCalled();
+    p.output(`\x1b]133;D;0;${s.nonce}\x07\x1b]133;A\x07$ `);
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    // A C without a line while a command without one runs still changes nothing.
+    p.output('\x1b]133;C\x07\x1b]133;C\x07');
+    await s.flush();
+    expect(events.onCommandStart).toHaveBeenCalledTimes(3);
+    expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
+  });
+
+  it('reports the shell\'s own end (onLineEnd) only for a D with the nonce, also after a program\'s mark', async () => {
+    const onLineEnd = vi.fn();
+    const { backend, host, events } = makeHost({ events: { onLineEnd } });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output(`\x1b]133;A\x07$ \x1b]633;E;claude;${s.nonce}\x07\x1b]133;C\x07`);
+    // A program prints a D, then one with another nonce: the command ends, the line does not.
+    p.output('\x1b]133;D;0\x07\x1b]133;D;1;guess\x07');
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(onLineEnd).not.toHaveBeenCalled();
+    // The shell's D comes later: the line ends, with its code.
+    p.output(`\x1b]133;D;130;${s.nonce}\x07\x1b]133;A\x07$ `);
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
+    expect(onLineEnd).toHaveBeenCalledTimes(1);
+    expect(onLineEnd).toHaveBeenLastCalledWith('s_aaaa', 130);
+    // The usual order: the shell's D ends both, the command first.
+    p.output(`\x1b]633;E;ls;${s.nonce}\x07\x1b]133;C\x07\x1b]133;D;0;${s.nonce}\x07`);
+    await s.flush();
+    expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
+    expect(events.onCommandEnd).toHaveBeenLastCalledWith('s_aaaa', 0);
+    expect(onLineEnd).toHaveBeenLastCalledWith('s_aaaa', 0);
+    expect(commandEndNonce('D;0;abc')).toBe('abc');
+    expect(commandEndNonce('D;0')).toBeNull();
+  });
+
+  it("parseOsc633Line unescapes VS Code's escapes and gives the nonce", () => {
+    expect(parseOsc633Line('E;a\\\\b\\x3bc\\x0ad\\x1B')).toEqual({ line: 'a\\b;c\nd\x1b', nonce: null });
+    expect(parseOsc633Line('E;')).toEqual({ line: '', nonce: null });
+    expect(parseOsc633Line('E;x;nonce')).toEqual({ line: 'x', nonce: 'nonce' });
+    expect(parseOsc633Line('E;x;')).toEqual({ line: 'x', nonce: '' });
+    expect(parseOsc633Line('A')).toBeNull();
+    expect(parseOsc633Line('P;Cwd=/x')).toBeNull();
   });
 
   it("answers the program's terminal queries itself, once each, by writing to the PTY", async () => {
@@ -486,6 +651,8 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     const s = host.start(shellSpec());
     const p = backend.last();
     expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
+    // The scripts send the session's nonce with each command line.
+    expect(p.options.env.MINDAL_NONCE).toBe(s.nonce);
     p.output('loading rc files');
     await tick(100);
     expect(s.ready).toBe(false); // past readyQuietMs, before integratedReadyQuietMs
@@ -498,6 +665,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shell: { file: '/bin/dash', args: [] } } });
     const s = host.start(shellSpec());
     expect(backend.last().options.file).toBe('/bin/dash');
+    expect(backend.last().options.env.MINDAL_NONCE).toBeUndefined();
     backend.last().output('$ ');
     await tick(70);
     expect(s.ready).toBe(true);
@@ -564,6 +732,37 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     await tick(40);
     await both;
     expect(p.written).toEqual(['ls', '\r']);
+  });
+
+  it('writeLine sends the text and Enter as one task: input queued meanwhile goes after the Enter', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    const typed = s.writeLine('claude');
+    const agent = s.write('x');
+    await tick(20);
+    expect(p.written).toEqual([]);
+    p.output(prompt);
+    await tick(40);
+    expect(await typed).toBe(true);
+    await agent;
+    expect(p.written).toEqual(['claude', '\r', 'x']);
+  });
+
+  it('writeLine types nothing when cancelled during the wait', async () => {
+    vi.useFakeTimers();
+    const { backend, host } = makeHost({ extra: quick });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    let cancelled = false;
+    const typed = s.writeLine('claude', { cancelled: () => cancelled });
+    await tick(20);
+    cancelled = true;
+    p.output(prompt);
+    await tick(40);
+    expect(await typed).toBe(false);
+    expect(p.written).toEqual([]);
   });
 
   it('press does not wait for readiness', async () => {
@@ -727,6 +926,24 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
     p.exit({ exitCode: 0 });
     answer('sleep');
     expect(await check).toBeNull();
+  });
+
+  it('repeated checks by the marks leave no exit waiter behind, and an exit still ends a pending one', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.foreground = async () => undefined;
+    const waiters = (): number => (s as unknown as { exitWaiters: unknown[] }).exitWaiters.length;
+    p.output('\x1b]133;C\x07');
+    for (let i = 0; i < 5; i++) {
+      expect(await s.runningProgram()).toBe('');
+      expect(await s.commandActivity()).toBe(true);
+    }
+    expect(waiters()).toBe(0);
+    const pending = s.commandActivity();
+    p.exit({ exitCode: 0 });
+    expect(await pending).toBe(false);
+    expect(waiters()).toBe(0);
   });
 });
 

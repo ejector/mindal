@@ -1,8 +1,11 @@
 // Per session: a PTY plus a headless terminal that receives every chunk of output.
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
 // backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
-// OSC 133 (prompt marks: readiness for `write`) and the replies to the program's terminal queries.
+// OSC 133 (prompt marks: readiness for `write`; a D with the session's nonce ends a command line
+// for good), OSC 633 E (the command line a C runs, taken only with the session's nonce) and the
+// replies to the program's terminal queries.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
+import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as headlessModule from '@xterm/headless';
@@ -15,6 +18,7 @@ import type { Env, PtyBackend, PtyProcess } from './pty-backend';
 import { execPlan, shellIntegration, shellKind, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 import { answerColorQueries, type TerminalColors } from './terminal-queries';
+import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 // Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
 type HeadlessExports = typeof import('@xterm/headless');
@@ -47,6 +51,25 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
+  /**
+   * A command line starts: OSC 133 C while no command line runs, with the line the shell sent in an
+   * OSC 633 E with the session's nonce right before it (null when it sent none). A C right after
+   * such an E while a command without a line runs reports it again, with the line: the user's own
+   * shell integration sent its C first.
+   */
+  onCommandStart?(id: SessionId, line: string | null): void;
+  /**
+   * A command line ended: OSC 133 D (with its exit code, null when it carries none) or A after a C
+   * (the shell shows its prompt again; null). A program's output can hold these marks too (a
+   * passed-through `ssh`/`tmux`, `cat` of a recorded log): this end may come while the line runs.
+   */
+  onCommandEnd?(id: SessionId, exitCode: number | null): void;
+  /**
+   * The shell itself says its command line ended: an OSC 133 D with the session's nonce
+   * (`D;<code>;<nonce>`), which no program can print. Comes after `onCommandEnd` for the same D,
+   * or alone when a program's mark ended the command earlier.
+   */
+  onLineEnd?(id: SessionId, exitCode: number | null): void;
 }
 
 export interface SessionHostOptions {
@@ -61,6 +84,8 @@ export interface SessionHostOptions {
   socket: string;
   /** Folder with the `mindal` shim (`MINDAL_BIN`, first on PATH). */
   binDir: string;
+  /** The core's run id (`MINDAL_RUN_ID` of every session); none when not given. */
+  runId?: string;
   home?: string;
   cols?: number;
   rows?: number;
@@ -77,6 +102,8 @@ export interface SessionHostOptions {
   /** Upper bound of exec readiness after the first output (see `EXEC_READY_MAX_MS`). */
   execReadyMaxMs?: number;
   platform?: NodeJS.Platform;
+  /** The active terminal theme (`terminal.theme`): colour queries are answered from it; default `dark`. */
+  theme?: () => TerminalTheme;
   events?: SessionHostEvents;
 }
 
@@ -129,6 +156,29 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
   return path;
 }
 
+/**
+ * An OSC 633 E (`E;<line>;<nonce>`, as VS Code's shell integration sends it): the line unescaped
+ * as VS Code does (`\\` → `\`, `\xNN` → that character) and the nonce (null when none follows the
+ * line); null for another OSC 633 message.
+ */
+export function parseOsc633Line(data: string): { line: string; nonce: string | null } | null {
+  if (!data.startsWith('E;')) return null;
+  const [value = '', nonce] = data.slice(2).split(';', 2);
+  const line = value.replace(/\\(\\|x([0-9a-f]{2}))/gi, (_match, op: string, hex?: string) => (hex ? String.fromCharCode(parseInt(hex, 16)) : op));
+  return { line, nonce: nonce ?? null };
+}
+
+/** The exit code of an OSC 133 D (`D;<code>`), or null when it carries none. */
+function commandEndCode(data: string): number | null {
+  const code = data.split(';')[1];
+  return code !== undefined && /^-?\d+$/.test(code) ? Number(code) : null;
+}
+
+/** The nonce of an OSC 133 D (`D;<code>;<nonce>`, as Mindal's scripts send it), or null. */
+export function commandEndNonce(data: string): string | null {
+  return data.split(';')[2] ?? null;
+}
+
 /** One session: PTY + headless terminal. */
 export class HostedSession {
   readonly id: SessionId;
@@ -153,17 +203,37 @@ export class HostedSession {
   private readonly exitWaiters: Array<() => void> = [];
   private readonly startWaiters: Array<() => void> = [];
   private _ready = false;
-  private readyWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  /** Waiters of `whenReady`; `prompt`: they wait for a settled prompt mark (see `promptReady`). */
+  private readyWaiters: Array<{ prompt: boolean; resolve: () => void; reject: (error: Error) => void }> = [];
   private quietTimer: NodeJS.Timeout | null = null;
+  /** Settles a prompt mark that came after the session became ready without one (see `restartPromptTimer`). */
+  private promptTimer: NodeJS.Timeout | null = null;
+  /** A prompt mark (OSC 133 A) arrived and its prompt settled: unlike `_ready`, never set by the quiet fallback. */
+  private _promptReady = false;
   private maxTimer: NodeJS.Timeout | null = null;
   private readiness: Readiness | null = null;
   /** An OSC 133 A arrived: ready after the short prompt settle period instead of the quiet period. */
   private promptSeen = false;
+  /** The user typed into the session (`input` with `typed`) after its first prompt mark (see `typedAtPrompt`). */
+  private _typedAtPrompt = false;
   private sawOutput = false;
   /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
   private commandRunning = false;
+  /** The running command (see `commandRunning`) was reported with a line of the nonce. */
+  private commandHasLine = false;
+  /** An OSC 133 C arrived at least once: the shell marks its command lines. */
+  private sawCommandStart = false;
+  /** The command line of an OSC 633 E, until the C it belongs to (or the next A). */
+  private pendingLine: string | null = null;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
+  /**
+   * The secret the shell integration sends after the line of an OSC 633 E and the exit code of an
+   * OSC 133 D (`MINDAL_NONCE`, which the script reads and unsets; PowerShell's `-Command` text, see
+   * `shellIntegration`): an E without it was printed by a program, not the shell, and is ignored,
+   * as in VS Code; a D without it ends no restore line.
+   */
+  readonly nonce: string = randomUUID();
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
   private inputChain: Promise<void> = Promise.resolve();
 
@@ -181,7 +251,7 @@ export class HostedSession {
     // Replies to the program's queries (cursor position, device attributes, colours) come from here,
     // locked or not, shown or not; the window's xterm.js answers none (terminal-queries.ts).
     this.terminal.onData((data) => this.input(data));
-    this.colors = answerColorQueries(this.terminal.parser, (data) => this.input(data));
+    this.colors = answerColorQueries(this.terminal.parser, (data) => this.input(data), () => host.theme());
     // A closed session still parses output during the kill grace period: report nothing then.
     this.terminal.onTitleChange((title) => {
       if (!this.killRequested) host.report('onTitle', this.id, title);
@@ -193,14 +263,40 @@ export class HostedSession {
     });
     // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
     // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
-    // C: a command line runs, until D (it ended) or the next A.
+    // C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
+    // OSC 633 E with the session's nonce right before the C; an E without it is ignored. A C while
+    // one runs starts nothing, unless it follows such an E and the running command has no line yet:
+    // the user's own shell integration (iTerm2's, Powerlevel10k's) may send its C first, from a hook
+    // that runs before Mindal's, and the shell's line still wins then. A program's output never
+    // has the nonce, so it cannot set or replace a line. A D with the nonce is the shell's own end
+    // of the line (`onLineEnd`), also after a program's mark ended it earlier.
+    this.terminal.parser.registerOscHandler(633, (data) => {
+      const e = parseOsc633Line(data);
+      if (e !== null && e.nonce === this.nonce) this.pendingLine = e.line;
+      return true;
+    });
     this.terminal.parser.registerOscHandler(133, (data) => {
       const mark = data.split(';', 1)[0];
-      if (mark === 'C') this.commandRunning = true;
-      else if (mark === 'D' || mark === 'A') this.commandRunning = false;
-      if (mark === 'A' && !this._ready) {
+      const line = this.pendingLine;
+      if (mark === 'A' || mark === 'C') this.pendingLine = null;
+      if (mark === 'C') {
+        if (!this.commandRunning || (line !== null && !this.commandHasLine)) {
+          this.commandRunning = true;
+          this.commandHasLine = line !== null;
+          this.sawCommandStart = true;
+          if (!this.killRequested) host.report('onCommandStart', this.id, line);
+        }
+      } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
+        this.commandRunning = false;
+        this.commandHasLine = false;
+        if (!this.killRequested) host.report('onCommandEnd', this.id, mark === 'D' ? commandEndCode(data) : null);
+      }
+      if (mark === 'D' && commandEndNonce(data) === this.nonce && !this.killRequested) host.report('onLineEnd', this.id, commandEndCode(data));
+      if (mark === 'A' && !this._promptReady) {
         this.promptSeen = true;
-        this.restartQuietTimer();
+        // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.
+        if (this._ready) this.restartPromptTimer();
+        else this.restartQuietTimer();
       }
       return true;
     });
@@ -268,6 +364,8 @@ export class HostedSession {
           if (readiness.maxMs !== undefined) this.maxTimer = setTimeout(() => this.markReady(), readiness.maxMs);
         }
         this.restartQuietTimer();
+      } else if (this.promptTimer) {
+        this.restartPromptTimer();
       }
       this.emit(data);
     });
@@ -290,14 +388,37 @@ export class HostedSession {
     if (this._ready || this._state === 'exited') return;
     this._ready = true;
     this.clearQuietTimer();
-    for (const waiter of this.readyWaiters.splice(0)) waiter.resolve();
+    // After a prompt mark the quiet timer ran for the prompt's settle period.
+    if (this.promptSeen) this._promptReady = true;
+    this.resolveWaiters();
+  }
+
+  /** Waits the settle period after a prompt mark that came once the session was already ready. */
+  private restartPromptTimer(): void {
+    if (this._promptReady || this._state !== 'running') return;
+    if (this.promptTimer) clearTimeout(this.promptTimer);
+    this.promptTimer = setTimeout(() => {
+      this.promptTimer = null;
+      if (this._promptReady || this._state === 'exited') return;
+      this._promptReady = true;
+      this.resolveWaiters();
+    }, this.host.promptSettleMs);
+  }
+
+  /** Resolves the waiters whose condition holds now. */
+  private resolveWaiters(): void {
+    const waiting = this.readyWaiters;
+    this.readyWaiters = waiting.filter((w) => w.prompt && !this._promptReady);
+    for (const waiter of waiting) if (!this.readyWaiters.includes(waiter)) waiter.resolve();
   }
 
   private clearQuietTimer(): void {
     if (this.quietTimer) clearTimeout(this.quietTimer);
     if (this.maxTimer) clearTimeout(this.maxTimer);
+    if (this.promptTimer) clearTimeout(this.promptTimer);
     this.quietTimer = null;
     this.maxTimer = null;
+    this.promptTimer = null;
   }
 
   private exitedError(): MindalError {
@@ -309,12 +430,18 @@ export class HostedSession {
     return this.isExec ? null : this.host.shellKind;
   }
 
-  /** Resolves when the session is ready; rejects `exited` when it exits first, `timeout` after `timeoutMs`. */
-  whenReady(timeoutMs: number = WRITE_TIMEOUT_MS): Promise<void> {
+  /**
+   * Resolves when the session is ready; rejects `exited` when it exits first, `timeout` after
+   * `timeoutMs`. With `prompt`, only a shell's prompt mark (OSC 133 A, once settled) counts, not
+   * the quiet fallback: a startup file that waits for input (an update question, a passphrase)
+   * goes quiet without one.
+   */
+  whenReady(timeoutMs: number = WRITE_TIMEOUT_MS, prompt = false): Promise<void> {
     if (this._state === 'exited') return Promise.reject(this.exitedError());
-    if (this._ready) return Promise.resolve();
+    if (prompt ? this._promptReady : this._ready) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const waiter = {
+        prompt,
         resolve: () => {
           clearTimeout(timer);
           resolve();
@@ -360,14 +487,37 @@ export class HostedSession {
     return this.enqueue(async () => {
       await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
       const pty = await this.runningPty();
-      let data = text;
-      if (/[\r\n]/.test(text) && this.terminal.modes.bracketedPasteMode) {
-        // Like a terminal's paste: line breaks as CR, and no paste markers inside the text.
-        const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\r?\n/g, '\r');
-        data = PASTE_START + body + PASTE_END;
-      }
-      pty.write(data);
+      pty.write(this.textData(text));
     });
+  }
+
+  /**
+   * Types a line and presses Enter as one input task (`write` then `press('enter')`, with no
+   * queued input between them), once the session is ready (with `prompt`, once its shell showed a
+   * prompt mark: see `whenReady`). The wait for a prompt mark comes before the line joins the input
+   * queue, so agent input does not wait behind it. After the wait, `cancelled()` (when given)
+   * returning true types nothing; resolves whether anything was typed.
+   */
+  async writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean; prompt?: boolean } = {}): Promise<boolean> {
+    const timeoutMs = options.timeoutMs ?? WRITE_TIMEOUT_MS;
+    if (options.prompt) await this.whenReady(timeoutMs, true);
+    let typed = false;
+    return this.enqueue(async () => {
+      await this.whenReady(timeoutMs);
+      if (options.cancelled?.()) return;
+      const pty = await this.runningPty();
+      pty.write(this.textData(text));
+      pty.write(keySequence('enter', { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
+      typed = true;
+    }).then(() => typed);
+  }
+
+  /** What `write` sends for a text: a bracketed paste when it has a line break and the program enabled that mode. */
+  private textData(text: string): string {
+    if (!/[\r\n]/.test(text) || !this.terminal.modes.bracketedPasteMode) return text;
+    // Like a terminal's paste: line breaks as CR, and no paste markers inside the text.
+    const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\r?\n/g, '\r');
+    return PASTE_START + body + PASTE_END;
   }
 
   /**
@@ -407,9 +557,44 @@ export class HostedSession {
     }
     if (this._state !== 'running' || this.pty !== pty) return null;
     if (name !== undefined) return name;
-    // The marks of the output so far are parsed; an exit (the terminal disposed) ends the wait.
-    await Promise.race([this.flush(), this.whenExited()]);
+    await this.flushUntilExit();
     return this._state === 'running' && this.commandRunning ? '' : null;
+  }
+
+  /**
+   * Whether a command runs in the session now: an exec session's program while it runs; in a shell,
+   * a program in the PTY's foreground (read with the backend's short cache, `{ cached: true }`), or
+   * where the PTY cannot tell, a command line between OSC 133 C and the next D or A. Shells that send
+   * A and D but no C for a line (PowerShell without PSReadLine, bash for a compound-only line) are
+   * decided by the foreground. False once the session has exited; null when the session cannot
+   * tell: the PTY cannot tell its foreground (Windows' ConPTY, `ps` failed) and no OSC 133 C is
+   * pending (a shell without the marks, cmd.exe, PowerShell without PSReadLine sends no C). The
+   * caller then decides from a fresh process table.
+   */
+  async commandActivity(): Promise<boolean | null> {
+    if (this._state !== 'running' || !this.pty) return false;
+    if (this.isExec) return true;
+    const pty = this.pty;
+    let name: string | null | undefined;
+    try {
+      name = await pty.foreground?.({ cached: true });
+    } catch {
+      name = undefined;
+    }
+    if (this._state !== 'running' || this.pty !== pty) return false;
+    if (name !== undefined) return name !== null;
+    await this.flushUntilExit();
+    if (this._state !== 'running') return false;
+    return this.commandRunning ? true : null;
+  }
+
+  /**
+   * Whether the shell marks its command lines (an OSC 133 C has arrived): its command end is then
+   * seen from the marks. Without them a foreground program may be another one than the command a
+   * caller cares about (a `vim` started after a `claude attach` ended).
+   */
+  get marksCommands(): boolean {
+    return this.sawCommandStart;
   }
 
   /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
@@ -453,10 +638,22 @@ export class HostedSession {
 
   /**
    * Raw input to the program (user keystrokes; a Buffer for bytes that are not UTF-8, such as X10
-   * mouse reports); ignored unless the process is running.
+   * mouse reports); ignored unless the process is running. `typed`: the user typed it in the
+   * window (not a focus or mouse report, nor a reply to a terminal query), which `typedAtPrompt`
+   * counts once the shell showed a prompt mark.
    */
-  input(data: string | Buffer): void {
-    if (this._state === 'running' && this.pty) this.pty.write(data);
+  input(data: string | Buffer, typed = false): void {
+    if (this._state !== 'running' || !this.pty) return;
+    if (typed && this.promptSeen) this._typedAtPrompt = true;
+    this.pty.write(data);
+  }
+
+  /**
+   * The user typed into the session after its shell's first prompt mark (OSC 133 A): its line
+   * editor may hold that text, so a saved line is not typed onto it.
+   */
+  get typedAtPrompt(): boolean {
+    return this._typedAtPrompt;
   }
 
   resize(cols: number, rows: number): void {
@@ -470,6 +667,23 @@ export class HostedSession {
   /** Resolves once the headless terminal has parsed everything written so far. */
   flush(): Promise<void> {
     return new Promise((resolve) => this.terminal.write('', resolve));
+  }
+
+  /**
+   * Resolves once the marks of the output so far are parsed, or at the exit (the terminal disposed);
+   * its exit waiter is removed when the flush resolves first, so repeated calls leave nothing behind.
+   */
+  private flushUntilExit(): Promise<void> {
+    if (this._state === 'exited') return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        const i = this.exitWaiters.indexOf(done);
+        if (i >= 0) this.exitWaiters.splice(i, 1);
+        resolve();
+      };
+      this.exitWaiters.push(done);
+      this.terminal.write('', done);
+    });
   }
 
   /** Resolves when the process has exited. */
@@ -620,6 +834,11 @@ export class SessionHost {
     this.home = options.home ?? homedir();
   }
 
+  /** The active terminal theme, which colour queries are answered from. */
+  theme(): TerminalTheme {
+    return this.options.theme?.() ?? DARK_THEME;
+  }
+
   /** Calls an event callback; an error it throws is reported and does not fail the caller. */
   report<K extends keyof SessionHostEvents>(name: K, ...args: Parameters<NonNullable<SessionHostEvents[K]>>): void {
     const callback = this.events[name] as ((...a: typeof args) => void) | undefined;
@@ -636,12 +855,31 @@ export class SessionHost {
     return shellKind(this.options.shell.file);
   }
 
+  /**
+   * Whether new shells get Mindal's shell integration, and so report their prompts (OSC 133 A)
+   * and command lines: a shell Mindal does not inject (an unknown shell, unknown arguments) does not.
+   */
+  get injectsShells(): boolean {
+    const dir = this.options.shellIntegrationDir;
+    return !!dir && shellIntegration(this.options.shell, {}, dir, this.platform).injected;
+  }
+
   get(id: SessionId): HostedSession | undefined {
     return this.sessions.get(id);
   }
 
   ids(): SessionId[] {
     return [...this.sessions.keys()];
+  }
+
+  /** The PID of the PTY's root process (the shell or the exec program) of every running session. */
+  rootPids(): Map<SessionId, number> {
+    const pids = new Map<SessionId, number>();
+    for (const [id, session] of this.sessions) {
+      const pid = session.state === 'running' ? session.pid : null;
+      if (pid !== null) pids.set(id, pid);
+    }
+    return pids;
   }
 
   private create(spec: SessionSpec): HostedSession {
@@ -704,6 +942,7 @@ export class SessionHost {
       workspaceId: spec.workspace,
       socket: this.options.socket,
       binDir: this.options.binDir,
+      runId: this.options.runId,
       platform: this.platform,
     });
     const plan = command === null ? null : execPlan(command, this.platform, env);
@@ -715,7 +954,8 @@ export class SessionHost {
       ({ file, args } = plan);
       readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
     } else if (this.options.shellIntegrationDir) {
-      const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform);
+      // The scripts send the nonce with each command line (OSC 633 E).
+      const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform, session.nonce);
       ({ file, args, env: spawnEnv } = integrated);
       readiness = { quietMs: integrated.injected ? this.integratedReadyQuietMs : this.readyQuietMs, fromStart: false };
     } else {

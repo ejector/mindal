@@ -49,16 +49,47 @@ back from the tray icon or the dock (on Linux the window is minimized). Quit fro
 or the app menu (⌘Q / Ctrl+Shift+Q); with running sessions Mindal asks `N sessions are running.
 Quit?`. On the next start every workspace and session comes back with its previous output, a
 `── restarted · <date> ──` line and a new shell in the last folder; programs started with
-`--exec` are not restarted.
+`--exec` are not restarted. With `restore.enabled` on, Claude Code sessions come back too (see
+[Restarting programs](#restarting-programs)).
 
-Closing a session or workspace from the window (its `×`, the right-click menu, or ⌘W /
-Ctrl+Shift+W) asks first when
-a program other than the shell runs in it, e.g. `Close session "shell"? "claude" is still
-running.`; an idle shell or an exited session closes at once. `mindal session close` and
-`mindal workspace close` never ask.
+Closing a workspace from the window (its `×` or the right-click menu) always asks first, so a
+mis-click cannot remove it: `Close workspace "main"?` with the programs still running in it, or
+a note that its sessions will be closed. Closing a session (its `×`, the right-click menu, or
+⌘W / Ctrl+Shift+W) asks only when a program other than the shell runs in it, e.g.
+`Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
+at once. `mindal session close` and `mindal workspace close` never ask.
 
-Right-click a session in the sidebar to rename or close it, or a workspace to add a session to
-it, rename or close it.
+Right-click a session in the sidebar to rename, split or close it (or move it out of its split),
+or a workspace to add a session to it, rename or close it.
+
+Sessions form a tree: a session an agent creates with `mindal session new` from inside its own
+session is shown under that session, indented, and its own helpers under it (a session it opens
+with `--split-of` alone is placed as Split Session places it, below). A session with
+children has a fold arrow (▸/▾; Left and Right on the focused sidebar fold and unfold); the fold
+is kept across a restart, and a folded session shows the blocked or done status of a hidden
+session below it. Closing a session keeps its children: they move up one level, in place. A
+dragged session moves with its children among its siblings.
+
+Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
+View menu or a session's right-click menu) opens a new shell in the session's current folder
+(the selected one, or the one right-clicked) to the right of it and focuses it; in the sidebar
+it comes after that session and its children, at the same level. A
+split takes any number of panes, each an ordinary session with its own sidebar row, status, bar
+and lock. Selecting any of them (a click, the keyboard, ⌘J, `mindal session select`) shows the
+whole split and focuses that pane; Focus Next / Previous Pane (⌥⌘→ / ⌥⌘←, Alt+Right / Alt+Left
+on Windows and Linux) or a click moves the focus, and typing, ⌘W and the title follow the
+focused pane. Drag the divider between two panes to change their widths. Move Out of Split
+(right-click menu) or `mindal session unsplit` takes a session out: it keeps running and is shown
+alone, and a split left with one session ends; closing a pane gives its width to the others. In
+the sidebar the sessions of a split carry a mark with the split's number in its workspace, and
+the rows of the split shown are tinted. A blocked or done status is reset only when you focus
+that pane, not while it is merely visible. Splits and their widths are kept across a restart.
+Agents open sessions in a split with `mindal session new --split-of <s>`. Without `--parent` or
+`--top` such a session lands in the sidebar where Split Session puts it (after `<s>` and its
+children, at the same level) and belongs to the session it is shown under, or to you when it is
+at the top level (then it is not locked); the agent that opened it is its owner only when `<s>` is
+that agent's child. The window shows the new pane at once only when that session is the one you
+look at, and your selection and focus stay where they are.
 
 The same menus list the recent Claude Code conversations of that folder (a workspace's folder, or
 the session's own) in a `Claude Sessions` submenu, newest first by activity (as `claude --resume` orders them), up to 200
@@ -69,6 +100,10 @@ line you had typed there is cleared first), else in a new session beside it. If 
 Mindal session, the click switches to that session instead. This works for the conversation id
 Claude is running under now, and only where the status line reports of `mindal setup claude` are
 installed, since Mindal learns the id from them; a conversation resumed this way may get a new id.
+A conversation that runs in the background (under Claude Code's background supervisor, see
+[Background sessions](#background-sessions)) counts as open where a `claude attach` of it runs,
+and the click switches there; where none runs, the click types `claude attach <job id>` instead
+of `claude --resume` (which Claude Code refuses for a session running in the background).
 
 ## The `mindal` CLI
 
@@ -95,18 +130,20 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace rename <W> <name>` | rename a workspace |
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
-| `mindal session list [--workspace W]` | list sessions with their state and status |
-| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it and starts locked for the user |
+| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, and `splitPlace`, its 1-based place from the left) |
+| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
 | `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
 | `mindal session wait <s> --status done[,blocked] [--timeout sec]` | wait until the session's agent reports one of the statuses; prints the one reached |
 | `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
 | `mindal session rename <s> <name>` | rename a session |
-| `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session inside its workspace |
+| `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
 | `mindal session close <s>` | close a session (its processes are stopped) |
+| `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
+| `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
-| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; `mindal bar set --help` lists their fields) |
+| `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
 | `mindal bar clear <s>` | clear a session's bar |
 | `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |
@@ -145,6 +182,32 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
 Run it from inside a Mindal session (or with the shim's full path) so the hooks point at the
 right shim. Then `claude` in any Mindal session shows its status in the sidebar.
 
+### Background sessions
+
+A Claude Code session in the background (`claude --bg`, `/bg`, `←` on an empty prompt) does not
+run in the terminal: it runs under Claude Code's background supervisor, which keeps the
+environment of the shell that first started it, so its hooks and status line name that shell's
+Mindal session (maybe of an earlier Mindal run) whoever looks at it. Mindal therefore routes its
+reports by the Claude session instead: its status and session bar go to every Mindal session
+where `claude attach <id>` of it runs, and to no other. When the `claude attach` command ends
+(you detach), that session goes back to `idle` and its bar goes; a background session that is not
+attached anywhere shows nothing. The `Claude Sessions` submenu attaches to a running background
+session rather than resuming it (see above).
+
+Limits:
+
+- `claude attach` is recognized by the job id (as `claude agents` shows it), the session's full
+  id, or a prefix of the full id of at least 8 characters; not by the session's name.
+- `claude agents` without `attach` gets no status, and after you switch to another session inside
+  an attached agent view, the Mindal session keeps showing the first one (`claude attach`'s
+  command line does not change).
+- A supervisor started outside Mindal (in another terminal) reports nothing: the installed hooks
+  and status line run only inside a Mindal session. Run `claude daemon stop` (it stops the
+  background sessions), then start the background session again from a Mindal session.
+
+Mindal also sets `MINDAL_RUN_ID` in every session, so the hooks of a `claude` started before a
+Mindal restart (other than a background one, routed as above) no longer change a session.
+
 ### The session bar
 
 Under the terminal of the selected session, Mindal draws one line at its right edge with what
@@ -170,9 +233,10 @@ empty space taking the line's free width: the default lines start with one, whic
 line at the right edge; drop it to put the line at the left, or put one between groups to push
 them apart, …), your own text and colours (`{plan|#ff8800}`), or its settings: `meters: left`
 for meters of the part left (shrinking, with the same colours: yellow at 25 % left, red at
-10 %) and `meter width: 6` for shorter meters. Claude Code shows the edit after its next
-message. Deleting `bar.txt` brings back the default (a `bar.txt` copied before an update keeps
-its own lines). `mindal skill show` describes the format, and
+10 %), `meter width: 6` for shorter meters and `meter style: graphic` for meters drawn as
+rounded bars instead of `▰▱` characters (`mindal bar show` still prints `▰▱`). Claude Code
+shows the edit after its next message. Deleting `bar.txt` brings back the default (a `bar.txt`
+copied before an update keeps its own lines). `mindal skill show` describes the format, and
 Claude Code in a Mindal session can change the line when you ask it to.
 
 Where each bar setting lives: the bar's height, text size and text colour are app settings in
@@ -189,14 +253,98 @@ bar:
   height: 28      # session bar height, 20–48 px
   font-size: 12   # session bar text, 9–20 px
   color: "#d4d4d4"  # session bar text colour, #rgb or #rrggbb
+restore:
+  enabled: false  # retype the saved commands after a restart, true or false
+  commands: [claude]  # the programs restore.enabled retypes
+notifications:
+  statuses: []    # notify when a session becomes blocked or done: [blocked, done]
+  sound: false    # notifications play a sound, true or false
+terminal:
+  font-family: 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace'  # terminal font list (CSS font-family)
+  font-size: 13   # terminal text, 6–48 px
+  theme: "dark"   # dark, light or <name> of themes/<name>.json
 ```
 
-`bar.color` colours the bar's text that has no colour of its own; the dim text, the separators
-and the warning colours keep theirs. A saved change applies at once in the open window. A wrong
-value, an unknown key or broken YAML shows a message at the bottom of the window; a wrong value
+A `settings.yaml` of an older Mindal without the newer keys keeps working: they take their
+defaults, and `mindal settings set` adds the key it sets. `bar.color` colours the bar's text that
+has no colour of its own; the dim text, the separators and the warning colours keep theirs. A
+saved change applies at once in the open window. A wrong value, an unknown key or broken YAML shows a message at the bottom of the window; a wrong value
 gives that setting's default. `mindal settings` prints the values in use and the file's
 problems; `mindal settings set bar.height 30` (or `bar.color '#ffffff'`) changes one value and
-keeps the file's comments; both work without a running Mindal.
+keeps the file's comments; both work without a running Mindal. On the command line a boolean is
+`true` or `false` and a list is words separated by commas, `''` for the empty list
+(`mindal settings set notifications.statuses blocked,done`).
+
+`terminal.font-family` and `terminal.font-size` set every terminal's font; ⌘= / ⌘- / ⌘0
+(Ctrl+= / Ctrl+- / Ctrl+0 on Windows and Linux, also in the View menu) make the text larger,
+smaller (within 6–48 px) and back to `terminal.font-size` for the running app only.
+
+`terminal.theme` is `dark`, `light` or the name of a theme file `themes/<name>.json` in the data
+folder: a JSON object of `#rrggbb` colours (`background`, `foreground`, `cursor`,
+`selectionBackground`, the 16 ANSI colour names such as `red` and `brightWhite`) and an optional
+`base` (`"dark"` or `"light"`) that gives the colours the file leaves out; without it a light
+background takes the rest from `light`, any other from `dark`. For example
+`{"base": "light", "background": "#fdf6e3", "foreground": "#586e75"}`. A theme file's edits
+apply at once; a missing or broken one shows a message and the terminal uses `dark`. Programs
+that ask the terminal for its colours get the theme's.
+
+### Restarting programs
+
+With `restore.enabled: true` (`mindal settings set restore.enabled true`), a program that was
+running in a session when Mindal quit, crashed or the machine restarted is typed again into
+that session's new shell (in the folder it was started in) and Enter is pressed. Only programs
+listed in `restore.commands` (by default `claude`) come back; one you exited before quitting
+does not. Command lines are saved only while `restore.enabled` is on: turning it on applies to
+programs started after that, not to one already running, and turning it off forgets the lines
+already saved. Only `enabled: false` written under `restore:` counts as off: a `settings.yaml`
+Mindal cannot read, a missing or misspelt key (`enable:`) or a wrong value keeps the lines.
+The saved line is typed at the new shell's first prompt; if a startup file asks
+something first (an update question, a passphrase), it waits until you answer and the prompt
+shows (up to a minute; with no prompt by then, the line is dropped). If you run a command in the new shell before the saved line is typed,
+the saved line is not typed.
+
+A `claude` line comes back with its flags but without its prompt, as
+`claude <flags> --resume <id>` of the conversation that session last ran, so
+`claude --model opus "fix the tests"` returns as `claude --model opus --resume <id>`. A
+`claude attach …` line comes back as it was. Not restored: `claude -p`, `claude --cloud`,
+`claude -w`/`--worktree` (it runs in a git worktree; resuming there is not supported), other
+`claude` subcommands, `claude` lines with a redirection (`> log`, `2>&1`), lines that chain
+commands (`&&`, `||`, `;`, `|`, `&`), and programs started with `--exec`. Each saved line is used
+once: one not typed at a start (restore off, no conversation) does not come back later, and one
+typed comes back again only if it runs (the shell reports it). A
+session's owner and input lock come back as they were, and the line is typed into a locked
+session all the same.
+
+Limits:
+
+- It needs Mindal's shell integration, which reports the command lines (zsh, bash, fish,
+  PowerShell). A shell Mindal does not inject, PowerShell without PSReadLine, or a bash with a
+  DEBUG trap of its own, reports none; for a line bash keeps out of its history (`ignorespace`
+  or `ignoredups` in `HISTCONTROL`, history off) only the running simple command is reported.
+- A line is split into words the way the session's shell quotes (PowerShell's backtick escapes
+  and quotes in PowerShell, POSIX quoting in the other shells), with the shell the session has
+  now.
+- Restoring `claude` needs the status line `mindal setup claude` installs, which tells Mindal the
+  conversation's id (with a status line of your own, use the command `setup claude` prints). A
+  Claude Code that got no message yet has no conversation to resume and is not typed again.
+
+### Notifications
+
+With `notifications.statuses` set (`mindal settings set notifications.statuses blocked,done`),
+Mindal shows a system notification each time a session becomes blocked (`Waiting for you`) or
+done while you are not looking at it: the window is hidden, minimized or not focused, or another
+session is selected. Clicking it brings the window forward and opens the session. Notifications
+are silent unless `notifications.sound` is `true`. The dock (macOS), the taskbar button (Windows)
+or the launcher (Linux, where the desktop shows counts) carries the number of blocked and done
+sessions; opening a session clears its status, as ⌘J (Ctrl+Shift+J) does.
+
+The OS decides whether the notifications show. Allow them in:
+
+- macOS: System Settings → Notifications → Mindal (macOS asks the first time a notification is
+  shown; an app built from source shows up as Electron).
+- Windows: Settings → System → Notifications → Mindal, and Focus assist / Do not disturb off.
+- Linux: the desktop's notification settings (GNOME: Settings → Notifications → Mindal); a
+  notification daemon must be running.
 
 ## Keyboard shortcuts
 
@@ -207,7 +355,11 @@ keeps the file's comments; both work without a running Mindal.
 | New workspace | ⌘⇧N | Ctrl+Shift+N |
 | Next / previous session | ⌘⇧] / ⌘⇧[ | Ctrl+Tab / Ctrl+Shift+Tab |
 | Session 1–9 of the workspace | ⌘1…⌘9 | Alt+1…Alt+9 |
-| Next blocked or done session | ⌘J | Ctrl+Shift+J |
+| Next blocked or done session (unfolds its parents) | ⌘J | Ctrl+Shift+J |
+| Terminal text larger / smaller / default size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| Split the selected session | ⌘\ | Ctrl+Shift+5 |
+| Focus next / previous pane of a split | ⌥⌘→ / ⌥⌘← | Alt+Right / Alt+Left (only while a split is shown) |
+| Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Quit | ⌘Q | Ctrl+Shift+Q |
@@ -218,7 +370,9 @@ shell it is not Enter, whatever the shell (zsh inserts a line break, bash beeps 
 editing mode, PowerShell reads it as Alt+Enter); press Enter to run the command.
 
 A session an agent created is locked: your keys are not sent until you press Enter on the line
-`Session locked by an agent. Press Enter to unlock`.
+`Session locked by an agent. Press Enter to unlock`. A session an agent opened with `--split-of`
+alone is locked only when it is shown under another session (it belongs to that one); at the top
+level it is yours and unlocked.
 
 ## Where data is stored
 
@@ -230,8 +384,8 @@ The data folder is `MINDAL_DATA_DIR` if set, otherwise:
 
 It holds `state.json` (workspaces and sessions), `history/` (each session's saved output),
 `bin/` (the `mindal` shims), `shell-integration/`, the socket `mindal.sock` and `socket-path`,
-`settings.yaml` (the app settings), and `bar.txt` (the session bar's template) after
-`mindal bar customize`.
+`settings.yaml` (the app settings), `themes/` (your terminal theme files), and `bar.txt` (the
+session bar's template) after `mindal bar customize`.
 Only one Mindal runs per data folder. A corrupted `state.json` is kept as
 `state.json.corrupt-<timestamp>` and Mindal starts fresh.
 
@@ -244,9 +398,20 @@ npm run test:e2e    # builds, then end-to-end tests against the Electron app (Pl
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
 npm run dist        # builds, then packages the installer for this OS into release/
 npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)
+MINDAL_REAL_CLAUDE=1 npm run test:real-claude  # opt-in: background routing against the real claude
 ```
 
-Tests use temporary data and config folders and never touch a running Mindal or your
+`npm run test:real-claude` is skipped unless `MINDAL_REAL_CLAUDE=1` and is not part of `npm test`.
+It runs the real `claude` with your login and config (the one exception to the isolation below):
+a background session started from one Mindal session, Mindal restarted, `claude attach` in
+another session, two tiny Haiku turns (a little of your plan's limits, or API usage). It passes its own hooks and status line with `--settings` and never edits
+`settings.json`, but it leaves a trust entry for its temp folder in `~/.claude.json` and the
+transcripts in `~/.claude/projects`. It is skipped (the reason printed) off macOS/Linux and while
+a Claude background supervisor already runs: stop your background sessions first. At the end it
+stops its own background sessions, and the supervisor only when it started it and no other
+background session is listed.
+
+The other tests use temporary data and config folders and never touch a running Mindal or your
 `~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
 Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). On Windows the E2E shells write the
@@ -260,6 +425,7 @@ have not been run:
 
 - Linux and Windows by hand (CI runs the tests there; Windows Server 2025 with PowerShell 7);
 - fish shell integration, and PowerShell's outside CI's Windows E2E;
+- restarting programs (`restore.enabled`) on Windows;
 - the Windows named pipe's access rules.
 
 ## License
