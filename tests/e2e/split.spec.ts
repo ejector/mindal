@@ -26,7 +26,7 @@ import {
   mindal,
   mindalJson,
   paneWidths,
-  PROMPT,
+  PROMPT_AT_END_WRAPPED,
   readySelectedSession,
   removeTempDir,
   screenshot,
@@ -131,7 +131,7 @@ test('--split-of on the shown session shows its split side by side; each pane ha
   expect(await focusedPane(window)).toBe(shell);
   await expect(pane(window, shell)).toHaveClass(/focused/);
   await expect(pane(window, a.id)).not.toHaveClass(/focused/);
-  await expectTerminalText(window, a.id, new RegExp(`${PROMPT}$`));
+  await expectTerminalText(window, a.id, PROMPT_AT_END_WRAPPED);
   await expect(window.locator('.split-sash')).toHaveCount(1);
   // Side by side, sharing the width equally.
   const [left, right] = await paneWidths(window);
@@ -242,7 +242,7 @@ test('a divider drag changes the widths and column counts, kept over a relaunch;
   const b = await newSession(dataDir, 'b', '--split-of', a.id);
   await expect.poll(() => shownPanes(window)).toEqual([shell, a.id, b.id]);
   await expect(window.locator('.split-sash')).toHaveCount(2);
-  await expectTerminalText(window, b.id, new RegExp(`${PROMPT}$`));
+  await expectTerminalText(window, b.id, PROMPT_AT_END_WRAPPED);
   const before = await paneWidths(window);
   // Equal panes, once each terminal has refitted to its third.
   const allCols = async () => [await cols(window, shell), await cols(window, a.id), await cols(window, b.id)];
@@ -339,7 +339,7 @@ test('blocked on an unfocused pane stays until that pane is focused', async () =
   const shell = await readySelectedSession(launched);
   const a = await newSession(dataDir, 'a', '--split-of', shell);
   await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
-  await expectTerminalText(window, a.id, new RegExp(`${PROMPT}$`));
+  await expectTerminalText(window, a.id, PROMPT_AT_END_WRAPPED);
   await window.bringToFront();
 
   expect((await mindal(dataDir, ['status', 'set', a.id, 'blocked'])).code).toBe(0);
@@ -366,7 +366,7 @@ test('a sidebar drag refits every shown pane while it goes on', async () => {
   const shell = await readySelectedSession(launched);
   const a = await newSession(dataDir, 'a', '--split-of', shell);
   await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
-  await expectTerminalText(window, a.id, new RegExp(`${PROMPT}$`));
+  await expectTerminalText(window, a.id, PROMPT_AT_END_WRAPPED);
   const both = async () => [await cols(window, shell), await cols(window, a.id)];
   await expect.poll(async () => new Set(await both()).size).toBe(1);
   const before = await both();
@@ -409,7 +409,7 @@ test('Cmd+\\ (Ctrl+Shift+5) opens a focused pane in the folder of the selected s
   expect(created).toMatchObject({ cwd: folder, parent: null, mode: 'shell', splitPlace: 2 });
   expect(created.split).toMatch(/^sp_/);
   // Typing goes to the new pane, which runs in that folder.
-  await expectTerminalText(window, first, new RegExp(`${PROMPT}$`), windows ? 20_000 : 10_000);
+  await expectTerminalText(window, first, PROMPT_AT_END_WRAPPED, windows ? 20_000 : 10_000);
   await typeCommand(launched, 'pwd');
   // The narrow pane wraps the long path.
   await expect.poll(async () => (await terminalText(window, first)).replace(/\n/g, '')).toContain(basename(dir));
@@ -550,7 +550,7 @@ test("an agent's --split-of lands where Cmd+\\ on the same session lands: unlock
   expect(await depth(agentSplit.id)).toBe(userDepth);
   // The split shows at once beside lead, which the user looks at; no lock line, like the user's.
   await expect.poll(() => shownPanes(window)).toEqual([lead, agentSplit.id]);
-  await expectTerminalText(window, agentSplit.id, new RegExp(`${PROMPT}$`));
+  await expectTerminalText(window, agentSplit.id, PROMPT_AT_END_WRAPPED);
   await expect(lockLine(agentSplit.id)).toBeHidden();
   expect(await selectedSession(window)).toBe(lead);
 

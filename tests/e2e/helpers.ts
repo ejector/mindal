@@ -41,6 +41,11 @@ export const PROMPT = windows ? 'PS [^\\n]*> ?' : '\\$ ';
 export const PROMPT_READ = windows ? 'PS [^\\n]*>' : '\\$';
 /** A terminal text that ends with the prompt. */
 export const PROMPT_AT_END = new RegExp(`${PROMPT}$`);
+/**
+ * A terminal text that ends with the prompt, which a narrow terminal (a split pane) may wrap:
+ * on Windows pwsh's long `PS <folder>> ` takes several rows (a folder holds no `>`).
+ */
+export const PROMPT_AT_END_WRAPPED = windows ? /PS [^>]*> ?$/ : PROMPT_AT_END;
 
 /** `text` as a RegExp source that matches it literally. */
 export function literal(text: string): string {

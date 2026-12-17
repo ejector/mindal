@@ -523,7 +523,8 @@ test('the default line with meter style: graphic in a narrow window is cut at th
   const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
   const bar = window.locator('.session-bar:visible');
-  const template = readFileSync(join(__dirname, '..', '..', 'src', 'cli', 'bar-default.txt'), 'utf8');
+  // A Windows checkout may give the file CRLF line ends.
+  const template = readFileSync(join(__dirname, '..', '..', 'src', 'cli', 'bar-default.txt'), 'utf8').replace(/\r\n/g, '\n');
   expect(template).toContain('\nmeter style: text\n');
   writeFileSync(join(dataDir, 'bar.txt'), template.replace('\nmeter style: text\n', '\nmeter style: graphic\n'));
   const now = Math.floor(Date.now() / 1000);
