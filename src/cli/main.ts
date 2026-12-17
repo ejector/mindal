@@ -407,6 +407,11 @@ export const COMMANDS: Command[] = [
       'its split, or in a new split of the two. The window shows the new pane at once only when that',
       'session is the selected one or a pane of the split shown; the selected session and the focus',
       'stay as they are. `mindal session unsplit` takes a session out again.',
+      "Without --parent and --top, a --split-of session goes where the window's Split Session puts",
+      "it: under that session's parent (top-level when that session is), right after that session",
+      'and its children. It belongs to the session it is shown under, or to the user when it is',
+      'top-level (input unlocked), not to the calling session. With --parent or --top it is placed',
+      'and owned as without --split-of.',
     ],
     args: [],
     options: [
@@ -414,7 +419,7 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
-      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session)' },
+      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session, or with --split-of the parent of that session)' },
       { name: 'top', help: 'make a top-level session, also when called from inside a session' },
       { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
     ],
@@ -439,7 +444,10 @@ export const COMMANDS: Command[] = [
       else if (parent !== undefined) {
         // Looked up in --workspace: an unknown parent, or one of another workspace, is not found (exit 3).
         params.parent = ((await ctx.call('session.get', { session: parent, workspace: ctx.options.workspace })) as Session).id;
-      } else if (ctx.env.MINDAL_SESSION_ID) params.parent = ctx.env.MINDAL_SESSION_ID;
+      } else if (ctx.env.MINDAL_SESSION_ID && splitOf === undefined) {
+        // A split helper alone is placed by the Model, as the window's split of that session.
+        params.parent = ctx.env.MINDAL_SESSION_ID;
+      }
       let session: Session;
       try {
         session = (await ctx.call('session.create', params)) as Session;

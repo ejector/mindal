@@ -536,6 +536,9 @@ export class Model {
    * descendants), so the order stays a pre-order (the window's split).
    * `splitOf` (a session of the workspace, by ID or name) puts the new session right after that
    * session in its split, or makes a new split of the two; the split's widths become equal.
+   * `splitOf` alone (none of `parent`, `top`, `after`) places the session as `after = splitOf` does
+   * (as the window's Split Session), and its owner is that session's parent, or `user` when that
+   * session is top-level: the `owner` param is ignored, so the caller does not matter.
    * A session of another workspace given to `after` / `splitOf` is `invalid_params`.
    * Emits `session.created`, `session.updated` for every other session whose split fields changed,
    * then `workspace.updated`.
@@ -550,9 +553,12 @@ export class Model {
     if (afterParam !== undefined && (parentParam !== undefined || top === true)) {
       throw new MindalError('invalid_params', 'Give either after or parent / top, not both');
     }
-    const after = afterParam === undefined ? undefined : this.sessionInWorkspace(ws, afterParam, 'after');
+    const givenAfter = afterParam === undefined ? undefined : this.sessionInWorkspace(ws, afterParam, 'after');
     const splitOfParam = optionalString(params, 'splitOf');
     const splitOf = splitOfParam === undefined ? undefined : this.sessionInWorkspace(ws, splitOfParam, 'splitOf');
+    // A split helper alone lands, and is owned, as the window's split of that session.
+    const splitAlone = splitOf !== undefined && givenAfter === undefined && parentParam === undefined && top !== true;
+    const after = splitAlone ? splitOf : givenAfter;
     let parent: SessionId | null = null;
     if (after) parent = after.parent;
     else if (parentParam !== undefined) {
@@ -576,7 +582,11 @@ export class Model {
     }
     const cwd = optionalCwd(params) ?? ws.cwd;
     const ownerParam = optionalString(params, 'owner');
-    const owner = ownerParam !== undefined && this.sessions.has(ownerParam) ? ownerParam : 'user';
+    const owner = splitAlone
+      ? (splitOf.parent ?? 'user')
+      : ownerParam !== undefined && this.sessions.has(ownerParam)
+        ? ownerParam
+        : 'user';
 
     const id = newId('s', (candidate) => this.isIdTaken(candidate));
     const session: Session = {

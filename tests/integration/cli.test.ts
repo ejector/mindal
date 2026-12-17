@@ -189,20 +189,32 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     const ws = await json<Workspace>(['workspace', 'new', 'split-ws', '--cwd', home]);
     const a = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'a']);
     expect(a).toMatchObject({ split: null, splitPlace: null });
-    // From inside a, by ID: a child of a (the usual parent rule) in a new split [a, b].
+    await ok(['session', 'new', '--workspace', ws.id, '--name', 'z']);
+    const order = async () => (await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).map((s) => s.name);
+    // From inside a, by ID: placed as the window's split of a (top-level, right after a's block),
+    // owned by the user and unlocked, not by a; in a new split [a, b].
     const b = await json<Session>(['session', 'new', '--workspace', 'split-ws', '--name', 'b', '--split-of', a.id], { env: { MINDAL_SESSION_ID: a.id } });
     expect(b.split).toMatch(/^sp_[a-z0-9]+$/);
-    expect(b).toMatchObject({ parent: a.id, owner: a.id, splitPlace: 2 });
-    // By name in --workspace, with --exec, --cwd and --top: right after a, before b.
+    expect(b).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked', splitPlace: 2 });
+    expect(await order()).toEqual(['a', 'b', 'z']);
+    // By name in --workspace, with --exec, --cwd and --top: a top-level session at the end, owned
+    // by the caller; right after a in the split, before b.
     mkdirSync(join(home, 'split-sub'), { recursive: true });
     const c = await json<Session>(
       ['session', 'new', '--workspace', 'split-ws', '--name', 'c', '--split-of', 'a', '--exec', 'sleep 60', '--cwd', 'split-sub', '--top'],
-      { cwd: home },
+      { cwd: home, env: { MINDAL_SESSION_ID: a.id } },
     );
-    expect(c).toMatchObject({ parent: null, split: b.split, splitPlace: 2, cwd: join(home, 'split-sub') });
-    // --parent works with it too; the plain output is the ID.
-    const d = await ok(['session', 'new', '--workspace', 'split-ws', '--name', 'd', '--split-of', 'b', '--parent', 'c']);
+    expect(c).toMatchObject({ parent: null, owner: a.id, userInput: 'locked', split: b.split, splitPlace: 2, cwd: join(home, 'split-sub') });
+    expect(await order()).toEqual(['a', 'b', 'z', 'c']);
+    // --parent works with it too, owned by the caller; the plain output is the ID.
+    const d = await ok(['session', 'new', '--workspace', 'split-ws', '--name', 'd', '--split-of', 'b', '--parent', 'c'], { env: { MINDAL_SESSION_ID: a.id } });
     expect(d).toMatch(/^s_[a-z0-9]+$/);
+    expect((await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).find((s) => s.id === d)).toMatchObject({
+      parent: c.id,
+      owner: a.id,
+      userInput: 'locked',
+    });
+    expect(await order()).toEqual(['a', 'b', 'z', 'c', 'd']);
 
     const panes = async () =>
       (await json<Session[]>(['session', 'list', '--workspace', 'split-ws']))
@@ -211,7 +223,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
         .map((s) => s.name);
     expect(await panes()).toEqual(['a', 'c', 'b', 'd']);
     const all = await json<Session[]>(['session', 'list', '--workspace', 'split-ws']);
-    expect(new Set(all.map((s) => s.split))).toEqual(new Set([b.split]));
+    expect(new Set(all.map((s) => s.split))).toEqual(new Set([b.split, null])); // z is in none
     expect((await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === ws.id)?.splits).toEqual([
       { id: b.split, sessions: [a.id, c.id, b.id, d], sizes: [0.25, 0.25, 0.25, 0.25] },
     ]);
@@ -246,9 +258,28 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect((await jsonError(['session', 'unsplit'])).exit).toBe(2);
     expect((await jsonError(['session', 'unsplit', 's_zzzz'])).exit).toBe(3);
     // Nothing was created by the failed calls.
-    expect((await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).map((s) => s.name).sort()).toEqual(['a', 'b', 'c', 'd']);
+    expect((await json<Session[]>(['session', 'list', '--workspace', 'split-ws'])).map((s) => s.name).sort()).toEqual(['a', 'b', 'c', 'd', 'z']);
     await ok(['workspace', 'close', ws.id]);
     await ok(['workspace', 'close', other.id]);
+  });
+
+  it("places a --split-of session of a child under the child's parent, owned by that parent", async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'split-child-ws', '--cwd', home]);
+    const lead = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'lead']);
+    const w = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'w'], { env: { MINDAL_SESSION_ID: lead.id } });
+    expect(w).toMatchObject({ parent: lead.id, owner: lead.id });
+    await ok(['session', 'new', '--workspace', ws.id, '--name', 'wx'], { env: { MINDAL_SESSION_ID: w.id } });
+    await ok(['session', 'new', '--workspace', ws.id, '--name', 'w2'], { env: { MINDAL_SESSION_ID: lead.id } });
+    // From inside w: lead's child right after w's block (w, wx), owned by lead and locked.
+    const n = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'n', '--split-of', 'w'], { env: { MINDAL_SESSION_ID: w.id } });
+    expect(n).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked', splitPlace: 2 });
+    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).map((s) => s.name)).toEqual(['lead', 'w', 'wx', 'n', 'w2']);
+    // Outside any session: the same place and owner.
+    const m = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'm', '--split-of', w.id]);
+    expect(m).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked', splitPlace: 2 });
+    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).map((s) => s.name)).toEqual(['lead', 'w', 'wx', 'm', 'n', 'w2']);
+    expect((await json<Workspace[]>(['workspace', 'list'])).find((x) => x.id === ws.id)?.splits[0]?.sessions).toEqual([w.id, m.id, n.id]);
+    await ok(['workspace', 'close', ws.id]);
   });
 
   it('fails session select without a window (exit 1), an unknown session with 3', async () => {

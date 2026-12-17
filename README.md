@@ -63,7 +63,8 @@ Right-click a session in the sidebar to rename, split or close it (or move it ou
 or a workspace to add a session to it, rename or close it.
 
 Sessions form a tree: a session an agent creates with `mindal session new` from inside its own
-session is shown under that session, indented, and its own helpers under it. A session with
+session is shown under that session, indented, and its own helpers under it (a session it opens
+with `--split-of` alone is placed as Split Session places it, below). A session with
 children has a fold arrow (▸/▾; Left and Right on the focused sidebar fold and unfold); the fold
 is kept across a restart, and a folded session shows the blocked or done status of a hidden
 session below it. Closing a session keeps its children: they move up one level, in place. A
@@ -83,7 +84,10 @@ alone, and a split left with one session ends; closing a pane gives its width to
 the sidebar the sessions of a split carry a mark with the split's number in its workspace, and
 the rows of the split shown are tinted. A blocked or done status is reset only when you focus
 that pane, not while it is merely visible. Splits and their widths are kept across a restart.
-Agents open sessions in a split with `mindal session new --split-of <s>`; the window shows the
+Agents open sessions in a split with `mindal session new --split-of <s>`. Without `--parent` or
+`--top` such a session lands in the sidebar where Split Session puts it (after `<s>` and its
+children, at the same level) and belongs to the session it is shown under, or to you when it is
+at the top level (then it is not locked), not to the agent that opened it. The window shows the
 new pane at once only when that session is the one you look at, and your selection and focus
 stay where they are.
 
@@ -127,7 +131,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
 | `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, and `splitPlace`, its 1-based place from the left) |
-| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two) |
+| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
 | `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
@@ -365,7 +369,9 @@ shell it is not Enter, whatever the shell (zsh inserts a line break, bash beeps 
 editing mode, PowerShell reads it as Alt+Enter); press Enter to run the command.
 
 A session an agent created is locked: your keys are not sent until you press Enter on the line
-`Session locked by an agent. Press Enter to unlock`.
+`Session locked by an agent. Press Enter to unlock`. A session an agent opened with `--split-of`
+alone is locked only when it is shown under another session (it belongs to that one); at the top
+level it is yours and unlocked.
 
 ## Where data is stored
 

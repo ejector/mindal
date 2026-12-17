@@ -201,6 +201,23 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(await client.request('session.get', { session: 'worker', workspace: 'getter' })).toMatchObject({ error: { code: 'ambiguous' } });
   });
 
+  it('places session.create {splitOf} as the window splits that session, owned by its parent or the user', async () => {
+    const core = await start();
+    const client = await Client.connect(core.socketPath);
+    const ws = await client.call<Workspace>('workspace.create', { name: 'splits', cwd: home });
+    const lead = await client.call<Session>('session.create', { workspace: ws.id, name: 'lead' });
+    const w = await client.call<Session>('session.create', { workspace: ws.id, name: 'w', parent: lead.id, owner: lead.id });
+    await client.call('session.create', { workspace: ws.id, name: 'z' });
+    // A top-level session: right after its block, owned by the user, whatever owner is sent.
+    const top = await client.call<Session>('session.create', { workspace: ws.id, name: 'top', splitOf: lead.id, owner: w.id });
+    expect(top).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked', splitPlace: 2 });
+    // A child: its parent's child right after its block, owned by that parent.
+    const sub = await client.call<Session>('session.create', { workspace: ws.id, name: 'sub', splitOf: 'w', owner: w.id });
+    expect(sub).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked', splitPlace: 2 });
+    const names = (await client.call<Session[]>('session.list', { workspace: ws.id })).map((s) => s.name);
+    expect(names).toEqual(['lead', 'w', 'sub', 'top', 'z']);
+  });
+
   it('answers a client that half-closes after its request', async () => {
     const core = await start();
     const text = await new Promise<string>((resolve, reject) => {

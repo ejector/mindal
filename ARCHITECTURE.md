@@ -120,8 +120,12 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   session right after that session in its split, or makes a new split `[splitOf, new]`; the
   widths become equal. `after` (a session of the workspace; excludes `parent` and `top`) gives
   the new session that session's parent and puts it right after its block (it and its
-  descendants), keeping the pre-order (the window's split). A session of another workspace given
-  to either is `invalid_params`. `unsplitSession` (`session.unsplit {session, workspace?}`)
+  descendants), keeping the pre-order (the window's split). `splitOf` alone (none of `parent`,
+  `top`, `after`: an agent's `session new --split-of`, or any API call) places the session as
+  `after = splitOf` does, and its owner is that session's parent, or `user` when that session is
+  top-level (input unlocked), whatever `owner` is sent; `splitOf` with `parent`/`top` places and
+  owns as those and `owner` say, and `after` + `splitOf` (the window's Split Session, no owner)
+  is the user's. A session of another workspace given to either is `invalid_params`. `unsplitSession` (`session.unsplit {session, workspace?}`)
   takes a session out of its split (nothing when it is in none); closing a session does the same:
   the other panes share its width in proportion, and a split left with one session ends (its ID
   retired). `resizeSplit` (`split.resize {split, sizes}`) sets the widths (one number above 0 per
@@ -1254,7 +1258,7 @@ Mindal is not running.
 | `workspace rename <W> <name>` / `close <W>` | `workspace.rename` / `workspace.close` | nothing |
 | `workspace move <W> (--to N\|last \| --before X \| --after X)` | `workspace.move` (exactly one of the three, checked before connecting: none, several, `--to` 0, negative or not a number exit 2; `to` is the final 1-based position) | nothing; `--json` the moved workspace with its `position`, also when nothing moved |
 | `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty); `--json` adds a 1-based `position` to each session (within its workspace) and carries `split` (`sp_…` or null) and `splitPlace` (1-based, left to right, or null) |
-| `session new --workspace W [--name] [--cwd] [--exec] [--parent s \| --top] [--split-of s]` | `session.create` with `owner = MINDAL_SESSION_ID` (cwd resolved against the CLI's folder) and `parent` = `--parent` resolved in `--workspace` (`session.get` first: unknown or another workspace's exit 3), else `MINDAL_SESSION_ID` (top-level when that session is in another workspace); `--top` sends `top: true`; `--parent` with `--top` exits 2 before connecting; `--split-of` sends `splitOf` as given (the Model resolves a name in `--workspace`; another workspace's ID exits 2 `--split-of names a session of another workspace`, an unknown one exit 3), the parent rules unchanged | the ID; `--json` the session with its `split` and `splitPlace` |
+| `session new --workspace W [--name] [--cwd] [--exec] [--parent s \| --top] [--split-of s]` | `session.create` with `owner = MINDAL_SESSION_ID` (cwd resolved against the CLI's folder) and `parent` = `--parent` resolved in `--workspace` (`session.get` first: unknown or another workspace's exit 3), else `MINDAL_SESSION_ID` (top-level when that session is in another workspace); `--top` sends `top: true`; `--parent` with `--top` exits 2 before connecting; `--split-of` sends `splitOf` as given (the Model resolves a name in `--workspace`; another workspace's ID exits 2 `--split-of names a session of another workspace`, an unknown one exit 3); with `--split-of` and neither `--parent` nor `--top` no `parent` is sent (not `MINDAL_SESSION_ID`), so the Model places it as the window's split of that session (its parent, right after its block) and owns it by that parent or the user | the ID; `--json` the session with its `split` and `splitPlace` |
 | `session read <s> [--lines N]` | `session.read` | the text (nothing when empty) |
 | `session write <s> <text> [--timeout sec]` | `session.write` (never presses Enter) | nothing |
 | `session press <s> <key>` | `session.press` | nothing |

@@ -129,12 +129,12 @@ placement as `after = X`, owner = X.parent ?? user → events → window and CLI
 ## Tasks
 
 ### Task 1: The Model and the CLI place and own a split helper as the window does (user-facing)
-- [ ] `createSession`: `splitOf` alone (no `parent`/`top`/`after`) places the session as `after = splitOf` and makes its owner X's parent, or `user` for a top-level X, ignoring the `owner` param; the doc comment states it
-- [ ] `session new`: with `--split-of` and neither `--parent` nor `--top` no default `parent` is sent; help text (details, `--parent` default) says where the session goes and who owns it
-- [ ] Existing unit, integration and E2E tests that encode the old placement or owner of `splitOf` alone are updated to the new rule, not deleted (the E2E file runs green)
-- [ ] Unit tests in `tests/unit/split-model.test.ts`: top-level X, child X, with an `owner` param, `splitOf` + `parent`/`top`, `after` + `splitOf` unchanged
-- [ ] Integration: `tests/integration/cli.test.ts` split test (top-level and child cases, `--parent`/`--top` with `--split-of`), `tests/integration/api-server.test.ts` `session.create {splitOf, owner}` over the socket
-- [ ] ARCHITECTURE.md: the Model's splits note and `createSession` rules, the CLI table row of `session new`; README's `session new` row, splits paragraph, tree paragraph (where an agent's session is shown) and window paragraph (an agent's session is locked), each with the `--split-of` exception
+- [x] `createSession`: `splitOf` alone (no `parent`/`top`/`after`) places the session as `after = splitOf` and makes its owner X's parent, or `user` for a top-level X, ignoring the `owner` param; the doc comment states it
+- [x] `session new`: with `--split-of` and neither `--parent` nor `--top` no default `parent` is sent; help text (details, `--parent` default) says where the session goes and who owns it
+- [x] Existing unit, integration and E2E tests that encode the old placement or owner of `splitOf` alone are updated to the new rule, not deleted (the E2E file runs green)
+- [x] Unit tests in `tests/unit/split-model.test.ts`: top-level X, child X, with an `owner` param, `splitOf` + `parent`/`top`, `after` + `splitOf` unchanged
+- [x] Integration: `tests/integration/cli.test.ts` split test (top-level and child cases, `--parent`/`--top` with `--split-of`), `tests/integration/api-server.test.ts` `session.create {splitOf, owner}` over the socket
+- [x] ARCHITECTURE.md: the Model's splits note and `createSession` rules, the CLI table row of `session new`; README's `session new` row, splits paragraph, tree paragraph (where an agent's session is shown) and window paragraph (an agent's session is locked), each with the `--split-of` exception
 
 ### Task 2: The skill and the window check (user-facing)
 - [ ] `src/cli/skill.md`: the exception in the opening ownership rule and the tree paragraph; the Splits section on placement, owner, not closed with the agent, close by ID yourself; the level rule unchanged, a split helper at the level of the session it splits; the owner only decides the input lock (write/press/read/wait/close/unsplit work as on any session)

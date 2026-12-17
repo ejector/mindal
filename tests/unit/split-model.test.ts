@@ -75,14 +75,15 @@ describe('createSession with splitOf', () => {
     const c = session('c', { splitOf: a.id });
     expect(c).toMatchObject({ split: expect.stringMatching(/^sp_[0-9a-z]+$/), splitPlace: 2 });
     expect(splits()).toEqual([{ sessions: ['a', 'c'], sizes: [0.5, 0.5] }]);
-    expect(places()).toBe('a:1 b:- c:2');
+    // Placed right after a, as the window's split of a.
+    expect(places()).toBe('a:1 c:2 b:-');
     // The new session's event carries its split; the other changed member gets session.updated.
     expect(sent()).toEqual(['session.created c', 'session.updated a', 'workspace.updated']);
 
     const d = session('d', { splitOf: 'a' }); // by name
     expect(d.split).toBe(c.split);
     expect(splits()).toEqual([{ sessions: ['a', 'd', 'c'], sizes: [0.333, 0.333, 0.333] }]);
-    expect(places()).toBe('a:1 b:- c:3 d:2');
+    expect(places()).toBe('a:1 d:2 c:3 b:-');
     // a keeps its place; c moved from 2 to 3.
     expect(sent()).toEqual(['session.created d', 'session.updated c', 'workspace.updated']);
     const e = session('e', { splitOf: c.id });
@@ -91,14 +92,51 @@ describe('createSession with splitOf', () => {
     expect(sent()).toEqual(['session.created e', 'workspace.updated']);
   });
 
-  it('keeps the usual parent rules: splitOf alone puts the session at the end of the top level', () => {
+  it('splitOf alone places a top-level session as the window does: right after its block, owned by the user', () => {
     const { model, ws, session } = setup();
     const a = session('a');
-    session('a1', { parent: a.id });
+    const a1 = session('a1', { parent: a.id });
     session('b');
-    const c = session('c', { splitOf: a.id });
-    expect(c.parent).toBeNull();
-    expect(model.getWorkspace(ws.id)!.sessions.map((id) => model.getSession(id)!.name)).toEqual(['a', 'a1', 'b', 'c']);
+    // An owner param (the calling agent) is ignored.
+    const c = session('c', { splitOf: a.id, owner: a1.id });
+    expect(c).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked', splitPlace: 2 });
+    expect(model.getWorkspace(ws.id)!.sessions.map((id) => model.getSession(id)!.name)).toEqual(['a', 'a1', 'c', 'b']);
+    // The same without an owner param.
+    const d = session('d', { splitOf: 'b' });
+    expect(d).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked' });
+    expect(model.getWorkspace(ws.id)!.sessions.map((id) => model.getSession(id)!.name)).toEqual(['a', 'a1', 'c', 'b', 'd']);
+  });
+
+  it("splitOf alone on a child: the child's parent, right after the child's block, owned by that parent and locked", () => {
+    const { model, ws, session } = setup();
+    const lead = session('lead');
+    const w = session('w', { parent: lead.id, owner: lead.id });
+    session('wx', { parent: w.id, owner: w.id });
+    session('w2', { parent: lead.id });
+    session('b');
+    const order = () => model.getWorkspace(ws.id)!.sessions.map((id) => model.getSession(id)!.name);
+    for (const owner of [w.id, undefined, 'user']) {
+      const n = session(`n-${owner ?? 'none'}`, { splitOf: w.id, ...(owner === undefined ? {} : { owner }) });
+      expect(n).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked' });
+    }
+    // Each lands right after w's block (w, wx): the later ones before the earlier ones.
+    expect(order()).toEqual(['lead', 'w', 'wx', 'n-user', 'n-none', `n-${w.id}`, 'w2', 'b']);
+    expect(model.getSession(w.id)!.splitPlace).toBe(1);
+  });
+
+  it('splitOf with parent or top places and owns the session as those say', () => {
+    const { model, ws, session, splits } = setup();
+    const a = session('a');
+    const a1 = session('a1', { parent: a.id });
+    session('b');
+    const p = session('p', { splitOf: a.id, parent: a.id, owner: a1.id });
+    expect(p).toMatchObject({ parent: a.id, owner: a1.id, userInput: 'locked' });
+    const t = session('t', { splitOf: a.id, top: true, owner: a1.id });
+    expect(t).toMatchObject({ parent: null, owner: a1.id, userInput: 'locked' });
+    const u = session('u', { splitOf: a.id, top: true });
+    expect(u).toMatchObject({ parent: null, owner: 'user', userInput: 'unlocked' });
+    expect(model.getWorkspace(ws.id)!.sessions.map((id) => model.getSession(id)!.name)).toEqual(['a', 'a1', 'p', 'b', 't', 'u']);
+    expect(splits()).toEqual([{ sessions: ['a', 'u', 't', 'p'], sizes: [0.25, 0.25, 0.25, 0.25] }]);
   });
 
   it('refuses a session of another workspace, an unknown one, and a bad value', () => {
@@ -138,8 +176,12 @@ describe('createSession with after', () => {
     const a = session('a');
     const child = session('child', { parent: a.id });
     const n = session('n', { after: child.id, splitOf: child.id });
-    expect(n).toMatchObject({ parent: a.id, splitPlace: 2 });
-    expect(splits()).toEqual([{ sessions: ['child', 'n'], sizes: [0.5, 0.5] }]);
+    // The window's Split Session sends no owner: the user's, unlocked, also on a child.
+    expect(n).toMatchObject({ parent: a.id, owner: 'user', userInput: 'unlocked', splitPlace: 2 });
+    // An owner param is kept with after (the splitOf-alone rule does not fire).
+    const m = session('m', { after: child.id, splitOf: child.id, owner: a.id });
+    expect(m).toMatchObject({ parent: a.id, owner: a.id, userInput: 'locked' });
+    expect(splits()).toEqual([{ sessions: ['child', 'm', 'n'], sizes: [0.333, 0.333, 0.333] }]);
     expectError(() => session('x', { after: a.id, parent: a.id }), 'invalid_params');
     expectError(() => session('x', { after: a.id, top: true }), 'invalid_params');
     model.createWorkspace({ name: 'other' });
