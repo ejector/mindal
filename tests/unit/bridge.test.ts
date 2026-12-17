@@ -164,8 +164,15 @@ describe('WindowBridge', () => {
     });
     cores.push(core);
     expect(core.settings().values.bar.height).toBe(30);
-    writeFileSync(target, 'bar:\n  height: 40\n');
-    await vi.waitFor(() => expect(core.settings().values.bar.height).toBe(40), { timeout: 5000 });
+    // A folder watch started a moment ago can miss a write on macOS (FSEvents starts its stream
+    // asynchronously): write again until one is seen, less often than the 100 ms debounce.
+    await vi.waitFor(
+      () => {
+        if (core.settings().values.bar.height !== 40) writeFileSync(target, 'bar:\n  height: 40\n');
+        expect(core.settings().values.bar.height).toBe(40);
+      },
+      { timeout: 4000, interval: 300 },
+    );
   });
 
   it('follows a settings.yaml replaced by a symbolic link after the start: later changes to the linked file reach the Model', async () => {

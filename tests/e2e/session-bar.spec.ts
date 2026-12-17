@@ -510,7 +510,10 @@ test('a graphic meter is a track filled to its value, as long as the text meter;
   expect(await fillWidth(window, empty!, yellow)).toBe(0);
   const oneFill = await fillWidth(window, one!, yellow);
   const eightFill = await fillWidth(window, eight!, yellow);
-  expect(oneFill).toBeGreaterThanOrEqual(2);
+  // The 2 px sliver: at a device pixel ratio of 1 (Linux CI) on a fractional x its ends are
+  // antialiased and not counted, so only 1 whole pixel may show.
+  const ratio = await window.evaluate(() => devicePixelRatio);
+  expect(oneFill).toBeGreaterThanOrEqual(ratio >= 2 ? 2 : 1);
   expect(oneFill).toBeLessThan(eightFill);
   await screenshot(window, 'session-bar-graphic-meters');
 });

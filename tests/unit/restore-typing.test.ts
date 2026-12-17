@@ -56,12 +56,21 @@ class FakePty implements PtyProcess {
   /** The shell runs a line: its folder and prompt, then the line (OSC 633 E with the nonce) and its start. */
   run(line: string, cwd: string): void {
     const escaped = line.replace(/\\/g, '\\\\').replace(/;/g, '\\x3b');
-    this.output(`\x1b]7;file://host${cwd}\x07\x1b]133;A\x07$ \x1b]133;B\x07\x1b]633;E;${escaped};${this.nonce}\x07\x1b]133;C\x07`);
+    this.output(`\x1b]7;${fileUrl(cwd)}\x07\x1b]133;A\x07$ \x1b]133;B\x07\x1b]633;E;${escaped};${this.nonce}\x07\x1b]133;C\x07`);
   }
   /** The line ends and the prompt comes back. */
   end(exitCode = 0): void {
     this.output(`\x1b]133;D;${exitCode};${this.nonce}\x07\x1b]133;A\x07$ `);
   }
+}
+
+/**
+ * The OSC 7 URL of a folder as Mindal's shell integration sends it: `/`-separated, each part
+ * percent-encoded, a Windows drive after a leading `/` (`file://host/C:/Users/x`, as the pwsh script).
+ */
+function fileUrl(folder: string): string {
+  const path = folder.replace(/\\/g, '/');
+  return `file://host${path.startsWith('/') ? '' : '/'}${path.split('/').map(encodeURIComponent).join('/')}`;
 }
 
 /** A shell Mindal injects (its prompt marks are what the saved lines wait for); the fake PTY plays it. */
@@ -88,7 +97,8 @@ function makeRoot(): Setup {
   roots.push(root);
   const dataDir = join(root, 'data');
   const config = join(root, 'claude');
-  const proj = join(root, 'proj');
+  // The folder as the session reports it back from OSC 7: on Windows with `/` (`C:/Users/…`).
+  const proj = process.platform === 'win32' ? join(root, 'proj').replace(/\\/g, '/') : join(root, 'proj');
   for (const dir of [dataDir, config, proj, join(root, 'home')]) mkdirSync(dir);
   return { root, dataDir, config, proj };
 }
