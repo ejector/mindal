@@ -399,7 +399,8 @@ export const COMMANDS: Command[] = [
     details: [
       'The session runs your login shell, or the program of --exec instead of a shell.',
       'Created from inside a Mindal session, the new session belongs to the calling session',
-      'and its keyboard input is locked until the user unlocks it.',
+      'and its keyboard input is locked until the user unlocks it (except a --split-of session',
+      'without --parent/--top; see below).',
       'It is shown under its parent: by default the calling session when that is in the same',
       'workspace (else it is a top-level session); --parent names another parent in --workspace,',
       '--top makes a top-level session. Give at most one of --parent and --top.',
@@ -419,7 +420,7 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
-      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session, or with --split-of the parent of that session)' },
+      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
       { name: 'top', help: 'make a top-level session, also when called from inside a session' },
       { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
     ],

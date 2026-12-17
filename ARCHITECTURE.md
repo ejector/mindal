@@ -125,14 +125,15 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   `after = splitOf` does, and its owner is that session's parent, or `user` when that session is
   top-level (input unlocked), whatever `owner` is sent; `splitOf` with `parent`/`top` places and
   owns as those and `owner` say, and `after` + `splitOf` (the window's Split Session, no owner)
-  is the user's. A session of another workspace given to either is `invalid_params`. `unsplitSession` (`session.unsplit {session, workspace?}`)
-  takes a session out of its split (nothing when it is in none); closing a session does the same:
-  the other panes share its width in proportion, and a split left with one session ends (its ID
-  retired). `resizeSplit` (`split.resize {split, sizes}`) sets the widths (one number above 0 per
-  pane, normalised; else `invalid_params`) and returns the split. Every split change emits
-  `session.updated` for each session whose `split`/`splitPlace` changed (a member that left, one
-  whose place shifted, the members of an ended split; with `session.created` first for a new
-  session), then `workspace.updated` with the splits; a closing workspace takes its splits with it.
+  is the user's. A session of another workspace given to either is `invalid_params`.
+  `unsplitSession` (`session.unsplit {session, workspace?}`) takes a session out of its split
+  (nothing when it is in none); closing a session does the same: the other panes share its width
+  in proportion, and a split left with one session ends (its ID retired). `resizeSplit`
+  (`split.resize {split, sizes}`) sets the widths (one number above 0 per pane, normalised; else
+  `invalid_params`) and returns the split. Every split change emits `session.updated` for each
+  session whose `split`/`splitPlace` changed (a member that left, one whose place shifted, the
+  members of an ended split; with `session.created` first for a new session), then
+  `workspace.updated` with the splits; a closing workspace takes its splits with it.
 - Session tree: `parent` is the session it was started under (a live session of the same
   workspace) or null; separate from `owner` (the input lock). `createSession`'s `parent` (an ID)
   that is not a live session of the workspace gives a top-level session (a caller in another
@@ -187,10 +188,11 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
 - Defaults: workspace cwd = the given `cwd` (the CLI passes its own cwd) or the home folder;
   session cwd = the workspace's; name = `--name` (rejected with `invalid_params` when taken in
   the workspace, like a rename), else `shell` or the exec program's basename, with `-2`, `-3` …
-  when taken in the workspace; owner = the given `owner` session if it exists, else
-  `user`; `userInput` = `locked` iff owner ≠ `user`. `cwd` values must be absolute. Renaming a
-  session to a name taken in its workspace is rejected. A blank name counts as not given (a
-  workspace needs one); names that look like IDs (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
+  when taken in the workspace; owner = the given `owner` session if it exists, else `user` (for
+  `splitOf` alone: that session's parent, or `user`; see Splits); `userInput` = `locked` iff owner
+  ≠ `user`. `cwd` values must be absolute. Renaming a session to a name taken in its workspace is
+  rejected. A blank name counts as not given (a workspace needs one); names that look like IDs
+  (`s_…`, `ws_…`) are rejected. `status.at` is Unix time in seconds.
 - Bar: the items of the line the window draws under the selected session's terminal, `[]` when
   it has none. `BarItem` (`src/core/types.ts`) is `{type: 'text', text}`,
   `{type: 'meter', value /* 0–1 */, width? /* 1–20 cells, default 6 */}`,
