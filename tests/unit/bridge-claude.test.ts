@@ -149,7 +149,7 @@ describe('app.claudeSessions', () => {
   });
 
   it('answers only once its gate opens (the tests\' slow listing)', async () => {
-    const { core, workspace, cwd } = await setup();
+    const { bridge, core, workspace, cwd } = await setup();
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
     const gated = new WindowBridge({
@@ -162,7 +162,10 @@ describe('app.claudeSessions', () => {
     bridges.push(gated);
     let answered = false;
     const answer = gated.invoke('app.claudeSessions', { workspace: workspace.id }).then((rows) => ((answered = true), rows as Rows));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The same listing without a gate answers, and the queued work after it runs: the gate still
+    // holds the gated one back.
+    await bridge.invoke('app.claudeSessions', { workspace: workspace.id });
+    for (let i = 0; i < 10; i++) await new Promise(setImmediate);
     expect(answered).toBe(false);
     open();
     expect((await answer).rows.map((r) => r.id).sort()).toEqual([A, B]);
@@ -170,15 +173,23 @@ describe('app.claudeSessions', () => {
     // `fileGate`: opens once the file exists, checked every few milliseconds.
     const file = join(cwd, 'gate');
     let passed = false;
-    const fileGated = fileGate(file, 5);
-    // Every call waits for the same check (one timer per gate).
-    expect(fileGated()).toBe(fileGated());
-    const waiting = fileGated().then(() => (passed = true));
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(passed).toBe(false);
-    writeFileSync(file, '');
-    await waiting;
-    expect(passed).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const fileGated = fileGate(file, 5);
+      // Every call waits for the same check (one timer per gate).
+      expect(fileGated()).toBe(fileGated());
+      const waiting = fileGated().then(() => (passed = true));
+      // Several checks without the file: still closed.
+      await vi.advanceTimersByTimeAsync(5 * 10);
+      expect(passed).toBe(false);
+      writeFileSync(file, '');
+      // The next check finds it.
+      await vi.advanceTimersByTimeAsync(5);
+      await waiting;
+      expect(passed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
     // Already there: opens at once.
     await fileGate(file, 5)();
   });

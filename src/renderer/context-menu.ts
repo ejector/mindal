@@ -1,10 +1,10 @@
 // The sidebar's context menus (no DOM, unit-tested): the items of a session's and a workspace's
 // right-click menu, the Claude Sessions submenu (`New`, then `Loading…` until main's rows arrive,
-// then the rows) (`claudeSubmenu`, `claudeSubmenuItems`, `ago`, `CLAUDE_ITEM_PREFIX`), the helpers the sidebar uses with
-// it (`fillClaudeSubmenu`, which puts the rows into the open menu once they arrive, and
-// `claudePick`), and `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`), whose
-// submenu's items can be replaced while it is open (`setSubmenuItems`). The
-// popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),
+// then the rows) (`claudeSubmenu`, `claudeSubmenuItems`, `ago`, `CLAUDE_ITEM_PREFIX`), the
+// helpers the sidebar uses with it (`fillClaudeSubmenu`, which puts the rows into the open menu
+// once they arrive, and `claudePick`), and `PopupModel`, the state of a page-drawn popup
+// (`popup-menu.ts`), whose submenu's items can be replaced while it is open (`setSubmenuItems`).
+// The popup is one list: the pointer or Up/Down (skipping separators and disabled items, wrapping),
 // Home and End pick the active item, Enter runs it and Escape closes, as in the page menu
 // (`menu-model.ts`). A submenu row opens a second list beside it (Enter, Right or a click opens it
 // with the first row active; the view opens it on hover after a delay, with no row active): while
@@ -65,14 +65,11 @@ export function claudePick(picked: string | null): string | null {
   return picked?.startsWith(CLAUDE_ITEM_PREFIX) ? picked.slice(CLAUDE_ITEM_PREFIX.length) : null;
 }
 
-/** A row of the Claude Sessions submenu, as main lists it (`app.claudeSessions`). */
-export type ClaudeRow = ClaudeSessionRow;
-
 /**
  * The items of the `Claude Sessions` submenu: `New`, then (only with rows) a separator and the
  * rows. `rows` null: the rows are still loading, and a disabled `Loading…` row stands in for them.
  */
-export function claudeSubmenuItems(rows: readonly ClaudeRow[] | null, now: number): PageMenuLeaf[] {
+export function claudeSubmenuItems(rows: readonly ClaudeSessionRow[] | null, now: number): PageMenuLeaf[] {
   const items: PageMenuLeaf[] = [item(CONTEXT_ITEM.claudeNew, 'New')];
   if (rows === null) {
     const loading: PageMenuLeaf = { kind: 'item', id: CONTEXT_ITEM.claudeLoading, label: 'Loading…', accelerator: null, enabled: false };
@@ -88,7 +85,7 @@ export function claudeSubmenuItems(rows: readonly ClaudeRow[] | null, now: numbe
  * A separator and the `Claude Sessions` submenu (`claudeSubmenuItems`). Always returned, so a
  * folder without sessions can still start one.
  */
-export function claudeSubmenu(rows: readonly ClaudeRow[] | null, now: number): PageMenuItem[] {
+export function claudeSubmenu(rows: readonly ClaudeSessionRow[] | null, now: number): PageMenuItem[] {
   return [{ kind: 'separator' }, { kind: 'submenu', label: 'Claude Sessions', enabled: true, items: claudeSubmenuItems(rows, now) }];
 }
 
@@ -107,12 +104,12 @@ export interface ReplaceableMenu {
  * is no time limit: the rows come whenever main has them.
  */
 export async function fillClaudeSubmenu(
-  listing: Promise<readonly ClaudeRow[]>,
+  listing: Promise<readonly ClaudeSessionRow[]>,
   menu: ReplaceableMenu,
   parent: number,
   now: () => number,
 ): Promise<void> {
-  const rows = await listing.catch((): readonly ClaudeRow[] => []);
+  const rows = await listing.catch((): readonly ClaudeSessionRow[] => []);
   if (!menu.open) return;
   menu.setSubmenuItems(parent, claudeSubmenuItems(rows, now()));
 }
@@ -131,10 +128,15 @@ export class PopupModel {
    * The items, a copy the model owns: `setSubmenuItems` replaces a submenu row in it with a new
    * object, so the given array and its submenus never change.
    */
-  readonly items: PageMenuItem[];
+  private readonly ownItems: PageMenuItem[];
 
   constructor(items: readonly PageMenuItem[]) {
-    this.items = [...items];
+    this.ownItems = [...items];
+  }
+
+  /** The items; only `setSubmenuItems` changes them. */
+  get items(): readonly PageMenuItem[] {
+    return this.ownItems;
   }
 
   /** The items of the open submenu (none when closed). */
@@ -184,7 +186,7 @@ export class PopupModel {
   setSubmenuItems(parent: number, items: readonly PageMenuLeaf[]): void {
     const item = this.items[parent];
     if (item?.kind !== 'submenu') return;
-    this.items[parent] = { ...item, items: [...items] };
+    this.ownItems[parent] = { ...item, items: [...items] };
     const sub = this.submenu;
     if (sub?.parent !== parent || sub.active === null) return;
     const before = item.items[sub.active];

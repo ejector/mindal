@@ -1,5 +1,6 @@
 // The sidebar's context menus (`src/renderer/context-menu.ts`): the item lists and the popup's state.
 import { describe, expect, it } from 'vitest';
+import type { ClaudeSessionRow } from '../../src/core/types';
 import type { PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
 import {
   CONTEXT_ITEM,
@@ -10,7 +11,6 @@ import {
   fillClaudeSubmenu,
   SESSION_MENU,
   WORKSPACE_MENU,
-  type ClaudeRow,
 } from '../../src/renderer/context-menu';
 
 const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
@@ -350,11 +350,11 @@ describe('Claude sessions loading', () => {
   const now = Date.UTC(2026, 11, 9, 12, 0, 0);
   const NEW: PageMenuLeaf = { kind: 'item', id: CONTEXT_ITEM.claudeNew, label: 'New', accelerator: null, enabled: true };
   const LOADING: PageMenuLeaf = { kind: 'item', id: CONTEXT_ITEM.claudeLoading, label: 'Loading…', accelerator: null, enabled: false };
-  const ROWS: ClaudeRow[] = [
+  const ROWS: ClaudeSessionRow[] = [
     { id: 'a1', title: 'First', mtime: now - 5 * 60_000 },
     { id: 'b2', title: 'Second', mtime: now - 2 * 3600_000 },
   ];
-  const rowItems = (rows: readonly ClaudeRow[]): PageMenuLeaf[] => {
+  const rowItems = (rows: readonly ClaudeSessionRow[]): PageMenuLeaf[] => {
     const sub = claudeSubmenu(rows, now)[1];
     return sub?.kind === 'submenu' ? sub.items : [];
   };
@@ -445,7 +445,7 @@ describe('Claude sessions loading', () => {
     model.openSubmenu(PARENT, true);
     model.key('End');
     expect(model.submenu?.active).toBe(3);
-    const others: ClaudeRow[] = [
+    const others: ClaudeSessionRow[] = [
       { id: 'c3', title: 'Third', mtime: now },
       { id: 'd4', title: 'Fourth', mtime: now },
     ];
@@ -468,7 +468,7 @@ describe('Claude sessions loading', () => {
 
   it('fillClaudeSubmenu puts the rows into the submenu once the listing arrives', async () => {
     const menu = fakeMenu();
-    let answer!: (rows: ClaudeRow[]) => void;
+    let answer!: (rows: ClaudeSessionRow[]) => void;
     const done = fillClaudeSubmenu(new Promise((resolve) => (answer = resolve)), menu, PARENT, () => now);
     await Promise.resolve();
     expect(menu.calls).toEqual([]);
@@ -488,7 +488,7 @@ describe('Claude sessions loading', () => {
   it('fillClaudeSubmenu does nothing when the menu closed before the listing settled', async () => {
     for (const settle of ['resolve', 'reject'] as const) {
       const menu = fakeMenu();
-      let answer!: (rows: ClaudeRow[]) => void;
+      let answer!: (rows: ClaudeSessionRow[]) => void;
       let fail!: (error: Error) => void;
       const done = fillClaudeSubmenu(
         new Promise((resolve, reject) => {

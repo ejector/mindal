@@ -247,7 +247,8 @@ async function readLines(
   let offset = start;
   let pending: Buffer[] = [];
   // The bytes before the read offset that the tail is made of: `tail`, then each line and its
-  // `\n`, the oldest dropped while the rest still hold TAIL_BYTES. The tail is built once, at the end.
+  // `\n`, the oldest dropped while the rest still hold TAIL_BYTES. The tail is built once, at the
+  // end.
   const recent: Buffer[] = [tail];
   let recentBytes = tail.length;
   let lineEnded = false;

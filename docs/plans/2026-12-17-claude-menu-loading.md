@@ -63,7 +63,7 @@ only the appended bytes of a grown session file.
 - `withTimeout` is removed (and its unit tests); `claudePick` stays.
 
 **Renderer, `src/renderer/popup-menu.ts` (DOM)**
-- `showPopupMenu(items, x, y, handlers)` returns a handle `PopupMenu { readonly open: boolean;
+- `showPopupMenu(items, x, y, handlers)` returns a handle `ReplaceableMenu { readonly open: boolean;
   setSubmenuItems(parent, items): void }`. On a closed popup `setSubmenuItems` does nothing. On an open one it calls the model's
   `setSubmenuItems` and, when that submenu is shown, redraws its rows (`drawMenuRows` over the
   new items) in the same list element and marks the active row; hover and keys keep working on

@@ -1,8 +1,8 @@
-// A context menu drawn by the page on every OS (the sidebar's; on macOS too, where the app menu is native),
-// like VS Code's custom context menus: a list at the mouse, kept inside the window, with rows
-// like the page menu's (`title-bar.ts`). `PopupModel` keeps its state. It takes the keys while
-// open and closes on Escape, a press outside it, the window losing the focus or being resized,
-// or the focus moving elsewhere. One is open at a time: opening another closes the first.
+// A context menu drawn by the page on every OS (the sidebar's; on macOS too, where the app menu
+// is native), like VS Code's custom context menus: a list at the mouse, kept inside the window,
+// with rows like the page menu's (`title-bar.ts`). `PopupModel` keeps its state. It takes the
+// keys while open and closes on Escape, a press outside it, the window losing the focus or being
+// resized, or the focus moving elsewhere. One is open at a time: opening another closes the first.
 //
 // Closing gives the keyboard focus back to the element that had it before the popup opened, and
 // only then runs the picked item, so an item that moves the focus (a rename field) keeps it; when
@@ -65,14 +65,11 @@ function restoreFocus(element: Element | null, fallback: () => void): void {
   else fallback();
 }
 
-/** An open popup's handle: whether it is still open, and a way to replace a submenu's items. */
-export type PopupMenu = ReplaceableMenu;
-
 /**
  * Shows `items` at (`x`, `y`) (the mouse, in the window's CSS pixels); closes any open popup first.
  * The handle's `setSubmenuItems` does nothing once the popup has closed.
  */
-export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: number, handlers: PopupHandlers): PopupMenu {
+export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: number, handlers: PopupHandlers): ReplaceableMenu {
   openPopup?.dismiss();
   const before = focusIsNowhere() && pendingFocus ? pendingFocus : document.activeElement;
   pendingFocus = null;
