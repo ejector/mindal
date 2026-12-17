@@ -26,6 +26,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Splits (several sessions side by side: `session new --split-of`, `session unsplit`, Split
   Session, the pane focus keys, dividers, the sidebar's split marks) plan and decisions:
   [`docs/plans/2026-12-12-splits.md`](docs/plans/2026-12-12-splits.md)
+- Session bar graphic meters (a meter's `style`, the template's `meter style: graphic`, meters drawn as rounded bars) plan and decisions: [`docs/plans/2026-12-11-graphic-meters.md`](docs/plans/2026-12-11-graphic-meters.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions

@@ -136,6 +136,22 @@ describe("the skill's session bar section", () => {
     expect(reds(render(edited))).toEqual([]);
   });
 
+  it('describes the meter style: a graphic meter item, and `meter style: graphic` printing the same text', () => {
+    const text = section.replace(/\s+/g, ' ');
+    const item = /`(\{"type": "meter"[^`]*"style": "graphic"\})`/.exec(section)?.[1];
+    expect(parseBarItems([JSON.parse(item ?? '')])).toEqual([expect.objectContaining({ type: 'meter', style: 'graphic' })]);
+    expect(text).toContain('a meter without `style`, also in `bar show --json`, is text');
+    expect(DEFAULT_TEMPLATE).toMatch(/^meter style: text$/m);
+    expect(section).toContain('`meter style: graphic`');
+    const graphic = DEFAULT_TEMPLATE.replace(/^meter style: text$/m, 'meter style: graphic');
+    const items = render(graphic);
+    expect(reds(items)).toEqual([]);
+    const meters = items.filter((entry) => entry.type === 'meter');
+    expect(meters.length).toBeGreaterThan(0);
+    for (const meter of meters) expect(meter).toHaveProperty('style', 'graphic');
+    expect(barText(items, NOW)).toBe(barText(render(DEFAULT_TEMPLATE), NOW));
+  });
+
   it('shows the free plan alone without limits and the subscription line without its 5-hour limit', () => {
     expect(barText(render(DEFAULT_TEMPLATE, {}, FREE), NOW)).toBe('Free');
     expect(section).toContain('the free plan without limits shows `Free`');

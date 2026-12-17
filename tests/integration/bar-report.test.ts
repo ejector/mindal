@@ -121,6 +121,8 @@ describe.runIf(posix)('the status line command (bar report)', () => {
       expect.objectContaining({ value: 0.1, width: 10, until: sevenDay.resets_at, title: `Weekly limit: 10% used, resets ${utcClock(sevenDay.resets_at, true)}` }),
       expect.objectContaining({ value: 0, width: 10, from: sevenDay.resets_at }),
     ]);
+    // The default template says `meter style: text`: its meters carry no style.
+    for (const meter of meters) expect(meter).not.toHaveProperty('style');
   });
 
   it('shows the model alone for a model without effort', async () => {
@@ -177,6 +179,17 @@ describe.runIf(posix)('the status line command (bar report)', () => {
       await statusLine(env(id, MAX_5X), withLimits());
       expect(await barShow(id)).toBe('bar.txt:1: meter width "30"? │ Max 5x │ ▰▰▰▱▱▱▱▱▱▱');
       expect(await barItems(id)).toContainEqual(expect.objectContaining({ type: 'text', text: 'bar.txt:1: meter width "30"?', color: 'red' }));
+    });
+  });
+
+  it('draws graphic meters with meter style: graphic in bar.txt, still ▰▱ in bar show', async () => {
+    const id = await newSession('graphic');
+    await withBarTxt('meter style: graphic\nsubscription: {plan} │ 5h {5h} │ {context}\n', async () => {
+      await statusLine(env(id, MAX_5X), { ...withLimits(), context_window: { remaining_percentage: 60 } });
+      expect(await barShow(id)).toMatch(/^Max 5x │ 5h ▰▰▰▱▱▱▱▱▱▱ 30% \d\d:\d\d │ ▰▰▰▰▱▱▱▱▱▱$/);
+      const meters = (await barItems(id)).filter((item) => item.type === 'meter');
+      expect(meters).toHaveLength(3);
+      for (const meter of meters) expect(meter).toMatchObject({ style: 'graphic', width: 10 });
     });
   });
 
