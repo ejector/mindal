@@ -164,15 +164,15 @@ only the appended bytes of a grown session file.
 ## Tasks
 
 ### Task 1: Read only the appended bytes of a grown Claude session file (user-facing)
-- [ ] `src/core/claude-sessions.ts`: `SessionScanner` gets a snapshot/restore (or copy) over its six fields
-- [ ] A byte line reader (chunks as Buffers, from a start offset to the size `stat` gave): splits at `\n`, decodes each complete line as UTF-8 on its own, strips a trailing `\r`, reports the offset after the last `\n` and the bytes after it (the half-written tail)
-- [ ] `CacheEntry` keeps `ino`, `offset`, `tail` (the last up to 64 bytes before `offset`) and the scanner snapshot (none after a failed read); the entry's title/time come from the snapshot plus the half-written tail fed to a copy
-- [ ] Incremental read when the entry has a snapshot, `ino` is the same, `size > entry.size` and the file's bytes before `offset` equal `tail`; otherwise a full read, as now; a failed read keeps today's rule (cached as no title until the file changes)
-- [ ] Test hooks next to `clearClaudeSessionCache()`: the bytes read since the last reset
-- [ ] Unit tests (`tests/unit/claude-sessions.test.ts`): append after a listing → only the new bytes are read and the rows equal a cache-cleared listing; a half-written last line completed later equals a full read at each step; a multi-byte character across a chunk boundary; `\r\n` lines; a shrunk file, a file replaced by a larger one (other inode) and one rewritten in place with the same inode (tail differs) are read in full; the limits and order unchanged (existing tests pass)
-- [ ] Measurement script in the scratchpad (not committed): copy all `.jsonl` of `~/.claude/projects/-Users-denis-projects-mindal` into a temp folder (never write the real files), list cold, append a line to the copy of a ~10 MB file, list again; record both times, the bytes read and the file count as a decision in the plan file
-- [ ] `ARCHITECTURE.md`: the cache's incremental read; comments in `claude-sessions.ts` (the header and `CacheEntry`): a grown file is read from where the last read stopped
-- [ ] `AGENTS.md`: link this task's plan file (`docs/plans/2026-12-17-claude-menu-loading.md`, already created with its `## Decisions`) in the list of plans
+- [x] `src/core/claude-sessions.ts`: `SessionScanner` gets a snapshot/restore (or copy) over its six fields
+- [x] A byte line reader (chunks as Buffers, from a start offset to the size `stat` gave): splits at `\n`, decodes each complete line as UTF-8 on its own, strips a trailing `\r`, reports the offset after the last `\n` and the bytes after it (the half-written tail)
+- [x] `CacheEntry` keeps `ino`, `offset`, `tail` (the last up to 64 bytes before `offset`) and the scanner snapshot (none after a failed read); the entry's title/time come from the snapshot plus the half-written tail fed to a copy
+- [x] Incremental read when the entry has a snapshot, `ino` is the same, `size > entry.size` and the file's bytes before `offset` equal `tail`; otherwise a full read, as now; a failed read keeps today's rule (cached as no title until the file changes)
+- [x] Test hooks next to `clearClaudeSessionCache()`: the bytes read since the last reset
+- [x] Unit tests (`tests/unit/claude-sessions.test.ts`): append after a listing → only the new bytes are read and the rows equal a cache-cleared listing; a half-written last line completed later equals a full read at each step; a multi-byte character across a chunk boundary; `\r\n` lines; a shrunk file, a file replaced by a larger one (other inode) and one rewritten in place with the same inode (tail differs) are read in full; the limits and order unchanged (existing tests pass)
+- [x] Measurement script in the scratchpad (not committed): copy all `.jsonl` of `~/.claude/projects/-Users-denis-projects-mindal` into a temp folder (never write the real files), list cold, append a line to the copy of a ~10 MB file, list again; record both times, the bytes read and the file count as a decision in the plan file
+- [x] `ARCHITECTURE.md`: the cache's incremental read; comments in `claude-sessions.ts` (the header and `CacheEntry`): a grown file is read from where the last read stopped
+- [x] `AGENTS.md`: link this task's plan file (`docs/plans/2026-12-17-claude-menu-loading.md`, already created with its `## Decisions`) in the list of plans
 
 ### Task 2: Popup menu that can replace a submenu's items while open
 - [ ] `src/renderer/context-menu.ts`: `CONTEXT_ITEM.claudeLoading`; `claudeSubmenu(rows | null, now)` (`null`: `New`, separator, disabled `Loading…`)
@@ -206,3 +206,4 @@ only the appended bytes of a grown session file.
 - Not done: highlighting the row under a still pointer when the rows replace `Loading…`. Proposed by: user agent. Why: beyond the task.
 - Not done: a README note that the Claude Sessions submenu may show `Loading…` on the first open. Proposed by: user agent. Why: beyond the task.
 - The plan file is created with the plan (Step 6) and linked from AGENTS.md in Task 1; Task 1 is user-facing (a grown file lists within the old 1.5 s). Proposed by: architect. Why: the decisions need a home; the user sees rows sooner after Task 1.
+- Measured on a copy of this repository's real Claude history (43 `.jsonl` files, 85.4 MB, the largest 10.4 MB; 41 rows) on an Apple Silicon Mac: the cold listing reads all 85.4 MB in about 200 ms (301 ms with the earlier `readline` reading); after a 2131-byte line is appended to the 10.4 MB file, the next listing reads 2195 bytes (the line and the 64-byte check) in 0.4 ms, against 24 ms and 10.4 MB when that file is read in full (37 ms with `readline`). Proposed by: coder. Why: the acceptance criterion asks for the numbers on the real history; a grown file now costs its new bytes only.

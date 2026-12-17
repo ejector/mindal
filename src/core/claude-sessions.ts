@@ -1,8 +1,9 @@
 // Claude Code's session files of a folder: `<config>/projects/<encoded cwd>/<uuid>.jsonl`.
 // Host-free: plain Node. Reading never throws: a missing or unreadable folder or file gives no rows.
-import { createReadStream, promises as fs } from 'node:fs';
+// Results are cached per file; a file that has only grown since it was last read is read from where
+// that read stopped (Claude Code appends to the file of a running session), not from the start.
+import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import type { ClaudeSessionRow } from './types';
 
 /** At most this many rows are returned (the 200 most recently active sessions). */
@@ -90,6 +91,16 @@ function entryTime(line: string): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/** What a `SessionScanner` has collected so far: enough to go on with the lines after them. */
+interface ScanState {
+  custom: string | null;
+  agent: string | null;
+  ai: string | null;
+  firstPrompt: string | null;
+  lastPrompt: string | null;
+  activity: number | null;
+}
+
 /** Collects the title, the first and last prompt and the activity time from a session file's lines, one at a time. */
 class SessionScanner {
   private custom: string | null = null;
@@ -98,6 +109,22 @@ class SessionScanner {
   private firstPrompt: string | null = null;
   private lastPrompt: string | null = null;
   private activity: number | null = null;
+
+  /** A scanner that goes on from `state` (a fresh one without it). */
+  constructor(state?: ScanState) {
+    if (state) {
+      this.custom = state.custom;
+      this.agent = state.agent;
+      this.ai = state.ai;
+      this.firstPrompt = state.firstPrompt;
+      this.lastPrompt = state.lastPrompt;
+      this.activity = state.activity;
+    }
+  }
+
+  snapshot(): ScanState {
+    return { custom: this.custom, agent: this.agent, ai: this.ai, firstPrompt: this.firstPrompt, lastPrompt: this.lastPrompt, activity: this.activity };
+  }
 
   feed(line: string): void {
     // The last entry's timestamp is the session's activity time. Read it without parsing the line.
@@ -165,30 +192,148 @@ export function parseClaudeSession(text: string): ParsedClaudeSession {
   return scanner.result();
 }
 
-/** The same, read line by line from a file, so no string of the file's size exists. */
-async function parseClaudeSessionFile(path: string): Promise<ParsedClaudeSession> {
-  const stream = createReadStream(path, { encoding: 'utf8' });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
-  const scanner = new SessionScanner();
-  try {
-    for await (const line of lines) scanner.feed(line);
-  } finally {
-    lines.close();
-    stream.destroy();
+/** Bytes per read of a session file. */
+export const CLAUDE_READ_CHUNK = 64 * 1024;
+/** How many bytes before a stored offset must be unchanged for a grown file to be read from there. */
+const TAIL_BYTES = 64;
+const NEWLINE = 0x0a;
+/** Test hook's counter: bytes read from session files. */
+let bytesRead = 0;
+
+async function readAt(handle: fs.FileHandle, buffer: Buffer, position: number): Promise<number> {
+  const { bytesRead: n } = await handle.read(buffer, 0, buffer.length, position);
+  bytesRead += n;
+  return n;
+}
+
+/** One line's bytes as text, like `readline` gives it: UTF-8, a trailing `\r` dropped. */
+function lineText(bytes: Buffer): string {
+  const end = bytes.length > 0 && bytes[bytes.length - 1] === 0x0d ? bytes.length - 1 : bytes.length;
+  return bytes.toString('utf8', 0, end);
+}
+
+const NEWLINE_BYTES = Buffer.from([NEWLINE]);
+
+/** The last up to TAIL_BYTES bytes after a line (its bytes, then `\n`), given those before it. */
+function nextTail(before: Buffer, line: Buffer): Buffer {
+  const own = line.subarray(Math.max(0, line.length - (TAIL_BYTES - 1)));
+  const need = TAIL_BYTES - 1 - own.length;
+  const earlier = need > 0 ? before.subarray(Math.max(0, before.length - need)) : before.subarray(0, 0);
+  return Buffer.concat([earlier, own, NEWLINE_BYTES]);
+}
+
+/**
+ * Feeds the complete lines of `[start, end)` to `onLine`, read as raw bytes and split at `\n`, so a
+ * chunk boundary never cuts a character. Gives the offset after the last `\n` (`start` if none),
+ * the last up to TAIL_BYTES bytes before that offset (`tail` if no line ended) and the bytes after
+ * it (a line still being written), which are not fed.
+ */
+async function readLines(
+  handle: fs.FileHandle,
+  start: number,
+  end: number,
+  tail: Buffer,
+  onLine: (line: string) => void,
+): Promise<{ offset: number; tail: Buffer; rest: Buffer }> {
+  let position = start;
+  let offset = start;
+  let pending: Buffer[] = [];
+  while (position < end) {
+    const chunk = Buffer.allocUnsafe(Math.min(CLAUDE_READ_CHUNK, end - position));
+    const n = await readAt(handle, chunk, position);
+    if (n === 0) break; // the file shrank meanwhile
+    let from = 0;
+    for (let nl = chunk.indexOf(NEWLINE, 0); nl >= 0 && nl < n; nl = chunk.indexOf(NEWLINE, from)) {
+      const piece = chunk.subarray(from, nl);
+      const line = pending.length > 0 ? Buffer.concat([...pending, piece]) : piece;
+      onLine(lineText(line));
+      tail = nextTail(tail, line);
+      pending = [];
+      from = nl + 1;
+      offset = position + from;
+    }
+    if (from < n) pending.push(chunk.subarray(from, n));
+    position += n;
   }
-  return scanner.result();
+  return { offset, tail, rest: Buffer.concat(pending) };
 }
 
 interface CacheEntry {
   mtimeMs: number;
   size: number;
+  ino: number;
   title: string | null;
   /** The session's activity time: the last timestamp in the file, else the file's mtime. */
   time: number;
+  /**
+   * Bytes of complete lines read: up to and including the last `\n`. A grown file is read from
+   * here, where the last read stopped; a half-written last line after it is read again then.
+   */
+  offset: number;
+  /** The last up to TAIL_BYTES bytes before `offset`: a grown file is read from `offset` only while they are unchanged. */
+  tail: Buffer;
+  /** The scanner's state after the lines before `offset`; none after a failed read (the file is read in full once it changes). */
+  scan: ScanState | null;
 }
 /** Per project folder: file path -> entry. A failed read is cached as no title, so it is not retried. */
 const cache = new Map<string, Map<string, CacheEntry>>();
 const inFlight = new Map<string, Promise<ClaudeSessionRow[]>>();
+
+interface FileInfo {
+  id: string;
+  path: string;
+  mtimeMs: number;
+  size: number;
+  ino: number;
+}
+
+/**
+ * A file's cache entry. A file that only grew since `old` was made (same inode, larger, the bytes
+ * before the old offset unchanged) is read from that offset on, with the scanner restored from
+ * there; any other file is read in full. Either way the result equals a full read's.
+ */
+async function readEntry(file: FileInfo, old: CacheEntry | undefined): Promise<CacheEntry> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(file.path, 'r');
+    let start = 0;
+    let before: Buffer = Buffer.alloc(0);
+    let state: ScanState | undefined;
+    if (old?.scan && old.ino === file.ino && file.size > old.size && old.offset <= old.size) {
+      let same = true;
+      if (old.tail.length > 0) {
+        const check = Buffer.alloc(old.tail.length);
+        const n = await readAt(handle, check, old.offset - old.tail.length);
+        same = n === check.length && check.equals(old.tail);
+      }
+      if (same) {
+        start = old.offset;
+        before = old.tail;
+        state = old.scan;
+      }
+    }
+    const scanner = new SessionScanner(state);
+    const { offset, tail, rest } = await readLines(handle, start, file.size, before, (line) => scanner.feed(line));
+    const scan = scanner.snapshot();
+    // The half-written last line counts, as readline would give it, but is not stored.
+    if (rest.length > 0) scanner.feed(lineText(rest));
+    const parsed = scanner.result();
+    return {
+      mtimeMs: file.mtimeMs,
+      size: file.size,
+      ino: file.ino,
+      title: parsed.title ?? parsed.lastPrompt ?? parsed.firstPrompt,
+      time: Math.min(parsed.activity ?? file.mtimeMs, file.mtimeMs),
+      offset,
+      tail,
+      scan,
+    };
+  } catch {
+    return { mtimeMs: file.mtimeMs, size: file.size, ino: file.ino, title: null, time: file.mtimeMs, offset: 0, tail: Buffer.alloc(0), scan: null };
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
 
 /** The recent sessions in `dir`, newest first; only those with a title or a first message. */
 export function listClaudeSessions(dir: string): Promise<ClaudeSessionRow[]> {
@@ -206,7 +351,7 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
   } catch {
     return [];
   }
-  const files: { id: string; path: string; mtimeMs: number; size: number }[] = [];
+  const files: FileInfo[] = [];
   await Promise.all(
     names.map(async (name) => {
       if (!name.endsWith('.jsonl')) return;
@@ -215,7 +360,7 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
       const path = join(dir, name);
       try {
         const st = await fs.stat(path);
-        if (st.isFile()) files.push({ id, path, mtimeMs: st.mtimeMs, size: st.size });
+        if (st.isFile()) files.push({ id, path, mtimeMs: st.mtimeMs, size: st.size, ino: st.ino });
       } catch {
         // gone meanwhile
       }
@@ -244,17 +389,7 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
     if (file.size === 0) continue;
     let entry = fresh.get(file.path);
     if (!entry || entry.mtimeMs !== file.mtimeMs || entry.size !== file.size) {
-      try {
-        const parsed = await parseClaudeSessionFile(file.path);
-        entry = {
-          mtimeMs: file.mtimeMs,
-          size: file.size,
-          title: parsed.title ?? parsed.lastPrompt ?? parsed.firstPrompt,
-          time: Math.min(parsed.activity ?? file.mtimeMs, file.mtimeMs),
-        };
-      } catch {
-        entry = { mtimeMs: file.mtimeMs, size: file.size, title: null, time: file.mtimeMs };
-      }
+      entry = await readEntry(file, entry);
       fresh.set(file.path, entry);
     }
     if (!entry.title) continue;
@@ -276,6 +411,16 @@ async function listUncached(dir: string): Promise<ClaudeSessionRow[]> {
 /** Test hook: forget the cached titles. */
 export function clearClaudeSessionCache(): void {
   cache.clear();
+}
+
+/** Test hook: the bytes read from session files since the last reset. */
+export function claudeSessionBytesRead(): number {
+  return bytesRead;
+}
+
+/** Test hook: start counting the bytes read from zero. */
+export function resetClaudeSessionBytesRead(): void {
+  bytesRead = 0;
 }
 
 /** Test hook: how many titles are cached. */

@@ -1,8 +1,17 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claudeProjectDir, claudeSessionCacheSize, clearClaudeSessionCache, listClaudeSessions, parseClaudeSession } from '../../src/core/claude-sessions';
+import {
+  CLAUDE_READ_CHUNK,
+  claudeProjectDir,
+  claudeSessionBytesRead,
+  claudeSessionCacheSize,
+  clearClaudeSessionCache,
+  listClaudeSessions,
+  parseClaudeSession,
+  resetClaudeSessionBytesRead,
+} from '../../src/core/claude-sessions';
 import { startCore } from '../../src/core/core';
 import type { PtyBackend } from '../../src/core/pty-backend';
 
@@ -276,6 +285,170 @@ describe('listClaudeSessions', () => {
     expect((await listClaudeSessions(dir))[0]?.title).toBe('first');
     put(dir, uuid(1), j({ type: 'ai-title', aiTitle: 'changed' }), 2000);
     expect((await listClaudeSessions(dir))[0]?.title).toBe('changed');
+  });
+});
+
+describe('listClaudeSessions: grown files', () => {
+  let n = 0;
+  const folder = () => {
+    const dir = join(root, `grow-${++n}`);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const file = (dir: string) => join(dir, `${uuid(1)}.jsonl`);
+  let tick = 2_000_000_000;
+  /** A later mtime each time, so the cache sees a change even when the size stays. */
+  const touch = (path: string) => {
+    tick += 10;
+    utimesSync(path, tick, tick);
+  };
+  const write = (dir: string, text: string | Buffer) => {
+    writeFileSync(file(dir), text);
+    touch(file(dir));
+  };
+  const append = (dir: string, text: string | Buffer) => {
+    appendFileSync(file(dir), text);
+    touch(file(dir));
+  };
+  /** What a listing gives with no cache: the same bytes and mtime in a folder never listed. */
+  const fresh = async (dir: string) => {
+    const other = folder();
+    const path = file(other);
+    writeFileSync(path, readFileSync(file(dir)));
+    const { mtime } = statSync(file(dir));
+    utimesSync(path, mtime, mtime);
+    return listClaudeSessions(other);
+  };
+  /** Lists `dir` with its cache and checks the rows against a fresh read; gives the bytes the cached listing read. */
+  const listed = async (dir: string) => {
+    resetClaudeSessionBytesRead();
+    const rows = await listClaudeSessions(dir);
+    const read = claudeSessionBytesRead();
+    expect(rows).toEqual(await fresh(dir));
+    return { rows, read };
+  };
+  const at = (iso: string) => ({ type: 'assistant', timestamp: iso });
+
+  it('reads only the appended bytes (and the 64 before them) and gives what a full read gives', async () => {
+    const dir = folder();
+    const first = j(user('hello'), at('2026-12-09T10:00:00.000Z'), { type: 'filler', x: 'y'.repeat(500) }) + '\n';
+    write(dir, first);
+    const one = await listed(dir);
+    expect(one.read).toBe(first.length);
+    expect(one.rows.map((r) => r.title)).toEqual(['hello']);
+    const more = j({ type: 'ai-title', aiTitle: 'Named' }, at('2026-12-09T11:00:00.000Z')) + '\n';
+    append(dir, more);
+    const two = await listed(dir);
+    expect(two.read).toBe(64 + more.length);
+    expect(two.rows.map((r) => [r.title, r.mtime])).toEqual([['Named', Date.parse('2026-12-09T11:00:00.000Z')]]);
+    // The first prompt found in the first read is kept: a later user line does not replace it.
+    append(dir, j({ type: 'last-prompt', lastPrompt: 'later' }) + '\n');
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['Named']);
+  });
+
+  it('a half-written last line counts, and is read again once completed', async () => {
+    const dir = folder();
+    const line = JSON.stringify({ type: 'ai-title', aiTitle: 'Complete' });
+    write(dir, j(user('first')) + '\n' + line.slice(0, 20));
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['first']);
+    append(dir, line.slice(20, 30));
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['first']);
+    // Completed without a newline: readline would give it as the last line, so it counts.
+    append(dir, line.slice(30));
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['Complete']);
+    append(dir, '\n' + j(at('2026-12-09T12:00:00.000Z')));
+    const done = await listed(dir);
+    expect(done.rows.map((r) => [r.title, r.mtime])).toEqual([['Complete', Date.parse('2026-12-09T12:00:00.000Z')]]);
+  });
+
+  it('a multi-byte character across a chunk boundary is decoded whole, in a full and a grown read', async () => {
+    const dir = folder();
+    const head = '{"type":"ai-title","aiTitle":"';
+    // The filler line ends so that the euro sign's three bytes start one byte before the chunk's end.
+    const fillerLength = CLAUDE_READ_CHUNK - 1 - 1 - head.length;
+    const filler = `{"type":"filler","x":"${'f'.repeat(fillerLength - '{"type":"filler","x":""}'.length)}"}`;
+    expect(Buffer.byteLength(`${filler}\n${head}`)).toBe(CLAUDE_READ_CHUNK - 1);
+    write(dir, `${filler}\n${head}€uro"}\n`);
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['€uro']);
+    // The same character split between a read and the next one (half-written, then completed).
+    const two = folder();
+    const euro = Buffer.from('€');
+    write(two, Buffer.concat([Buffer.from(`${j(user('x'))}\n{"type":"ai-title","aiTitle":"`), euro.subarray(0, 1)]));
+    expect((await listed(two)).rows.map((r) => r.title)).toEqual(['x']);
+    append(two, Buffer.concat([euro.subarray(1), Buffer.from('uro"}\n')]));
+    expect((await listed(two)).rows.map((r) => r.title)).toEqual(['€uro']);
+  });
+
+  it('reads CRLF lines like LF lines, also when grown', async () => {
+    const dir = folder();
+    write(dir, `${JSON.stringify(user('crlf'))}\r\n${JSON.stringify({ type: 'filler', x: 'y'.repeat(300) })}\r\n`);
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['crlf']);
+    append(dir, `${JSON.stringify({ type: 'ai-title', aiTitle: 'Titled' })}\r`);
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['Titled']);
+    append(dir, `\n${JSON.stringify({ type: 'custom-title', customTitle: 'Custom' })}\r\n`);
+    const grown = await listed(dir);
+    expect(grown.rows.map((r) => r.title)).toEqual(['Custom']);
+    expect(grown.read).toBeLessThan(statSync(file(dir)).size);
+  });
+
+  it('a shrunk file is read in full', async () => {
+    const dir = folder();
+    write(dir, j({ type: 'ai-title', aiTitle: 'long one' }, { type: 'filler', x: 'y'.repeat(300) }) + '\n');
+    await listed(dir);
+    const short = j({ type: 'ai-title', aiTitle: 'short' }) + '\n';
+    write(dir, short);
+    const after = await listed(dir);
+    expect(after.rows.map((r) => r.title)).toEqual(['short']);
+    expect(after.read).toBe(short.length);
+  });
+
+  it('a file replaced by a larger one (another inode) is read in full', async () => {
+    const dir = folder();
+    const text = j({ type: 'ai-title', aiTitle: 'old' }) + '\n';
+    write(dir, text);
+    await listed(dir);
+    const next = text + j({ type: 'ai-title', aiTitle: 'new' }) + '\n';
+    const temp = join(dir, 'temp');
+    writeFileSync(temp, next);
+    renameSync(temp, file(dir));
+    touch(file(dir));
+    const after = await listed(dir);
+    expect(after.rows.map((r) => r.title)).toEqual(['new']);
+    expect(after.read).toBe(next.length);
+  });
+
+  it('a file rewritten in place, larger, with other bytes before the old end is read in full', async () => {
+    const dir = folder();
+    const text = j(user('first'), { type: 'ai-title', aiTitle: 'aaaa' }) + '\n';
+    write(dir, text);
+    await listed(dir);
+    const ino = statSync(file(dir)).ino;
+    // Same length up to the old end, but other bytes there: only the tail check can tell.
+    const next = j(user('first'), { type: 'agent-name', agentName: 'bbb' }) + '\n' + j({ type: 'filler' }) + '\n';
+    write(dir, next);
+    expect(statSync(file(dir)).ino).toBe(ino);
+    const after = await listed(dir);
+    expect(after.rows.map((r) => r.title)).toEqual(['bbb']);
+    expect(after.read).toBe(64 + next.length);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a failed read is not retried until the file changes, then read in full', async () => {
+    const dir = folder();
+    const text = j({ type: 'ai-title', aiTitle: 'locked' }) + '\n';
+    write(dir, text);
+    chmodSync(file(dir), 0o000);
+    try {
+      expect(await listClaudeSessions(dir)).toEqual([]);
+    } finally {
+      chmodSync(file(dir), 0o600);
+    }
+    resetClaudeSessionBytesRead();
+    expect(await listClaudeSessions(dir)).toEqual([]);
+    expect(claudeSessionBytesRead()).toBe(0);
+    append(dir, j(user('more')) + '\n');
+    const after = await listed(dir);
+    expect(after.rows.map((r) => r.title)).toEqual(['locked']);
+    expect(after.read).toBe(statSync(file(dir)).size);
   });
 });
 
