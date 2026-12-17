@@ -44,8 +44,10 @@ agent can reorder between your calls. A `--before`/`--after` session given by na
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. The exception is a split helper (`--split-of` without `--parent`/`--top`, see
-Splits below): it belongs to the session it is shown under, or to the user. Close the sessions you
-no longer need.
+Splits below): it belongs to the session it is shown under, or to the user. So a split helper that
+one of your children opens on itself is shown under you and its `owner` is your ID, but it is that
+child's helper: leave it to the child. Close only the sessions you created, once you no longer
+need them.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,

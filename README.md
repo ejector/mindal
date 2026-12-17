@@ -87,9 +87,9 @@ that pane, not while it is merely visible. Splits and their widths are kept acro
 Agents open sessions in a split with `mindal session new --split-of <s>`. Without `--parent` or
 `--top` such a session lands in the sidebar where Split Session puts it (after `<s>` and its
 children, at the same level) and belongs to the session it is shown under, or to you when it is
-at the top level (then it is not locked), not to the agent that opened it. The window shows the
-new pane at once only when that session is the one you look at, and your selection and focus
-stay where they are.
+at the top level (then it is not locked); the agent that opened it is its owner only when `<s>` is
+that agent's child. The window shows the new pane at once only when that session is the one you
+look at, and your selection and focus stay where they are.
 
 The same menus list the recent Claude Code conversations of that folder (a workspace's folder, or
 the session's own) in a `Claude Sessions` submenu, newest first by activity (as `claude --resume` orders them), up to 200

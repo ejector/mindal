@@ -411,8 +411,8 @@ export const COMMANDS: Command[] = [
       "Without --parent and --top, a --split-of session goes where the window's Split Session puts",
       "it: under that session's parent (top-level when that session is), right after that session",
       'and its children. It belongs to the session it is shown under, or to the user when it is',
-      'top-level (input unlocked), not to the calling session. With --parent or --top it is placed',
-      'and owned as without --split-of.',
+      'top-level (input unlocked): to the calling session only when the session it splits is the',
+      "calling session's child. With --parent or --top it is placed and owned as without --split-of.",
     ],
     args: [],
     options: [

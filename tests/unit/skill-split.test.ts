@@ -65,7 +65,6 @@ describe("the skill's splits section", () => {
   it("gives a split helper to the session it is shown under (`<s>`'s parent) or the user; the owner only decides the lock", () => {
     const flat = section.replace(/\s+/g, ' ');
     expect(flat).toContain("It belongs to the session it is shown under, `<s>`'s parent (you only when `<s>` is your child), or to the user when it is top-level");
-    expect(flat).not.toContain('not to you');
     expect(flat).toContain('The owner only decides the input lock');
     // Each command it says works on a split helper is a session command of the CLI.
     for (const verb of ['write', 'press', 'read', 'wait', 'close', 'unsplit']) {
