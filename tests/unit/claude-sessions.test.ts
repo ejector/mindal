@@ -341,9 +341,26 @@ describe('listClaudeSessions: grown files', () => {
     const two = await listed(dir);
     expect(two.read).toBe(64 + more.length);
     expect(two.rows.map((r) => [r.title, r.mtime])).toEqual([['Named', Date.parse('2026-12-09T11:00:00.000Z')]]);
-    // The first prompt found in the first read is kept: a later user line does not replace it.
+    // The restored title and activity time survive another grown read.
     append(dir, j({ type: 'last-prompt', lastPrompt: 'later' }) + '\n');
-    expect((await listed(dir)).rows.map((r) => r.title)).toEqual(['Named']);
+    expect((await listed(dir)).rows.map((r) => [r.title, r.mtime])).toEqual([['Named', Date.parse('2026-12-09T11:00:00.000Z')]]);
+  });
+
+  it.each([
+    ['the first prompt', user('first'), 'first'],
+    ['the last prompt', { type: 'last-prompt', lastPrompt: 'last' }, 'last'],
+    ['the agent name', { type: 'agent-name', agentName: 'agent' }, 'agent'],
+    ['the custom title', { type: 'custom-title', customTitle: 'custom' }, 'custom'],
+  ])('keeps %s found in the first read when the grown part has none', async (_name, entry, title) => {
+    const dir = folder();
+    write(dir, j(entry, { type: 'filler', x: 'y'.repeat(300) }) + '\n');
+    expect((await listed(dir)).rows.map((r) => r.title)).toEqual([title]);
+    // A later user line neither replaces the first prompt nor beats a stored title.
+    const more = j(user('later'), { type: 'filler', x: 'z' }) + '\n';
+    append(dir, more);
+    const grown = await listed(dir);
+    expect(grown.rows.map((r) => r.title)).toEqual([title]);
+    expect(grown.read).toBe(64 + more.length);
   });
 
   it('a half-written last line counts, and is read again once completed', async () => {

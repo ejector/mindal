@@ -196,7 +196,7 @@ only the appended bytes of a grown session file.
 ## Decisions
 
 - The E2E slow listing is a gate file (`MINDAL_TEST_CLAUDE_SESSIONS_GATE`), honoured only when the app is not packaged, not a fixed delay. Proposed by: architect. Why: the test must see `Loading…` and then release the listing deterministically.
-- A grown file is read from the stored offset only when its inode is the same, its size is larger, the byte before the offset is `\n` and its earlier read succeeded; otherwise it is read in full. Proposed by: architect. Why: size alone does not catch a file replaced by a larger one.
+- A grown file is read from the stored offset only when its inode is the same, its size is larger, its last up to 64 bytes before the offset are unchanged (see the 64-byte decision below) and its earlier read succeeded; otherwise it is read in full. Proposed by: architect. Why: size alone does not catch a file replaced by a larger one.
 - Lines are read as bytes, split at `\n`, decoded one by one, a trailing `\r` stripped; a half-written last line is not stored but fed to a copy of the scanner for the result. Proposed by: architect. Why: `readline` gives no byte offsets, and the result must equal a full read.
 - `fillClaudeSubmenu` in `context-menu.ts` (DOM-free) turns a failed listing into `[]` and ignores a listing that settles after the menu closed. Proposed by: architect. Why: unit tests may import only DOM-free renderer modules.
 - The measurement copies the whole real Claude project folder of this repository into a temp folder and grows the copy of a 10 MB file; the real files are never written. Proposed by: architect. Why: the criterion is about the real history, and the user's Claude history must not be touched.

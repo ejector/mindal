@@ -843,9 +843,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     found and no later file can beat them, at most 500 files, each
     read as bytes in 64 KiB chunks, split at `\n` (each line decoded as UTF-8 on its own, a
     trailing `\r` dropped) and cached in memory by path, mtime and size. A file that has only grown
-    since it was last read (same inode, larger, its last 64 bytes before the old end unchanged) is
-    read from where that read stopped, with the scanner's state kept from there (a half-written
-    last line counts but is read again next time); any other change reads it in full. A missing or
+    since it was last read (same inode, larger, the last 64 bytes before where that read stopped,
+    the end of its last complete line, unchanged) is read from there, with the scanner's state
+    kept (a half-written last line counts but is read again next time); any other change reads it
+    in full. A missing or
     unreadable folder or file gives no rows; a failed read is cached as no title until the file
     changes. Title: the last `custom-title`, else the last `agent-name`, else the last
     `ai-title`, else the last `last-prompt` entry (what `claude --resume` shows), else the first

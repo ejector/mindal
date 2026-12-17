@@ -214,12 +214,20 @@ function lineText(bytes: Buffer): string {
 
 const NEWLINE_BYTES = Buffer.from([NEWLINE]);
 
-/** The last up to TAIL_BYTES bytes after a line (its bytes, then `\n`), given those before it. */
-function nextTail(before: Buffer, line: Buffer): Buffer {
-  const own = line.subarray(Math.max(0, line.length - (TAIL_BYTES - 1)));
-  const need = TAIL_BYTES - 1 - own.length;
-  const earlier = need > 0 ? before.subarray(Math.max(0, before.length - need)) : before.subarray(0, 0);
-  return Buffer.concat([earlier, own, NEWLINE_BYTES]);
+/**
+ * The last up to TAIL_BYTES bytes of `parts` joined, copied into a buffer of its own: a slice of
+ * Node's shared buffer pool would keep the whole pool slab alive in the cache.
+ */
+function lastBytes(parts: Buffer[], total: number): Buffer {
+  const out = Buffer.alloc(Math.min(total, TAIL_BYTES));
+  let at = out.length;
+  for (let i = parts.length - 1; i >= 0 && at > 0; i--) {
+    const part = parts[i] as Buffer;
+    const take = Math.min(part.length, at);
+    part.copy(out, at - take, part.length - take);
+    at -= take;
+  }
+  return out;
 }
 
 /**
@@ -238,6 +246,11 @@ async function readLines(
   let position = start;
   let offset = start;
   let pending: Buffer[] = [];
+  // The bytes before the read offset that the tail is made of: `tail`, then each line and its
+  // `\n`, the oldest dropped while the rest still hold TAIL_BYTES. The tail is built once, at the end.
+  const recent: Buffer[] = [tail];
+  let recentBytes = tail.length;
+  let lineEnded = false;
   while (position < end) {
     const chunk = Buffer.allocUnsafe(Math.min(CLAUDE_READ_CHUNK, end - position));
     const n = await readAt(handle, chunk, position);
@@ -247,7 +260,13 @@ async function readLines(
       const piece = chunk.subarray(from, nl);
       const line = pending.length > 0 ? Buffer.concat([...pending, piece]) : piece;
       onLine(lineText(line));
-      tail = nextTail(tail, line);
+      recent.push(line, NEWLINE_BYTES);
+      recentBytes += line.length + 1;
+      for (let first = recent[0]; first && recentBytes - first.length >= TAIL_BYTES; first = recent[0]) {
+        recent.shift();
+        recentBytes -= first.length;
+      }
+      lineEnded = true;
       pending = [];
       from = nl + 1;
       offset = position + from;
@@ -255,7 +274,7 @@ async function readLines(
     if (from < n) pending.push(chunk.subarray(from, n));
     position += n;
   }
-  return { offset, tail, rest: Buffer.concat(pending) };
+  return { offset, tail: lineEnded ? lastBytes(recent, recentBytes) : tail, rest: Buffer.concat(pending) };
 }
 
 interface CacheEntry {
@@ -299,7 +318,8 @@ async function readEntry(file: FileInfo, old: CacheEntry | undefined): Promise<C
     let start = 0;
     let before: Buffer = Buffer.alloc(0);
     let state: ScanState | undefined;
-    if (old?.scan && old.ino === file.ino && file.size > old.size && old.offset <= old.size) {
+    // `old.offset` is never past `old.size`: a read stops at the size it was given.
+    if (old?.scan && old.ino === file.ino && file.size > old.size) {
       let same = true;
       if (old.tail.length > 0) {
         const check = Buffer.alloc(old.tail.length);
