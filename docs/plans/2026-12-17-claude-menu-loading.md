@@ -175,13 +175,13 @@ only the appended bytes of a grown session file.
 - [x] `AGENTS.md`: link this task's plan file (`docs/plans/2026-12-17-claude-menu-loading.md`, already created with its `## Decisions`) in the list of plans
 
 ### Task 2: Popup menu that can replace a submenu's items while open
-- [ ] `src/renderer/context-menu.ts`: `CONTEXT_ITEM.claudeLoading`; `claudeSubmenu(rows | null, now)` (`null`: `New`, separator, disabled `Loading…`)
-- [ ] `PopupModel.setSubmenuItems(parent, items)`: replaces that submenu's items (the model owns a copy of its items); an open submenu keeps its active index only when it still names a runnable item, else null; the main list is unchanged
-- [ ] `fillClaudeSubmenu(listing, menu, parent, now)`: a rejection gives `[]`; once settled, nothing when `!menu.open`; otherwise `menu.setSubmenuItems(parent, claudeSubmenu(rows, now()) submenu items)`
-- [ ] Remove `withTimeout` and its tests
-- [ ] `src/renderer/popup-menu.ts`: `showPopupMenu` returns `{ open, setSubmenuItems }`; on an open popup with that submenu shown it redraws the submenu's rows in the same list, keeps its side and top (left side: right edge stays next to the parent), clamps only to the window, marks the active row, leaves hover timers alone; on a closed popup it does nothing
-- [ ] Unit tests (`tests/unit/context-menu.test.ts`): `claudeSubmenu(null)`; `setSubmenuItems` with the submenu closed and open (active kept on `New`, reset when gone), keys and pointer on the new rows; `fillClaudeSubmenu` with rows, an empty list, a rejection (only `New`), and settling after the menu closed (no call)
-- [ ] Comments in `context-menu.ts` and `popup-menu.ts`
+- [x] `src/renderer/context-menu.ts`: `CONTEXT_ITEM.claudeLoading`; `claudeSubmenu(rows | null, now)` (`null`: `New`, separator, disabled `Loading…`)
+- [x] `PopupModel.setSubmenuItems(parent, items)`: replaces that submenu's items (the model owns a copy of its items); an open submenu keeps its active index only when it still names a runnable item, else null; the main list is unchanged
+- [x] `fillClaudeSubmenu(listing, menu, parent, now)`: a rejection gives `[]`; once settled, nothing when `!menu.open`; otherwise `menu.setSubmenuItems(parent, claudeSubmenu(rows, now()) submenu items)`
+- [x] Remove `withTimeout` and its tests
+- [x] `src/renderer/popup-menu.ts`: `showPopupMenu` returns `{ open, setSubmenuItems }`; on an open popup with that submenu shown it redraws the submenu's rows in the same list, keeps its side and top (left side: right edge stays next to the parent), clamps only to the window, marks the active row, leaves hover timers alone; on a closed popup it does nothing
+- [x] Unit tests (`tests/unit/context-menu.test.ts`): `claudeSubmenu(null)`; `setSubmenuItems` with the submenu closed and open (active kept on `New`, reset when gone), keys and pointer on the new rows; `fillClaudeSubmenu` with rows, an empty list, a rejection (only `New`), and settling after the menu closed (no call)
+- [x] Comments in `context-menu.ts` and `popup-menu.ts`
 
 ### Task 3: The sidebar menu drawn by the page on every OS, opening at once (user-facing)
 - [ ] `src/renderer/main.ts`: `contextMenu` always uses `showPopupMenu` and returns `{ picked, open, setSubmenuItems }`; `pageMenuAnswer` stays for the title bar only

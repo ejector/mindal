@@ -22,7 +22,7 @@
 import type { ClaudeSessionOffer, Session, SessionId, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
-import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudePick, claudeSubmenu, withTimeout } from './context-menu';
+import { CONTEXT_ITEM, SESSION_MENU, WORKSPACE_MENU, claudePick, claudeSubmenu, type ClaudeRow } from './context-menu';
 import { isRenameKey } from './shortcuts';
 import type { AppState } from './state';
 
@@ -57,6 +57,15 @@ export type ClaudeTarget = { workspace: WorkspaceId } | { session: SessionId };
 
 /** How long the menu waits for the Claude sessions before it shows without them. */
 const CLAUDE_ROWS_TIMEOUT_MS = 1500;
+
+/** The rows, or none on a failure or when main takes longer than `CLAUDE_ROWS_TIMEOUT_MS`. */
+function claudeRowsInTime(listing: Promise<readonly ClaudeRow[]>): Promise<readonly ClaudeRow[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<readonly ClaudeRow[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), CLAUDE_ROWS_TIMEOUT_MS);
+  });
+  return Promise.race([listing.catch(() => []), timeout]).finally(() => clearTimeout(timer));
+}
 
 type Editing = { kind: 'workspace' | 'session'; id: string };
 /** A sidebar item: a workspace row or a session row. */
@@ -455,7 +464,7 @@ export class Sidebar {
     row.classList.add('context-target');
     let picked: string | null;
     try {
-      const rows = await withTimeout(this.actions.claudeSessions(target), CLAUDE_ROWS_TIMEOUT_MS, []);
+      const rows = await claudeRowsInTime(this.actions.claudeSessions(target));
       // A newer menu opened, the item is being renamed or an agent closed it while main answered.
       if (open !== this.contextOpens || this.editing || !exists()) return;
       const base = kind === 'session' ? SESSION_MENU : WORKSPACE_MENU;

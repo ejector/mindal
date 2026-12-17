@@ -16,8 +16,14 @@
 // enabled row closes it, each after a short delay that a return to the parent or the submenu
 // cancels. It opens on the parent's right, or on its left when it does not fit, and is as tall as
 // ten rows at most (it scrolls).
-import type { PageMenuItem } from '../preload/messages';
-import { PopupModel } from './context-menu';
+//
+// `showPopupMenu` returns a handle: the sidebar replaces the Claude Sessions submenu's `Loading…`
+// with main's rows through it (`setSubmenuItems`), also while that submenu is shown. The shown
+// submenu is then redrawn in its list, on the side and at the top it opened at (on the left its
+// right edge stays next to the parent), so a wider list grows away from the parent and stays under
+// the pointer; it moves only to stay inside the window. Pending hover actions are left alone.
+import type { PageMenuItem, PageMenuLeaf } from '../preload/messages';
+import { PopupModel, type ReplaceableMenu } from './context-menu';
 import { createMenuList, drawMenuRows, showActiveRow } from './menu-list';
 import type { MenuAction } from './menu-model';
 
@@ -59,8 +65,14 @@ function restoreFocus(element: Element | null, fallback: () => void): void {
   else fallback();
 }
 
-/** Shows `items` at (`x`, `y`) (the mouse, in the window's CSS pixels); closes any open popup first. */
-export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: number, handlers: PopupHandlers): void {
+/** An open popup's handle: whether it is still open, and a way to replace a submenu's items. */
+export type PopupMenu = ReplaceableMenu;
+
+/**
+ * Shows `items` at (`x`, `y`) (the mouse, in the window's CSS pixels); closes any open popup first.
+ * The handle's `setSubmenuItems` does nothing once the popup has closed.
+ */
+export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: number, handlers: PopupHandlers): PopupMenu {
   openPopup?.dismiss();
   const before = focusIsNowhere() && pendingFocus ? pendingFocus : document.activeElement;
   pendingFocus = null;
@@ -131,6 +143,8 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
   let subList: HTMLElement | null = null;
   let subRows: HTMLElement[] = [];
   let shownParent: number | null = null;
+  /** The side of the parent the shown submenu opened on. */
+  let subSide: 'right' | 'left' = 'right';
   let hover: ReturnType<typeof setTimeout> | null = null;
   let hoverKind: 'open' | 'close' | null = null;
   const cancelHover = (): void => {
@@ -156,7 +170,15 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     showActiveRow(list, rows, model.activeItem);
     renderSubmenu();
   };
-  const rows = drawMenuRows(items, 'context-menu', 'context-menu', model, { render, apply });
+  const rows = drawMenuRows(model.items, 'context-menu', 'context-menu', model, { render, apply });
+  // The open submenu's rows drive the model's submenu state.
+  const subModel = {
+    get activeItem() {
+      return model.submenu?.active ?? null;
+    },
+    point: (index: number | null) => model.pointSubmenu(index),
+    activate: (index: number) => model.activateSubmenu(index),
+  };
   list.replaceChildren(...rows);
 
   /** Brings the submenu's list in line with the model: drawn, placed, its active row marked. */
@@ -175,7 +197,7 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     }
     if (!subList || shownParent !== sub.parent) {
       subList?.remove();
-      const parentItem = items[sub.parent];
+      const parentItem = model.items[sub.parent];
       const created = createMenuList('context-submenu', new Set(), () => {}, () => {});
       created.addEventListener('contextmenu', (event) => event.preventDefault());
       created.setAttribute('aria-label', parentItem?.kind === 'submenu' ? parentItem.label : '');
@@ -186,13 +208,6 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
         render();
       });
       created.addEventListener('pointerleave', () => later('close', closeHovered));
-      const subModel = {
-        get activeItem() {
-          return model.submenu?.active ?? null;
-        },
-        point: (index: number | null) => model.pointSubmenu(index),
-        activate: (index: number) => model.activateSubmenu(index),
-      };
       subRows = drawMenuRows(model.submenuItems, 'context-menu', 'context-submenu', subModel, { render, apply });
       created.replaceChildren(...subRows);
       document.body.appendChild(created);
@@ -219,10 +234,38 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     const parentList = list.getBoundingClientRect();
     const rowTop = parentRow?.getBoundingClientRect().top ?? parentList.top;
     let left = parentList.right - OVERLAP;
-    if (left + sub.offsetWidth > window.innerWidth - EDGE) left = parentList.left - sub.offsetWidth + OVERLAP;
+    subSide = 'right';
+    if (left + sub.offsetWidth > window.innerWidth - EDGE) {
+      left = parentList.left - sub.offsetWidth + OVERLAP;
+      subSide = 'left';
+    }
     sub.style.left = `${Math.max(0, left)}px`;
     // Level with its row (the list's padding above it), kept inside the window.
     sub.style.top = `${Math.max(0, Math.min(rowTop - 5, window.innerHeight - sub.offsetHeight - EDGE))}px`;
+  };
+
+  /**
+   * The shown submenu after its items changed: on the side it opened on, at its top; on the right
+   * its left edge stays, on the left its right edge stays next to the parent. Moved only as far
+   * as it takes to stay inside the window.
+   */
+  const replaceSubmenu = (sub: HTMLElement): void => {
+    const parentList = list.getBoundingClientRect();
+    const placed = sub.getBoundingClientRect();
+    const left = subSide === 'right' ? placed.left : parentList.left - sub.offsetWidth + OVERLAP;
+    sub.style.left = `${Math.max(0, Math.min(left, window.innerWidth - sub.offsetWidth - EDGE))}px`;
+    sub.style.top = `${Math.max(0, Math.min(placed.top, window.innerHeight - sub.offsetHeight - EDGE))}px`;
+  };
+
+  /** Replaces the items of the submenu at row `parent`; a shown submenu is redrawn in place. */
+  const setSubmenuItems = (parent: number, subItems: readonly PageMenuLeaf[]): void => {
+    if (!open) return;
+    model.setSubmenuItems(parent, subItems);
+    if (!subList || shownParent !== parent || model.submenu?.parent !== parent) return;
+    subRows = drawMenuRows(model.submenuItems, 'context-menu', 'context-submenu', subModel, { render, apply });
+    subList.replaceChildren(...subRows);
+    replaceSubmenu(subList);
+    render();
   };
 
   /** The pointer is on neither list: the submenu closes and no row stays active. */
@@ -240,8 +283,8 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
     if (model.submenu) later('close', closeHovered);
   });
   rows.forEach((row, index) => {
-    const item = items[index];
     row.addEventListener('pointerenter', () => {
+      const item = model.items[index];
       if (!item || item.kind === 'separator' || !item.enabled) {
         cancelPendingOpen(); // these rows leave a pending close alone
         return;
@@ -263,7 +306,7 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
         });
       }
     });
-    if (item?.kind === 'submenu') row.addEventListener('pointerleave', cancelPendingOpen);
+    if (model.items[index]?.kind === 'submenu') row.addEventListener('pointerleave', cancelPendingOpen);
   });
 
   window.addEventListener('pointerdown', pressed, true);
@@ -276,4 +319,10 @@ export function showPopupMenu(items: readonly PageMenuItem[], x: number, y: numb
   list.style.left = `${Math.max(0, Math.min(x, window.innerWidth - list.offsetWidth - EDGE))}px`;
   list.style.top = `${Math.max(0, Math.min(y, window.innerHeight - list.offsetHeight - EDGE))}px`;
   list.focus();
+  return {
+    get open() {
+      return open;
+    },
+    setSubmenuItems,
+  };
 }

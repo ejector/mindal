@@ -1,7 +1,17 @@
 // The sidebar's context menus (`src/renderer/context-menu.ts`): the item lists and the popup's state.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { PageMenuItem, PageMenuLeaf } from '../../src/preload/messages';
-import { CONTEXT_ITEM, PopupModel, ago, claudePick, claudeSubmenu, withTimeout, SESSION_MENU, WORKSPACE_MENU } from '../../src/renderer/context-menu';
+import {
+  CONTEXT_ITEM,
+  PopupModel,
+  ago,
+  claudePick,
+  claudeSubmenu,
+  fillClaudeSubmenu,
+  SESSION_MENU,
+  WORKSPACE_MENU,
+  type ClaudeRow,
+} from '../../src/renderer/context-menu';
 
 const item = (id: string, enabled = true): PageMenuLeaf => ({ kind: 'item', id, label: id, accelerator: null, enabled });
 const separator: PageMenuLeaf = { kind: 'separator' };
@@ -327,28 +337,168 @@ describe('Claude sessions submenu', () => {
   });
 });
 
-describe('withTimeout and claudePick', () => {
-  afterEach(() => vi.useRealTimers());
-  it('a fast answer wins and the timer is cleared', async () => {
-    vi.useFakeTimers();
-    expect(await withTimeout(Promise.resolve(['x']), 1500, [])).toEqual(['x']);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-  it('a rejection gives the fallback', async () => {
-    vi.useFakeTimers();
-    expect(await withTimeout(Promise.reject(new Error('no')), 1500, ['f'])).toEqual(['f']);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-  it('a slow answer gives the fallback', async () => {
-    vi.useFakeTimers();
-    const slow = new Promise<string[]>((resolve) => setTimeout(() => resolve(['late']), 5000));
-    const result = withTimeout(slow, 1500, []);
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(await result).toEqual([]);
-  });
+describe('claudePick', () => {
   it('claudePick extracts the id of a Claude pick only', () => {
     expect(claudePick('claude:abc')).toBe('abc');
     expect(claudePick(CONTEXT_ITEM.sessionRename)).toBeNull();
+    expect(claudePick(CONTEXT_ITEM.claudeLoading)).toBeNull();
     expect(claudePick(null)).toBeNull();
+  });
+});
+
+describe('Claude sessions loading', () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const NEW: PageMenuLeaf = { kind: 'item', id: CONTEXT_ITEM.claudeNew, label: 'New', accelerator: null, enabled: true };
+  const LOADING: PageMenuLeaf = { kind: 'item', id: CONTEXT_ITEM.claudeLoading, label: 'Loading…', accelerator: null, enabled: false };
+  const ROWS: ClaudeRow[] = [
+    { id: 'a1', title: 'First', mtime: now - 5 * 60_000 },
+    { id: 'b2', title: 'Second', mtime: now - 2 * 3600_000 },
+  ];
+  const rowItems = (rows: readonly ClaudeRow[]): PageMenuLeaf[] => {
+    const sub = claudeSubmenu(rows, now)[1];
+    return sub?.kind === 'submenu' ? sub.items : [];
+  };
+  /** A workspace menu with the loading submenu: 0..2 the workspace items, 3 a separator, 4 the submenu. */
+  const loadingMenu = (): PopupModel => new PopupModel([...WORKSPACE_MENU, ...claudeSubmenu(null, now)]);
+  const PARENT = WORKSPACE_MENU.length + 1;
+
+  it('while loading the submenu holds New, a separator and a disabled Loading…', () => {
+    expect(claudeSubmenu(null, now)).toEqual([
+      { kind: 'separator' },
+      { kind: 'submenu', label: 'Claude Sessions', enabled: true, items: [NEW, { kind: 'separator' }, LOADING] },
+    ]);
+  });
+
+  it('the model owns a copy of its items: the arrays it was given do not change', () => {
+    const given = [...WORKSPACE_MENU, ...claudeSubmenu(null, now)];
+    const model = new PopupModel(given);
+    model.setSubmenuItems(PARENT, rowItems(ROWS));
+    expect(given[PARENT]).toMatchObject({ items: [NEW, { kind: 'separator' }, LOADING] });
+    expect(model.items[PARENT]).toMatchObject({ kind: 'submenu', label: 'Claude Sessions', enabled: true, items: rowItems(ROWS) });
+  });
+
+  it('setSubmenuItems with the submenu closed replaces its items and leaves the main list alone', () => {
+    const model = loadingMenu();
+    model.point(1);
+    model.setSubmenuItems(PARENT, rowItems(ROWS));
+    expect(model.activeItem).toBe(1);
+    expect(model.submenu).toBeNull();
+    expect(model.items.slice(0, PARENT)).toEqual([...WORKSPACE_MENU, { kind: 'separator' }]);
+    model.openSubmenu(PARENT, true);
+    expect(model.submenuItems.map((i) => (i.kind === 'item' ? i.id : '-'))).toEqual([CONTEXT_ITEM.claudeNew, '-', 'claude:a1', 'claude:b2']);
+  });
+
+  it('setSubmenuItems on a row that is no submenu does nothing', () => {
+    const model = loadingMenu();
+    model.setSubmenuItems(0, rowItems(ROWS));
+    expect(model.items[0]).toEqual(WORKSPACE_MENU[0]);
+  });
+
+  it('an open submenu keeps New active when the rows arrive, and its keys and pointer work on the new rows', () => {
+    const model = loadingMenu();
+    model.openSubmenu(PARENT, true);
+    expect(model.submenu).toEqual({ parent: PARENT, active: 0 });
+    // Down skips the disabled Loading… row: New is the only row that can run.
+    model.key('ArrowDown');
+    expect(model.submenu?.active).toBe(0);
+    model.setSubmenuItems(PARENT, rowItems(ROWS));
+    expect(model.submenu).toEqual({ parent: PARENT, active: 0 });
+    expect(model.activeItem).toBe(PARENT);
+    model.key('ArrowDown');
+    expect(model.submenu?.active).toBe(2);
+    model.key('End');
+    expect(model.submenu?.active).toBe(3);
+    model.pointSubmenu(2);
+    expect(model.submenu?.active).toBe(2);
+    expect(model.key('Enter')).toEqual({ kind: 'run', id: 'claude:a1' });
+  });
+
+  it('an open submenu with no row active stays with none', () => {
+    const model = loadingMenu();
+    model.openSubmenu(PARENT, false);
+    model.pointSubmenu(2); // Loading… is disabled: nothing active
+    expect(model.submenu?.active).toBeNull();
+    model.setSubmenuItems(PARENT, rowItems(ROWS));
+    expect(model.submenu).toEqual({ parent: PARENT, active: null });
+    expect(model.activateSubmenu(3)).toEqual({ kind: 'run', id: 'claude:b2' });
+  });
+
+  it('an active row that is gone or no longer runs becomes none', () => {
+    const model = new PopupModel([...WORKSPACE_MENU, ...claudeSubmenu(ROWS, now)]);
+    model.openSubmenu(PARENT, true);
+    model.key('End');
+    expect(model.submenu?.active).toBe(3);
+    model.setSubmenuItems(PARENT, rowItems([]));
+    expect(model.submenu).toEqual({ parent: PARENT, active: null });
+    expect(model.submenuItems).toEqual([NEW]);
+    model.key('ArrowDown');
+    expect(model.submenu?.active).toBe(0);
+    // A row index that now names a separator or a disabled row does not stay active either.
+    model.setSubmenuItems(PARENT, rowItems(ROWS));
+    model.key('End');
+    model.setSubmenuItems(PARENT, [NEW, { kind: 'separator' }, LOADING, { ...LOADING, id: 'x' }]);
+    expect(model.submenu?.active).toBeNull();
+  });
+
+  /** A fake open menu that records what it is given. */
+  const fakeMenu = (): { open: boolean; calls: [number, readonly PageMenuLeaf[]][]; setSubmenuItems(p: number, i: readonly PageMenuLeaf[]): void } => {
+    const menu = {
+      open: true,
+      calls: [] as [number, readonly PageMenuLeaf[]][],
+      setSubmenuItems(parent: number, items: readonly PageMenuLeaf[]) {
+        menu.calls.push([parent, items]);
+      },
+    };
+    return menu;
+  };
+
+  it('fillClaudeSubmenu puts the rows into the submenu once the listing arrives', async () => {
+    const menu = fakeMenu();
+    let answer!: (rows: ClaudeRow[]) => void;
+    const done = fillClaudeSubmenu(new Promise((resolve) => (answer = resolve)), menu, PARENT, () => now);
+    await Promise.resolve();
+    expect(menu.calls).toEqual([]);
+    answer(ROWS);
+    await done;
+    expect(menu.calls).toEqual([[PARENT, rowItems(ROWS)]]);
+  });
+
+  it('fillClaudeSubmenu with no rows or a failed listing leaves only New', async () => {
+    for (const listing of [Promise.resolve([]), Promise.reject(new Error('no'))]) {
+      const menu = fakeMenu();
+      await fillClaudeSubmenu(listing, menu, PARENT, () => now);
+      expect(menu.calls).toEqual([[PARENT, [NEW]]]);
+    }
+  });
+
+  it('fillClaudeSubmenu does nothing when the menu closed before the listing settled', async () => {
+    for (const settle of ['resolve', 'reject'] as const) {
+      const menu = fakeMenu();
+      let answer!: (rows: ClaudeRow[]) => void;
+      let fail!: (error: Error) => void;
+      const done = fillClaudeSubmenu(
+        new Promise((resolve, reject) => {
+          answer = resolve;
+          fail = reject;
+        }),
+        menu,
+        PARENT,
+        () => now,
+      );
+      menu.open = false;
+      if (settle === 'resolve') answer(ROWS);
+      else fail(new Error('no'));
+      await done;
+      expect(menu.calls).toEqual([]);
+    }
+  });
+
+  it('fillClaudeSubmenu dates the rows when they arrive', async () => {
+    const menu = fakeMenu();
+    let clock = now - 3600_000;
+    const done = fillClaudeSubmenu(Promise.resolve(ROWS), menu, PARENT, () => clock);
+    clock = now;
+    await done;
+    expect(menu.calls[0]?.[1]).toEqual(rowItems(ROWS));
   });
 });
