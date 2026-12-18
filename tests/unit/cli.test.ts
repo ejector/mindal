@@ -719,8 +719,9 @@ describe('routed background reports (status set --hook, bar report)', () => {
     }
     const given = await runRouted(['status', 'set', 's_named', 'working', '--hook', '--msg', 'testing'], input, {});
     await given.run;
-    for (const [method, params] of given.calls) {
-      if (method !== 'session.setStatus') continue;
+    const givenCalls = given.calls.filter(([method]) => method === 'session.setStatus');
+    expect(givenCalls).toHaveLength(3);
+    for (const [, params] of givenCalls) {
       expect(params).toMatchObject({ state: 'working', msg: 'testing' });
       expect(params).not.toHaveProperty('keepMsg');
     }
