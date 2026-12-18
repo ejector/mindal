@@ -1,0 +1,119 @@
+# Activity line
+
+## Specification
+
+### Goal
+The user sees what each agent is busy with in the sidebar, without hovering: a session's status message shows as a short dim line under the session's name.
+
+### Requirements
+- A session's status message (`mindal status set <s> <state> --msg <text>`, `session.setStatus`'s `msg`) shows as a dim line under the session's name in its sidebar row, in the place of the terminal-title line: while a message is shown the row shows the message, not the title; without one, the title shows as today. The row keeps two lines at most.
+- The line is one line: a long message is cut to the row's width with an ellipsis, line breaks show as spaces. The full message stays readable on hover (the status badge's tooltip `state: msg`, as today).
+- The line shows the session's own message, never a hidden descendant's (a folded row's badge still shows a descendant's blocked/done, as today).
+- The line shows for every state but `idle`; an `idle` status has no line.
+- When the line goes:
+  - a `status set` without `--msg` (not from a hook), or with `--msg ''`, clears it;
+  - the user opening a `done` session, or an agent writing or pressing keys into it, clears it (the status goes back to `idle`, as today);
+  - the user opening a `blocked` session (to answer a permission prompt or a question), or an agent writing or pressing keys into it (an orchestrator answering its helper), hides the line, since the status goes back to `idle` as today, but Mindal keeps the message aside: the next hook `working` or `blocked` report without `--msg` shows it again. Such a reset of a `blocked` session without a message leaves an already kept message as it is (the hooks report one permission prompt twice, and a session the user watches is reset after each). Anything that would clear the line (above and below) drops the kept message too;
+  - Claude Code's hooks (`status set … --hook` without `--msg`) keep the current message while the session goes on working or gets blocked, and clear it when they move the session to `done` from another state (the turn ended) or report `idle` (the Claude session ended; a message kept aside is dropped too, never brought back by a later Claude session);
+  - the message is never saved: after a restart sessions start `idle` without one (as today).
+- Claude Code's hooks do not fill the line themselves: only the agent (or any program) sets it with `--msg`, as agterm's `session info` line is set only by the agent. The hook commands `mindal setup claude` writes stay the same, so nobody needs to run it again.
+- The skill (`src/cli/skill.md`) tells agents to set a short message (a few words, e.g. `--msg "running the tests"`) with `working` while they work and to change it at each step, says when the line goes (so an agent knows the hooks keep it, also across a permission prompt the user answers, and that it need not re-send it with each hook), and that `session list` (its STATUS column, `status.msg` with `--json`) reads it back.
+- `status set`'s help, the README's CLI table, `ARCHITECTURE.md` and `AGENTS.md` describe the new behaviour; `session list`'s output (`state: msg`) and `--json` output stay unchanged.
+
+### Out of scope
+- A separate activity command or field next to the status message (agterm's `session info` with markdown, colours and `--hide-after`).
+- Hooks writing the current tool or step into the line.
+- A setting to hide the line.
+- The other features of docs/plans/2026-12-19-next-version.md.
+
+### Acceptance criteria
+- `mindal status set <s> working --msg "running the tests"` makes the session's row show `running the tests` as a dim line under its name, without hovering (E2E, screenshot).
+- A message longer than the row is cut with an ellipsis on one line, and the row's height does not grow (E2E).
+- A session whose terminal set a title shows the message instead of the title while the message is set, and the title again after the message goes (E2E).
+- `status set <s> working` without `--msg` clears the line; `status set <s> idle --msg x` shows no line (E2E or unit).
+- A `working --hook` report without `--msg` keeps the message; a `blocked --hook` keeps it; a `done --hook` or `idle --hook` from `working` clears it (integration test of the hook commands as Claude Code runs them).
+- Opening a `done` session with a message clears the line (E2E).
+- Opening a `blocked` session with a message hides the line; a following `working --hook` report without `--msg` shows the same message again (unit and E2E or integration).
+- Two `blocked --hook` reports with the session seen after each, then a `working --hook` report, show the message again; an agent's `session press` into a `blocked` session, then a `working --hook` report, shows it again (unit).
+- A folded parent row does not show a hidden child's message under its own name (unit or E2E).
+- `src/cli/skill.md` tells agents to set a short `--msg` while working, and `mindal skill show` prints it.
+- `npm run typecheck`, `npm test` and `npm run test:e2e` pass.
+
+## Architecture
+
+### Components and changes
+
+1. **Model (`src/core/model.ts`)**: the message rules.
+   - `setStatus(params)` takes a new optional boolean `keepMsg` (checked: anything but a boolean or absent is `invalid_params`). The new message is:
+     - `msg` when given (as today, `''` included);
+     - otherwise, with `keepMsg: true`: for `idle`, `null`; for `done`, the current `status.msg` when the previous state is `done` too, else `null`; for `working`, `blocked` and `error`, the current `status.msg`, or when that is `null` the message kept aside for the session (below);
+     - otherwise (`keepMsg` absent or false): `null`, as today.
+   - A private `keptMsg: Map<SessionId, string>`: `resetSeen` (from `markSeen` or `agentInput`) of a `blocked` session puts its message there when it has one (a `blocked` session without a message leaves an entry already there), before it sets `{idle, msg: null}`. `resetSeen` of a `done` session, every `setStatus` (after computing the new message) and the session's close delete the entry. So the kept message is used by the next `keepMsg` report (`working` or `blocked`), and dropped by anything else that sets the status.
+   - The rule is a pure exported function `nextStatusMsg(prev: SessionStatus, kept: string | null, state, msg: string | undefined, keepMsg: boolean): string | null` in `model.ts` (unit-tested directly and through `Model`).
+   - `status.msg` stays what the wire carries (`session.status`, `session.list`, `--json`), unchanged in shape; the kept message never shows there.
+2. **Core dispatch (`src/core/core.ts`)**: nothing new; `session.setStatus` already passes all params to `model.setStatus` (routed background reports too).
+3. **CLI (`src/cli/main.ts`, `status set`)**: in the `--hook` path, when `--msg` is not given, every `session.setStatus` call carries `keepMsg: true`. The plain path is unchanged. The help text (`details`) and the `--msg` option's help say what keeps and clears the message. The hook commands in `setup-claude.ts` stay byte for byte the same.
+4. **Renderer**:
+   - New DOM-free module `src/renderer/activity.ts`: `activityText(status: SessionStatus): string` — `''` for `idle`, a null or blank message; otherwise the message with every run of whitespace (line breaks included) turned into one space, trimmed.
+   - `sidebar.ts`: a new `<span class="session-activity">` after `.session-title` in `.session-text`, part of `SessionItem` (`activity`). `renderSession` sets its text from `activityText(session.status)` (the session's own status, not `tree.status`) and toggles the row class `has-activity`. The row's `title` tooltip stays `name — title`; the badge tooltip stays `state: msg` (from `tree.status`, as today).
+   - `styles.css`: `.session-activity` like `.session-title` (11px, `--text-dim`, `nowrap`, `overflow: hidden`, `text-overflow: ellipsis`), hidden when empty; `.session.has-activity .session-title { display: none }`. So a row has the name and at most one dim line; a long message ends in `…`.
+5. **Docs**:
+   - `src/cli/skill.md` §Statuses: set a short message (a few words) with `working` while working and at each step; the line under the session's name shows it; the hooks keep it while you work and across a permission prompt the user answers; it goes at the end of your turn (`done`), on `idle`, on a `status set` without `--msg`, when the user opens a `done` session; `session list` (STATUS) and `session list --json` (`status.msg`) read it back.
+   - `README.md` CLI table row of `status set`; `ARCHITECTURE.md` (the sidebar row, `session.setStatus`'s `keepMsg`, the hook's message rule, `activity.ts`); `AGENTS.md` (link to this plan, `activity.ts` in the source layout and the DOM-free module list, the E2E note).
+6. **Tests**:
+   - Unit: `tests/unit/model.test.ts` (the rule through `Model`: keep, clear on `done`/`idle` from another state, keep on `done` from `done`, kept aside after `markSeen` or `agentInput` of `blocked` and brought back by a `working` or `blocked` keepMsg report, kept across two `blocked` reports each followed by `markSeen`, `blocked` seen then `idle --hook` then `working --hook` gives no message, dropped by a plain set and by `markSeen`/`agentInput` of `done`, `invalid_params` for a non-boolean `keepMsg`); `tests/unit/activity.test.ts` (`activityText`).
+   - Integration: `tests/integration/claude-hooks.test.ts`: the installed hook commands run as Claude Code runs them (`sh -c`, `claudeEnv()`), after a plain `status set working --msg`: `working`/`blocked` hooks keep it, `done`/`idle` hooks clear it; `markSeen` of a blocked session then a `working` hook brings it back.
+   - E2E: new `tests/e2e/activity-line.spec.ts` with `mindal()`: the line shows the message under the name (screenshot `activity-line.png`); a long message is one line with an ellipsis (`scrollWidth > clientWidth`) and the row's height equals a row with a short message; a title set by the shell (`printf '\e]0;…\a'`) is hidden while the message shows and back after `status set … working`; `idle --msg` shows no line; opening a `done` session clears the line; opening a `blocked` session hides it and `status set … working --hook` (under `claudeEnv()`) brings it back; a folded parent does not show its child's message. Existing `lock-status.spec.ts` keeps passing.
+
+### Data flow
+`mindal status set <s> working --msg X` → `session.setStatus {msg: X}` → Model sets `status.msg` → `session.status` event → renderer state → sidebar row's `.session-activity` = X, `.session-title` hidden.
+Hook `status set "$MINDAL_SESSION_ID" working --hook` → `session.setStatus {keepMsg: true}` → Model keeps X (or brings back the kept one) → same path.
+Window opens a `blocked` session (`session.markSeen`) or an agent writes into it (`agentInput`) → Model keeps X aside, status `{idle, null}` → line hidden.
+
+### Project's user
+- PROJECT_USER: a person using the Mindal app who runs several agents (mostly Claude Code) in sidebar sessions, plus the agents themselves, which report through the `mindal` CLI and the skill.
+- USER_FACING: yes
+
+## Tasks
+
+### Task 1: The message rules in the Model
+- [ ] `src/core/model.ts`: export `nextStatusMsg(prev, kept, state, msg, keepMsg)` with the rule of the architecture (given `msg` wins; with `keepMsg`: `idle` gives `null`, `done` keeps the current message only when the previous state is `done`, `working`/`blocked`/`error` keep the current message or the kept one when there is none; no `keepMsg` gives `null`)
+- [ ] `Model.setStatus`: accept the optional boolean `keepMsg` (`invalid_params` for anything else), compute the message with `nextStatusMsg`, delete the session's kept message
+- [ ] A private `keptMsg` map: `resetSeen` of a `blocked` session with a message keeps it there (without a message it leaves the entry); `resetSeen` of a `done` session and the session's close delete the entry; nothing of it shows in `status`, `session.list` or events
+- [ ] Unit tests in `tests/unit/model.test.ts` for every case of the architecture's unit-test list (keep, clear on `done`/`idle` from another state, keep on `done` from `done`, kept aside by `markSeen`/`agentInput` of `blocked` and brought back by a `working` or `blocked` keepMsg report, kept across two `blocked` reports each followed by `markSeen`, `blocked` seen then `idle --hook` then `working --hook` gives no message, dropped by a plain set and by `markSeen`/`agentInput` of `done`, `invalid_params` for a non-boolean `keepMsg`)
+- [ ] `ARCHITECTURE.md`: `session.setStatus`'s `keepMsg` and the message rule (where the protocol and the statuses are described)
+
+### Task 2: Hooks keep the message (user-facing)
+- [ ] `src/cli/main.ts` `status set`: in the `--hook` path, when `--msg` is not given, every `session.setStatus` call carries `keepMsg: true` (routed background reports too); the plain path is unchanged; `setup-claude.ts`'s hook commands stay the same
+- [ ] `status set`'s help (`details`, the `--msg` option's help): what keeps and what clears the message, and that the sidebar shows it under the session's name
+- [ ] `README.md`: the `status set` row of the CLI table mentions the line under the session's name
+- [ ] Integration tests in `tests/integration/claude-hooks.test.ts`: the installed hook commands run as Claude Code runs them (`sh -c`, `claudeEnv()`), after a plain `status set working --msg`: the `working` and `blocked` hooks keep the message, the `done` and `idle` hooks clear it; after `session.markSeen` of a blocked session, a `working` hook brings it back
+- [ ] `ARCHITECTURE.md`: the CLI table and the hook flow say `--hook` sends `keepMsg`
+
+### Task 3: The activity line in the sidebar (user-facing)
+- [ ] `src/renderer/activity.ts` (no DOM): `activityText(status)` — `''` for `idle` and a null or blank message, otherwise the message with each run of whitespace turned into one space, trimmed; unit tests in `tests/unit/activity.test.ts`
+- [ ] `src/renderer/sidebar.ts`: a `.session-activity` span after `.session-title` (in `SessionItem`), its text from `activityText(session.status)` (the session's own status, not `tree.status`), the row class `has-activity`; tooltips unchanged
+- [ ] `src/renderer/styles.css`: `.session-activity` like `.session-title` (11px, `--text-dim`, one line, ellipsis), hidden when empty; `.session.has-activity .session-title` hidden
+- [ ] E2E `tests/e2e/activity-line.spec.ts`: the message under the name (screenshot `activity-line.png` in `test-results/screenshots/`); a long message on one line with an ellipsis and the same row height as a short one; a title set by the shell hidden while the message shows and back after `status set … working`; `idle --msg` shows no line; opening a `done` session clears the line; opening a `blocked` session hides it and a `working --hook` report (under `claudeEnv()`) brings it back; a folded parent does not show its child's message; `tests/e2e/lock-status.spec.ts` still passes
+- [ ] `ARCHITECTURE.md` (the sidebar row, `activity.ts`) and `AGENTS.md` (`activity.ts` in the source layout and in the list of DOM-free renderer modules tested without Electron, a note on the activity-line E2E)
+
+### Task 4: The skill and the plan link (user-facing)
+- [ ] `src/cli/skill.md` §Statuses: set a short message (a few words, e.g. `--msg "running the tests"`) with `working` while working and change it at each step; the line under the session's name shows it; the hooks keep it while you work and across a permission prompt answered by the user or an orchestrator, so it need not be re-sent; it goes at the end of the turn (`done`), on `idle`, on a `status set` without `--msg`, when the user opens a `done` session; `session list` (STATUS) and `session list --json` (`status.msg`) read it back
+- [ ] A test that `mindal skill show` prints the new text (e.g. in `tests/unit/` next to `skill-bar.test.ts`)
+- [ ] `AGENTS.md`: link to `docs/plans/2026-12-19-activity-line.md` in the plan list
+- [ ] Run `npm run typecheck`, `npm test` and `npm run test:e2e`; look at the screenshots
+
+## Decisions
+
+- The activity line is the status message (`status.msg`), not a separate field or command. Why: the task asks to show the existing `--msg`; agterm's separate `session info` (markdown, colours, `--hide-after`) is more than the task needs.
+- The message takes the place of the terminal-title line while it is shown; the title shows again when the message goes, and stays in the row's tooltip. Why: the row already has a dim second line (the title); a third line would change every row's height and layout.
+- The line comes from the session's own message, never from a folded row's hidden descendant. Why: the line says what this session is doing; the badge already carries the descendant's blocked/done.
+- No line for `idle`. Why: the badge shows nothing for `idle` either, and `idle` means no activity.
+- A `status set --hook` without `--msg` keeps the current message (a new internal `keepMsg` of `session.setStatus`), except a move to `done` from another state and any `idle`, which clear it (a hook `idle` never brings back a kept message, so a later Claude session in the same terminal starts without the old one); a plain `status set` without `--msg` clears it as before. Why: the PostToolUse hook of the very Bash call that sets the message would otherwise wipe it at once; `done` and `idle` from a hook mean the turn or the Claude session ended, and so did the activity.
+- Opening a `blocked` session or an agent's input into it hides the line (the status goes back to `idle`, as before) but keeps the message aside; the next `working` or `blocked` hook report without `--msg` shows it again, and a reset of a `blocked` session without a message leaves the kept one. Opening a `done` session or an agent's input into it clears the message. Why: `blocked` means the turn goes on after the answer (from the user or an orchestrator), and the hooks report one permission prompt twice while a watched session is reset after each; `done` means the turn ended.
+- Claude Code's hooks do not fill the line (no tool names, prompts or notification texts); the installed hook commands stay the same. Why: like agterm, whose bundled hooks never write its activity line; no `setup claude` rerun is needed.
+- The message is never saved across a restart. Why: like agterm's activity line; statuses already start `idle` after a restart.
+- Not done: when the user stops a turn with Esc, or denies a permission prompt and Claude waits for input, Claude Code sends no Stop hook, so the session stays `working` and the next prompt's `working` hook keeps the old message until the agent sets a new one. Why: beyond the task; the working badge has the same limit today.
+- Not done: an exited session keeps its last status and so its message, dimmed with the rest of the row. Why: beyond the task; exited sessions keep their status today.
+- Not done: `--msg ''` stores `''`, not `null`, so `--json` shows `"msg": ""`; the line is cleared all the same. Why: beyond the task; the wire output stays as it is.
+- With `keepMsg`, an `error` report keeps or brings back the message like `working`. Why: no installed hook reports `error`; a hook-style report of it is still activity of the same turn.
