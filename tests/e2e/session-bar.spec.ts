@@ -510,7 +510,10 @@ test('a graphic meter is a track filled to its value, as long as the text meter;
   expect(await fillWidth(window, empty!, yellow)).toBe(0);
   const oneFill = await fillWidth(window, one!, yellow);
   const eightFill = await fillWidth(window, eight!, yellow);
-  expect(oneFill).toBeGreaterThanOrEqual(2);
+  // The 2 px sliver: at a device pixel ratio of 1 (Linux CI) on a fractional x its ends are
+  // antialiased and not counted, so only 1 whole pixel may show.
+  const ratio = await window.evaluate(() => devicePixelRatio);
+  expect(oneFill).toBeGreaterThanOrEqual(ratio >= 2 ? 2 : 1);
   expect(oneFill).toBeLessThan(eightFill);
   await screenshot(window, 'session-bar-graphic-meters');
 });
@@ -520,7 +523,8 @@ test('the default line with meter style: graphic in a narrow window is cut at th
   const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
   const bar = window.locator('.session-bar:visible');
-  const template = readFileSync(join(__dirname, '..', '..', 'src', 'cli', 'bar-default.txt'), 'utf8');
+  // A Windows checkout may give the file CRLF line ends.
+  const template = readFileSync(join(__dirname, '..', '..', 'src', 'cli', 'bar-default.txt'), 'utf8').replace(/\r\n/g, '\n');
   expect(template).toContain('\nmeter style: text\n');
   writeFileSync(join(dataDir, 'bar.txt'), template.replace('\nmeter style: text\n', '\nmeter style: graphic\n'));
   const now = Math.floor(Date.now() / 1000);

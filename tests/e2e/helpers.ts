@@ -41,6 +41,11 @@ export const PROMPT = windows ? 'PS [^\\n]*> ?' : '\\$ ';
 export const PROMPT_READ = windows ? 'PS [^\\n]*>' : '\\$';
 /** A terminal text that ends with the prompt. */
 export const PROMPT_AT_END = new RegExp(`${PROMPT}$`);
+/**
+ * A terminal text that ends with the prompt, which a narrow terminal (a split pane) may wrap:
+ * on Windows pwsh's long `PS <folder>> ` takes several rows (a folder holds no `>`).
+ */
+export const PROMPT_AT_END_WRAPPED = windows ? /PS [^>]*> ?$/ : PROMPT_AT_END;
 
 /** `text` as a RegExp source that matches it literally. */
 export function literal(text: string): string {
@@ -267,6 +272,7 @@ export async function readySelectedSession(launch: LaunchedApp): Promise<string>
   await expect(launch.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
   const id = await selectedSession(launch.window);
   expect(id).toMatch(/^s_/);
-  await expectTerminalText(launch.window, id!, PROMPT_AT_END, windows ? 20_000 : 10_000);
+  // The selected session may be a narrow split pane (after a relaunch): its prompt may wrap.
+  await expectTerminalText(launch.window, id!, PROMPT_AT_END_WRAPPED, windows ? 20_000 : 10_000);
   return id!;
 }

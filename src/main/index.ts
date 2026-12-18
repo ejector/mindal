@@ -126,12 +126,14 @@ function reveal(window: BrowserWindow): void {
 /**
  * `mindal session select`: the window selects the session (unfolding the sessions above it). A
  * hidden or minimized window is shown without the focus (`showInactive`), so an agent does not
- * take it from the app the user works in.
+ * take it from the app the user works in. On Linux `showInactive` leaves a minimized window
+ * minimized: it is restored first.
  */
 function selectInWindow(session: SessionId): void {
   const window = mainWindow;
   if (quitting || !window || window.isDestroyed()) throw new MindalError('no_window', 'Mindal has no window');
   const shown = !window.isVisible() || window.isMinimized();
+  if (shown && process.platform === 'linux' && window.isMinimized()) window.restore();
   if (shown) window.showInactive();
   sendSelect(window, { session, shown });
 }

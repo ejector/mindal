@@ -13,6 +13,7 @@ import {
   mindal,
   PROMPT_AT_END,
   readySelectedSession,
+  selectedSession,
   removeTempDir,
   screenshot,
   tempDir,
@@ -71,10 +72,18 @@ function prepare(enabled: boolean, commands?: string): Prepared {
   };
 }
 
-async function launch(p: Prepared): Promise<{ app: LaunchedApp; session: string }> {
+/**
+ * Launches the app over the prepared data folder: its selected session. Only the first launch
+ * waits for the shell's prompt: after a restart the saved line may be typed right after it, so
+ * the terminal may never end with a bare prompt (the tests wait for what they expect instead).
+ */
+async function launch(p: Prepared, first = false): Promise<{ app: LaunchedApp; session: string }> {
   launched = await launchApp({ dataDir: p.dataDir, env: p.env });
-  const session = await readySelectedSession(launched);
-  return { app: launched, session };
+  if (first) return { app: launched, session: await readySelectedSession(launched) };
+  await expect(launched.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
+  const session = await selectedSession(launched.window);
+  expect(session).toMatch(/^s_/);
+  return { app: launched, session: session! };
 }
 
 async function quit(app: LaunchedApp): Promise<void> {
@@ -114,7 +123,7 @@ async function sinceRestart(app: LaunchedApp, session: string): Promise<string> 
 
 /** The first run: types `line` (a program that keeps running) and waits until the app saved it. */
 async function runFirst(p: Prepared, line: string, marker: RegExp): Promise<{ app: LaunchedApp; session: string }> {
-  const first = await launch(p);
+  const first = await launch(p, true);
   await typeCommand(first.app, line);
   await expectTerminalText(first.app.window, first.session, marker);
   return first;
