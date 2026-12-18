@@ -35,7 +35,7 @@ test('app.openSettings opens one settings window, whose page main answers', asyn
   await openSettings(window);
   const page = await settingsPage(launched);
   // The page's request (`app.settings`) is answered: it shows the file's path.
-  await expect(page.locator('#settings')).toHaveText(join(dataDir, 'settings.yaml'));
+  await expect(page.locator('#settings-path')).toHaveText(join(dataDir, 'settings.yaml'));
   expect(await settingsWindowCount(launched)).toBe(1);
 
   // A second open brings the same window forward: a minimized one comes back, with the focus.
@@ -49,7 +49,7 @@ test('app.openSettings opens one settings window, whose page main answers', asyn
   await openSettings(window);
   await expect.poll(settingsState).toEqual({ visible: true, minimized: false, focused: true });
   expect(await settingsWindowCount(launched)).toBe(1);
-  await screenshot(page, 'settings-window-placeholder');
+  await screenshot(page, 'settings-window-open');
 
   // Closed, it is gone (not hidden); the next open makes a new one.
   await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Settings')?.close());

@@ -1,0 +1,241 @@
+/* The settings window: the sidebar's dark colours and font (src/renderer/styles.css), the
+   settings in groups, a field each: its label, description, control and error line. */
+:root {
+  color-scheme: dark;
+  --bg: #252526;
+  --input-bg: #1e1e1e;
+  --input-border: #3c3c3c;
+  --border: #333;
+  --text: #ccc;
+  --text-strong: #e7e7e7;
+  --text-dim: #8a8a8a;
+  --hover: #2a2d2e;
+  --accent: #3794ff;
+  --error: #f14c4c;
+  --button-bg: #0e639c;
+  --button-hover: #1177bb;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#settings {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 14px 24px 28px;
+}
+
+/* The file: its path, the button that opens it, the problems about no one setting. */
+.settings-file {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-file-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: Menlo, Monaco, Consolas, 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
+  color: var(--text-dim);
+  user-select: text;
+}
+
+button.settings-open {
+  flex: none;
+  padding: 4px 12px;
+  border: none;
+  border-radius: 2px;
+  background: var(--button-bg);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.settings-open:hover {
+  background: var(--button-hover);
+}
+
+button.settings-open:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings-open-error,
+.field-error {
+  color: var(--error);
+  font-size: 12px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.settings-open-error:empty,
+.field-error:empty,
+.settings-problems:empty {
+  display: none;
+}
+
+.settings-open-error {
+  margin-top: 6px;
+}
+
+.settings-problems {
+  margin: 10px 0 0;
+  padding: 8px 10px 8px 26px;
+  border-left: 2px solid var(--error);
+  background: color-mix(in srgb, var(--error) 8%, var(--bg));
+  color: var(--error);
+  font-size: 12px;
+  user-select: text;
+}
+
+/* A group: its heading, then its fields. */
+.settings-group {
+  padding-top: 18px;
+}
+
+.settings-group-title {
+  margin: 0 0 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.field {
+  padding: 10px 8px 10px 10px;
+  border-left: 2px solid transparent;
+}
+
+.field:hover {
+  background: var(--hover);
+}
+
+.field.invalid {
+  border-left-color: var(--error);
+}
+
+.field-label {
+  display: block;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.field-description {
+  color: var(--text-dim);
+}
+
+.field-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 6px;
+}
+
+.field-input,
+.field-select {
+  box-sizing: border-box;
+  height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--input-border);
+  border-radius: 2px;
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.field-input {
+  flex: 1;
+  min-width: 0;
+  max-width: 440px;
+}
+
+.field-input:focus,
+.field-select:focus {
+  border-color: var(--accent);
+}
+
+.field.invalid .field-input {
+  border-color: var(--error);
+}
+
+.field-input.field-number {
+  flex: none;
+  width: 72px;
+}
+
+.field-input.field-hex {
+  flex: none;
+  width: 96px;
+  font-family: Menlo, Monaco, Consolas, 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
+}
+
+.field-select {
+  min-width: 180px;
+}
+
+.field-range {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.field-color {
+  flex: none;
+  width: 36px;
+  height: 26px;
+  padding: 1px;
+  border: 1px solid var(--input-border);
+  border-radius: 2px;
+  background: var(--input-bg);
+  cursor: pointer;
+}
+
+.field-color::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+.field-color::-webkit-color-swatch {
+  border: none;
+  border-radius: 1px;
+}
+
+.field-color:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.field-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.field-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.field-check .field-description {
+  color: var(--text);
+}
+
+.field-error {
+  margin-top: 6px;
+}

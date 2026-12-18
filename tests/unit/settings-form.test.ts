@@ -1,0 +1,193 @@
+// The settings window's form (`src/renderer/settings-form.ts`): its fields, a value as a field
+// shows it, a field's input as `app.setSetting` takes it, problems by key, the theme list.
+import { describe, expect, it } from 'vitest';
+import { sameValue, SETTINGS } from '../../src/core/settings-table';
+import {
+  FORM_FIELDS,
+  fieldText,
+  fullHex,
+  problemsByKey,
+  SETTINGS_FORM,
+  themeChoices,
+  valueText,
+  type FieldInput,
+  type FormField,
+} from '../../src/renderer/settings-form';
+
+function field(key: string): FormField {
+  const found = FORM_FIELDS.find((f) => f.key === key);
+  if (!found) throw new Error(`no field ${key}`);
+  return found;
+}
+
+/** What the page's control would hold for a field showing `text`. */
+function inputFor(f: FormField, text: string): FieldInput {
+  if (f.kind === 'checkbox') return text === 'true';
+  if (f.kind === 'statuses') return text === '' ? [] : text.split(', ');
+  return text;
+}
+
+describe('SETTINGS_FORM', () => {
+  it('has the groups in order', () => {
+    expect(SETTINGS_FORM.map((g) => g.title)).toEqual(['Terminal', 'Session bar', 'Notifications', 'Restore']);
+    expect(SETTINGS_FORM.map((g) => g.fields.map((f) => f.key))).toEqual([
+      ['terminal.font-family', 'terminal.font-size', 'terminal.theme'],
+      ['bar.height', 'bar.font-size', 'bar.color'],
+      ['notifications.statuses', 'notifications.sound'],
+      ['restore.enabled', 'restore.commands'],
+    ]);
+  });
+
+  it('has exactly one field for every setting, with its spec', () => {
+    for (const spec of SETTINGS) {
+      const fields = FORM_FIELDS.filter((f) => f.key === spec.key);
+      expect(fields, spec.key).toHaveLength(1);
+      expect(fields[0]!.spec).toBe(spec);
+    }
+    expect(FORM_FIELDS).toHaveLength(SETTINGS.length);
+  });
+
+  it('gives each field a label, a description and the control of its kind', () => {
+    for (const f of FORM_FIELDS) {
+      expect(f.label, f.key).not.toBe('');
+      expect(f.description, f.key).not.toBe('');
+    }
+    expect(FORM_FIELDS.map((f) => [f.key, f.kind])).toEqual([
+      ['terminal.font-family', 'text'],
+      ['terminal.font-size', 'number'],
+      ['terminal.theme', 'theme'],
+      ['bar.height', 'number'],
+      ['bar.font-size', 'number'],
+      ['bar.color', 'color'],
+      ['notifications.statuses', 'statuses'],
+      ['notifications.sound', 'checkbox'],
+      ['restore.enabled', 'checkbox'],
+      ['restore.commands', 'text'],
+    ]);
+  });
+
+  it('shows the range of number and colour fields', () => {
+    expect(field('bar.height').range).toBe('20–48 px');
+    expect(field('bar.font-size').range).toBe('9–20 px');
+    expect(field('terminal.font-size').range).toBe('6–48 px');
+    expect(field('bar.color').range).toBe('#rgb or #rrggbb');
+    expect(field('terminal.theme').range).toBeNull();
+    // Number fields have their limits for the input's min and max.
+    for (const f of FORM_FIELDS.filter((f) => f.kind === 'number')) {
+      expect(f.spec.min, f.key).toBeTypeOf('number');
+      expect(f.spec.max, f.key).toBeTypeOf('number');
+    }
+  });
+});
+
+describe('fieldText', () => {
+  it('shows numbers, booleans and strings as text', () => {
+    expect(fieldText(field('bar.height'), 28)).toBe('28');
+    expect(fieldText(field('notifications.sound'), true)).toBe('true');
+    expect(fieldText(field('terminal.theme'), 'light')).toBe('light');
+    expect(fieldText(field('terminal.font-family'), '"Fira Code", monospace')).toBe('"Fira Code", monospace');
+  });
+
+  it('shows a list as `a, b` and the empty list as nothing', () => {
+    expect(fieldText(field('restore.commands'), ['claude', 'ssh'])).toBe('claude, ssh');
+    expect(fieldText(field('restore.commands'), [])).toBe('');
+    expect(fieldText(field('notifications.statuses'), ['blocked', 'done'])).toBe('blocked, done');
+  });
+
+  it('shows a colour as #rrggbb, the colour picker’s form', () => {
+    expect(fieldText(field('bar.color'), '#fff')).toBe('#ffffff');
+    expect(fieldText(field('bar.color'), '#1a2B3c')).toBe('#1a2b3c');
+    expect(fullHex('#AbC')).toBe('#aabbcc');
+    expect(fullHex('red')).toBe('red');
+  });
+});
+
+describe('valueText', () => {
+  it('sends numbers and colours as typed, without spaces around them', () => {
+    expect(valueText(field('bar.height'), ' 30 ')).toBe('30');
+    expect(valueText(field('bar.height'), '99')).toBe('99');
+    expect(valueText(field('bar.color'), '#FFF ')).toBe('#FFF');
+  });
+
+  it('sends a checkbox as true or false', () => {
+    expect(valueText(field('restore.enabled'), true)).toBe('true');
+    expect(valueText(field('notifications.sound'), false)).toBe('false');
+  });
+
+  it('joins a list by commas, nothing for the empty list', () => {
+    expect(valueText(field('restore.commands'), 'claude, ssh')).toBe('claude,ssh');
+    expect(valueText(field('restore.commands'), ' claude ,, ssh , ')).toBe('claude,ssh');
+    expect(valueText(field('restore.commands'), '  ')).toBe('');
+    // Words without commas stay one item, which the setting refuses (with its message).
+    expect(valueText(field('restore.commands'), 'claude ssh')).toBe('claude ssh');
+  });
+
+  it('sends the checked statuses in their order', () => {
+    expect(valueText(field('notifications.statuses'), ['done', 'blocked'])).toBe('blocked,done');
+    expect(valueText(field('notifications.statuses'), ['done'])).toBe('done');
+    expect(valueText(field('notifications.statuses'), [])).toBe('');
+  });
+
+  it('sends the font list and the theme as they are', () => {
+    expect(valueText(field('terminal.font-family'), '"Fira Code", monospace')).toBe('"Fira Code", monospace');
+    expect(valueText(field('terminal.theme'), 'solarized')).toBe('solarized');
+  });
+
+  it('turns the value a field shows back into the same value', () => {
+    const examples: Record<string, unknown[]> = {
+      'restore.commands': [['claude'], ['claude', 'ssh'], []],
+      'notifications.statuses': [[], ['blocked'], ['blocked', 'done']],
+      'bar.color': ['#d4d4d4', '#fff'],
+    };
+    for (const f of FORM_FIELDS) {
+      for (const value of [f.spec.default, ...(examples[f.key] ?? [])]) {
+        const shown = fieldText(f, value as never);
+        const back = f.spec.fromText(valueText(f, inputFor(f, shown)));
+        expect(back, `${f.key} ${JSON.stringify(value)}`).toBeDefined();
+        const expected = f.spec.check(value)!;
+        expect(sameValue(back!, f.kind === 'color' ? fullHex(expected as string) : expected), `${f.key} ${JSON.stringify(value)}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe('problemsByKey', () => {
+  it('groups the problems by setting and keeps the rest for the top', () => {
+    const problems = problemsByKey([
+      { key: 'bar.color', text: 'settings.yaml: bar.color must be a hex colour; #d4d4d4 is used' },
+      { key: null, text: 'settings.yaml: unknown key bar.colour' },
+      { key: 'terminal.theme', text: 'themes/solarized.json: not found' },
+      { key: 'bar.color', text: 'second' },
+      { key: 'no.such', text: 'a key the window has no field for' },
+    ]);
+    expect(problems.general).toEqual(['settings.yaml: unknown key bar.colour', 'a key the window has no field for']);
+    expect([...problems.byKey]).toEqual([
+      ['bar.color', ['settings.yaml: bar.color must be a hex colour; #d4d4d4 is used', 'second']],
+      ['terminal.theme', ['themes/solarized.json: not found']],
+    ]);
+  });
+
+  it('gives nothing for no problems', () => {
+    expect(problemsByKey([])).toEqual({ general: [], byKey: new Map() });
+  });
+});
+
+describe('themeChoices', () => {
+  it('lists dark, light and the theme files', () => {
+    expect(themeChoices(['nord', 'solarized'], 'dark')).toEqual([
+      { value: 'dark', label: 'Dark' },
+      { value: 'light', label: 'Light' },
+      { value: 'nord', label: 'nord' },
+      { value: 'solarized', label: 'solarized' },
+    ]);
+    expect(themeChoices(['nord'], 'nord').map((c) => c.value)).toEqual(['dark', 'light', 'nord']);
+  });
+
+  it('adds the current value when its file is missing', () => {
+    expect(themeChoices([], 'gone')).toEqual([
+      { value: 'dark', label: 'Dark' },
+      { value: 'light', label: 'Light' },
+      { value: 'gone', label: 'gone (missing)' },
+    ]);
+  });
+});
