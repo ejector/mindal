@@ -108,9 +108,9 @@ click → `TitleBar` (enabled?) → `actions.splitSession()` → `app.splitSessi
 ## Tasks
 
 ### Task 1: Tooltip text from the shortcut table
-- [ ] `src/renderer/title.ts`: add `shortcutText(accelerator, platform)` (macOS: modifiers as ⌃ ⌥ ⇧ ⌘ in that order, then the key, no separators, arrow keys as ← → ↑ ↓; elsewhere the accelerator unchanged) and `splitButtonTooltip(platform)` (`Split Session (<shortcutText of session.split's accelerator>)`, label and accelerator from `SHORTCUTS` / `acceleratorFor`)
-- [ ] `tests/unit/title.test.ts`: `shortcutText` for `Cmd+\` → `⌘\`, `Alt+Cmd+Right` → `⌥⌘→`, `Ctrl+Shift+5` unchanged off macOS; `splitButtonTooltip('darwin')` = `Split Session (⌘\)`, `splitButtonTooltip('linux')` / `('win32')` = `Split Session (Ctrl+Shift+5)`
-- [ ] `npm run typecheck` and `npm run test:unit` pass
+- [x] `src/renderer/title.ts`: add `shortcutText(accelerator, platform)` (macOS: modifiers as ⌃ ⌥ ⇧ ⌘ in that order, then the key, no separators, arrow keys as ← → ↑ ↓; elsewhere the accelerator unchanged) and `splitButtonTooltip(platform)` (`Split Session (<shortcutText of session.split's accelerator>)`, label and accelerator from `SHORTCUTS` / `acceleratorFor`)
+- [x] `tests/unit/title.test.ts`: `shortcutText` for `Cmd+\` → `⌘\`, `Alt+Cmd+Right` → `⌥⌘→`, `Ctrl+Shift+5` unchanged off macOS; `splitButtonTooltip('darwin')` = `Split Session (⌘\)`, `splitButtonTooltip('linux')` / `('win32')` = `Split Session (Ctrl+Shift+5)`
+- [x] `npm run typecheck` and `npm run test:unit` pass
 
 ### Task 2: The Split Session button in the title bar (user-facing)
 - [ ] `src/renderer/title-bar.ts`: the constructor creates `<button type="button" class="titlebar-button titlebar-split">` in `.titlebar-right` with `tabIndex = -1`, `aria-label="Split Session"`, `title = splitButtonTooltip(platform)`, an inline SVG (16×16, `currentColor` stroke, a rounded rectangle outline with one vertical line in the middle, drawn in the project); `mousedown` → `preventDefault()`; `setSplitHandler(run)` (a click calls it unless disabled) and `setSplitEnabled(enabled)` (sets `disabled` only on a change); the file's header comment names the button
