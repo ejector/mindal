@@ -21,7 +21,8 @@ export type CommandName =
   | 'pane.previous'
   | 'view.zoomIn'
   | 'view.zoomOut'
-  | 'view.zoomReset';
+  | 'view.zoomReset'
+  | 'settings.open';
 
 /** A menu command; `number` (1–9) is the session's position in the selected workspace. */
 export interface AppCommand {
@@ -73,6 +74,10 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { command: 'session.split', label: 'Split Session', mac: 'Cmd+\\', other: 'Ctrl+Shift+5' },
   { command: 'pane.next', label: 'Focus Next Pane', mac: 'Alt+Cmd+Right', other: 'Alt+Right', splitOnly: true },
   { command: 'pane.previous', label: 'Focus Previous Pane', mac: 'Alt+Cmd+Left', other: 'Alt+Left', splitOnly: true },
+  // The settings window, with VS Code's keys: off macOS Ctrl+, is taken from the programs, as
+  // VS Code takes it. The menu item opens the window itself (`menu.ts`); the main window's page
+  // runs the key as `app.openSettings`.
+  { command: 'settings.open', label: 'Settings…', mac: 'Cmd+,', other: 'Ctrl+,' },
 ];
 
 /** Copy and paste (menu roles acting on the terminal's selection and the clipboard). */

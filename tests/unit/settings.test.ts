@@ -1,6 +1,6 @@
 // App settings (`settings.yaml`): parsing, the default file, reading, creating and editing it, the
 // window's view of them. Temp folders only.
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -16,7 +16,10 @@ import {
   SETTINGS,
   setSettingInText,
   settingsPath,
+  settingsProblems,
   themeFileName,
+  themeNames,
+  writeSetting,
 } from '../../src/core/settings';
 import { DEFAULT_TERMINAL_FONT_FAMILY, sameValue, showValue } from '../../src/core/settings-table';
 import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
@@ -131,6 +134,19 @@ describe('settings table and default file', () => {
 
   it('reads a 0.1.1 file without the new settings: they are their defaults, without problems', () => {
     expect(parseSettings(TEXT_0_1_1)).toEqual({ values: withValues({ bar: { height: 30 } }), errors: [], terminalTheme: DARK_THEME });
+  });
+});
+
+describe('numeric limits', () => {
+  it('gives the whole-number settings their range, and the others none', () => {
+    const limits = Object.fromEntries(SETTINGS.filter((s) => s.min !== undefined || s.max !== undefined).map((s) => [s.key, [s.min, s.max]]));
+    expect(limits).toEqual({ 'bar.height': [20, 48], 'bar.font-size': [9, 20], 'terminal.font-size': [6, 48] });
+    for (const spec of SETTINGS.filter((s) => s.min !== undefined)) {
+      expect(spec.fromText(String(spec.min))).toBe(spec.min);
+      expect(spec.fromText(String(spec.max))).toBe(spec.max);
+      expect(spec.fromText(String(spec.min! - 1))).toBeUndefined();
+      expect(spec.fromText(String(spec.max! + 1))).toBeUndefined();
+    }
   });
 });
 
@@ -499,6 +515,150 @@ describe('linkTarget', () => {
     expect(ensureSettingsFile(dir)).toBe(true);
     expect(lstatSync(settingsPath(dir)).isSymbolicLink()).toBe(true);
     expect(readFileSync(target, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
+  });
+});
+
+describe('writeSetting', () => {
+  /** The error `writeSetting` throws. */
+  function writeRefusal(dir: string, key: string, value: string): MindalError {
+    try {
+      writeSetting(dir, key, value);
+    } catch (error) {
+      if (error instanceof MindalError) return error;
+      throw error;
+    }
+    throw new Error('expected a refusal');
+  }
+
+  it('changes the value in the file, keeping its comments and unknown keys, and gives the new state', () => {
+    const dir = dataDir();
+    const text = '# mine\nbar:\n  height: 30   # tall\n  width: 3\nextra: yes\n';
+    writeFileSync(settingsPath(dir), text);
+    const state = writeSetting(dir, 'bar.height', '40');
+    expect(readFileSync(settingsPath(dir), 'utf8')).toBe('# mine\nbar:\n  height: 40   # tall\n  width: 3\nextra: yes\n');
+    expect(state.values.bar.height).toBe(40);
+    expect(state.errors).toEqual(['settings.yaml: unknown setting bar.width', 'settings.yaml: unknown setting extra']);
+  });
+
+  it('writes the default file with the value when there is none, creating the data folder', () => {
+    const dir = join(root, 'write-new', 'data');
+    const state = writeSetting(dir, 'terminal.theme', 'light');
+    const written = readFileSync(settingsPath(dir), 'utf8');
+    expect(written).toBe(setSettingInText(DEFAULT_SETTINGS_TEXT, 'terminal.theme', 'light'));
+    expect(written).toMatch(/^ {2}theme: "light" +# dark, light or <name> of themes\/<name>\.json$/m);
+    expect(written.split('\n').length).toBe(DEFAULT_SETTINGS_TEXT.split('\n').length);
+    expect(state.values).toEqual(withValues({ terminal: { theme: 'light' } }));
+    expect(state.terminalTheme).toEqual(LIGHT_THEME);
+    if (process.platform !== 'win32') {
+      expect(statSync(settingsPath(dir)).mode & 0o777).toBe(0o644);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it('reads the theme file the new value names', () => {
+    const dir = dataDir();
+    mkdirSync(join(dir, 'themes'));
+    writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#ffffff"}');
+    expect(writeSetting(dir, 'terminal.theme', 'paper').terminalTheme.background).toBe('#ffffff');
+    expect(writeSetting(dir, 'terminal.theme', 'gone').errors).toEqual(['themes/gone.json: not found (terminal.theme is gone); the dark theme is used']);
+  });
+
+  it('writes through a symbolic link, which stays a link, and keeps the file mode', () => {
+    const dir = realpathSync(dataDir());
+    const target = join(dir, 'dotfiles.yaml');
+    writeFileSync(target, 'bar:\n  height: 30\n');
+    chmodSync(target, 0o600);
+    symlinkSync(target, settingsPath(dir));
+    writeSetting(dir, 'bar.height', '31');
+    expect(lstatSync(settingsPath(dir)).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe('bar:\n  height: 31\n');
+    if (process.platform !== 'win32') expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  it('leaves the file as it is for an unknown key, a wrong value or a file that does not parse', () => {
+    const dir = dataDir();
+    writeFileSync(settingsPath(dir), 'bar:\n  height: 30\n');
+    expect(writeRefusal(dir, 'bar.width', '3').code).toBe('invalid_params');
+    expect(writeRefusal(dir, 'bar.height', '99')).toMatchObject({ code: 'invalid_params', message: 'bar.height must be a whole number from 20 to 48: 99' });
+    expect(readFileSync(settingsPath(dir), 'utf8')).toBe('bar:\n  height: 30\n');
+    const broken = 'bar:\n  height: 30\n height: 3\n';
+    writeFileSync(settingsPath(dir), broken);
+    expect(writeRefusal(dir, 'bar.height', '31').message).toMatch(/^settings\.yaml does not parse: .*; settings\.yaml was not changed$/);
+    expect(readFileSync(settingsPath(dir), 'utf8')).toBe(broken);
+  });
+
+  it('names the file when it cannot be read', () => {
+    const dir = dataDir();
+    mkdirSync(settingsPath(dir));
+    let message = '';
+    try {
+      writeSetting(dir, 'bar.height', '30');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message.startsWith(`${settingsPath(dir)}: `)).toBe(true);
+  });
+});
+
+describe('settingsProblems', () => {
+  it('gives a wrong value its key, a theme file problem terminal.theme and the rest no key', () => {
+    const dir = dataDir();
+    writeFileSync(
+      settingsPath(dir),
+      ['bar:', '  height: 99', '  color: red', '  width: 3', 'restore: on', 'notifications:', '  statuses: [late]', 'terminal:', '  theme: paper', 'extra: 1', ''].join('\n'),
+    );
+    mkdirSync(join(dir, 'themes'));
+    writeFileSync(join(dir, 'themes', 'paper.json'), '{"glow": "#000"}');
+    const problems = settingsProblems(readSettingsChoice(dir).state);
+    expect(problems.map((p) => p.key)).toEqual(['bar.height', 'bar.color', null, null, 'notifications.statuses', null, 'terminal.theme']);
+    expect(problems[0]).toEqual({ key: 'bar.height', text: 'settings.yaml: bar.height must be a whole number from 20 to 48; 28 is used' });
+    expect(problems[6]).toEqual({ key: 'terminal.theme', text: 'themes/paper.json: unknown key glow' });
+    // A missing or broken theme file.
+    writeFileSync(settingsPath(dir), 'terminal:\n  theme: gone\n');
+    expect(settingsProblems(readSettingsChoice(dir).state)).toEqual([{ key: 'terminal.theme', text: 'themes/gone.json: not found (terminal.theme is gone); the dark theme is used' }]);
+  });
+
+  it('gives every setting its own wrong values, not a setting whose key starts the same', () => {
+    for (const spec of SETTINGS) {
+      const section = spec.path[0];
+      const state = parseSettings(`${section}:\n  ${spec.path[1]}: {}\n`);
+      expect(settingsProblems(state)).toEqual([{ key: spec.key, text: state.errors[0] }]);
+    }
+  });
+
+  it('gives broken YAML, a root or section that is not a map and an unreadable file no key', () => {
+    expect(settingsProblems(parseSettings('bar:\n  height: 30\n height: 3\n')).map((p) => p.key)).toEqual([null]);
+    expect(settingsProblems(parseSettings('- bar\n')).map((p) => p.key)).toEqual([null]);
+    expect(settingsProblems(parseSettings('bar: 30\n')).map((p) => p.key)).toEqual([null]);
+    const dir = dataDir();
+    mkdirSync(settingsPath(dir));
+    expect(settingsProblems(readSettingsChoice(dir).state).map((p) => p.key)).toEqual([null]);
+    expect(settingsProblems(parseSettings(''))).toEqual([]);
+  });
+});
+
+describe('themeNames', () => {
+  it('lists the theme files terminal.theme can name, sorted regardless of case; none without the folder', () => {
+    const dir = dataDir();
+    expect(themeNames(dir)).toEqual([]);
+    const themes = join(dir, 'themes');
+    mkdirSync(themes);
+    expect(themeNames(dir)).toEqual([]);
+    for (const name of ['paper.json', 'Zen.json', 'my_theme-2.json', 'bad name.json', 'dot.ted.json', 'notes.txt', 'light.json', 'dark.json', '.json']) {
+      writeFileSync(join(themes, name), '{}');
+    }
+    mkdirSync(join(themes, 'folder.json'));
+    expect(themeNames(dir)).toEqual(['my_theme-2', 'paper', 'Zen']);
+  });
+
+  it('lists a symbolic link to a theme file and leaves a dangling one out', () => {
+    const dir = dataDir();
+    const themes = join(dir, 'themes');
+    mkdirSync(themes);
+    writeFileSync(join(dir, 'kept.json'), '{}');
+    symlinkSync(join(dir, 'kept.json'), join(themes, 'linked.json'));
+    symlinkSync(join(dir, 'gone.json'), join(themes, 'dangling.json'));
+    expect(themeNames(dir)).toEqual(['linked']);
   });
 });
 

@@ -10,6 +10,27 @@ describe('appPage', () => {
     expect(appPage(false, { ELECTRON_RENDERER_URL: 'http://localhost:5173' }, '/app/out/main')).toEqual({ kind: 'url', url: 'http://localhost:5173' });
     expect(appPage(true, { ELECTRON_RENDERER_URL: 'http://localhost:5173' }, '/app/out/main')).toEqual(file);
   });
+
+  it('gives the settings page beside the main page, built or from the dev server', () => {
+    const file = { kind: 'file', path: join('/app/out/main', '../renderer/settings.html') };
+    expect(appPage(false, {}, '/app/out/main', 'settings')).toEqual(file);
+    expect(appPage(true, { ELECTRON_RENDERER_URL: 'http://localhost:5173' }, '/app/out/main', 'settings')).toEqual(file);
+    for (const devUrl of ['http://localhost:5173', 'http://localhost:5173/']) {
+      expect(appPage(false, { ELECTRON_RENDERER_URL: devUrl }, '/app/out/main', 'settings')).toEqual({
+        kind: 'url',
+        url: 'http://localhost:5173/settings.html',
+      });
+    }
+    expect(appPage(false, {}, '/app/out/main', 'index')).toEqual(appPage(false, {}, '/app/out/main'));
+  });
+
+  it('tells the settings page and the main page apart', () => {
+    const main = { kind: 'file', path: '/app/out/renderer/index.html' } as const;
+    const settings = { kind: 'file', path: '/app/out/renderer/settings.html' } as const;
+    expect(isAppPage(settings, 'file:///app/out/renderer/settings.html', 'darwin')).toBe(true);
+    expect(isAppPage(settings, 'file:///app/out/renderer/index.html', 'darwin')).toBe(false);
+    expect(isAppPage(main, 'file:///app/out/renderer/settings.html', 'darwin')).toBe(false);
+  });
 });
 
 describe('isAppPage', () => {
@@ -30,11 +51,26 @@ describe('isAppPage', () => {
     expect(isAppPage(page, '', 'darwin')).toBe(false);
   });
 
-  it('accepts the dev server origin only', () => {
+  it('accepts the dev server page only: its origin and path', () => {
     const dev = { kind: 'url', url: 'http://localhost:5173' } as const;
     expect(isAppPage(dev, 'http://localhost:5173/', 'darwin')).toBe(true);
     expect(isAppPage(dev, 'http://localhost:5173/index.html', 'darwin')).toBe(true);
+    expect(isAppPage(dev, 'http://localhost:5173/?x#y', 'darwin')).toBe(true);
     expect(isAppPage(dev, 'http://localhost:5174/', 'darwin')).toBe(false);
+    expect(isAppPage(dev, 'http://localhost:5173/other.html', 'darwin')).toBe(false);
     expect(isAppPage(dev, 'file:///tmp/evil.html', 'darwin')).toBe(false);
+  });
+
+  it('tells the dev server\'s settings page and main page apart', () => {
+    const env = { ELECTRON_RENDERER_URL: 'http://localhost:5173' };
+    const main = appPage(false, env, '/app/out/main');
+    const settings = appPage(false, env, '/app/out/main', 'settings');
+    expect(isAppPage(settings, 'http://localhost:5173/settings.html', 'darwin')).toBe(true);
+    expect(isAppPage(settings, 'http://localhost:5173/settings.html?x', 'darwin')).toBe(true);
+    for (const url of ['http://localhost:5173/', 'http://localhost:5173/index.html', 'http://localhost:5173']) {
+      expect(isAppPage(settings, url, 'darwin')).toBe(false);
+      expect(isAppPage(main, url, 'darwin')).toBe(true);
+    }
+    expect(isAppPage(main, 'http://localhost:5173/settings.html', 'darwin')).toBe(false);
   });
 });

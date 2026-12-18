@@ -1,21 +1,27 @@
-// The window's own page: the built `index.html`, or the Vite dev server's page under `npm run dev`
-// (`ELECTRON_RENDERER_URL`, honoured only when not packaged). `window.ts` loads it and allows no
-// other page in the window; `ipc.ts` answers only this page. No Electron here (unit-tested).
+// The app's pages: the main window's (`index.html`) and the settings window's (`settings.html`),
+// built, or the Vite dev server's under `npm run dev` (`ELECTRON_RENDERER_URL`, honoured only when
+// not packaged). `window.ts` and `settings-window.ts` load one each and allow no other page in
+// their window; `ipc.ts` answers only these pages. No Electron here (unit-tested).
 import { join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { EnvVars } from '../core/shell-env';
 
 export type AppPage = { kind: 'file'; path: string } | { kind: 'url'; url: string };
 
+/** A page of the app: the main window's or the settings window's. */
+export type AppPageName = 'index' | 'settings';
+
 /** The page to load; `mainDir` is the folder of the built main script (`out/main`). */
-export function appPage(isPackaged: boolean, env: EnvVars, mainDir: string): AppPage {
+export function appPage(isPackaged: boolean, env: EnvVars, mainDir: string, name: AppPageName = 'index'): AppPage {
   const devUrl = isPackaged ? undefined : env.ELECTRON_RENDERER_URL;
-  return devUrl ? { kind: 'url', url: devUrl } : { kind: 'file', path: join(mainDir, '../renderer/index.html') };
+  if (devUrl) return { kind: 'url', url: name === 'index' ? devUrl : `${devUrl.replace(/\/+$/, '')}/${name}.html` };
+  return { kind: 'file', path: join(mainDir, `../renderer/${name}.html`) };
 }
 
 /**
  * Whether `url` (a frame's URL) is the app's page: the same file (query and fragment ignored), or
- * for the dev server the same origin.
+ * for the dev server the same origin and path (a folder's path, such as `/`, is its `index.html`),
+ * so the main window and the settings window each keep to their own page there too.
  */
 export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform = process.platform): boolean {
   let parsed: URL;
@@ -26,7 +32,8 @@ export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform 
   }
   if (page.kind === 'url') {
     try {
-      return parsed.origin === new URL(page.url).origin;
+      const expected = new URL(page.url);
+      return parsed.origin === expected.origin && pagePath(parsed.pathname) === pagePath(expected.pathname);
     } catch {
       return false;
     }
@@ -42,4 +49,9 @@ export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform 
   }
   const expected = resolve(page.path);
   return windows ? path.toLowerCase() === expected.toLowerCase() : path === expected;
+}
+
+/** A URL's path with a folder's (ending in `/`) as its `index.html`, as the dev server serves it. */
+function pagePath(pathname: string): string {
+  return pathname.endsWith('/') ? `${pathname}index.html` : pathname;
 }

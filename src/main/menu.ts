@@ -7,8 +7,10 @@
 // On Windows and Linux no item may take Ctrl+<letter> from the programs in the terminal, Electron's
 // role defaults included: no `windowMenu` (Ctrl+M, Ctrl+W), no `selectAll` (Ctrl+A), and roles
 // with such a default get an explicit accelerator.
-// Quit (the `appMenu` role on macOS, File → Quit elsewhere) goes through `app.quit()`, which asks
+// Quit (the app menu's Quit on macOS, File → Quit elsewhere) goes through `app.quit()`, which asks
 // for a confirmation while sessions are running (`index.ts`).
+// Settings… (the app menu on macOS, File elsewhere) opens the settings window itself: it is not a
+// command for the main window's page.
 //
 // The page's title bar draws the same menu on Windows and Linux: `pageMenu()` describes the
 // installed menu for it, `findMenuItem()` resolves the item it runs, `roleAction()` says how to
@@ -33,10 +35,12 @@ export interface MenuOptions {
   platform: string;
   /** Sends a command to the window. */
   send: (command: AppCommand) => void;
+  /** Opens the settings window, or brings it forward (Settings…). */
+  openSettings: () => void;
 }
 
 /** Every item but separators has an `id`: the page menu runs items by id. */
-export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstructorOptions[] {
+export function menuTemplate({ platform, send, openSettings }: MenuOptions): MenuItemConstructorOptions[] {
   const mac = platform === 'darwin';
   const item = (command: CommandName, number?: number): MenuItemConstructorOptions => {
     const shortcut = SHORTCUTS.find((s) => s.command === command && s.number === number);
@@ -48,6 +52,7 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
       click: () => send(number === undefined ? { command } : { command, number }),
     };
   };
+  const settings: MenuItemConstructorOptions = { ...item('settings.open'), click: () => openSettings() };
 
   const edit: MenuItemConstructorOptions[] = mac
     ? [
@@ -70,7 +75,30 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
   // No `&` mnemonics on Windows/Linux: Alt+F, Alt+E… belong to readline and TUIs (VS Code's
   // terminal leaves them to the shell too).
   return [
-    ...(mac ? [{ id: 'app', role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    // macOS: the `appMenu` role's items, written out to put Settings… after About (the role's
+    // labels and keys: About, Services, Hide, Hide Others, Show All, Quit). macOS titles this menu
+    // with the app's name whatever its label.
+    ...(mac
+      ? [
+          {
+            id: 'app',
+            label: 'Mindal',
+            submenu: [
+              { id: 'app.about', role: 'about' },
+              { type: 'separator' },
+              settings,
+              { type: 'separator' },
+              { id: 'app.services', role: 'services' },
+              { type: 'separator' },
+              { id: 'app.hide', role: 'hide' },
+              { id: 'app.hideOthers', role: 'hideOthers' },
+              { id: 'app.unhide', role: 'unhide' },
+              { type: 'separator' },
+              { id: 'app.quit', role: 'quit' },
+            ],
+          } as MenuItemConstructorOptions,
+        ]
+      : []),
     {
       id: 'file',
       label: 'File',
@@ -82,6 +110,8 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         ...(mac
           ? []
           : [
+              { type: 'separator' } as MenuItemConstructorOptions,
+              settings,
               { type: 'separator' } as MenuItemConstructorOptions,
               { id: 'file.quit', role: 'quit', accelerator: QUIT_ACCELERATOR.other } as MenuItemConstructorOptions,
             ]),
@@ -151,9 +181,10 @@ export interface MenuLike {
   submenu?: { items: MenuLike[] } | null;
 }
 
-const isAppMenu = (item: MenuLike): boolean => item.role?.toLowerCase() === 'appmenu';
+/** The macOS app menu: the template's (id `app`), or one built from the `appMenu` role. */
+const isAppMenu = (item: MenuLike): boolean => item.id === 'app' || item.role?.toLowerCase() === 'appmenu';
 
-/** The top-level menus the page shows: visible, with a submenu, not the macOS `appMenu`. */
+/** The top-level menus the page shows: visible, with a submenu, not the macOS app menu. */
 const shownOnPage = (top: MenuLike): boolean => top.visible !== false && !isAppMenu(top) && !!top.submenu;
 
 /** A page item's id: its own, or the path id `"<top>/<index>"`. */
@@ -161,7 +192,7 @@ const pageId = (item: MenuLike, topIndex: number, index: number): string => (ite
 
 /**
  * The page's description of an installed menu (`Menu.getApplicationMenu().items`): its top-level
- * menus without the macOS `appMenu` one, their visible items and separators in order. An item
+ * menus without the macOS app menu, their visible items and separators in order. An item
  * without an id gets the path id `"<top>/<index>"`, counted over `items` (Electron generates the
  * macOS window menu's items without ids).
  */
@@ -189,7 +220,7 @@ export function pageMenu(items: readonly MenuLike[]): PageMenu {
 
 /**
  * The installed item a page id names, or null. Only the enabled items `pageMenu()` describes
- * resolve: no top-level menu, no item of the `appMenu` menu or of an invisible one, no invisible
+ * resolve: no top-level menu, no item of the macOS app menu or of an invisible one, no invisible
  * or disabled item (the native menu does not run one either), no separator.
  */
 export function findMenuItem<T extends MenuLike>(items: readonly T[], id: string): T | null {

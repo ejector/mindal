@@ -6,7 +6,7 @@
 // The page draws the title bar (`title-bar.ts`): the system title bar is hidden, and off macOS the
 // native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, type WebContents } from 'electron';
 import { TERMINAL_BG_SWITCH, WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
@@ -22,6 +22,22 @@ export interface MainWindowOptions {
   onSessionEnd: () => void;
   /** The terminal theme's background (`#rrggbb`): the window's own and the page's first one. */
   terminalBackground: string;
+}
+
+/**
+ * Keeps a window's contents on its page: navigation a page starts (a dropped file the renderer
+ * did not cancel, a link) is cancelled, in every frame, unless it goes to that page itself (which
+ * reloads it), and no other window opens. Loads from main and reloads do not emit these events.
+ * The main window and the settings window use it.
+ */
+export function keepToPage(contents: WebContents, page: AppPage): void {
+  contents.on('will-navigate', (event) => {
+    if (!isAppPage(page, event.url)) event.preventDefault();
+  });
+  contents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame || !isAppPage(page, event.url)) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
@@ -61,17 +77,8 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   win.on('enter-full-screen', sendWindowState);
   win.on('leave-full-screen', sendWindowState);
 
-  // Navigation a page starts (a dropped file the renderer did not cancel, a link) is cancelled,
-  // in every frame, unless it goes to the app's page itself (which reloads it). Loads from main
-  // and reloads do not emit these events.
   const page = options.page;
-  win.webContents.on('will-navigate', (event) => {
-    if (!isAppPage(page, event.url)) event.preventDefault();
-  });
-  win.webContents.on('will-frame-navigate', (event) => {
-    if (!event.isMainFrame || !isAppPage(page, event.url)) event.preventDefault();
-  });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  keepToPage(win.webContents, page);
 
   win.on('close', (event) => {
     if (options.quitting()) return;

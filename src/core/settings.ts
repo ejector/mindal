@@ -1,20 +1,39 @@
 // App settings in `<data folder>/settings.yaml` (YAML). `SETTINGS` (in `settings-table.ts`) is the
 // one table of settings: the default file, the checks, `mindal settings` and the skill's table
 // follow it. The core creates the file with the defaults and comments at its first start, re-reads
-// it when it changes and sends `settings.changed`; `mindal settings set` edits it in place, keeping
-// its comments and unknown keys.
+// it when it changes and sends `settings.changed`; `writeSetting` edits it in place for `mindal
+// settings set` and the settings window, keeping its comments and unknown keys.
 // Host-free: plain Node and the `yaml` package.
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isAlias, isMap, isScalar, isSeq, parse, parseDocument, type Document } from 'yaml';
 import { atomicWrite } from './atomic-write';
-import { defaultSettings, sameValue, SETTINGS, showValue, type SettingSpec, type SettingValue } from './settings-table';
+import {
+  defaultSettings,
+  fileDefaultsProblem,
+  rootRefusal,
+  sameValue,
+  sectionDefaultsProblem,
+  sectionRefusal,
+  SETTINGS,
+  SETTINGS_FILE,
+  SETTINGS_UNCHANGED,
+  showValue,
+  THEME_NAME,
+  unparsedRefusal,
+  type SettingSpec,
+  type SettingValue,
+} from './settings-table';
 import { builtInTheme, DARK_THEME, parseThemeFile } from './terminal-theme';
-import { MindalError, type AppSettings, type SettingsState } from './types';
+import { MindalError, type AppSettings, type SettingsProblem, type SettingsState } from './types';
 
-export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
+// `parseSettings` writes a wrong value's problem through `wrongValuePrefix` and `withTerminalTheme`
+// a theme file's through `themeFileShown`; `settingsProblems` tells which setting each is about by
+// the same helpers.
 
-export const SETTINGS_FILE = 'settings.yaml';
+export { defaultSettings, SETTINGS, SETTINGS_FILE, type SettingSpec } from './settings-table';
+export type { SettingsProblem } from './types';
+
 /** The folder of the theme files `terminal.theme` names (`<data folder>/themes/<name>.json`). */
 export const THEMES_FOLDER = 'themes';
 
@@ -63,6 +82,29 @@ export const DEFAULT_SETTINGS_TEXT: string = defaultSettingsText();
 
 export function settingsPath(dataDir: string): string {
   return join(dataDir, SETTINGS_FILE);
+}
+
+/** The start of the problem a wrong value of `spec` in the file gives (its default follows). */
+function wrongValuePrefix(spec: SettingSpec): string {
+  return `${SETTINGS_FILE}: ${spec.key} must be ${spec.allowed}; `;
+}
+
+/** A theme file as its problems name it: `themes/<file>`. */
+function themeFileShown(file: string): string {
+  return `${THEMES_FOLDER}/${file}`;
+}
+
+/**
+ * The state's problems with the setting each is about: a wrong value its key, a theme file's
+ * problem `terminal.theme`, the rest (broken YAML, an unknown key, a root or section that is not
+ * a map, an unreadable file) null.
+ */
+export function settingsProblems(state: SettingsState): SettingsProblem[] {
+  return state.errors.map((text) => {
+    if (text.startsWith(themeFileShown(''))) return { key: 'terminal.theme', text };
+    const spec = SETTINGS.find((s) => text.startsWith(wrongValuePrefix(s)));
+    return { key: spec?.key ?? null, text };
+  });
 }
 
 /** The first line of a YAML error (`Map keys must be unique at line 3, column 3`), without the snippet. */
@@ -117,13 +159,13 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
   const errors: string[] = [];
   const doc = parseYaml(text);
   if (doc.errors.length > 0) {
-    for (const error of doc.errors) errors.push(`${SETTINGS_FILE}: ${yamlProblem(error.message)}; the defaults are used`);
+    for (const error of doc.errors) errors.push(fileDefaultsProblem(yamlProblem(error.message)));
     return { values, errors };
   }
   const root = doc.contents;
   if (root === null || (isScalar(root) && root.value === null)) return { values, errors };
   if (!isMap(root)) {
-    errors.push(`${SETTINGS_FILE}: the file must be a map of settings (like "bar:"); the defaults are used`);
+    errors.push(fileDefaultsProblem('the file must be a map of settings (like "bar:")'));
     return { values, errors };
   }
   const sections = new Set(SETTINGS.map((s) => s.path[0]));
@@ -136,7 +178,7 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
     const body = pair.value;
     if (body === null || (isScalar(body) && body.value === null)) continue;
     if (!isMap(body)) {
-      errors.push(`${SETTINGS_FILE}: ${section} must be a map of settings; its defaults are used`);
+      errors.push(sectionDefaultsProblem(section));
       continue;
     }
     for (const item of body.items) {
@@ -149,7 +191,7 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
       // An alias (`font-size: *h`) reads as the anchored value; a sequence as an array.
       const value = spec.check(plainValue(doc, item.value));
       if (value === undefined) {
-        errors.push(`${SETTINGS_FILE}: ${key} must be ${spec.allowed}; ${showValue(spec.default)} is used`);
+        errors.push(`${wrongValuePrefix(spec)}${showValue(spec.default)} is used`);
         continue;
       }
       spec.apply(values, value);
@@ -164,6 +206,15 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
  */
 export function readSettingsText(dataDir: string): string | null {
   return readRegularFile(settingsPath(dataDir));
+}
+
+/** `readSettingsText`, with a read failure's message prefixed by the file's path. */
+export function readSettingsFileOrThrow(dataDir: string): string | null {
+  try {
+    return readSettingsText(dataDir);
+  } catch (error) {
+    throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
+  }
 }
 
 /** A regular file's text, or null when there is none; anything else (a FIFO, a folder) throws. */
@@ -213,7 +264,7 @@ export function readSettingsChoice(dataDir: string): { state: SettingsState; res
     state = parseSettings(text ?? '');
     restoreOff = restoreTurnedOff(text);
   } catch (error) {
-    state = { ...parseSettings(''), errors: [`${SETTINGS_FILE}: ${(error as Error).message}; the defaults are used`] };
+    state = { ...parseSettings(''), errors: [fileDefaultsProblem((error as Error).message)] };
   }
   return { state: withTerminalTheme(dataDir, state), restoreOff };
 }
@@ -231,7 +282,7 @@ export function themeFileName(values: AppSettings): string | null {
 export function withTerminalTheme(dataDir: string, state: SettingsState): SettingsState {
   const file = themeFileName(state.values);
   if (file === null) return state;
-  const shown = `${THEMES_FOLDER}/${file}`;
+  const shown = themeFileShown(file);
   const fallback = (problem: string): SettingsState => ({
     ...state,
     errors: [...state.errors, `${shown}: ${problem}; the dark theme is used`],
@@ -261,6 +312,61 @@ export function ensureSettingsFile(dataDir: string): boolean {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   atomicWrite(linkTarget(path), DEFAULT_SETTINGS_TEXT, 0o644);
   return true;
+}
+
+/** A file's permission bits, or undefined when it does not exist. */
+function fileMode(path: string): number | undefined {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Writes one setting into the file, as `mindal settings set` and the settings window do: the
+ * file's text (the default file when there is none) with the value changed (`setSettingInText`,
+ * comments and other keys kept), written atomically through a symbolic link (the link stays) with
+ * the file's mode (0o644 for a new file); the data folder is created. Returns the settings the
+ * new text gives, the theme file read. Throws `MindalError('invalid_params')` as
+ * `setSettingInText` does (the file is not touched) and an error naming the file when it cannot
+ * be read.
+ */
+export function writeSetting(dataDir: string, key: string, valueText: string): SettingsState {
+  const path = settingsPath(dataDir);
+  const text = readSettingsFileOrThrow(dataDir);
+  const edited = setSettingInText(text ?? DEFAULT_SETTINGS_TEXT, key, valueText);
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
+  return withTerminalTheme(dataDir, parseSettings(edited));
+}
+
+/**
+ * The theme files `terminal.theme` can name: the names of `themes/<name>.json` (files, or links to
+ * files) whose name it accepts and that no built-in theme shadows, sorted regardless of case. No folder, or one that
+ * cannot be read, gives none.
+ */
+export function themeNames(dataDir: string): string[] {
+  const folder = join(dataDir, THEMES_FOLDER);
+  let entries: string[];
+  try {
+    entries = readdirSync(folder);
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith('.json')) continue;
+    const name = entry.slice(0, -'.json'.length);
+    if (!THEME_NAME.test(name) || builtInTheme(name)) continue;
+    try {
+      if (!statSync(join(folder, entry)).isFile()) continue;
+    } catch {
+      continue;
+    }
+    names.push(name);
+  }
+  return names.sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**
@@ -308,18 +414,18 @@ export function setSettingInText(text: string, key: string, valueText: string): 
   const spec = settingSpec(key);
   const value = spec.fromText(valueText);
   if (value === undefined) throw new MindalError('invalid_params', `${key} must be ${spec.allowedText ?? spec.allowed}: ${valueText}`);
-  const unchanged = `${SETTINGS_FILE} was not changed`;
+  const unchanged = SETTINGS_UNCHANGED;
   const doc = parseYaml(text);
   if (doc.errors.length > 0) {
-    throw new MindalError('invalid_params', `${SETTINGS_FILE} does not parse: ${yamlProblem(doc.errors[0]!.message)}; ${unchanged}`);
+    throw new MindalError('invalid_params', unparsedRefusal(yamlProblem(doc.errors[0]!.message)));
   }
   const root = doc.contents;
   const emptyRoot = root === null || (isScalar(root) && root.value === null);
-  if (!emptyRoot && !isMap(root)) throw new MindalError('invalid_params', `${SETTINGS_FILE}: the file is not a map of settings; ${unchanged}`);
+  if (!emptyRoot && !isMap(root)) throw new MindalError('invalid_params', rootRefusal());
   const [section, name] = spec.path;
   const body: unknown = isMap(root) ? root.get(section, true) : undefined;
   const emptyBody = body === undefined || body === null || (isScalar(body) && body.value === null);
-  if (!emptyBody && !isMap(body)) throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${section} is not a map of settings; ${unchanged}`);
+  if (!emptyBody && !isMap(body)) throw new MindalError('invalid_params', sectionRefusal(section));
 
   // A value already there (a scalar or a flow sequence): its source is replaced in the text, so
   // everything around it (the comment's column too) stays as it was.

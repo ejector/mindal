@@ -425,6 +425,10 @@ function runCommand(command: AppCommand): void {
       actions.selectSession(id);
       break;
     }
+    case 'settings.open':
+      // Opens the settings window, or brings it forward (the menu item does the same in main).
+      void run('app.openSettings');
+      break;
   }
 }
 

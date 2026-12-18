@@ -20,6 +20,10 @@ export interface SettingSpec {
   range: string;
   /** The comment after the key in the default file. */
   comment: string;
+  /** The smallest value of a whole-number setting (the settings window's number field). */
+  min?: number;
+  /** The largest value of a whole-number setting. */
+  max?: number;
   /**
    * The value from the file (a YAML sequence as an array), checked (a hex colour lower-cased, a
    * list without duplicates), or undefined when it is wrong.
@@ -69,6 +73,8 @@ function integerSetting(key: string, min: number, max: number, unit: 'px' | 'pt'
     allowed: `a whole number from ${min} to ${max}`,
     range: `${min}–${max} ${unit}`,
     comment,
+    min,
+    max,
     check,
     fromText: (text) => (/^[+-]?\d+$/.test(text.trim()) ? check(Number(text.trim())) : undefined),
   };
@@ -159,6 +165,9 @@ function listSetting(key: string, defaultValue: string[], comment: string, items
   };
 }
 
+/** What `terminal.theme` may be: a built-in theme's name or a theme file's name without `.json`. */
+export const THEME_NAME = /^[A-Za-z0-9_-]+$/;
+
 /** The terminal's font list by default (the one Mindal used before it was a setting). */
 export const DEFAULT_TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
 
@@ -192,7 +201,7 @@ export const SETTINGS: readonly SettingSpec[] = [
     'dark, light or the name of a theme file in themes/ (letters, digits, _ and -)',
     'dark, light or a theme file',
     'dark, light or <name> of themes/<name>.json',
-    /^[A-Za-z0-9_-]+$/,
+    THEME_NAME,
   ),
 ];
 
@@ -202,4 +211,63 @@ export function defaultSettings(): AppSettings {
   for (const spec of SETTINGS) values[spec.path[0]] ??= {};
   for (const spec of SETTINGS) spec.apply(values as unknown as AppSettings, spec.default);
   return values as unknown as AppSettings;
+}
+
+/** The settings file's name, as the messages name it. */
+export const SETTINGS_FILE = 'settings.yaml';
+
+/** The end of `setSettingInText`'s refusals: the file is left as it was. */
+export const SETTINGS_UNCHANGED = `${SETTINGS_FILE} was not changed`;
+
+const DEFAULTS_USED = 'the defaults are used';
+
+// The messages about the whole file or a section, built here for `parseSettings` and
+// `setSettingInText` and recognised here for the settings window, so their wording lives in one
+// place.
+
+/** `parseSettings`' problem for a file it cannot use at all (does not parse, not a map, unreadable). */
+export function fileDefaultsProblem(problem: string): string {
+  return `${SETTINGS_FILE}: ${problem}; ${DEFAULTS_USED}`;
+}
+
+/** `parseSettings`' problem for a section that is not a map. */
+export function sectionDefaultsProblem(section: string): string {
+  return `${SETTINGS_FILE}: ${section} must be a map of settings; its defaults are used`;
+}
+
+/**
+ * Whether a problem of `parseSettings` makes `setSettingInText` refuse every write of a setting of
+ * `section`: the file's defaults are used, or that section's.
+ */
+export function problemRefusesWrites(problem: string, section: string): boolean {
+  return (problem.startsWith(`${SETTINGS_FILE}: `) && problem.endsWith(`; ${DEFAULTS_USED}`)) || problem === sectionDefaultsProblem(section);
+}
+
+/** `setSettingInText`'s refusal for a file whose YAML does not parse. */
+export function unparsedRefusal(problem: string): string {
+  return `${SETTINGS_FILE} does not parse: ${problem}; ${SETTINGS_UNCHANGED}`;
+}
+
+/** `setSettingInText`'s refusal for a file that is not a map. */
+export function rootRefusal(): string {
+  return `${SETTINGS_FILE}: the file is not a map of settings; ${SETTINGS_UNCHANGED}`;
+}
+
+/** `setSettingInText`'s refusal for a section that is not a map. */
+export function sectionRefusal(section: string): string {
+  return `${SETTINGS_FILE}: ${section} is not a map of settings; ${SETTINGS_UNCHANGED}`;
+}
+
+/**
+ * Whether a refusal of `setSettingInText` is about the file rather than the value: one of the
+ * three above (not its refusal of a value shared through a YAML anchor, which is about the setting).
+ */
+export function isFileRefusal(message: string): boolean {
+  const end = `; ${SETTINGS_UNCHANGED}`;
+  if (!message.endsWith(end)) return false;
+  if (message.startsWith(`${SETTINGS_FILE} does not parse: `) || message === rootRefusal()) return true;
+  const start = `${SETTINGS_FILE}: `;
+  const tail = ` is not a map of settings${end}`;
+  if (!message.startsWith(start) || !message.endsWith(tail)) return false;
+  return /^[\w-]+$/.test(message.slice(start.length, -tail.length)); // a section's name: `sectionRefusal`
 }

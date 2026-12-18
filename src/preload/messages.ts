@@ -1,6 +1,6 @@
 // The messages between main and the window (IPC): channel names and payload shapes. Shared by
 // main (`src/main/ipc.ts`, `src/main/bridge.ts`), the preload and the renderer (types only).
-import type { ErrorPayload, Session, SessionId, SettingsState, Workspace } from '../core/types';
+import type { ErrorPayload, Session, SessionId, SettingsProblem, SettingsState, Workspace } from '../core/types';
 
 /** Renderer → main request (`ipcRenderer.invoke`): `(method, params)` → `InvokeReply`. */
 export const INVOKE_CHANNEL = 'mindal:invoke';
@@ -76,6 +76,18 @@ export interface WindowState {
   sessions: Session[];
   notice: string | null;
   settings: SettingsState;
+}
+
+/** `app.settings`: what the settings window shows. */
+export interface SettingsPageState {
+  /** The settings file (`<dataDir>/settings.yaml`). */
+  path: string;
+  /** The settings in use and the file's problems (as `settings.changed` carries them). */
+  state: SettingsState;
+  /** The same problems, each with the setting it is about. */
+  problems: SettingsProblem[];
+  /** The theme files `terminal.theme` can name (`themes/<name>.json`), besides `dark` and `light`. */
+  themes: string[];
 }
 
 /** The title bar's height in CSS pixels: the page's bar and `titleBarOverlay.height` (one source). */

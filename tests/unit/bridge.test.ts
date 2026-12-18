@@ -1,18 +1,19 @@
 // The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
 // new workspaces from the folder picker, the page menu, the window state and the close confirmation.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
+import { DEFAULT_SETTINGS_TEXT, parseSettings } from '../../src/core/settings';
 import { defaultSettings } from '../../src/core/settings-table';
 import { DARK_THEME } from '../../src/core/terminal-theme';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
 import type { CloseQuestion } from '../../src/main/lifecycle';
-import type { OutputMessage, PageMenu, SnapshotResult, WindowState } from '../../src/preload/messages';
+import type { OutputMessage, PageMenu, SettingsPageState, SnapshotResult, WindowState } from '../../src/preload/messages';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -139,6 +140,14 @@ describe('WindowBridge', () => {
     await vi.waitFor(() => expect(events.filter((e) => e.event === 'settings.changed').at(-1)?.data).toEqual(expected), { timeout: 5000 });
     expect(((await bridge.invoke('app.state', undefined)) as WindowState).settings).toEqual(expected);
     expect(core.settings()).toEqual(expected);
+  });
+
+  it('sends only the Model events given in events (the settings window: settings.changed)', async () => {
+    const { events, core, session } = await setup({ events: ['settings.changed'] });
+    core.model.createSession({ workspace: session.workspace, name: 'other' });
+    writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n');
+    await vi.waitFor(() => expect(events.some((e) => e.event === 'settings.changed')).toBe(true), { timeout: 5000 });
+    expect(events.every((e) => e.event === 'settings.changed')).toBe(true);
   });
 
   it('follows a settings.yaml that is a symbolic link: changes to the linked file reach the Model', async () => {
@@ -782,6 +791,86 @@ describe('WindowBridge', () => {
       plain.pty.foregroundName = 'claude';
       expect(await plain.bridge.invoke('app.closeSession', { session: plain.session.id })).toEqual({ closed: true });
       expect(ids(plain.core)).toEqual([]);
+    });
+  });
+
+  describe('the settings window', () => {
+    it('serves the file, the settings in use, their problems by setting and the theme files', async () => {
+      const { bridge, core } = await setup();
+      mkdirSync(join(core.dataDir, 'themes'));
+      for (const file of ['solar.json', 'Night.json', 'light.json', 'bad name.json', 'notes.txt']) writeFileSync(join(core.dataDir, 'themes', file), '{}');
+      const shown = (await bridge.invoke('app.settings', undefined)) as SettingsPageState;
+      expect(shown).toEqual({
+        path: join(core.dataDir, 'settings.yaml'),
+        state: core.model.getSettings(),
+        problems: [],
+        themes: ['Night', 'solar'],
+      });
+
+      const broken = parseSettings('bar:\n  color: red\nextra: 1\n');
+      core.model.setSettings(broken);
+      const problems = ((await bridge.invoke('app.settings', undefined)) as SettingsPageState).problems;
+      expect(problems).toEqual([
+        { key: 'bar.color', text: expect.stringMatching(/^settings\.yaml: bar\.color must be /) },
+        { key: null, text: expect.stringContaining('extra') },
+      ]);
+    });
+
+    it('writes a setting as `mindal settings set` does, and the Model follows the file', async () => {
+      const { bridge, core, events } = await setup();
+      const path = join(core.dataDir, 'settings.yaml');
+      expect(await bridge.invoke('app.setSetting', { key: 'bar.height', value: '30' })).toEqual({ ok: true });
+      const text = readFileSync(path, 'utf8');
+      expect(text).toBe(DEFAULT_SETTINGS_TEXT.replace(/^(  height: )28\b/m, '$130'));
+      await vi.waitFor(() => expect(events.filter((e) => e.event === 'settings.changed').at(-1)?.data.values.bar.height).toBe(30), { timeout: 5000 });
+      expect(((await bridge.invoke('app.settings', undefined)) as SettingsPageState).state.values.bar.height).toBe(30);
+    });
+
+    it('refuses a wrong key or value, and a file that does not parse, without touching the file', async () => {
+      const { bridge, core } = await setup();
+      const path = join(core.dataDir, 'settings.yaml');
+      const before = readFileSync(path, 'utf8');
+      await expect(bridge.invoke('app.setSetting', { key: 'bar.height', value: '99' })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringMatching(/bar\.height/) });
+      await expect(bridge.invoke('app.setSetting', { key: 'bar.nope', value: '1' })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(bridge.invoke('app.setSetting', { key: 'bar.height', value: 30 })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(bridge.invoke('app.setSetting', { value: '30' })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(readFileSync(path, 'utf8')).toBe(before);
+      writeFileSync(path, 'bar: [unclosed\n');
+      await expect(bridge.invoke('app.setSetting', { key: 'bar.height', value: '30' })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(readFileSync(path, 'utf8')).toBe('bar: [unclosed\n');
+    });
+
+    it('opens settings.yaml, written first when missing', async () => {
+      const opened: string[] = [];
+      const shownInFolder: string[] = [];
+      const { bridge, core } = await setup({ openPath: (path) => (opened.push(path), ''), showItemInFolder: (path) => void shownInFolder.push(path) });
+      const path = join(core.dataDir, 'settings.yaml');
+      rmSync(path);
+      expect(await bridge.invoke('app.openSettingsFile', undefined)).toEqual({ ok: true });
+      expect(opened).toEqual([path]);
+      expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
+      expect(shownInFolder).toEqual([]);
+    });
+
+    it('shows settings.yaml in its folder when no app opens it, and says why', async () => {
+      const shownInFolder: string[] = [];
+      const { bridge, core } = await setup({
+        openPath: async () => 'No application knows how to open the file',
+        showItemInFolder: (path) => void shownInFolder.push(path),
+      });
+      await expect(bridge.invoke('app.openSettingsFile', undefined)).rejects.toMatchObject({
+        code: 'internal',
+        message: expect.stringContaining('No application knows how to open the file'),
+      });
+      expect(shownInFolder).toEqual([join(core.dataDir, 'settings.yaml')]);
+    });
+
+    it('opens the settings window', async () => {
+      let opened = 0;
+      const { bridge } = await setup({ openSettings: () => void opened++ });
+      expect(await bridge.invoke('app.openSettings', undefined)).toEqual({ ok: true });
+      expect(opened).toBe(1);
+      await expect((await setup()).bridge.invoke('app.openSettings', undefined)).rejects.toMatchObject({ code: 'internal' });
     });
   });
 

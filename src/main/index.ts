@@ -1,5 +1,5 @@
 // Electron main: data folder, single-instance lock, the core (Model, sessions, agent API), the
-// CLI shim, the window, the tray, the app menu, the IPC bridge and quitting.
+// CLI shim, the window, the settings window, the tray, the app menu, the IPC bridge and quitting.
 //
 // Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
 // app menu or the dock, after a confirmation when sessions are running. A termination signal
@@ -13,7 +13,7 @@ import { MindalError } from '../core/protocol';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
+import { BADGE_CHANNEL, SELECT_CHANNEL, TITLE_BAR_COLOR, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
 import { appPage } from './app-page';
 import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
 import { fileGate, type AppNotice } from './bridge';
@@ -22,6 +22,7 @@ import { setupIpc } from './ipc';
 import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
+import { createSettingsWindow } from './settings-window';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
 import { createMainWindow } from './window';
@@ -41,11 +42,17 @@ if (dataDirOverride) app.setPath('userData', resolve(dataDirOverride));
 const dataDir = app.getPath('userData');
 /** The window's page; `npm run dev` (electron-vite dev) sets ELECTRON_RENDERER_URL to its dev server. */
 const page = appPage(app.isPackaged, process.env, __dirname);
+/** The settings window's page. */
+const settingsPage = appPage(app.isPackaged, process.env, __dirname, 'settings');
 
 let core: Core | null = null;
 /** Settles once the core started (or failed to): a quit during startup waits for it. */
 let coreStarted: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
+/** The settings window while it is open (one at a time). */
+let settingsWindow: BrowserWindow | null = null;
+/** Whether the settings window has been shown: before it paints (`ready-to-show`) it is not revealed. */
+let settingsShown = false;
 /** Removes the IPC handlers and stops the window bridges (before the core shuts down). */
 let stopIpc: (() => void) | null = null;
 /** Kept referenced: a collected Tray disappears from the menu bar. */
@@ -114,6 +121,28 @@ function showWindow(): void {
     return;
   }
   reveal(mainWindow);
+}
+
+/**
+ * Opens the settings window (Settings… in the menu, Cmd/Ctrl+,), or brings the open one forward.
+ * It does not keep the app from quitting: it closes with it.
+ */
+function openSettings(): void {
+  if (quitting || !core) return;
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    // Not painted yet: it shows itself, focused, once it has (an earlier reveal would show an empty window).
+    if (settingsShown) reveal(settingsWindow);
+    return;
+  }
+  const window = createSettingsWindow({ page: settingsPage, background: TITLE_BAR_COLOR });
+  settingsWindow = window;
+  settingsShown = false;
+  window.once('show', () => {
+    if (settingsWindow === window) settingsShown = true;
+  });
+  window.on('closed', () => {
+    if (settingsWindow === window) settingsWindow = null;
+  });
 }
 
 /** Brings a window forward: restored if minimized, shown and focused. */
@@ -211,7 +240,10 @@ function showBadgeImage(count: number, image: string, window: BrowserWindow | nu
   window.setOverlayIcon(nativeImage.createFromDataURL(image), badgeDescription(count));
 }
 
-/** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
+/**
+ * The folder picker for a new workspace: a sheet on macOS, on the window shown first when it is
+ * hidden or minimized (as `confirmClose`). `MINDAL_TEST_PICK_FOLDER` answers it in tests.
+ */
 async function pickFolder(window: BrowserWindow | null): Promise<string | null> {
   const stub = process.env.MINDAL_TEST_PICK_FOLDER;
   if (stub) return resolve(stub);
@@ -220,14 +252,30 @@ async function pickFolder(window: BrowserWindow | null): Promise<string | null> 
     buttonLabel: 'Open as workspace',
     properties: ['openDirectory', 'createDirectory'],
   };
-  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+  const parent = window && !window.isDestroyed() ? window : null;
+  // A sheet on a hidden or minimized window would hang unseen.
+  if (parent && (!parent.isVisible() || parent.isMinimized())) reveal(parent);
+  const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
-/** A menu command goes to the window (the focused one, else the main window). */
+/**
+ * A menu command goes to the main window. With the settings window focused, Close Session (⌘W)
+ * closes the settings window instead, as ⌘W closes a macOS Settings window; any other command
+ * brings the main window forward first (shown when hidden or minimized), as a macOS app's main
+ * window comes forward for ⌘T, so what it does is seen.
+ */
 function sendCommand(command: AppCommand): void {
-  const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
-  if (target && !target.isDestroyed()) target.webContents.send(COMMAND_CHANNEL, command);
+  const settings = settingsWindow;
+  const fromSettings = !!settings && !settings.isDestroyed() && settings.isFocused();
+  if (fromSettings && command.command === 'session.close') {
+    settings.close();
+    return;
+  }
+  const target = mainWindow;
+  if (!target || target.isDestroyed()) return;
+  if (fromSettings) reveal(target);
+  target.webContents.send(COMMAND_CHANNEL, command);
 }
 
 /** The app menu as the page draws it: off macOS (or with `MINDAL_TEST_PAGE_MENU=1`), else null. */
@@ -328,9 +376,11 @@ async function start(): Promise<void> {
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };
     stopIpc = setupIpc({
       core,
-      page,
+      // The settings page acts only on `settings.changed`.
+      pages: [{ page }, { page: settingsPage, events: ['settings.changed'] }],
       pickFolder,
       notice,
+      openSettings,
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       appMenu,
       runMenuItem,
@@ -346,7 +396,7 @@ async function start(): Promise<void> {
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
     });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand })));
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand, openSettings })));
     // The unpackaged app has Electron's dock icon otherwise. `icon-mac.png` follows Apple's icon
     // grid (padding and shadow), so the icon is as large as the other apps' icons.
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(resourcePath('icon-mac.png'));

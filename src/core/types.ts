@@ -197,6 +197,12 @@ export interface SettingsState {
   terminalTheme: TerminalTheme;
 }
 
+/** A problem of the settings and the setting it is about (null: the file as a whole). */
+export interface SettingsProblem {
+  key: string | null;
+  text: string;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Events
 
