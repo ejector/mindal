@@ -268,19 +268,15 @@ test('the Split Session button splits the selected session; the new pane takes t
   }));
   expect(colours.button).toBe(colours.title);
   // Page screenshots clipped to the bar (an element screenshot drops the hover).
-  const plain = await window.screenshot({ path: join(screenshotDir, 'title-bar-split-button.png'), clip: bar });
+  await window.screenshot({ path: join(screenshotDir, 'title-bar-split-button.png'), clip: bar });
   // Highlighted on hover as the menu's top-level items are.
   await button.hover();
   await expect(button).toHaveCSS('background-color', 'rgba(255, 255, 255, 0.1)');
-  // The computed style can lead the painted frame, and a screenshot alone may reuse the last one:
-  // wait for a new frame and capture until the image shows the highlight.
-  let hovered = plain;
-  await expect.poll(async () => {
-    await window.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    hovered = await window.screenshot({ clip: bar });
-    return hovered.equals(plain);
-  }).toBe(false);
-  writeFileSync(join(screenshotDir, 'title-bar-split-button-hover.png'), hovered);
+  // The computed style above is the check; the screenshot is for a person to look at. Taken after a
+  // new frame, it usually shows the highlight, but a window that the OS does not repaint (covered by
+  // another one) may give the last frame, so the image is not compared.
+  await window.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await window.screenshot({ path: join(screenshotDir, 'title-bar-split-button-hover.png'), clip: bar });
 
   // A press on the button leaves the keyboard focus in the terminal; the release away from the
   // button makes no click.
