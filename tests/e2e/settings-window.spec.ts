@@ -200,17 +200,26 @@ test('Cmd/Ctrl+, and Settings… open one settings window and bring it forward; 
     // released, so the press itself fails ("Target page… has been closed").
     const dataDir = launched.dataDir;
     const sessions = (await mindalJson<unknown[]>(dataDir, ['session', 'list'])).length;
+    // The menu commands main sends to the main window from here on (`mindal:command`).
+    await app.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Settings')!.webContents;
+      const sent: unknown[] = [];
+      (globalThis as unknown as { sentCommands: unknown[] }).sentCommands = sent;
+      const send = contents.send.bind(contents);
+      contents.send = (channel: string, ...args: unknown[]) => {
+        if (channel === 'mindal:command') sent.push(args[0]);
+        send(channel, ...args);
+      };
+    });
     await page.keyboard.press('Meta+W').catch((error: unknown) => {
       if (!String(error).includes('has been closed')) throw error;
     });
     await expect.poll(() => settingsWindowCount(launched!)).toBe(0);
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
-    // No session closes, also a moment later.
-    const deadline = Date.now() + 1000;
-    while (Date.now() < deadline) {
-      expect((await mindalJson<unknown[]>(dataDir, ['session', 'list'])).length).toBe(sessions);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    // No Close Session went to the main window (a menu command is sent before the window it
+    // closes is gone), and no session closed.
+    expect(await app.evaluate(() => (globalThis as unknown as { sentCommands: unknown[] }).sentCommands)).toEqual([]);
+    expect((await mindalJson<unknown[]>(dataDir, ['session', 'list'])).length).toBe(sessions);
   }
 });
 

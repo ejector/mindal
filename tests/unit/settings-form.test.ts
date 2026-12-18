@@ -1,12 +1,13 @@
 // The settings window's form (`src/renderer/settings-form.ts`): its fields, a value as a field
 // shows it, a field's input as `app.setSetting` takes it, problems by key, refusals about the
-// file, the theme list.
+// file, what Enter or leaving a field writes, the theme list.
 import { describe, expect, it } from 'vitest';
 import { parseSettings, setSettingInText } from '../../src/core/settings';
 import { sameValue, SETTINGS } from '../../src/core/settings-table';
 import {
   FORM_FIELDS,
   fieldText,
+  confirmWrite,
   fileRefusal,
   fullHex,
   problemsByKey,
@@ -195,6 +196,7 @@ describe('fileRefusal and refusalOutdated', () => {
   const broken = 'bar:\n  x: [\n';
   const notMap = '- a\n- b\n';
   const sectionNotMap = 'bar: 3\n';
+  const anchored = 'bar:\n  height: &h 20\n  font-size: *h\n';
 
   it('tells a refusal about the file from one about the value', () => {
     expect(fileRefusal(refusal(broken, 'bar.height', '33'))).toBe(true);
@@ -204,23 +206,66 @@ describe('fileRefusal and refusalOutdated', () => {
     expect(fileRefusal(refusal('', 'bar.height', 'abc'))).toBe(false);
   });
 
+  it('takes a value shared through a YAML anchor for a refusal about the setting, kept while the file is', () => {
+    const message = refusal(anchored, 'bar.height', '30');
+    expect(message).toContain('a YAML anchor');
+    expect(message).toMatch(/settings\.yaml was not changed$/);
+    expect(fileRefusal(message)).toBe(false);
+    expect(refusalOutdated(message, general(anchored), 'bar.height')).toBe(false);
+  });
+
   it('keeps a file refusal while the file still refuses writes', () => {
     for (const text of [broken, notMap, sectionNotMap]) {
-      expect(refusalOutdated(refusal(text, 'bar.height', '33'), general(text)), text).toBe(false);
+      expect(refusalOutdated(refusal(text, 'bar.height', '33'), general(text), 'bar.height'), text).toBe(false);
     }
+    // Broken YAML fixed, but the setting's section is not a map: still refused.
+    expect(refusalOutdated(refusal(broken, 'bar.height', '33'), general(sectionNotMap), 'bar.height')).toBe(false);
   });
 
   it('drops a file refusal once the file is fixed, even with other problems left', () => {
     const message = refusal(broken, 'bar.height', '33');
-    expect(refusalOutdated(message, general('bar:\n  height: 28\n'))).toBe(true);
-    expect(refusalOutdated(message, [])).toBe(true);
+    expect(refusalOutdated(message, general('bar:\n  height: 28\n'), 'bar.height')).toBe(true);
+    expect(refusalOutdated(message, [], 'bar.height')).toBe(true);
     const unknownKey = general('bar:\n  colour: red\n');
     expect(unknownKey).toHaveLength(1);
-    expect(refusalOutdated(message, unknownKey)).toBe(true);
+    expect(refusalOutdated(message, unknownKey, 'bar.height')).toBe(true);
+  });
+
+  it('drops a section refusal once its section is fixed, while another section is still not a map', () => {
+    const both = 'bar: 3\nterminal: 4\n';
+    const barRefusal = refusal(both, 'bar.height', '33');
+    const terminalRefusal = refusal(both, 'terminal.font-size', '14');
+    const barFixed = general('bar:\n  height: 28\nterminal: 4\n');
+    expect(barFixed).toHaveLength(1);
+    expect(refusalOutdated(barRefusal, barFixed, 'bar.height')).toBe(true);
+    expect(refusalOutdated(terminalRefusal, barFixed, 'terminal.font-size')).toBe(false);
   });
 
   it('never drops a refusal about the value', () => {
-    expect(refusalOutdated(refusal('', 'bar.height', '99'), [])).toBe(false);
+    expect(refusalOutdated(refusal('', 'bar.height', '99'), [], 'bar.height')).toBe(false);
+  });
+});
+
+describe('confirmWrite', () => {
+  const state = { text: '33', shown: '28', sending: null, changePending: false, unconfirmedProblems: false };
+
+  it('writes text the file does not hold, and the value shown to fix a problem', () => {
+    expect(confirmWrite(state)).toBe('unsaved');
+    expect(confirmWrite({ ...state, text: '28', unconfirmedProblems: true })).toBe('fix');
+    expect(confirmWrite({ ...state, text: '28' })).toBe('none');
+  });
+
+  it('writes nothing while a change is to come', () => {
+    expect(confirmWrite({ ...state, changePending: true })).toBe('none');
+    expect(confirmWrite({ ...state, text: '28', changePending: true, unconfirmedProblems: true })).toBe('none');
+  });
+
+  it('writes nothing for text being written already: Tab fires change, then blur', () => {
+    // `change` reset the text at focus and sent '33'; its answer has not come yet.
+    expect(confirmWrite({ ...state, sending: '33' })).toBe('none');
+    expect(confirmWrite({ ...state, text: '28', sending: '28', unconfirmedProblems: true })).toBe('none');
+    // Other text than the one being written is written.
+    expect(confirmWrite({ ...state, text: '34', sending: '33' })).toBe('unsaved');
   });
 });
 

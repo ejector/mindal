@@ -138,22 +138,61 @@ export function problemsByKey(problems: readonly SettingsProblem[]): ProblemsByK
   return result;
 }
 
-/**
- * Whether `app.setSetting` refused a value for the file rather than for the value: the file does
- * not parse, or it or its section is not a map (`setSettingInText`'s `…; settings.yaml was not
- * changed`). Any value is refused until the file is fixed.
- */
-export function fileRefusal(message: string): boolean {
-  return message.endsWith('settings.yaml was not changed');
+/** A field's state when Enter is pressed or the focus moves to another field. */
+export interface ConfirmState {
+  /** The control's text. */
+  text: string;
+  /** The file's value as last shown in the control, or the text last written. */
+  shown: string;
+  /** The text of a write still waiting for its answer, or null. */
+  sending: string | null;
+  /** A `change` is still to come for the typed text (it writes the text then). */
+  changePending: boolean;
+  /** The field shows problems of the file that were not confirmed yet. */
+  unconfirmedProblems: boolean;
 }
 
 /**
- * Whether a refusal is out of date: it was about the file, and none of the file's own problems
- * (`general`) still refuses writes, i.e. none says the file's or a section's defaults are used
- * because it does not parse or is not a map (`parseSettings`' `…; the defaults are used`).
+ * What Enter, or the focus moving to another field, writes: `unsaved` for text the file does not
+ * hold (refused before, or kept while the file was fixed), `fix` for the value shown when the
+ * field shows a problem (the default in use), which fixes the file, `none` when a `change` is
+ * still to come, the text is being written already (Tab fires `change`, which writes it, before
+ * `blur`), or there is nothing to write.
  */
-export function refusalOutdated(message: string, general: readonly string[]): boolean {
-  return fileRefusal(message) && !general.some((text) => /\bdefaults are used$/.test(text));
+export function confirmWrite(state: ConfirmState): 'none' | 'unsaved' | 'fix' {
+  if (state.changePending || state.sending === state.text) return 'none';
+  if (state.text !== state.shown) return 'unsaved';
+  return state.unconfirmedProblems ? 'fix' : 'none';
+}
+
+/** `setSettingInText`'s refusals for the file: it does not parse, it or a section is not a map. */
+const FILE_REFUSALS = [
+  /^settings\.yaml does not parse: [^]*; settings\.yaml was not changed$/,
+  /^settings\.yaml: the file is not a map of settings; settings\.yaml was not changed$/,
+  /^settings\.yaml: [\w-]+ is not a map of settings; settings\.yaml was not changed$/,
+];
+
+/**
+ * Whether `app.setSetting` refused a value for the file rather than for the value: the file does
+ * not parse, or it or the setting's section is not a map (`setSettingInText`'s refusals that end
+ * in `settings.yaml was not changed`, but not its refusal of a value shared through a YAML
+ * anchor, which is about the setting). Any value of the section is refused until it is fixed.
+ */
+export function fileRefusal(message: string): boolean {
+  return FILE_REFUSALS.some((pattern) => pattern.test(message));
+}
+
+/**
+ * Whether a refusal of a value of `key` is out of date: it was about the file, and none of the
+ * file's own problems (`general`) still refuses writes of that setting, i.e. none says the file's
+ * defaults are used because it does not parse or is not a map, nor that the defaults of the
+ * setting's section are used because the section is not a map (`parseSettings`' problems).
+ */
+export function refusalOutdated(message: string, general: readonly string[], key: string): boolean {
+  if (!fileRefusal(message)) return false;
+  const section = key.split('.')[0] ?? key;
+  const sectionProblem = `settings.yaml: ${section} must be a map of settings; its defaults are used`;
+  return !general.some((text) => /; the defaults are used$/.test(text) || text === sectionProblem);
 }
 
 export interface ThemeChoice {

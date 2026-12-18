@@ -9,6 +9,7 @@ import { NOTIFY_STATUSES } from '../core/settings-table';
 import { isHexColor } from '../core/types';
 import type { SettingsPageState } from '../preload/messages';
 import {
+  confirmWrite,
   fieldText,
   problemsByKey,
   refusalOutdated,
@@ -64,6 +65,8 @@ class FieldView {
   private shown = '';
   /** The file's latest value (put once the field is no longer being edited). */
   private latest = '';
+  /** The text of a write still waiting for its answer. */
+  private sending: string | null = null;
   /** The reason the last value sent was refused. */
   private rejected: string | null = null;
   /** The file's problems with this setting. */
@@ -111,7 +114,7 @@ class FieldView {
       this.problems = problems;
       this.confirmed = false;
     }
-    if (this.rejected !== null && refusalOutdated(this.rejected, general)) {
+    if (this.rejected !== null && refusalOutdated(this.rejected, general, this.field.key)) {
       this.rejected = null;
       this.outdated = true;
     }
@@ -134,6 +137,7 @@ class FieldView {
     this.outdated = false;
     const text = this.control.text();
     const value = valueText(this.field, this.control.input());
+    this.sending = text;
     try {
       await api.invoke('app.setSetting', { key: this.field.key, value });
       // Saved: `settings.changed` brings the file's value (normalized) and its problems.
@@ -142,6 +146,8 @@ class FieldView {
     } catch (error) {
       this.rejected = errorText(error);
       if (this.control.revertOnReject) this.control.put(this.shown);
+    } finally {
+      if (this.sending === text) this.sending = null;
     }
     this.showErrors();
   }
@@ -149,14 +155,19 @@ class FieldView {
   /**
    * Enter, or the focus moving to another field, when no `change` is coming: writes text the file
    * does not hold (refused before, or kept while the file was fixed), or the value shown when the
-   * field shows a problem (the default in use), which fixes the file.
+   * field shows a problem (the default in use), which fixes the file; nothing for text being
+   * written already (`confirmWrite`).
    */
   confirm(): void {
-    if (this.control.changePending()) return;
-    const unsaved = this.control.text() !== this.shown;
-    const fixes = this.problems.length > 0 && !this.confirmed;
-    if (!unsaved && !fixes) return;
-    if (!unsaved) this.confirmed = true;
+    const write = confirmWrite({
+      text: this.control.text(),
+      shown: this.shown,
+      sending: this.sending,
+      changePending: this.control.changePending(),
+      unconfirmedProblems: this.problems.length > 0 && !this.confirmed,
+    });
+    if (write === 'none') return;
+    if (write === 'fix') this.confirmed = true;
     void this.commit();
   }
 
