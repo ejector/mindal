@@ -4,13 +4,16 @@
 // it when it changes and sends `settings.changed`; `mindal settings set` edits it in place, keeping
 // its comments and unknown keys.
 // Host-free: plain Node and the `yaml` package.
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isAlias, isMap, isScalar, isSeq, parse, parseDocument, type Document } from 'yaml';
 import { atomicWrite } from './atomic-write';
-import { defaultSettings, sameValue, SETTINGS, showValue, type SettingSpec, type SettingValue } from './settings-table';
+import { defaultSettings, sameValue, SETTINGS, showValue, THEME_NAME, type SettingSpec, type SettingValue } from './settings-table';
 import { builtInTheme, DARK_THEME, parseThemeFile } from './terminal-theme';
 import { MindalError, type AppSettings, type SettingsState } from './types';
+
+// `parseSettings`, `readSettingsChoice` and `withTerminalTheme` write their problems through the
+// helpers below, and `settingsProblems` tells which setting each is about by the same helpers.
 
 export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
 
@@ -63,6 +66,35 @@ export const DEFAULT_SETTINGS_TEXT: string = defaultSettingsText();
 
 export function settingsPath(dataDir: string): string {
   return join(dataDir, SETTINGS_FILE);
+}
+
+/** The start of the problem a wrong value of `spec` in the file gives (its default follows). */
+function wrongValuePrefix(spec: SettingSpec): string {
+  return `${SETTINGS_FILE}: ${spec.key} must be ${spec.allowed}; `;
+}
+
+/** A theme file as its problems name it: `themes/<file>`. */
+function themeFileShown(file: string): string {
+  return `${THEMES_FOLDER}/${file}`;
+}
+
+/** A problem of the settings and the setting it is about (null: the file as a whole). */
+export interface SettingsProblem {
+  key: string | null;
+  text: string;
+}
+
+/**
+ * The state's problems with the setting each is about: a wrong value its key, a theme file's
+ * problem `terminal.theme`, the rest (broken YAML, an unknown key, a root or section that is not
+ * a map, an unreadable file) null.
+ */
+export function settingsProblems(state: SettingsState): SettingsProblem[] {
+  return state.errors.map((text) => {
+    if (text.startsWith(`${THEMES_FOLDER}/`)) return { key: 'terminal.theme', text };
+    const spec = SETTINGS.find((s) => text.startsWith(wrongValuePrefix(s)));
+    return { key: spec?.key ?? null, text };
+  });
 }
 
 /** The first line of a YAML error (`Map keys must be unique at line 3, column 3`), without the snippet. */
@@ -149,7 +181,7 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
       // An alias (`font-size: *h`) reads as the anchored value; a sequence as an array.
       const value = spec.check(plainValue(doc, item.value));
       if (value === undefined) {
-        errors.push(`${SETTINGS_FILE}: ${key} must be ${spec.allowed}; ${showValue(spec.default)} is used`);
+        errors.push(`${wrongValuePrefix(spec)}${showValue(spec.default)} is used`);
         continue;
       }
       spec.apply(values, value);
@@ -231,7 +263,7 @@ export function themeFileName(values: AppSettings): string | null {
 export function withTerminalTheme(dataDir: string, state: SettingsState): SettingsState {
   const file = themeFileName(state.values);
   if (file === null) return state;
-  const shown = `${THEMES_FOLDER}/${file}`;
+  const shown = themeFileShown(file);
   const fallback = (problem: string): SettingsState => ({
     ...state,
     errors: [...state.errors, `${shown}: ${problem}; the dark theme is used`],
@@ -261,6 +293,66 @@ export function ensureSettingsFile(dataDir: string): boolean {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   atomicWrite(linkTarget(path), DEFAULT_SETTINGS_TEXT, 0o644);
   return true;
+}
+
+/** A file's permission bits, or undefined when it does not exist. */
+function fileMode(path: string): number | undefined {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Writes one setting into the file, as `mindal settings set` and the settings window do: the
+ * file's text (the default file when there is none) with the value changed (`setSettingInText`,
+ * comments and other keys kept), written atomically through a symbolic link (the link stays) with
+ * the file's mode (0o644 for a new file); the data folder is created. Returns the settings the
+ * new text gives, the theme file read. Throws `MindalError('invalid_params')` as
+ * `setSettingInText` does (the file is not touched) and an error naming the file when it cannot
+ * be read.
+ */
+export function writeSetting(dataDir: string, key: string, valueText: string): SettingsState {
+  const path = settingsPath(dataDir);
+  let text: string | null;
+  try {
+    text = readSettingsText(dataDir);
+  } catch (error) {
+    throw new Error(`${path}: ${(error as Error).message}`);
+  }
+  const edited = setSettingInText(text ?? DEFAULT_SETTINGS_TEXT, key, valueText);
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
+  return withTerminalTheme(dataDir, parseSettings(edited));
+}
+
+/**
+ * The theme files `terminal.theme` can name: the names of `themes/<name>.json` (files, or links to
+ * files) whose name it accepts and that no built-in theme shadows, sorted. No folder, or one that
+ * cannot be read, gives none.
+ */
+export function themeNames(dataDir: string): string[] {
+  const folder = join(dataDir, THEMES_FOLDER);
+  let entries: string[];
+  try {
+    entries = readdirSync(folder);
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith('.json')) continue;
+    const name = entry.slice(0, -'.json'.length);
+    if (!THEME_NAME.test(name) || builtInTheme(name)) continue;
+    try {
+      if (!statSync(join(folder, entry)).isFile()) continue;
+    } catch {
+      continue;
+    }
+    names.push(name);
+  }
+  return names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**

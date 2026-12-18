@@ -88,12 +88,12 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 ## Tasks
 
 ### Task 1: Core: one settings writer, problems by key, numeric limits, theme names
-- [ ] `writeSetting(dataDir, key, valueText)` in `src/core/settings.ts` (read or default text, `setSettingInText`, data folder created, `atomicWrite(linkTarget(path), …, the file's mode or 0o644)`, returns the parsed state with the theme read); `fileMode` moves with it
-- [ ] `mindal settings set` uses `writeSetting`; its output, messages and exit codes stay the same (existing CLI integration tests pass unchanged)
-- [ ] `settingsProblems(state)` → `{ key: string | null; text: string }[]` (a key's wrong value → that key, `themes/<file>: …` → `terminal.theme`, the rest → `null`); `SettingsState.errors` unchanged
-- [ ] `SettingSpec.min`/`max` (numbers) for integer settings
-- [ ] `themeNames(dataDir)`: sorted names of `themes/*.json` matching `[A-Za-z0-9_-]+`; `[]` without the folder
-- [ ] Unit tests: `writeSetting` (comments and unknown keys kept, through a symbolic link, no file → the default text with the value, a wrong value or an unparsable file leaves the file), `settingsProblems` for each kind of error the module writes, `themeNames`, `min`/`max`
+- [x] `writeSetting(dataDir, key, valueText)` in `src/core/settings.ts` (read or default text, `setSettingInText`, data folder created, `atomicWrite(linkTarget(path), …, the file's mode or 0o644)`, returns the parsed state with the theme read); `fileMode` moves with it
+- [x] `mindal settings set` uses `writeSetting`; its output, messages and exit codes stay the same (existing CLI integration tests pass unchanged)
+- [x] `settingsProblems(state)` → `{ key: string | null; text: string }[]` (a key's wrong value → that key, `themes/<file>: …` → `terminal.theme`, the rest → `null`); `SettingsState.errors` unchanged
+- [x] `SettingSpec.min`/`max` (numbers) for integer settings
+- [x] `themeNames(dataDir)`: sorted names of `themes/*.json` matching `[A-Za-z0-9_-]+`; `[]` without the folder
+- [x] Unit tests: `writeSetting` (comments and unknown keys kept, through a symbolic link, no file → the default text with the value, a wrong value or an unparsable file leaves the file), `settingsProblems` for each kind of error the module writes, `themeNames`, `min`/`max`
 
 ### Task 2: The settings window in main, its page entry and IPC
 - [ ] `electron.vite.config.ts`: a second renderer input `settings.html` (with a minimal `src/renderer/settings.html` and `settings-page.ts` placeholder, filled in Task 4)
@@ -141,3 +141,5 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - Not done: quitting with Ctrl+Shift+Q from the settings window off macOS (it has no menu). Why: beyond the task; Alt+F4 and the main window still work.
 - The macOS E2E paste check runs the paste role from main (`webContents.paste()` of the focused window). Why: Electron's `MenuItem.click()` runs no role on macOS.
 - `menu.test.ts` checks that Edit's items stay roles, beside the E2E paste check. Why: a later change that turned Paste into a command sent to the main window would paste into a terminal, and `webContents.paste()` alone would not catch it.
+- `themeNames()` leaves out `themes/dark.json` and `themes/light.json`, and files whose name `terminal.theme` does not accept. Why: `dark` and `light` always name the built-in themes, so such files can never be chosen and would show twice in the theme list.
+- `settingsProblems()` tells a wrong value's key by the exact start of the problem `parseSettings` writes for it (`settings.yaml: <key> must be <allowed>; `), built by the same helper. Why: the text and its key cannot drift apart, and `errors` stays a plain list.

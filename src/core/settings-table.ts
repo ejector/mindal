@@ -20,6 +20,10 @@ export interface SettingSpec {
   range: string;
   /** The comment after the key in the default file. */
   comment: string;
+  /** The smallest value of a whole-number setting (the settings window's number field). */
+  min?: number;
+  /** The largest value of a whole-number setting. */
+  max?: number;
   /**
    * The value from the file (a YAML sequence as an array), checked (a hex colour lower-cased, a
    * list without duplicates), or undefined when it is wrong.
@@ -69,6 +73,8 @@ function integerSetting(key: string, min: number, max: number, unit: 'px' | 'pt'
     allowed: `a whole number from ${min} to ${max}`,
     range: `${min}–${max} ${unit}`,
     comment,
+    min,
+    max,
     check,
     fromText: (text) => (/^[+-]?\d+$/.test(text.trim()) ? check(Number(text.trim())) : undefined),
   };
@@ -159,6 +165,9 @@ function listSetting(key: string, defaultValue: string[], comment: string, items
   };
 }
 
+/** What `terminal.theme` may be: a built-in theme's name or a theme file's name without `.json`. */
+export const THEME_NAME = /^[A-Za-z0-9_-]+$/;
+
 /** The terminal's font list by default (the one Mindal used before it was a setting). */
 export const DEFAULT_TERMINAL_FONT_FAMILY = 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
 
@@ -192,7 +201,7 @@ export const SETTINGS: readonly SettingSpec[] = [
     'dark, light or the name of a theme file in themes/ (letters, digits, _ and -)',
     'dark, light or a theme file',
     'dark, light or <name> of themes/<name>.json',
-    /^[A-Za-z0-9_-]+$/,
+    THEME_NAME,
   ),
 ];
 
