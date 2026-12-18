@@ -181,6 +181,8 @@ src/
                         badge-image.ts (the Windows taskbar badge drawn on a canvas),
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, no DOM),
+                        activity.ts (the sidebar's activity line: a session's status
+                        message on one line, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
                         app-settings.ts (the app settings' CSS variables and message, the
                         terminal zoom `TerminalZoom`, no DOM),
@@ -283,7 +285,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
-  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`,
+  `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
   `split-layout.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
@@ -353,6 +355,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases
   of `context-menu.test.ts` (`Loading…`, `setSubmenuItems`, `fillClaudeSubmenu`) and
   `menu-model.test.ts`.
+- Activity line E2E (`tests/e2e/activity-line.spec.ts`): messages set with `mindal status set …
+  --msg` on sessions that are not selected (the window marks its selected session seen); the hook
+  reports run the app's shim with `claudeEnv()` as its env (`MINDAL_APP_PID` = the test's PID, so
+  the nested-claude walk stops there); a title is set by `printf '\033]0;…\007'` typed into the
+  session (skipped on Windows); "opening" a session is a click on its row.
 - Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
   `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` as an extra
   option; `--parent` is covered by `tests/integration/cli.test.ts`); read the visible rows with `.session:visible`. `session select` E2E
