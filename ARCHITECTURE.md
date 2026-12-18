@@ -820,7 +820,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `did-start-navigation` to the app's page) or a crashed renderer resets it, its destruction
   disposes it. Only the app's pages are answered: `mindal:invoke` and `mindal:ack` from a frame
   whose URL is neither the main window's page nor the settings window's (`app-page.ts`: the built
-  `index.html` and `settings.html`, or the dev server's origin when unpackaged) get an error or
+  `index.html` and `settings.html`, or the dev server's pages, origin and path, when unpackaged) get an error or
   are ignored.
 - **The window's page** (`src/main/window.ts`, `src/main/app-page.ts`): the window shows only
   the app's page, which alone gets the preload's `window.mindal`. Navigation a page starts

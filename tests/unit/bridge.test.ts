@@ -93,7 +93,6 @@ async function setup(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' |
     sendOutput: (message) => output.push(message),
     pickFolder: async () => null,
     flushMs: 5,
-    dataDir: join(root, 'data'),
     ...options,
   });
   bridges.push(bridge);
@@ -864,13 +863,6 @@ describe('WindowBridge', () => {
       expect(await bridge.invoke('app.openSettings', undefined)).toEqual({ ok: true });
       expect(opened).toBe(1);
       await expect((await setup()).bridge.invoke('app.openSettings', undefined)).rejects.toMatchObject({ code: 'internal' });
-    });
-
-    it('has no settings without a data folder', async () => {
-      const { bridge } = await setup({ dataDir: undefined, openPath: () => '' });
-      for (const [method, params] of [['app.settings', undefined], ['app.setSetting', { key: 'bar.height', value: '30' }], ['app.openSettingsFile', undefined]] as const) {
-        await expect(bridge.invoke(method, params)).rejects.toMatchObject({ code: 'internal' });
-      }
     });
   });
 

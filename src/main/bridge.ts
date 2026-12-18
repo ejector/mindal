@@ -77,7 +77,7 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine'>;
+  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'dataDir'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -88,8 +88,6 @@ export interface BridgeOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
   notice?: AppNotice;
-  /** The data folder: its `settings.yaml` and `themes/` (the settings window's methods). */
-  dataDir?: string;
   /** Opens the settings window, or brings it forward (`app.openSettings`). */
   openSettings?: () => void;
   /** Opens a file in its default app (Electron's `shell.openPath`): an error message, or '' when it opened. */
@@ -444,15 +442,9 @@ export class WindowBridge {
     return { ok: true };
   }
 
-  /** The data folder, for the settings window's methods. */
-  private dataDir(): string {
-    if (this.options.dataDir === undefined) throw new MindalError('internal', 'The settings are not available here');
-    return this.options.dataDir;
-  }
-
   /** What the settings window shows: the file, the settings in use, their problems and the theme files. */
   private settings(): SettingsPageState {
-    const dataDir = this.dataDir();
+    const dataDir = this.core.dataDir;
     const state = this.core.model.getSettings();
     return { path: settingsPath(dataDir), state, problems: settingsProblems(state), themes: themeNames(dataDir) };
   }
@@ -466,7 +458,7 @@ export class WindowBridge {
     const key = params?.key;
     const value = params?.value;
     if (typeof key !== 'string' || typeof value !== 'string') throw new MindalError('invalid_params', 'key and value must be strings');
-    writeSetting(this.dataDir(), key, value);
+    writeSetting(this.core.dataDir, key, value);
     return { ok: true };
   }
 
@@ -476,7 +468,7 @@ export class WindowBridge {
    * and the request fails with the reason, which the window shows.
    */
   private async openSettingsFile(): Promise<{ ok: true }> {
-    const dataDir = this.dataDir();
+    const dataDir = this.core.dataDir;
     const { openPath, showItemInFolder } = this.options;
     if (!openPath) throw new MindalError('internal', 'Files cannot be opened here');
     ensureSettingsFile(dataDir);

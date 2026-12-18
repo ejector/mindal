@@ -233,7 +233,10 @@ function showBadgeImage(count: number, image: string, window: BrowserWindow | nu
   window.setOverlayIcon(nativeImage.createFromDataURL(image), badgeDescription(count));
 }
 
-/** The folder picker for a new workspace; `MINDAL_TEST_PICK_FOLDER` answers it in tests. */
+/**
+ * The folder picker for a new workspace: a sheet on macOS, on the window shown first when it is
+ * hidden or minimized (as `confirmClose`). `MINDAL_TEST_PICK_FOLDER` answers it in tests.
+ */
 async function pickFolder(window: BrowserWindow | null): Promise<string | null> {
   const stub = process.env.MINDAL_TEST_PICK_FOLDER;
   if (stub) return resolve(stub);
@@ -242,22 +245,30 @@ async function pickFolder(window: BrowserWindow | null): Promise<string | null> 
     buttonLabel: 'Open as workspace',
     properties: ['openDirectory', 'createDirectory'],
   };
-  const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+  const parent = window && !window.isDestroyed() ? window : null;
+  // A sheet on a hidden or minimized window would hang unseen.
+  if (parent && (!parent.isVisible() || parent.isMinimized())) reveal(parent);
+  const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
 /**
  * A menu command goes to the main window. With the settings window focused, Close Session (⌘W)
- * closes the settings window instead, as ⌘W closes a macOS Settings window.
+ * closes the settings window instead, as ⌘W closes a macOS Settings window; any other command
+ * brings the main window forward first (shown when hidden or minimized), as a macOS app's main
+ * window comes forward for ⌘T, so what it does is seen.
  */
 function sendCommand(command: AppCommand): void {
   const settings = settingsWindow;
-  if (settings && !settings.isDestroyed() && settings.isFocused() && command.command === 'session.close') {
+  const fromSettings = !!settings && !settings.isDestroyed() && settings.isFocused();
+  if (fromSettings && command.command === 'session.close') {
     settings.close();
     return;
   }
   const target = mainWindow;
-  if (target && !target.isDestroyed()) target.webContents.send(COMMAND_CHANNEL, command);
+  if (!target || target.isDestroyed()) return;
+  if (fromSettings) reveal(target);
+  target.webContents.send(COMMAND_CHANNEL, command);
 }
 
 /** The app menu as the page draws it: off macOS (or with `MINDAL_TEST_PAGE_MENU=1`), else null. */
@@ -361,7 +372,6 @@ async function start(): Promise<void> {
       pages: [page, settingsPage],
       pickFolder,
       notice,
-      dataDir,
       openSettings,
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       appMenu,

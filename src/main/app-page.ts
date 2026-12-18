@@ -20,7 +20,8 @@ export function appPage(isPackaged: boolean, env: EnvVars, mainDir: string, name
 
 /**
  * Whether `url` (a frame's URL) is the app's page: the same file (query and fragment ignored), or
- * for the dev server the same origin.
+ * for the dev server the same origin and path (a folder's path, such as `/`, is its `index.html`),
+ * so the main window and the settings window each keep to their own page there too.
  */
 export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform = process.platform): boolean {
   let parsed: URL;
@@ -31,7 +32,8 @@ export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform 
   }
   if (page.kind === 'url') {
     try {
-      return parsed.origin === new URL(page.url).origin;
+      const expected = new URL(page.url);
+      return parsed.origin === expected.origin && pagePath(parsed.pathname) === pagePath(expected.pathname);
     } catch {
       return false;
     }
@@ -47,4 +49,9 @@ export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform 
   }
   const expected = resolve(page.path);
   return windows ? path.toLowerCase() === expected.toLowerCase() : path === expected;
+}
+
+/** A URL's path with a folder's (ending in `/`) as its `index.html`, as the dev server serves it. */
+function pagePath(pathname: string): string {
+  return pathname.endsWith('/') ? `${pathname}index.html` : pathname;
 }

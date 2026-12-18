@@ -30,8 +30,6 @@ export interface IpcOptions {
   windowOf: (contents: WebContents) => BrowserWindow | null;
   /** The app's notice for the windows (a corrupted state was reset). */
   notice?: AppNotice;
-  /** The data folder: its `settings.yaml` and `themes/` (the settings window). */
-  dataDir?: string;
   /** Opens the settings window, or brings it forward (`app.openSettings`). */
   openSettings?: () => void;
   /** The app menu as the page draws it, or null when the page draws none. */
@@ -71,7 +69,6 @@ export function setupIpc(options: IpcOptions): () => void {
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
       openExternal: (url) => shell.openExternal(url),
-      dataDir: options.dataDir,
       openSettings: options.openSettings,
       openPath: (path) => shell.openPath(path),
       showItemInFolder: (path) => shell.showItemInFolder(path),
