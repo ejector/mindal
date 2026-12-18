@@ -1,5 +1,6 @@
 // Sidebar: workspaces (name, add-session and close buttons) and their sessions (name, title as
-// secondary text, status indicator, close button; exited sessions dimmed). Click selects;
+// secondary text or, while the session has a status message, that message in its place
+// (`activity.ts`), status indicator, close button; exited sessions dimmed). Click selects;
 // double-click renames inline (Enter or leaving the field saves, Esc cancels). Right-click opens
 // a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
 // without selecting the row or moving the focus; the row is outlined while the menu is open. The

@@ -91,7 +91,10 @@ test('the status message shows as a dim line under the name; a long one is cut o
   expect(longBox!.height).toBeLessThan(quietBox!.height + 2 * cut.height);
   await screenshot(window, 'activity-line');
 
-  // idle has no line, even with a message.
+  // idle has no line, even with a message: give the row a line first, so the change is seen.
+  await setStatus(dataDir, quiet.id, ['working', '--msg', 'about to rest']);
+  await expect(activity(window, 'quiet')).toHaveText('about to rest');
+  await expect(activity(window, 'quiet')).toBeVisible();
   await setStatus(dataDir, quiet.id, ['idle', '--msg', 'not shown']);
   await expect(sessionRow(window, 'quiet').locator('.status')).toHaveAttribute('data-state', 'idle');
   await expect(activity(window, 'quiet')).toBeHidden();
@@ -165,9 +168,14 @@ test('opening a done session clears the line; opening a blocked one hides it unt
   await expect(sessionRow(window, 'asker').locator('.status')).toHaveAttribute('data-state', 'working');
   await expect(activity(window, 'asker')).toHaveText('editing files');
   await expect(activity(window, 'asker')).toBeVisible();
-  // The Stop hook ends the turn and the line.
+  // The Stop hook ends the turn and the line. Another session is selected first, so the done
+  // report stays done (the window resets its selected session's done to idle, which has no line).
+  await sessionRow(window, 'finisher').click();
+  await expect(sessionRow(window, 'finisher')).toHaveClass(/selected/);
   await setStatus(dataDir, asker.id, ['done', '--hook'], hookEnv);
+  await expect(sessionRow(window, 'asker').locator('.status')).toHaveAttribute('data-state', 'done');
   await expect(activity(window, 'asker')).toBeHidden();
+  await expect(activity(window, 'asker')).toHaveText('');
 });
 
 test("a folded parent does not show a hidden child's message", async () => {
