@@ -104,10 +104,10 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - [x] `index.ts`: one `settingsWindow`; `openSettings()` reveals it or creates it; it does not block quitting; `sendCommand` sends commands to the main window, and `session.close` with the settings window focused closes it
 
 ### Task 3: Settings… in the menu and Cmd/Ctrl+, (user-facing)
-- [ ] `commands.ts`: `settings.open` (`Settings…`, `Cmd+,` / `Ctrl+,`); `shortcuts.ts` matches `,`; the main window's `runCommand` invokes `app.openSettings`
-- [ ] `menu.ts`: `MenuOptions.openSettings`; macOS: an explicit app menu (id `app`: About, Settings…, Services, Hide, Hide Others, Show All, Quit, with the role's labels; Quit still through `app.quit()`); elsewhere File → Settings… before Quit; the item's click calls `openSettings()`; `isAppMenu` also matches id `app`, so the page menu still skips it
-- [ ] Unit tests: `menu.test.ts` (Edit's cut, copy, paste, select all, undo and redo stay roles, not commands; item place and accelerator per OS, the page menu under `MINDAL_TEST_PAGE_MENU` unchanged on macOS, File's new item off macOS), commands and shortcuts tests (Cmd+, / Ctrl+,)
-- [ ] Existing title-bar and menu E2E keep passing (the page menu's File gains Settings… off macOS; update the expected items there)
+- [x] `commands.ts`: `settings.open` (`Settings…`, `Cmd+,` / `Ctrl+,`); `shortcuts.ts` matches `,`; the main window's `runCommand` invokes `app.openSettings`
+- [x] `menu.ts`: `MenuOptions.openSettings`; macOS: an explicit app menu (id `app`: About, Settings…, Services, Hide, Hide Others, Show All, Quit, with the role's labels; Quit still through `app.quit()`); elsewhere File → Settings… before Quit; the item's click calls `openSettings()`; `isAppMenu` also matches id `app`, so the page menu still skips it
+- [x] Unit tests: `menu.test.ts` (Edit's cut, copy, paste, select all, undo and redo stay roles, not commands; item place and accelerator per OS, the page menu under `MINDAL_TEST_PAGE_MENU` unchanged on macOS, File's new item off macOS), commands and shortcuts tests (Cmd+, / Ctrl+,)
+- [x] Existing title-bar and menu E2E keep passing (the page menu's File gains Settings… off macOS; update the expected items there)
 
 ### Task 4: The settings page (user-facing)
 - [ ] `src/renderer/settings-form.ts` (no DOM): `SETTINGS_FORM` (groups Terminal, Session bar, Notifications, Restore; key, label, kind, description), `fieldText`, `valueText`, `problemsByKey`, `themeChoices`; `tests/unit/settings-form.test.ts` (every `SETTINGS` key has exactly one field, text per kind incl. `#fff` → `#ffffff` for the picker, lists, problems by key, theme choices with a missing current file)
@@ -145,3 +145,5 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - `settingsProblems()` tells a wrong value's key by the exact start of the problem `parseSettings` writes for it (`settings.yaml: <key> must be <allowed>; `), built by the same helper. Why: the text and its key cannot drift apart, and `errors` stays a plain list.
 - `app.setSetting` answers `{ok}`, and the settings window takes the new values from `settings.changed`. Why: one path for every change (the window, the CLI, a hand edit), so the window never shows a value the Model does not use.
 - A crashed settings window is not reloaded; closing it and opening Settings again makes a new one. Why: it holds no state of its own, unlike the main window's terminals.
+- The macOS app menu is written out (id `app`, the `appMenu` role's items with their roles) and titled `Mindal` in the template. Why: Settings… must sit after About, which the role cannot do; macOS titles the first menu with the app's name whatever its label.
+- Cmd/Ctrl+, matches the physical comma key, as `=`, `-` and `\` do. Why: the page matches non-letter keys by key code; on layouts where comma is elsewhere the menu's accelerator still opens the window on macOS.

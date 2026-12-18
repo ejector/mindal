@@ -388,7 +388,7 @@ async function start(): Promise<void> {
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
     });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand })));
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand, openSettings })));
     // The unpackaged app has Electron's dock icon otherwise. `icon-mac.png` follows Apple's icon
     // grid (padding and shadow), so the icon is as large as the other apps' icons.
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(resourcePath('icon-mac.png'));

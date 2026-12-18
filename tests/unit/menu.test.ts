@@ -5,7 +5,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
 import type { PageMenu } from '../../src/preload/messages';
 
-const template = (platform: string): MenuItemConstructorOptions[] => menuTemplate({ platform, send: () => {} });
+const template = (platform: string): MenuItemConstructorOptions[] => menuTemplate({ platform, send: () => {}, openSettings: () => {} });
 
 const submenuOf = (item: MenuItemConstructorOptions): MenuItemConstructorOptions[] =>
   Array.isArray(item.submenu) ? item.submenu : [];
@@ -38,7 +38,22 @@ const go = (other: boolean): Shape[] => [
 
 /** The template before the ids: unchanged but for F11 on Toggle Full Screen off macOS. */
 const EXPECTED_MAC: Shape[] = [
-  { role: 'appMenu' },
+  {
+    label: 'Mindal',
+    submenu: [
+      { role: 'about' },
+      sep,
+      { label: 'Settings…', accelerator: 'Cmd+,' },
+      sep,
+      { role: 'services' },
+      sep,
+      { role: 'hide' },
+      { role: 'hideOthers' },
+      { role: 'unhide' },
+      sep,
+      { role: 'quit' },
+    ],
+  },
   {
     label: 'File',
     submenu: [
@@ -89,6 +104,8 @@ const EXPECTED_OTHER: Shape[] = [
       { label: 'New Workspace…', accelerator: 'Ctrl+Shift+N' },
       sep,
       { label: 'Close Session', accelerator: 'Ctrl+Shift+W' },
+      sep,
+      { label: 'Settings…', accelerator: 'Ctrl+,' },
       sep,
       { role: 'quit', accelerator: 'Ctrl+Shift+Q' },
     ],
@@ -166,7 +183,70 @@ describe('menuTemplate ids and accelerators', () => {
       'view.toggleFullScreen': 'togglefullscreen',
       'file.quit': 'quit',
     });
-    expect(ids('darwin')).toMatchObject({ app: 'appMenu', window: 'windowMenu', 'edit.selectAll': 'selectAll', 'edit.undo': 'undo' });
+    expect(ids('darwin')).toEqual({
+      'app.about': 'about',
+      'app.services': 'services',
+      'app.hide': 'hide',
+      'app.hideOthers': 'hideOthers',
+      'app.unhide': 'unhide',
+      'app.quit': 'quit',
+      'edit.undo': 'undo',
+      'edit.redo': 'redo',
+      'edit.cut': 'cut',
+      'edit.copy': 'copy',
+      'edit.paste': 'paste',
+      'edit.selectAll': 'selectAll',
+      'view.reload': 'reload',
+      'view.toggleDevTools': 'toggleDevTools',
+      'view.toggleFullScreen': 'togglefullscreen',
+      window: 'windowMenu',
+    });
+  });
+
+  it("keeps Edit's items roles, which act on the focused window's contents, never commands", () => {
+    // A paste meant for a settings field must never be sent to the main window's terminal.
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const edit = submenuOf(template(platform).find((top) => top.id === 'edit')!).filter((item) => item.type !== 'separator');
+      for (const item of edit) {
+        expect(item.role, item.id).toBeDefined();
+        expect(item.click, item.id).toBeUndefined();
+      }
+      const roles = edit.map((item) => item.role);
+      expect(roles).toEqual(platform === 'darwin' ? ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'] : ['copy', 'paste']);
+    }
+  });
+
+  it('puts Settings… in the macOS app menu after About, and in File before Quit elsewhere', () => {
+    const app = submenuOf(template('darwin')[0]!);
+    expect(template('darwin')[0]!.id).toBe('app');
+    expect(app.findIndex((item) => item.id === 'settings.open')).toBe(app.findIndex((item) => item.role === 'about') + 2);
+    expect(everyItem(template('darwin').slice(1)).some((item) => item.id === 'settings.open')).toBe(false);
+    for (const platform of ['linux', 'win32']) {
+      const file = submenuOf(template(platform).find((top) => top.id === 'file')!);
+      const at = file.findIndex((item) => item.id === 'settings.open');
+      expect(file[at - 1]?.type).toBe('separator');
+      expect(file[at + 1]?.type).toBe('separator');
+      expect(file[at + 2]?.id).toBe('file.quit');
+      expect(everyItem(template(platform)).filter((item) => item.id === 'settings.open')).toHaveLength(1);
+    }
+  });
+
+  it("gives Settings… the shortcut table's key, and its click opens the settings window, not a command", () => {
+    for (const [platform, accelerator] of [
+      ['darwin', 'Cmd+,'],
+      ['linux', 'Ctrl+,'],
+      ['win32', 'Ctrl+,'],
+    ] as const) {
+      const sent: unknown[] = [];
+      let opened = 0;
+      const items = everyItem(menuTemplate({ platform, send: (command) => sent.push(command), openSettings: () => opened++ }));
+      const settings = items.find((item) => item.id === 'settings.open')!;
+      expect(settings.label).toBe('Settings…');
+      expect(settings.accelerator).toBe(accelerator);
+      (settings.click as () => void)();
+      expect(opened).toBe(1);
+      expect(sent).toEqual([]);
+    }
   });
 
   it('registers Copy and Paste accelerators off macOS (Electron does not for these roles)', () => {
@@ -204,6 +284,8 @@ describe('pageMenu', () => {
             separator,
             item('session.close', 'Close Session', 'Ctrl+Shift+W'),
             separator,
+            item('settings.open', 'Settings…', 'Ctrl+,'),
+            separator,
             item('file.quit', quit, 'Ctrl+Shift+Q'),
           ],
         },
@@ -240,6 +322,18 @@ describe('pageMenu', () => {
       expect(pageMenu(installed(template(platform), platform))).toEqual(expected);
     });
   }
+
+  it('skips the macOS app menu with Settings… (the page menu under MINDAL_TEST_PAGE_MENU)', () => {
+    const menu = installed(template('darwin'), 'darwin');
+    const described = pageMenu(menu);
+    // The Window menu's items come from Electron's `windowMenu` role once installed (E2E checks it).
+    expect(described.map((top) => top.label)).toEqual(['File', 'Edit', 'View', 'Go']);
+    const ids = described.flatMap((top) => top.items.flatMap((item) => (item.kind === 'item' ? [item.id] : [])));
+    expect(ids).not.toContain('settings.open');
+    expect(ids.some((id) => id.startsWith('app.'))).toBe(false);
+    expect(findMenuItem(menu, 'settings.open')).toBeNull();
+    expect(findMenuItem(menu, 'app.quit')).toBeNull();
+  });
 
   it('drops the appMenu menu and invisible items, marks disabled ones, and gives items without an id a path id', () => {
     const menu: MenuLike[] = [
@@ -361,9 +455,9 @@ describe('roleAction', () => {
     expect(roleAction(null)).toBeNull();
   });
 
-  it('covers every role in the template but the menu roles', () => {
+  it("covers every role in the template but the menu roles and the macOS app menu's (never on the page)", () => {
     for (const platform of ['darwin', 'linux', 'win32']) {
-      for (const item of everyItem(template(platform))) {
+      for (const item of everyItem(template(platform).filter((top) => top.id !== 'app'))) {
         if (item.role && item.role !== 'appMenu' && item.role !== 'windowMenu') expect(roleAction(item.role), item.role).not.toBeNull();
       }
     }

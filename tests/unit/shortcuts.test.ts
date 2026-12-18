@@ -39,6 +39,8 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(parseAccelerator('Cmd+\\')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Backslash' });
     expect(parseAccelerator('Alt+Cmd+Right')).toEqual({ ctrl: false, shift: false, alt: true, meta: true, code: 'ArrowRight' });
     expect(parseAccelerator('Alt+Left')).toEqual({ ctrl: false, shift: false, alt: true, meta: false, code: 'ArrowLeft' });
+    expect(parseAccelerator('Cmd+,')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Comma' });
+    expect(parseAccelerator('Ctrl+,')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'Comma' });
   });
 
   it('needs exactly the same modifiers', () => {
@@ -104,6 +106,10 @@ describe('commandFor', () => {
       expect(commandFor(key('ArrowRight', { altKey: true }, 'ArrowRight'), 'darwin', split)).toBeNull();
     }
     expect(mac(key('ArrowRight', { metaKey: true }, 'ArrowRight'))).toBeNull();
+    // Settings…: Cmd+, (VS Code's key); Ctrl+, is the program's on macOS.
+    expect(mac(key('Comma', { metaKey: true }, ','))).toEqual({ command: 'settings.open' });
+    expect(mac(key('Comma', { metaKey: true, shiftKey: true }, '<'))).toBeNull();
+    expect(mac(key('Comma', { ctrlKey: true }, ','))).toBeNull();
   });
 
   it('maps the design doc table on Windows and Linux', () => {
@@ -132,6 +138,11 @@ describe('commandFor', () => {
       // Splits: Ctrl+Shift+5 (Shift gives `%`: the physical key matches).
       expect(other(key('Digit5', { ctrlKey: true, shiftKey: true }, '%'))).toEqual({ command: 'session.split' });
       expect(other(key('Backslash', { ctrlKey: true }, '\\'))).toBeNull();
+      // Settings…: Ctrl+, (VS Code's key), taken from the programs; Ctrl+Shift+, and Alt+, stay theirs.
+      expect(other(key('Comma', { ctrlKey: true }, ','))).toEqual({ command: 'settings.open' });
+      expect(other(key('Comma', { ctrlKey: true, shiftKey: true }, '<'))).toBeNull();
+      expect(other(key('Comma', { altKey: true }, ','))).toBeNull();
+      expect(other(key('Comma', { metaKey: true }, ','))).toBeNull();
     }
   });
 
@@ -182,6 +193,10 @@ describe('isAppShortcut', () => {
     expect(isAppShortcut(key('Tab'), 'linux')).toBe(false);
     expect(isAppShortcut(key('KeyB', { altKey: true }), 'linux')).toBe(false);
     expect(isAppShortcut(key('Digit5', { ctrlKey: true, shiftKey: true }, '%'), 'win32')).toBe(true);
+    // Settings… (Ctrl+,): xterm.js lets it through to the window instead of sending it.
+    expect(isAppShortcut(key('Comma', { ctrlKey: true }, ','), 'linux')).toBe(true);
+    expect(isAppShortcut(key('Comma', { ctrlKey: true }, ','), 'win32')).toBe(true);
+    expect(isAppShortcut(key('Comma', {}, ','), 'linux')).toBe(false);
   });
 
   it('lets Alt+Left/Right through to the menu on Windows and Linux only while a split is shown', () => {
@@ -208,6 +223,9 @@ describe('isAppShortcut', () => {
     expect(appAccelerators('linux', false)).toContain('Ctrl+Shift+5');
     expect(appAccelerators('linux', false)).not.toContain('Alt+Right');
     expect(appAccelerators('win32', false)).not.toContain('Alt+Left');
+    expect(appAccelerators('darwin', false)).toContain('Cmd+,');
+    expect(appAccelerators('linux', false)).toContain('Ctrl+,');
+    expect(appAccelerators('win32', false)).toContain('Ctrl+,');
   });
 });
 
@@ -227,6 +245,8 @@ describe('isAppCommand', () => {
     expect(isAppCommand({ command: 'session.number', number: 3 })).toBe(true);
     expect(isAppCommand({ command: 'session.number' })).toBe(false);
     expect(isAppCommand({ command: 'view.zoomIn' })).toBe(true);
+    expect(isAppCommand({ command: 'settings.open' })).toBe(true);
+    expect(isAppCommand({ command: 'settings.open', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'view.zoomReset', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);
     expect(isAppCommand({ command: 'session.new', number: 1 })).toBe(false);
@@ -286,15 +306,23 @@ describe('menuTemplate', () => {
   for (const platform of ['darwin', 'linux', 'win32']) {
     it(`has an item per shortcut with the ${platform} accelerator, which sends its command`, () => {
       const sent: AppCommand[] = [];
-      const items = flatten(menuTemplate({ platform, send: (c) => sent.push(c) }));
+      const opened: string[] = [];
+      const items = flatten(menuTemplate({ platform, send: (c) => sent.push(c), openSettings: () => opened.push('settings') }));
       for (const shortcut of SHORTCUTS) {
         const id = shortcut.number === undefined ? shortcut.command : `${shortcut.command}.${shortcut.number}`;
         const item = items.find((i) => i.id === id);
         expect(item, id).toBeDefined();
         expect(item!.accelerator).toBe(platform === 'darwin' ? shortcut.mac : shortcut.other);
         expect(item!.label).toBe(shortcut.label);
+        const before = sent.length;
         (item!.click as () => void)();
-        expect(sent.at(-1)).toEqual(shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number });
+        if (shortcut.command === 'settings.open') {
+          // Settings… opens the settings window in main: no command for the main window's page.
+          expect(sent.length).toBe(before);
+          expect(opened).toEqual(['settings']);
+        } else {
+          expect(sent.at(-1)).toEqual(shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number });
+        }
       }
       const copy = items.find((i) => i.role === 'copy');
       const paste = items.find((i) => i.role === 'paste');
@@ -311,7 +339,7 @@ describe('menuTemplate', () => {
 
   for (const platform of ['linux', 'win32']) {
     it(`takes no Ctrl+<letter> from the programs on ${platform}, role defaults included`, () => {
-      const accelerators = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {} })));
+      const accelerators = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {}, openSettings: () => {} })));
       expect(accelerators).toContain('Ctrl+Shift+Q');
       expect(accelerators.filter((a) => /^(Ctrl|Control|CommandOrControl|CmdOrCtrl)\+[A-Z]$/i.test(a))).toEqual([]);
       // Every accelerator is one the terminal lets through to the menu (or a function key).

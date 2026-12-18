@@ -34,6 +34,7 @@ const NAMED_CODES: Record<string, string> = {
   ']': 'BracketRight',
   '=': 'Equal',
   '-': 'Minus',
+  ',': 'Comma',
   // Electron's names of the keypad's + and -.
   numadd: 'NumpadAdd',
   numsub: 'NumpadSubtract',
@@ -47,7 +48,7 @@ const NAMED_CODES: Record<string, string> = {
 
 /**
  * Parses an Electron accelerator such as `Ctrl+Shift+T`, `Cmd+Shift+]`, `Alt+1`, `Cmd+=`, `Ctrl+-`,
- * `Cmd+numadd`, `Cmd+\`, `Alt+Right` or `F2`.
+ * `Cmd+,`, `Cmd+numadd`, `Cmd+\`, `Alt+Right` or `F2`.
  */
 export function parseAccelerator(accelerator: string): ParsedAccelerator {
   const parts = accelerator.split('+');
@@ -75,7 +76,7 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
  * Whether the event's key is the accelerator's key. A letter matches the character the layout
  * gives (AZERTY's Cmd+Z is on the `KeyW` key, Dvorak's Cmd+, on `KeyW` is no letter), and the
  * physical key only when the layout gives a letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that Cmd+key is Cmd+W).
- * Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and - and Tab match the physical key.
+ * Digits, brackets, `=`, `-`, `,`, `\`, the arrows, the keypad's + and - and Tab match the physical key.
  */
 function matchesKey(event: KeyLike, a: ParsedAccelerator): boolean {
   if (a.letter === undefined) return event.code === a.code;
