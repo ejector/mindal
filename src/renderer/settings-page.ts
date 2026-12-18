@@ -132,9 +132,10 @@ class FieldView {
     this.showErrors();
   }
 
-  /** Writes the control's value (its `change`). */
-  async commit(): Promise<void> {
+  /** Writes the control's value (its `change`); `fix`: written to fix the problem shown (`confirm`). */
+  async commit(fix = false): Promise<void> {
     this.outdated = false;
+    const problems = this.problems;
     const text = this.control.text();
     const value = valueText(this.field, this.control.input());
     this.sending = text;
@@ -143,6 +144,9 @@ class FieldView {
       // Saved: `settings.changed` brings the file's value (normalized) and its problems.
       this.shown = text;
       this.rejected = null;
+      // Confirmed only once written (a refused fix can be confirmed again with Enter), and only
+      // while the problems are those it fixed (`update` replaces them when they change).
+      if (fix && this.problems === problems) this.confirmed = true;
     } catch (error) {
       this.rejected = errorText(error);
       if (this.control.revertOnReject) this.control.put(this.shown);
@@ -167,8 +171,7 @@ class FieldView {
       unconfirmedProblems: this.problems.length > 0 && !this.confirmed,
     });
     if (write === 'none') return;
-    if (write === 'fix') this.confirmed = true;
-    void this.commit();
+    void this.commit(write === 'fix');
   }
 
   private showErrors(): void {

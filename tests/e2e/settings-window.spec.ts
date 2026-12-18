@@ -29,10 +29,12 @@ async function openSettings(window: Page): Promise<void> {
   await window.evaluate(() => (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.openSettings'));
 }
 
-/** Writes `settings.yaml` and refreshes the page as window focus does (the watcher may come later). */
-async function writeSettingsFile(page: Page, file: string, text: string): Promise<void> {
+/**
+ * Writes `settings.yaml` by hand. The page follows it through the watcher's `settings.changed`
+ * (window focus re-reads the Model, which only the watcher updates), so tests poll for it.
+ */
+async function writeSettingsFile(file: string, text: string): Promise<void> {
   writeFileSync(file, text);
-  await page.evaluate(() => globalThis.dispatchEvent(new Event('focus')));
 }
 
 /** How many settings windows main has open. */
@@ -119,7 +121,7 @@ test('a value refused because settings.yaml did not parse recovers once the file
   const height = page.locator('#field-bar-height');
   const error = page.locator('.field[data-key="bar.height"] .field-error');
   const problems = page.locator('#settings-problems li');
-  const writeFile = (text: string): Promise<void> => writeSettingsFile(page, file, text);
+  const writeFile = (text: string): Promise<void> => writeSettingsFile(file, text);
   await writeFile(good);
   await expect(height).toHaveValue('28');
 
@@ -262,7 +264,7 @@ test('the file\'s problems show under their fields and are fixed from them; a wr
   await openSettings(window);
   const page = await settingsPage(launched);
   const errorOf = (key: string) => page.locator(`.field[data-key="${key}"] .field-error`);
-  const writeFile = (text: string): Promise<void> => writeSettingsFile(page, file, text);
+  const writeFile = (text: string): Promise<void> => writeSettingsFile(file, text);
 
   // A wrong colour and a text size out of range: each error under its field, the defaults shown.
   const broken = defaults.replace('"#d4d4d4"', 'red').replace(/^( {2}font-size: )12\b/m, '$199');

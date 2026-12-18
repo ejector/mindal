@@ -153,8 +153,10 @@ src/
     atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
                         folder fsync (state, shims, setup claude; history snapshots async)
     local-time.ts       local date/time parts for the restart separator and file names
-    settings-table.ts   the SETTINGS table (key, default, check, comment) and
-                        defaultSettings() (no Node APIs, no YAML: the Model imports it)
+    settings-table.ts   the SETTINGS table (key, default, check, comment),
+                        defaultSettings() and the messages about the whole file or a
+                        section, built and recognised (no Node APIs, no YAML: the Model
+                        and the settings window import it)
     settings.ts         app settings in `<dataDir>/settings.yaml` (the `yaml` package):
                         parseSettings, the default file, setSettingInText,
                         writeSetting (the CLI's and the settings window's one writer),
@@ -331,8 +333,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`/settings.html`) and in main by its title `Settings`; `app.openSettings` is invoked from the
   main page, or Cmd+, / Ctrl+, pressed in it (the pages catch the key themselves: Playwright's keys
   never reach menu accelerators), Settings… is clicked from main through
-  `Menu.getApplicationMenu().getMenuItemById('settings.open')`. A file written by hand is followed
-  by a `focus` event dispatched in the page (the watcher may come later). Cmd+W (macOS only) closes
+  `Menu.getApplicationMenu().getMenuItemById('settings.open')`. The page follows a file written by
+  hand through the watcher's `settings.changed` (window focus re-reads the Model, which only the
+  watcher updates), so tests poll for it. Cmd+W (macOS only) closes
   the window before the key is released, so the press throws "Target page… has been closed":
   catch it and check the window count. Paste: on macOS the paste role is run from main on the
   focused window (`webContents.paste()`; `MenuItem.click()` runs no role there), off macOS Ctrl+V

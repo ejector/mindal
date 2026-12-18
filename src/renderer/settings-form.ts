@@ -1,7 +1,7 @@
 // The settings window's form: its groups and fields (one per setting of `SETTINGS`), a value as a
 // field shows it, a field's input as the text `app.setSetting` takes (the CLI's text form), the
 // file's problems by field, and the theme list. No DOM: `settings-page.ts` draws it.
-import { NOTIFY_STATUSES, SETTINGS, type SettingSpec, type SettingValue } from '../core/settings-table';
+import { isFileRefusal, NOTIFY_STATUSES, problemRefusesWrites, SETTINGS, type SettingSpec, type SettingValue } from '../core/settings-table';
 import type { SettingsProblem } from '../core/types';
 
 /**
@@ -165,34 +165,24 @@ export function confirmWrite(state: ConfirmState): 'none' | 'unsaved' | 'fix' {
   return state.unconfirmedProblems ? 'fix' : 'none';
 }
 
-/** `setSettingInText`'s refusals for the file: it does not parse, it or a section is not a map. */
-const FILE_REFUSALS = [
-  /^settings\.yaml does not parse: [^]*; settings\.yaml was not changed$/,
-  /^settings\.yaml: the file is not a map of settings; settings\.yaml was not changed$/,
-  /^settings\.yaml: [\w-]+ is not a map of settings; settings\.yaml was not changed$/,
-];
-
 /**
  * Whether `app.setSetting` refused a value for the file rather than for the value: the file does
- * not parse, or it or the setting's section is not a map (`setSettingInText`'s refusals that end
- * in `settings.yaml was not changed`, but not its refusal of a value shared through a YAML
- * anchor, which is about the setting). Any value of the section is refused until it is fixed.
+ * not parse, or it or the setting's section is not a map (`isFileRefusal`). Any value of the
+ * section is refused until it is fixed.
  */
 export function fileRefusal(message: string): boolean {
-  return FILE_REFUSALS.some((pattern) => pattern.test(message));
+  return isFileRefusal(message);
 }
 
 /**
  * Whether a refusal of a value of `key` is out of date: it was about the file, and none of the
- * file's own problems (`general`) still refuses writes of that setting, i.e. none says the file's
- * defaults are used because it does not parse or is not a map, nor that the defaults of the
- * setting's section are used because the section is not a map (`parseSettings`' problems).
+ * file's own problems (`general`) still refuses writes of that setting (`problemRefusesWrites`:
+ * the file's defaults are used, or those of the setting's section).
  */
 export function refusalOutdated(message: string, general: readonly string[], key: string): boolean {
   if (!fileRefusal(message)) return false;
   const section = key.split('.')[0] ?? key;
-  const sectionProblem = `settings.yaml: ${section} must be a map of settings; its defaults are used`;
-  return !general.some((text) => /; the defaults are used$/.test(text) || text === sectionProblem);
+  return !general.some((text) => problemRefusesWrites(text, section));
 }
 
 export interface ThemeChoice {

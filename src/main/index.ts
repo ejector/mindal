@@ -51,6 +51,8 @@ let coreStarted: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
 /** The settings window while it is open (one at a time). */
 let settingsWindow: BrowserWindow | null = null;
+/** Whether the settings window has been shown: before it paints (`ready-to-show`) it is not revealed. */
+let settingsShown = false;
 /** Removes the IPC handlers and stops the window bridges (before the core shuts down). */
 let stopIpc: (() => void) | null = null;
 /** Kept referenced: a collected Tray disappears from the menu bar. */
@@ -128,11 +130,16 @@ function showWindow(): void {
 function openSettings(): void {
   if (quitting || !core) return;
   if (settingsWindow && !settingsWindow.isDestroyed()) {
-    reveal(settingsWindow);
+    // Not painted yet: it shows itself, focused, once it has (an earlier reveal would show an empty window).
+    if (settingsShown) reveal(settingsWindow);
     return;
   }
   const window = createSettingsWindow({ page: settingsPage, background: TITLE_BAR_COLOR });
   settingsWindow = window;
+  settingsShown = false;
+  window.once('show', () => {
+    if (settingsWindow === window) settingsShown = true;
+  });
   window.on('closed', () => {
     if (settingsWindow === window) settingsWindow = null;
   });
@@ -369,7 +376,8 @@ async function start(): Promise<void> {
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };
     stopIpc = setupIpc({
       core,
-      pages: [page, settingsPage],
+      // The settings page acts only on `settings.changed`.
+      pages: [{ page }, { page: settingsPage, events: ['settings.changed'] }],
       pickFolder,
       notice,
       openSettings,

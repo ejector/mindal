@@ -45,6 +45,7 @@ import {
   MindalError,
   type ClaudeSessionOffer,
   type EventMessage,
+  type EventName,
   type Session,
   type SessionId,
   type Workspace,
@@ -80,6 +81,8 @@ export interface BridgeOptions {
   core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'dataDir'>;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
+  /** The Model events the window gets (the settings window: `settings.changed`); every event when absent. */
+  events?: readonly EventName[];
   /** Output batches and resyncs to the window. */
   sendOutput: (message: OutputMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
@@ -760,7 +763,8 @@ export class WindowBridge {
         this.attached.delete(message.data.id);
       }
     }
-    this.options.sendEvent(message);
+    const events = this.options.events;
+    if (!events || events.includes(message.event)) this.options.sendEvent(message);
   }
 
   private onOutput(a: Attachment, data: string): void {

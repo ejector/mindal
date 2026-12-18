@@ -212,3 +212,62 @@ export function defaultSettings(): AppSettings {
   for (const spec of SETTINGS) spec.apply(values as unknown as AppSettings, spec.default);
   return values as unknown as AppSettings;
 }
+
+/** The settings file's name, as the messages name it. */
+export const SETTINGS_FILE = 'settings.yaml';
+
+/** The end of `setSettingInText`'s refusals: the file is left as it was. */
+export const SETTINGS_UNCHANGED = `${SETTINGS_FILE} was not changed`;
+
+const DEFAULTS_USED = 'the defaults are used';
+
+// The messages about the whole file or a section, built here for `parseSettings` and
+// `setSettingInText` and recognised here for the settings window, so their wording lives in one
+// place.
+
+/** `parseSettings`' problem for a file it cannot use at all (does not parse, not a map, unreadable). */
+export function fileDefaultsProblem(problem: string): string {
+  return `${SETTINGS_FILE}: ${problem}; ${DEFAULTS_USED}`;
+}
+
+/** `parseSettings`' problem for a section that is not a map. */
+export function sectionDefaultsProblem(section: string): string {
+  return `${SETTINGS_FILE}: ${section} must be a map of settings; its defaults are used`;
+}
+
+/**
+ * Whether a problem of `parseSettings` makes `setSettingInText` refuse every write of a setting of
+ * `section`: the file's defaults are used, or that section's.
+ */
+export function problemRefusesWrites(problem: string, section: string): boolean {
+  return (problem.startsWith(`${SETTINGS_FILE}: `) && problem.endsWith(`; ${DEFAULTS_USED}`)) || problem === sectionDefaultsProblem(section);
+}
+
+/** `setSettingInText`'s refusal for a file whose YAML does not parse. */
+export function unparsedRefusal(problem: string): string {
+  return `${SETTINGS_FILE} does not parse: ${problem}; ${SETTINGS_UNCHANGED}`;
+}
+
+/** `setSettingInText`'s refusal for a file that is not a map. */
+export function rootRefusal(): string {
+  return `${SETTINGS_FILE}: the file is not a map of settings; ${SETTINGS_UNCHANGED}`;
+}
+
+/** `setSettingInText`'s refusal for a section that is not a map. */
+export function sectionRefusal(section: string): string {
+  return `${SETTINGS_FILE}: ${section} is not a map of settings; ${SETTINGS_UNCHANGED}`;
+}
+
+/**
+ * Whether a refusal of `setSettingInText` is about the file rather than the value: one of the
+ * three above (not its refusal of a value shared through a YAML anchor, which is about the setting).
+ */
+export function isFileRefusal(message: string): boolean {
+  const end = `; ${SETTINGS_UNCHANGED}`;
+  if (!message.endsWith(end)) return false;
+  if (message.startsWith(`${SETTINGS_FILE} does not parse: `) || message === rootRefusal()) return true;
+  const start = `${SETTINGS_FILE}: `;
+  const tail = ` is not a map of settings${end}`;
+  if (!message.startsWith(start) || !message.endsWith(tail)) return false;
+  return /^[\w-]+$/.test(message.slice(start.length, -tail.length)); // a section's name: `sectionRefusal`
+}

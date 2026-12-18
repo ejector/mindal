@@ -4,6 +4,7 @@
 // and acks from any other page or frame are ignored.
 import { ipcMain, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { Core } from '../core/core';
+import type { EventName } from '../core/types';
 import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
 import {
@@ -20,10 +21,17 @@ import type { ViewState } from './attention';
 import { WindowBridge, type AppNotice } from './bridge';
 import type { CloseQuestion } from './lifecycle';
 
+/** One of the app's pages and the Model events its window gets. */
+export interface IpcPage {
+  page: AppPage;
+  /** The Model events sent to the page (`BridgeOptions.events`); every event when absent. */
+  events?: readonly EventName[];
+}
+
 export interface IpcOptions {
   core: Core;
   /** The app's pages (the main window's and the settings window's): the only ones whose messages are answered. */
-  pages: AppPage[];
+  pages: IpcPage[];
   /** The native folder picker for a new workspace. */
   pickFolder: (window: BrowserWindow | null) => Promise<string | null>;
   /** The window a request came from. */
@@ -55,7 +63,7 @@ export interface IpcOptions {
 export function setupIpc(options: IpcOptions): () => void {
   const bridges = new Map<number, WindowBridge>();
   const { runMenuItem, windowState, confirmClose, onViewState, badgeImage } = options;
-  const isPage = (url: string): boolean => options.pages.some((page) => isAppPage(page, url));
+  const isPage = (url: string): boolean => options.pages.some(({ page }) => isAppPage(page, url));
 
   const bridgeFor = (contents: WebContents): WindowBridge => {
     const existing = bridges.get(contents.id);
@@ -63,9 +71,12 @@ export function setupIpc(options: IpcOptions): () => void {
     const send = (channel: string, message: unknown): void => {
       if (!contents.isDestroyed()) contents.send(channel, message);
     };
+    // The page this contents shows: the first request comes from one of the app's pages (`fromAppPage`).
+    const own = options.pages.find(({ page }) => isAppPage(page, contents.getURL()));
     const bridge = new WindowBridge({
       core: options.core,
       sendEvent: (message) => send(EVENT_CHANNEL, message),
+      events: own?.events,
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
       openExternal: (url) => shell.openExternal(url),
@@ -84,10 +95,12 @@ export function setupIpc(options: IpcOptions): () => void {
       maxUnackedChars: options.maxUnackedChars,
     });
     bridges.set(contents.id, bridge);
-    // A reload (or a crashed renderer) starts with nothing attached. Navigation to another page
-    // is cancelled (`window.ts`) and keeps the page and what it attached, so it resets nothing.
+    // A reload (or a crashed renderer) starts with nothing attached. Navigation to another page,
+    // the other app page too, is cancelled (`keepToPage`) and keeps the page and what it
+    // attached, so it resets nothing.
+    const ownPage = (url: string): boolean => (own ? isAppPage(own.page, url) : isPage(url));
     contents.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument && isPage(details.url)) bridge.reset();
+      if (details.isMainFrame && !details.isSameDocument && ownPage(details.url)) bridge.reset();
     });
     contents.on('render-process-gone', () => bridge.reset());
     contents.once('destroyed', () => {

@@ -142,6 +142,14 @@ describe('WindowBridge', () => {
     expect(core.settings()).toEqual(expected);
   });
 
+  it('sends only the Model events given in events (the settings window: settings.changed)', async () => {
+    const { events, core, session } = await setup({ events: ['settings.changed'] });
+    core.model.createSession({ workspace: session.workspace, name: 'other' });
+    writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n');
+    await vi.waitFor(() => expect(events.some((e) => e.event === 'settings.changed')).toBe(true), { timeout: 5000 });
+    expect(events.every((e) => e.event === 'settings.changed')).toBe(true);
+  });
+
   it('follows a settings.yaml that is a symbolic link: changes to the linked file reach the Model', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mindal-bridge-'));
     roots.push(root);

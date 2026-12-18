@@ -5,8 +5,9 @@
 // never navigates elsewhere and opens no other windows, so no other page gets `window.mindal`.
 import { join } from 'node:path';
 import { BrowserWindow } from 'electron';
-import { isAppPage, type AppPage } from './app-page';
+import type { AppPage } from './app-page';
 import { resourcePath } from './resources';
+import { keepToPage } from './window';
 
 export interface SettingsWindowOptions {
   /** The settings page (see `app-page.ts`). */
@@ -40,13 +41,7 @@ export function createSettingsWindow(options: SettingsWindowOptions): BrowserWin
   win.once('ready-to-show', () => win.show());
 
   const page = options.page;
-  win.webContents.on('will-navigate', (event) => {
-    if (!isAppPage(page, event.url)) event.preventDefault();
-  });
-  win.webContents.on('will-frame-navigate', (event) => {
-    if (!event.isMainFrame || !isAppPage(page, event.url)) event.preventDefault();
-  });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  keepToPage(win.webContents, page);
 
   // The title stays "Settings" (the page's own title would replace it).
   win.on('page-title-updated', (event) => event.preventDefault());
