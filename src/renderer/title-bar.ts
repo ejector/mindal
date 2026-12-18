@@ -103,6 +103,7 @@ export class TitleBar {
     // The terminal keeps its focus and its selection (on macOS no page menu does this for the bar).
     this.splitButton.addEventListener('mousedown', (event) => event.preventDefault());
     this.splitButton.addEventListener('click', () => {
+      // Defensive: a disabled <button> gets no click event.
       if (!this.splitButton.disabled) this.splitHandler?.();
     });
     right.appendChild(this.splitButton);

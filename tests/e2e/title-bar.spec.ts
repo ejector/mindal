@@ -239,6 +239,9 @@ test('the title is centred; in a narrow window it is cut before the left part an
   // on macOS (no overlay) only the window's right edge; and before the Split Session button.
   expect(narrow.x + narrow.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   expect(narrow.x + narrow.width).toBeLessThanOrEqual((await box(window, '.titlebar-split'))!.x + 0.5);
+  // The button stays left of the window buttons (off macOS) even at the minimum width.
+  const narrowButton = (await box(window, '.titlebar-split'))!;
+  expect(narrowButton.x + narrowButton.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-narrow.png') });
 });
 
@@ -279,6 +282,17 @@ test('the Split Session button splits the selected session; the new pane takes t
   }).toBe(false);
   writeFileSync(join(screenshotDir, 'title-bar-split-button-hover.png'), hovered);
 
+  // A press on the button leaves the keyboard focus in the terminal; the release away from the
+  // button makes no click.
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+  await window.mouse.down();
+  expect(await terminalFocused(window, shell)).toBe(true);
+  const title = (await box(window, '.titlebar-title'))!;
+  await window.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+  await window.mouse.up();
+  expect(await terminalFocused(window, shell)).toBe(true);
+  expect(await shownPanes(window)).toEqual([shell]);
+
   await button.click();
   await expect.poll(() => shownPanes(window).then((panes) => panes.length)).toBe(2);
   const [left, created] = await shownPanes(window);
@@ -300,9 +314,11 @@ test('with no session left the Split Session button is disabled', async () => {
 
   expect((await mindal(dataDir, ['session', 'close', shell])).code).toBe(0);
   await expect(window.locator('.session')).toHaveCount(0);
-  // A disabled <button> gets no click event, so this check is what makes a click do nothing (a
-  // forced click proves nothing here: with no selected session the split action returns anyway).
+  // The disabled attribute is what makes a click do nothing (a disabled <button> gets no click
+  // event); the forced click proves it from the user's side: no session opens.
   await expect(button).toBeDisabled();
+  await button.click({ force: true });
+  expect(await mindalJson<Session[]>(dataDir, ['session', 'list'])).toEqual([]);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-split-button-disabled.png') });
 });
 
@@ -692,6 +708,9 @@ test('a narrow window cuts the title after the page menu', async () => {
   expect(title.x).toBeGreaterThanOrEqual(lastMenu.x + lastMenu.width - 0.5);
   expect(title.x + title.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   expect(title.x + title.width).toBeLessThanOrEqual((await box(window, '.titlebar-split'))!.x + 0.5);
+  // The button stays left of the window buttons (off macOS) even at the minimum width.
+  const narrowButton = (await box(window, '.titlebar-split'))!;
+  expect(narrowButton.x + narrowButton.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-menu-narrow.png') });
 
   // A list near the right edge stays inside the window. The lists are narrower than the room
