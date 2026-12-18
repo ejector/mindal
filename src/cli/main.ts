@@ -640,6 +640,14 @@ export const COMMANDS: Command[] = [
       '    is not the running Mindal\'s (a claude started before Mindal restarted).',
       '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON',
       'says `"reason": "clear"` (/clear).',
+      'The message (--msg) shows as a dim line under the session\'s name in the sidebar (none for',
+      'idle) and in `session list`. A status set without --msg (or with --msg \'\') clears it, and',
+      'so does the user opening a done session or an agent writing into it. A --hook report',
+      'without --msg keeps it while the session goes on working or gets blocked, and clears it on',
+      'done from another state (the turn ended) and on idle. The user opening a blocked session (or',
+      'an agent writing into it) hides it and keeps it aside: the next working or blocked --hook',
+      'report without --msg shows it again. Never saved: after a restart sessions start idle',
+      'without one.',
       'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
       'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
       'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
@@ -648,7 +656,7 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
     options: [
       SESSION_WORKSPACE,
-      { name: 'msg', value: 'text', help: 'a short message shown with the status' },
+      { name: 'msg', value: 'text', help: "a short message, shown as a dim line under the session's name in the sidebar" },
       { name: 'hook', help: 'called from a Claude Code hook: do nothing for a nested claude' },
     ],
     run: async (ctx) => {
@@ -669,10 +677,12 @@ export const COMMANDS: Command[] = [
       if (routed.sessions.length === 0) return { json: { skipped: true }, text: null };
       // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
       const clearBar = ctx.args.state === 'idle' && !sessionEndKeepsBar(input);
+      // Without --msg a hook keeps the agent's message (the Model's `nextStatusMsg` rule).
+      const message = msg !== undefined ? { msg } : { keepMsg: true };
       let result: unknown = null;
       for (const session of routed.sessions) {
         await skipGoneRouted(routed.background, async () => {
-          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...routed.params });
+          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, ...message, ...routed.params });
           if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...routed.params });
         });
       }

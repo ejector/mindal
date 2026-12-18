@@ -707,6 +707,25 @@ describe('routed background reports (status set --hook, bar report)', () => {
     await expect(other.run).rejects.toThrow('boom');
   });
 
+  it('status set --hook sends keepMsg to every routed session without --msg, and the message with it', async () => {
+    const input = JSON.stringify({ session_id: UUID });
+    const kept = await runRouted(['status', 'set', 's_named', 'working', '--hook'], input, {});
+    await kept.run;
+    const keptCalls = kept.calls.filter(([method]) => method === 'session.setStatus');
+    expect(keptCalls).toHaveLength(3);
+    for (const [, params] of keptCalls) {
+      expect(params).toMatchObject({ state: 'working', keepMsg: true, background: true, jobId: '9cb27d19' });
+      expect(params).not.toHaveProperty('msg');
+    }
+    const given = await runRouted(['status', 'set', 's_named', 'working', '--hook', '--msg', 'testing'], input, {});
+    await given.run;
+    for (const [method, params] of given.calls) {
+      if (method !== 'session.setStatus') continue;
+      expect(params).toMatchObject({ state: 'working', msg: 'testing' });
+      expect(params).not.toHaveProperty('keepMsg');
+    }
+  });
+
   it('status set --hook reads stdin only under the background supervisor or for idle', async () => {
     const reads = async (state: string, hookEnv: Record<string, string | undefined>): Promise<number> => {
       let count = 0;
