@@ -111,8 +111,8 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 
 ### Task 4: The settings page (user-facing)
 - [x] `src/renderer/settings-form.ts` (no DOM): `SETTINGS_FORM` (groups Terminal, Session bar, Notifications, Restore; key, label, kind, description), `fieldText`, `valueText`, `problemsByKey`, `themeChoices`; `tests/unit/settings-form.test.ts` (every `SETTINGS` key has exactly one field, text per kind incl. `#fff` → `#ffffff` for the picker, lists, problems by key, theme choices with a missing current file)
-- [x] `settings.html`, `settings-page.ts`, `settings.css`: the path and the "Open settings.yaml" button at the top, the problems without a key under it, the four groups with their controls (number fields with min/max/step, text fields, checkboxes, theme select, colour picker with a hex field), each field's description and its error line
-- [x] Applying on `change` through `app.setSetting`; a rejected value keeps the typed text and shows the message; an accepted one clears it; a field showing a problem also writes on Enter or blur when unchanged; an unparsable file's change is refused with the message (never rewritten)
+- [x] `settings.html`, `settings-page.ts`, `settings.css`: the path and the "Open settings.yaml" button at the top, the problems without a key under it, the four groups with their controls (number fields as text with their range, text fields, checkboxes, theme select, colour picker with a hex field), each field's description and its error line
+- [x] Applying on `change` through `app.setSetting`; a rejected value keeps the typed text and shows the message; an accepted one clears it; a field showing a problem also writes on Enter, or when the focus moves to another field, when unchanged; an unparsable file's change is refused with the message (never rewritten)
 - [x] `app.settings` on load, on every `settings.changed` and on window focus; fields being edited are not overwritten
 - [x] Keys: Cmd/Ctrl+, does nothing in the page (already open); on macOS Cmd+W closes the window
 - [x] Renderer typecheck (`src/renderer/tsconfig.json` covers the new files)
@@ -136,7 +136,7 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - The settings page re-fetches `app.settings` on every `settings.changed`. Why: the event carries no per-setting problems or theme list, and `settingsProblems` uses Node APIs.
 - On macOS the settings page catches Cmd+W itself and closes its window. Why: Playwright's keys never reach the app menu's key equivalents, so the E2E check needs the page to handle it.
 - Not done: checking how the settings window opens while the main window is in full screen on macOS (`fullscreenable: false`). Why: beyond the task.
-- A field that shows a problem writes its value on Enter or blur even when unchanged. Why: confirming the default shown must fix the file's error.
+- A field that shows a problem or a refusal writes its value on Enter, or when the focus moves to another field, even when unchanged; not when the window loses the focus or "Open settings.yaml" is clicked. Why: confirming the default shown must fix the file's error, while switching to the editor must not overwrite the value being written there by hand.
 - The Edit items stay roles acting on the focused window, so paste in the settings window goes into its field; an E2E check covers it. Why: a paste meant for a field must never reach a terminal running an agent.
 - Not done: quitting with Ctrl+Shift+Q from the settings window off macOS (it has no menu). Why: beyond the task; Alt+F4 and the main window still work.
 - The macOS E2E paste check runs the paste role from main (`webContents.paste()` of the focused window). Why: Electron's `MenuItem.click()` runs no role on macOS.
@@ -151,3 +151,9 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - A field takes a value from the file only when that setting's value in the file changed (and it is not being edited); a refresh that leaves the setting alone keeps a refused text and its message. Why: window focus or another setting's change must not wipe the text being corrected.
 - A checkbox's description is its label, beside the box, under the setting's name. Why: like VS Code's settings editor; clicking the sentence toggles the box.
 - The theme list shows `Dark` and `Light` first, then the theme files by name, and a missing file as `<name> (missing)`. Why: the list shows what the file says, even when the file it names is gone.
+- Not done: when a long value is replaced by a shorter one, the comment after it keeps its old column (a wide gap), in the window as with `mindal settings set`. Why: beyond the task; the CLI writes it the same way today.
+- Only typed fields (text, number, hex colour) confirm the value shown; a problem on a checkbox, the statuses or the theme is fixed by choosing a value. Why: a choice has no Enter to confirm with, and choosing the value shown writes nothing.
+- A value refused because settings.yaml did not parse (or was not a map) loses its message once the file reads again; the field then shows the file's value, or, while it is being edited, keeps the typed text for Enter to write. Why: the window must not show an error the file no longer has, nor a value the file does not hold.
+- Number fields are text fields (`inputmode=numeric`) with their range beside them. Why: `type=number` gives an empty value for text that is not a number, so its refusal could not show what was typed.
+- The colour picker puts its colour into the hex field only when it closes with a choice (`change`). Why: a cancelled picker must not leave a colour in the field that the file does not hold.
+- The notification statuses' name labels the group of boxes (`role=group`), not the first box. Why: clicking the name must not toggle Blocked, and a screen reader must not read the name as that box's.

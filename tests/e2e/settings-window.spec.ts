@@ -1,5 +1,6 @@
 // The settings window: its own OS window that main keeps one of, showing the settings page,
 // whose requests main answers as it answers the main window's.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { launchApp, mindalJson, screenshot, type LaunchedApp } from './helpers';
@@ -76,4 +77,55 @@ test('a menu command from the focused settings window brings the hidden main win
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('session.new')?.click());
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Settings')?.isVisible())).toBe(true);
   await expect.poll(async () => (await mindalJson<unknown[]>(dataDir, ['session', 'list'])).length).toBe(2);
+});
+
+test('a value refused because settings.yaml did not parse recovers once the file is fixed', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const file = join(dataDir, 'settings.yaml');
+  const good = 'bar:\n  height: 28\n';
+  await openSettings(window);
+  const page = await settingsPage(launched);
+  const height = page.locator('#field-bar-height');
+  const error = page.locator('.field[data-key="bar.height"] .field-error');
+  const problems = page.locator('#settings-problems li');
+  /** Writes the file and refreshes the page as window focus does (the watcher may come later). */
+  const writeFile = async (text: string): Promise<void> => {
+    writeFileSync(file, text);
+    await page.evaluate(() => globalThis.dispatchEvent(new Event('focus')));
+  };
+  await writeFile(good);
+  await expect(height).toHaveValue('28');
+
+  // Broken: a typed value is refused, the file is left.
+  await writeFile('bar:\n  x: [\n');
+  await expect(problems).not.toHaveCount(0);
+  await height.fill('33');
+  await height.press('Enter');
+  await expect(error).toContainText('settings.yaml does not parse');
+  expect(readFileSync(file, 'utf8')).toBe('bar:\n  x: [\n');
+
+  // Fixed while the field keeps the focus: the error goes, the text stays, Enter writes it.
+  await writeFile(good);
+  await expect(problems).toHaveCount(0);
+  await expect(error).toHaveText('');
+  await expect(height).toHaveValue('33');
+  await height.press('Enter');
+  await expect.poll(() => readFileSync(file, 'utf8')).toContain('height: 33');
+  await expect(height).toHaveValue('33');
+
+  // Broken again and refused; the field left (a click on a heading): once fixed, it shows the file's value.
+  await writeFile('bar:\n  x: [\n');
+  await expect(problems).not.toHaveCount(0);
+  await height.fill('34');
+  await height.press('Enter');
+  await expect(error).toContainText('settings.yaml does not parse');
+  await page.locator('.settings-group-title').first().click();
+  await expect(height).toHaveValue('34');
+  await writeFile('bar:\n  height: 30\n');
+  await expect(problems).toHaveCount(0);
+  await expect(height).toHaveValue('30');
+  await expect(error).toHaveText('');
+  expect(readFileSync(file, 'utf8')).toBe('bar:\n  height: 30\n');
+  await screenshot(page, 'settings-window-parse-recovered');
 });

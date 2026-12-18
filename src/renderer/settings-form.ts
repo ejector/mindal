@@ -138,6 +138,24 @@ export function problemsByKey(problems: readonly SettingsProblem[]): ProblemsByK
   return result;
 }
 
+/**
+ * Whether `app.setSetting` refused a value for the file rather than for the value: the file does
+ * not parse, or it or its section is not a map (`setSettingInText`'s `…; settings.yaml was not
+ * changed`). Any value is refused until the file is fixed.
+ */
+export function fileRefusal(message: string): boolean {
+  return message.endsWith('settings.yaml was not changed');
+}
+
+/**
+ * Whether a refusal is out of date: it was about the file, and none of the file's own problems
+ * (`general`) still refuses writes, i.e. none says the file's or a section's defaults are used
+ * because it does not parse or is not a map (`parseSettings`' `…; the defaults are used`).
+ */
+export function refusalOutdated(message: string, general: readonly string[]): boolean {
+  return fileRefusal(message) && !general.some((text) => /\bdefaults are used$/.test(text));
+}
+
 export interface ThemeChoice {
   value: string;
   label: string;

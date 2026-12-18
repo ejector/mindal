@@ -2,13 +2,16 @@
 // file's problems that are about no one setting, then the settings in groups, a control each
 // (`settings-form.ts` describes them). A change is written at once through `app.setSetting`; the
 // page shows the file again on every `settings.changed`, and on window focus (new theme files).
-// A field being edited keeps its text; a refused value stays in its field with the reason.
+// A field being edited keeps its text; a refused checkbox, status or theme choice goes back to the
+// file's value; refused typed text stays with the reason.
 import './settings.css';
 import { NOTIFY_STATUSES } from '../core/settings-table';
+import { isHexColor } from '../core/types';
 import type { SettingsPageState } from '../preload/messages';
 import {
   fieldText,
   problemsByKey,
+  refusalOutdated,
   SETTINGS_FORM,
   STATUS_LABELS,
   themeChoices,
@@ -46,7 +49,9 @@ interface Control {
   put(text: string): void;
   /** Whether the user is changing the value right now (focused, with text not yet sent). */
   editing(shown: string): boolean;
-  /** A refused value goes back to the file's (a checkbox or a list); typed text stays. */
+  /** Whether a `change` is still to come for the typed text (it differs from the text at focus or at the last `change`). */
+  changePending(): boolean;
+  /** A refused checkbox, status or theme choice goes back to the file's value; refused typed text stays. */
   revertOnReject: boolean;
   /** The theme list (the theme control only). */
   setChoices?(choices: ThemeChoice[]): void;
@@ -65,6 +70,11 @@ class FieldView {
   private problems: string[] = [];
   /** The value shown was confirmed (written unchanged) since the problems were last shown. */
   private confirmed = false;
+  /**
+   * The control's text was refused only because the file could not be written, and the file is
+   * fixed: the file's value goes back into the control once it is not being edited.
+   */
+  private outdated = false;
   private readonly errorLine: HTMLElement;
   private readonly control: Control;
 
@@ -72,8 +82,16 @@ class FieldView {
     this.element = element('div', 'field');
     this.element.dataset.key = field.key;
     const id = `field-${field.key.replace('.', '-')}`;
-    const label = element('label', 'field-label', field.label);
-    label.htmlFor = id;
+    let label: HTMLElement;
+    if (field.kind === 'statuses') {
+      // Several boxes: the name labels their group, not one of them.
+      label = element('div', 'field-label', field.label);
+      label.id = `${id}-label`;
+    } else {
+      const forControl = element('label', 'field-label', field.label);
+      forControl.htmlFor = id;
+      label = forControl;
+    }
     this.control = makeControl(this, id);
     this.errorLine = element('div', 'field-error');
     this.errorLine.setAttribute('role', 'alert');
@@ -82,13 +100,20 @@ class FieldView {
     else this.element.append(label, element('div', 'field-description', field.description), this.control.element, this.errorLine);
   }
 
-  /** The file's value and its problems; the control takes the value unless it is being edited. */
-  update(text: string, problems: string[], choices: ThemeChoice[] | null): void {
+  /**
+   * The file's value, its problems with this setting and those about the file (`general`); the
+   * control takes the value unless it is being edited.
+   */
+  update(text: string, problems: string[], general: readonly string[], choices: ThemeChoice[] | null): void {
     if (choices) this.control.setChoices?.(choices);
     this.latest = text;
     if (problems.join('\n') !== this.problems.join('\n')) {
       this.problems = problems;
       this.confirmed = false;
+    }
+    if (this.rejected !== null && refusalOutdated(this.rejected, general)) {
+      this.rejected = null;
+      this.outdated = true;
     }
     this.sync();
     this.showErrors();
@@ -96,8 +121,9 @@ class FieldView {
 
   /** The file's latest value into the control, unless it is shown already or being edited. */
   sync(): void {
-    if (this.latest === this.shown || this.control.editing(this.shown)) return;
+    if ((this.latest === this.shown && !this.outdated) || this.control.editing(this.shown)) return;
     this.shown = this.latest;
+    this.outdated = false;
     this.control.put(this.latest);
     this.rejected = null;
     this.showErrors();
@@ -105,6 +131,7 @@ class FieldView {
 
   /** Writes the control's value (its `change`). */
   async commit(): Promise<void> {
+    this.outdated = false;
     const text = this.control.text();
     const value = valueText(this.field, this.control.input());
     try {
@@ -120,38 +147,59 @@ class FieldView {
   }
 
   /**
-   * Enter or leaving a field that shows a problem with its text unchanged: writes the value shown
-   * (the default in use), which fixes the file.
+   * Enter, or the focus moving to another field, when no `change` is coming: writes text the file
+   * does not hold (refused before, or kept while the file was fixed), or the value shown when the
+   * field shows a problem (the default in use), which fixes the file.
    */
   confirm(): void {
-    if (this.problems.length === 0 || this.confirmed || this.control.text() !== this.shown) return;
-    this.confirmed = true;
+    if (this.control.changePending()) return;
+    const unsaved = this.control.text() !== this.shown;
+    const fixes = this.problems.length > 0 && !this.confirmed;
+    if (!unsaved && !fixes) return;
+    if (!unsaved) this.confirmed = true;
     void this.commit();
   }
 
   private showErrors(): void {
     const lines = this.rejected === null ? this.problems : [this.rejected, ...this.problems];
-    this.errorLine.textContent = lines.join('\n');
+    const text = lines.join('\n');
+    // Unchanged text is not written again: a screen reader would read the alert once more.
+    if (this.errorLine.textContent !== text) this.errorLine.textContent = text;
     this.element.classList.toggle('invalid', lines.length > 0);
   }
 }
 
-/** A text input that writes on `change` (Enter or leaving it) and confirms a problem's default. */
-function textInput(view: FieldView, id: string, type: 'text' | 'number'): HTMLInputElement {
+/** A text input that writes on `change` (Enter or leaving it), and on Enter what `confirm` writes. */
+interface TextInput {
+  input: HTMLInputElement;
+  /** Whether a `change` is still to come: the text differs from the text at focus or at the last `change`. */
+  changePending(): boolean;
+}
+
+function textInput(view: FieldView, id: string): TextInput {
   const input = element('input', 'field-input');
-  input.type = type;
+  input.type = 'text';
   input.id = id;
   input.spellcheck = false;
   input.autocomplete = 'off';
-  input.addEventListener('change', () => void view.commit());
+  let base = '';
+  input.addEventListener('focus', () => (base = input.value));
+  input.addEventListener('change', () => {
+    base = input.value;
+    void view.commit();
+  });
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.isComposing) view.confirm();
   });
-  input.addEventListener('blur', () => {
-    view.confirm();
+  input.addEventListener('blur', (event) => {
+    // Confirmed only when the focus moves to another field: not when the window loses the focus
+    // (to the editor, say; the input stays the active element), nor on a click elsewhere such as
+    // "Open settings.yaml", or a hand-written value would be overwritten.
+    const next = event.relatedTarget;
+    if (next instanceof Element && next.closest('.field') !== null && !view.element.contains(next)) view.confirm();
     view.sync();
   });
-  return input;
+  return { input, changePending: () => input.value !== base };
 }
 
 function focusedWithChange(input: HTMLElement, value: string, shown: string): boolean {
@@ -164,12 +212,12 @@ function makeControl(view: FieldView, id: string): Control {
   switch (field.kind) {
     case 'number':
     case 'text': {
-      const input = textInput(view, id, field.kind);
+      const { input, changePending } = textInput(view, id);
+      // A number field is a text field: `type=number` gives '' for text that is not a number,
+      // so its refusal could not show what was typed. The range shows the limits.
       if (field.kind === 'number') {
         input.classList.add('field-number');
-        if (field.spec.min !== undefined) input.min = String(field.spec.min);
-        if (field.spec.max !== undefined) input.max = String(field.spec.max);
-        input.step = '1';
+        input.inputMode = 'numeric';
       }
       row.append(input);
       if (field.range) row.append(element('span', 'field-range', field.range));
@@ -179,24 +227,25 @@ function makeControl(view: FieldView, id: string): Control {
         input: () => input.value,
         put: (text) => (input.value = text),
         editing: (shown) => focusedWithChange(input, input.value, shown),
+        changePending,
         revertOnReject: false,
       };
     }
     case 'color': {
-      // A picker and the hex text next to it; the picker writes when it closes (`change`).
+      // A picker and the hex text next to it; the picker writes when it closes (`change`), and
+      // only then puts its colour into the hex text (a cancelled picker leaves the file's).
       const picker = element('input', 'field-color');
       picker.type = 'color';
       picker.setAttribute('aria-label', `${field.label} picker`);
-      const hex = textInput(view, id, 'text');
+      const { input: hex, changePending } = textInput(view, id);
       hex.classList.add('field-hex');
-      picker.addEventListener('input', () => (hex.value = picker.value));
       picker.addEventListener('change', () => {
         hex.value = picker.value;
         void view.commit();
       });
       picker.addEventListener('blur', () => view.sync());
       hex.addEventListener('input', () => {
-        if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex.value.trim())) picker.value = fullHex(hex.value.trim());
+        if (isHexColor(hex.value.trim())) picker.value = fullHex(hex.value.trim());
       });
       row.append(picker, hex);
       if (field.range) row.append(element('span', 'field-range', field.range));
@@ -206,9 +255,10 @@ function makeControl(view: FieldView, id: string): Control {
         input: () => hex.value,
         put: (text) => {
           hex.value = text;
-          if (/^#[0-9a-f]{6}$/i.test(text)) picker.value = text;
+          if (isHexColor(text)) picker.value = fullHex(text);
         },
         editing: (shown) => focusedWithChange(hex, hex.value, shown) || focusedWithChange(picker, picker.value, shown),
+        changePending,
         revertOnReject: false,
       };
     }
@@ -226,16 +276,18 @@ function makeControl(view: FieldView, id: string): Control {
         input: () => box.checked,
         put: (text) => (box.checked = text === 'true'),
         editing: () => false,
+        changePending: () => false,
         revertOnReject: true,
       };
     }
     case 'statuses': {
-      const boxes = NOTIFY_STATUSES.map((status, i) => {
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-labelledby', `${id}-label`);
+      const boxes = NOTIFY_STATUSES.map((status) => {
         const label = element('label', 'field-check');
         const box = element('input');
         box.type = 'checkbox';
         box.value = status;
-        if (i === 0) box.id = id;
         box.addEventListener('change', () => void view.commit());
         label.append(box, element('span', undefined, STATUS_LABELS[status]));
         row.append(label);
@@ -251,6 +303,7 @@ function makeControl(view: FieldView, id: string): Control {
           for (const box of boxes) box.checked = statuses.includes(box.value);
         },
         editing: () => false,
+        changePending: () => false,
         revertOnReject: true,
       };
     }
@@ -266,6 +319,7 @@ function makeControl(view: FieldView, id: string): Control {
         input: () => select.value,
         put: (text) => (select.value = text),
         editing: () => false,
+        changePending: () => false,
         revertOnReject: true,
         setChoices: (choices) => {
           const key = JSON.stringify(choices);
@@ -326,13 +380,22 @@ function show(settings: SettingsPageState): void {
   pathText.textContent = settings.path;
   pathText.title = settings.path;
   const problems = problemsByKey(settings.problems);
-  fileProblems.replaceChildren(...problems.general.map((text) => element('li', undefined, text)));
+  showFileProblems(problems.general);
   for (const view of views) {
     const { field } = view;
     const value = field.spec.get(settings.state.values);
     const choices = field.kind === 'theme' ? themeChoices(settings.themes, String(value)) : null;
-    view.update(fieldText(field, value), problems.byKey.get(field.key) ?? [], choices);
+    view.update(fieldText(field, value), problems.byKey.get(field.key) ?? [], problems.general, choices);
   }
+}
+
+/** The file's problems at the top, written only when they changed (the list is an alert). */
+let shownFileProblems: string | null = null;
+function showFileProblems(lines: readonly string[]): void {
+  const key = JSON.stringify(lines);
+  if (key === shownFileProblems) return;
+  shownFileProblems = key;
+  fileProblems.replaceChildren(...lines.map((text) => element('li', undefined, text)));
 }
 
 // Only the newest answer is shown: one asked earlier may hold an older file.
@@ -343,7 +406,7 @@ async function refresh(): Promise<void> {
     const settings = await api.invoke<SettingsPageState>('app.settings');
     if (number === asked) show(settings);
   } catch (error) {
-    if (number === asked) fileProblems.replaceChildren(element('li', undefined, errorText(error)));
+    if (number === asked) showFileProblems([errorText(error)]);
   }
 }
 

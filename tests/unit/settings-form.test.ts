@@ -1,12 +1,16 @@
 // The settings window's form (`src/renderer/settings-form.ts`): its fields, a value as a field
-// shows it, a field's input as `app.setSetting` takes it, problems by key, the theme list.
+// shows it, a field's input as `app.setSetting` takes it, problems by key, refusals about the
+// file, the theme list.
 import { describe, expect, it } from 'vitest';
+import { parseSettings, setSettingInText } from '../../src/core/settings';
 import { sameValue, SETTINGS } from '../../src/core/settings-table';
 import {
   FORM_FIELDS,
   fieldText,
+  fileRefusal,
   fullHex,
   problemsByKey,
+  refusalOutdated,
   SETTINGS_FORM,
   themeChoices,
   valueText,
@@ -72,7 +76,7 @@ describe('SETTINGS_FORM', () => {
     expect(field('terminal.font-size').range).toBe('6–48 px');
     expect(field('bar.color').range).toBe('#rgb or #rrggbb');
     expect(field('terminal.theme').range).toBeNull();
-    // Number fields have their limits for the input's min and max.
+    // Number fields have limits, which their range shows.
     for (const f of FORM_FIELDS.filter((f) => f.kind === 'number')) {
       expect(f.spec.min, f.key).toBeTypeOf('number');
       expect(f.spec.max, f.key).toBeTypeOf('number');
@@ -169,6 +173,54 @@ describe('problemsByKey', () => {
 
   it('gives nothing for no problems', () => {
     expect(problemsByKey([])).toEqual({ general: [], byKey: new Map() });
+  });
+});
+
+/** The message `setSettingInText` refuses `value` with in `text`. */
+function refusal(text: string, key: string, value: string): string {
+  try {
+    setSettingInText(text, key, value);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error(`${key}: ${value} was written`);
+}
+
+/** The file's problems about no one setting, as the window shows them at the top. */
+function general(text: string): string[] {
+  return problemsByKey(parseSettings(text).errors.map((problem) => ({ key: null, text: problem }))).general;
+}
+
+describe('fileRefusal and refusalOutdated', () => {
+  const broken = 'bar:\n  x: [\n';
+  const notMap = '- a\n- b\n';
+  const sectionNotMap = 'bar: 3\n';
+
+  it('tells a refusal about the file from one about the value', () => {
+    expect(fileRefusal(refusal(broken, 'bar.height', '33'))).toBe(true);
+    expect(fileRefusal(refusal(notMap, 'bar.height', '33'))).toBe(true);
+    expect(fileRefusal(refusal(sectionNotMap, 'bar.height', '33'))).toBe(true);
+    expect(fileRefusal(refusal('bar:\n  height: 28\n', 'bar.height', '99'))).toBe(false);
+    expect(fileRefusal(refusal('', 'bar.height', 'abc'))).toBe(false);
+  });
+
+  it('keeps a file refusal while the file still refuses writes', () => {
+    for (const text of [broken, notMap, sectionNotMap]) {
+      expect(refusalOutdated(refusal(text, 'bar.height', '33'), general(text)), text).toBe(false);
+    }
+  });
+
+  it('drops a file refusal once the file is fixed, even with other problems left', () => {
+    const message = refusal(broken, 'bar.height', '33');
+    expect(refusalOutdated(message, general('bar:\n  height: 28\n'))).toBe(true);
+    expect(refusalOutdated(message, [])).toBe(true);
+    const unknownKey = general('bar:\n  colour: red\n');
+    expect(unknownKey).toHaveLength(1);
+    expect(refusalOutdated(message, unknownKey)).toBe(true);
+  });
+
+  it('never drops a refusal about the value', () => {
+    expect(refusalOutdated(refusal('', 'bar.height', '99'), [])).toBe(false);
   });
 });
 
