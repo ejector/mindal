@@ -204,8 +204,7 @@ src/
                         kept in localStorage), column-pacer.ts (the terminals' column
                         changes paced during a sidebar or divider drag, no DOM), title-bar.ts (the
                         title bar, its Split Session button and the page menu's DOM), sidebar.ts,
-                        terminal-view.ts,
-                        lock-line.ts, session-bar.ts (a pane's session bar under its
+                        terminal-view.ts, lock-line.ts, session-bar.ts (a pane's session bar under its
                         terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
