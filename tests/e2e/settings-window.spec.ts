@@ -29,6 +29,12 @@ async function openSettings(window: Page): Promise<void> {
   await window.evaluate(() => (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.openSettings'));
 }
 
+/** Writes `settings.yaml` and refreshes the page as window focus does (the watcher may come later). */
+async function writeSettingsFile(page: Page, file: string, text: string): Promise<void> {
+  writeFileSync(file, text);
+  await page.evaluate(() => globalThis.dispatchEvent(new Event('focus')));
+}
+
 /** How many settings windows main has open. */
 function settingsWindowCount(launch: LaunchedApp): Promise<number> {
   return launch.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.getTitle() === 'Settings').length);
@@ -96,7 +102,7 @@ test('a menu command from the focused settings window brings the hidden main win
     electronApp.focus({ steal: true });
     all.find((w) => w.getTitle() === 'Settings')?.focus();
   });
-  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Settings')?.isFocused())).toBe(true);
+  await expect.poll(() => settingsFocused(app)).toBe(true);
   // New Session (⌘T) from the app menu.
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('session.new')?.click());
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Settings')?.isVisible())).toBe(true);
@@ -113,11 +119,7 @@ test('a value refused because settings.yaml did not parse recovers once the file
   const height = page.locator('#field-bar-height');
   const error = page.locator('.field[data-key="bar.height"] .field-error');
   const problems = page.locator('#settings-problems li');
-  /** Writes the file and refreshes the page as window focus does (the watcher may come later). */
-  const writeFile = async (text: string): Promise<void> => {
-    writeFileSync(file, text);
-    await page.evaluate(() => globalThis.dispatchEvent(new Event('focus')));
-  };
+  const writeFile = (text: string): Promise<void> => writeSettingsFile(page, file, text);
   await writeFile(good);
   await expect(height).toHaveValue('28');
 
@@ -175,19 +177,40 @@ test('Cmd/Ctrl+, and Settings… open one settings window and bring it forward; 
   await expect.poll(() => settingsFocused(app)).toBe(true);
   expect(await settingsWindowCount(launched)).toBe(1);
 
-  // The key in the settings window: it is open already, nothing changes.
+  // The key in the settings window: it is open already, so the page takes the key and does
+  // nothing with it (a capture listener added after the page's sees it prevented).
+  await page.evaluate(() => {
+    const rec = globalThis as unknown as { settingsKeys: boolean[] };
+    rec.settingsKeys = [];
+    globalThis.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === ',') rec.settingsKeys.push(event.defaultPrevented);
+      },
+      true,
+    );
+  });
   await page.keyboard.press(SETTINGS_KEY);
+  await expect.poll(() => page.evaluate(() => (globalThis as unknown as { settingsKeys: boolean[] }).settingsKeys)).toEqual([true]);
   expect(await settingsWindowCount(launched)).toBe(1);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
 
   if (mac) {
     // Cmd+W closes the settings window, not a session. The window closes before the key is
     // released, so the press itself fails ("Target page… has been closed").
-    const sessions = (await mindalJson<unknown[]>(launched.dataDir, ['session', 'list'])).length;
-    await page.keyboard.press('Meta+W').catch(() => {});
+    const dataDir = launched.dataDir;
+    const sessions = (await mindalJson<unknown[]>(dataDir, ['session', 'list'])).length;
+    await page.keyboard.press('Meta+W').catch((error: unknown) => {
+      if (!String(error).includes('has been closed')) throw error;
+    });
     await expect.poll(() => settingsWindowCount(launched!)).toBe(0);
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
-    expect((await mindalJson<unknown[]>(launched.dataDir, ['session', 'list'])).length).toBe(sessions);
+    // No session closes, also a moment later.
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      expect((await mindalJson<unknown[]>(dataDir, ['session', 'list'])).length).toBe(sessions);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   }
 });
 
@@ -230,11 +253,7 @@ test('the file\'s problems show under their fields and are fixed from them; a wr
   await openSettings(window);
   const page = await settingsPage(launched);
   const errorOf = (key: string) => page.locator(`.field[data-key="${key}"] .field-error`);
-  /** Writes the file and refreshes the page as window focus does (the watcher may come later). */
-  const writeFile = async (text: string): Promise<void> => {
-    writeFileSync(file, text);
-    await page.evaluate(() => globalThis.dispatchEvent(new Event('focus')));
-  };
+  const writeFile = (text: string): Promise<void> => writeSettingsFile(page, file, text);
 
   // A wrong colour and a text size out of range: each error under its field, the defaults shown.
   const broken = defaults.replace('"#d4d4d4"', 'red').replace(/^( {2}font-size: )12\b/m, '$199');
