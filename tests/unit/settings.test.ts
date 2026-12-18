@@ -549,6 +549,10 @@ describe('writeSetting', () => {
     expect(written.split('\n').length).toBe(DEFAULT_SETTINGS_TEXT.split('\n').length);
     expect(state.values).toEqual(withValues({ terminal: { theme: 'light' } }));
     expect(state.terminalTheme).toEqual(LIGHT_THEME);
+    if (process.platform !== 'win32') {
+      expect(statSync(settingsPath(dir)).mode & 0o777).toBe(0o644);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
   });
 
   it('reads the theme file the new value names', () => {
@@ -586,7 +590,13 @@ describe('writeSetting', () => {
   it('names the file when it cannot be read', () => {
     const dir = dataDir();
     mkdirSync(settingsPath(dir));
-    expect(() => writeSetting(dir, 'bar.height', '30')).toThrow(new RegExp(`^${settingsPath(dir).replace(/[\\.]/g, '\\$&')}: `));
+    let message = '';
+    try {
+      writeSetting(dir, 'bar.height', '30');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message.startsWith(`${settingsPath(dir)}: `)).toBe(true);
   });
 });
 
@@ -628,7 +638,7 @@ describe('settingsProblems', () => {
 });
 
 describe('themeNames', () => {
-  it('lists the theme files terminal.theme can name, sorted; none without the folder', () => {
+  it('lists the theme files terminal.theme can name, sorted regardless of case; none without the folder', () => {
     const dir = dataDir();
     expect(themeNames(dir)).toEqual([]);
     const themes = join(dir, 'themes');
@@ -638,7 +648,17 @@ describe('themeNames', () => {
       writeFileSync(join(themes, name), '{}');
     }
     mkdirSync(join(themes, 'folder.json'));
-    expect(themeNames(dir)).toEqual(['Zen', 'my_theme-2', 'paper']);
+    expect(themeNames(dir)).toEqual(['my_theme-2', 'paper', 'Zen']);
+  });
+
+  it('lists a symbolic link to a theme file and leaves a dangling one out', () => {
+    const dir = dataDir();
+    const themes = join(dir, 'themes');
+    mkdirSync(themes);
+    writeFileSync(join(dir, 'kept.json'), '{}');
+    symlinkSync(join(dir, 'kept.json'), join(themes, 'linked.json'));
+    symlinkSync(join(dir, 'gone.json'), join(themes, 'dangling.json'));
+    expect(themeNames(dir)).toEqual(['linked']);
   });
 });
 

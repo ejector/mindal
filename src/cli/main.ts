@@ -12,7 +12,7 @@ import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBar
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
-import { parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, settingsPath, withTerminalTheme, writeSetting } from '../core/settings';
+import { parseSettings, readSettingsFileOrThrow, SETTINGS, SETTINGS_FILE, settingsPath, withTerminalTheme, writeSetting } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
@@ -925,12 +925,7 @@ const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
 
 /** The settings file's text (null when there is none) and the settings it gives (the theme file read); a file that cannot be read is an error. */
 function readSettingsFile(dataDir: string): { text: string | null; state: SettingsState } {
-  let text: string | null;
-  try {
-    text = readSettingsText(dataDir);
-  } catch (error) {
-    throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
-  }
+  const text = readSettingsFileOrThrow(dataDir);
   return { text, state: withTerminalTheme(dataDir, parseSettings(text ?? '')) };
 }
 

@@ -1,8 +1,8 @@
 // App settings in `<data folder>/settings.yaml` (YAML). `SETTINGS` (in `settings-table.ts`) is the
 // one table of settings: the default file, the checks, `mindal settings` and the skill's table
 // follow it. The core creates the file with the defaults and comments at its first start, re-reads
-// it when it changes and sends `settings.changed`; `mindal settings set` edits it in place, keeping
-// its comments and unknown keys.
+// it when it changes and sends `settings.changed`; `writeSetting` edits it in place for `mindal
+// settings set` and the settings window, keeping its comments and unknown keys.
 // Host-free: plain Node and the `yaml` package.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -12,8 +12,9 @@ import { defaultSettings, sameValue, SETTINGS, showValue, THEME_NAME, type Setti
 import { builtInTheme, DARK_THEME, parseThemeFile } from './terminal-theme';
 import { MindalError, type AppSettings, type SettingsState } from './types';
 
-// `parseSettings`, `readSettingsChoice` and `withTerminalTheme` write their problems through the
-// helpers below, and `settingsProblems` tells which setting each is about by the same helpers.
+// `parseSettings` writes a wrong value's problem through `wrongValuePrefix` and `withTerminalTheme`
+// a theme file's through `themeFileShown`; `settingsProblems` tells which setting each is about by
+// the same helpers.
 
 export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
 
@@ -91,7 +92,7 @@ export interface SettingsProblem {
  */
 export function settingsProblems(state: SettingsState): SettingsProblem[] {
   return state.errors.map((text) => {
-    if (text.startsWith(`${THEMES_FOLDER}/`)) return { key: 'terminal.theme', text };
+    if (text.startsWith(themeFileShown(''))) return { key: 'terminal.theme', text };
     const spec = SETTINGS.find((s) => text.startsWith(wrongValuePrefix(s)));
     return { key: spec?.key ?? null, text };
   });
@@ -196,6 +197,15 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
  */
 export function readSettingsText(dataDir: string): string | null {
   return readRegularFile(settingsPath(dataDir));
+}
+
+/** `readSettingsText`, with a read failure's message prefixed by the file's path. */
+export function readSettingsFileOrThrow(dataDir: string): string | null {
+  try {
+    return readSettingsText(dataDir);
+  } catch (error) {
+    throw new Error(`${settingsPath(dataDir)}: ${(error as Error).message}`);
+  }
 }
 
 /** A regular file's text, or null when there is none; anything else (a FIFO, a folder) throws. */
@@ -315,12 +325,7 @@ function fileMode(path: string): number | undefined {
  */
 export function writeSetting(dataDir: string, key: string, valueText: string): SettingsState {
   const path = settingsPath(dataDir);
-  let text: string | null;
-  try {
-    text = readSettingsText(dataDir);
-  } catch (error) {
-    throw new Error(`${path}: ${(error as Error).message}`);
-  }
+  const text = readSettingsFileOrThrow(dataDir);
   const edited = setSettingInText(text ?? DEFAULT_SETTINGS_TEXT, key, valueText);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   atomicWrite(linkTarget(path), edited, fileMode(path) ?? 0o644);
@@ -329,7 +334,7 @@ export function writeSetting(dataDir: string, key: string, valueText: string): S
 
 /**
  * The theme files `terminal.theme` can name: the names of `themes/<name>.json` (files, or links to
- * files) whose name it accepts and that no built-in theme shadows, sorted. No folder, or one that
+ * files) whose name it accepts and that no built-in theme shadows, sorted regardless of case. No folder, or one that
  * cannot be read, gives none.
  */
 export function themeNames(dataDir: string): string[] {
@@ -352,7 +357,7 @@ export function themeNames(dataDir: string): string[] {
     }
     names.push(name);
   }
-  return names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return names.sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**
