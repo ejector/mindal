@@ -1,6 +1,6 @@
 {
   "name": "mindal",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "A cross-platform terminal for working with agents",
   "author": "ejector <ejector@users.noreply.github.com>",
