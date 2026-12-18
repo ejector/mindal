@@ -79,10 +79,11 @@ body {
   width: env(titlebar-area-width, 100%);
   height: 100%;
   display: grid;
-  /* Left (icon, menu) | title | right (empty): the two outer columns share the free space, so the
-     title stays centred while it fits; when it does not, it shrinks between the left part and
-     the content area's right end and is cut with an ellipsis. */
-  grid-template-columns: minmax(auto, 1fr) minmax(0, auto) minmax(0, 1fr);
+  /* Left (icon, menu) | title | right (the Split Session button): the two outer columns share the
+     free space, so the title stays centred while it fits; when it does not, it shrinks between
+     the left and the right parts and is cut with an ellipsis (neither outer column gets narrower
+     than its content). */
+  grid-template-columns: minmax(auto, 1fr) minmax(0, auto) minmax(auto, 1fr);
   align-items: center;
 }
 
@@ -136,6 +137,43 @@ body {
   font-size: 12px;
   color: var(--text);
   -webkit-app-region: drag;
+}
+
+/* The right part: the bar's buttons at the content area's right end (off macOS left of the window
+   buttons). */
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  padding-right: 8px;
+}
+
+/* An icon button (Split Session): the text's colour, highlighted on hover like the menu's
+   top-level items (on every OS), dimmed when disabled. */
+.titlebar-button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  cursor: default;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.titlebar-button:disabled {
+  opacity: 0.4;
 }
 
 /* While a list is open nothing in the bar drags: a press on the bar must reach the page, which

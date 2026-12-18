@@ -1,8 +1,9 @@
-// The title bar's text and the OS window title (`src/renderer/title.ts`) from the window's state.
+// The title bar's text and the OS window title (`src/renderer/title.ts`) from the window's state,
+// and the Split Session button's tooltip.
 import { describe, expect, it } from 'vitest';
 import type { Session, Workspace } from '../../src/core/types';
 import { AppState } from '../../src/renderer/state';
-import { barTitle, windowTitle } from '../../src/renderer/title';
+import { barTitle, shortcutText, splitButtonTooltip, windowTitle } from '../../src/renderer/title';
 
 const ws = (id: string, name: string, sessions: string[]): Workspace => ({ id, name, cwd: '/tmp', sessions, splits: [] });
 const session = (id: string, workspace: string, name: string): Session => ({
@@ -75,5 +76,36 @@ describe('title', () => {
     state.select('s_9');
     expect(barTitle(state)).toBe('early');
     expect(windowTitle(state)).toBe('early — Mindal');
+  });
+});
+
+describe('shortcutText', () => {
+  it('shows macOS accelerators as symbols in macOS order, with no separators', () => {
+    expect(shortcutText('Cmd+\\', 'darwin')).toBe('⌘\\');
+    expect(shortcutText('Alt+Cmd+Right', 'darwin')).toBe('⌥⌘→');
+    expect(shortcutText('Cmd+Alt+Left', 'darwin')).toBe('⌥⌘←');
+    expect(shortcutText('Cmd+Shift+Ctrl+]', 'darwin')).toBe('⌃⇧⌘]');
+    expect(shortcutText('Cmd++', 'darwin')).toBe('⌘+');
+  });
+
+  it("reads the modifiers as the window's key matcher does (any case, Super and Meta as ⌘)", () => {
+    expect(shortcutText('cmd+\\', 'darwin')).toBe('⌘\\');
+    expect(shortcutText('Super+K', 'darwin')).toBe('⌘K');
+    expect(shortcutText('Meta+Option+K', 'darwin')).toBe('⌥⌘K');
+    expect(shortcutText('control+SHIFT+K', 'darwin')).toBe('⌃⇧K');
+  });
+
+  it('keeps accelerators unchanged off macOS', () => {
+    expect(shortcutText('Ctrl+Shift+5', 'linux')).toBe('Ctrl+Shift+5');
+    expect(shortcutText('Ctrl+Shift+5', 'win32')).toBe('Ctrl+Shift+5');
+    expect(shortcutText('Alt+Right', 'linux')).toBe('Alt+Right');
+  });
+});
+
+describe('splitButtonTooltip', () => {
+  it("names Split Session and the OS's shortcut", () => {
+    expect(splitButtonTooltip('darwin')).toBe('Split Session (⌘\\)');
+    expect(splitButtonTooltip('linux')).toBe('Split Session (Ctrl+Shift+5)');
+    expect(splitButtonTooltip('win32')).toBe('Split Session (Ctrl+Shift+5)');
   });
 });

@@ -335,9 +335,15 @@ new SidebarSash(document.getElementById('sidebar-sash')!, sidebarElement, window
   terminals.setColumnPacing(dragging),
 );
 
+// The title bar's Split Session button splits the selected session, as Cmd+\ / Ctrl+Shift+5 do;
+// it is disabled while no session is selected (no terminal is shown).
+titleBar.setSplitHandler(() => void actions.splitSession());
+titleBar.setSplitEnabled(state.selected !== null);
+
 state.onChange(() => {
   sidebar.render();
   titleBar.setTitle(barTitle(state));
+  titleBar.setSplitEnabled(state.selected !== null);
   // Electron copies the page's title to the OS window title. Written only when it changes:
   // terminal titles (a spinner) change many times a second.
   const title = windowTitle(state);
