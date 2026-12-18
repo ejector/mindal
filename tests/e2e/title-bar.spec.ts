@@ -2,8 +2,8 @@
 // off macOS, centred traffic lights on macOS, no native menu bar), the title following the
 // selection, renames and closes, the drag regions, a narrow window, the notice bar below it; the
 // Split Session button (a click splits the selected session, its tooltip, disabled with no
-// session); the page menu (on macOS through `MINDAL_TEST_PAGE_MENU=1`) and, off macOS, the native menu's
-// accelerators with its menu bar hidden.
+// session); the page menu (on macOS through `MINDAL_TEST_PAGE_MENU=1`) and, off macOS, the native
+// menu's accelerators with its menu bar hidden.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -264,12 +264,20 @@ test('the Split Session button splits the selected session; the new pane takes t
     title: getComputedStyle(document.querySelector('.titlebar-title')!).color,
   }));
   expect(colours.button).toBe(colours.title);
-  await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-split-button.png') });
+  // Page screenshots clipped to the bar (an element screenshot drops the hover).
+  const plain = await window.screenshot({ path: join(screenshotDir, 'title-bar-split-button.png'), clip: bar });
   // Highlighted on hover as the menu's top-level items are.
   await button.hover();
   await expect(button).toHaveCSS('background-color', 'rgba(255, 255, 255, 0.1)');
-  // A page screenshot clipped to the bar (an element screenshot drops the hover).
-  await window.screenshot({ path: join(screenshotDir, 'title-bar-split-button-hover.png'), clip: bar });
+  // The computed style can lead the painted frame, and a screenshot alone may reuse the last one:
+  // wait for a new frame and capture until the image shows the highlight.
+  let hovered = plain;
+  await expect.poll(async () => {
+    await window.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    hovered = await window.screenshot({ clip: bar });
+    return hovered.equals(plain);
+  }).toBe(false);
+  writeFileSync(join(screenshotDir, 'title-bar-split-button-hover.png'), hovered);
 
   await button.click();
   await expect.poll(() => shownPanes(window).then((panes) => panes.length)).toBe(2);
@@ -283,7 +291,7 @@ test('the Split Session button splits the selected session; the new pane takes t
   await screenshot(window, 'title-bar-split-button-split');
 });
 
-test('with no session left the Split Session button is disabled and a click opens none', async () => {
+test('with no session left the Split Session button is disabled', async () => {
   launched = await launchApp();
   const { window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
@@ -292,12 +300,9 @@ test('with no session left the Split Session button is disabled and a click open
 
   expect((await mindal(dataDir, ['session', 'close', shell])).code).toBe(0);
   await expect(window.locator('.session')).toHaveCount(0);
+  // A disabled <button> gets no click event, so this check is what makes a click do nothing (a
+  // forced click proves nothing here: with no selected session the split action returns anyway).
   await expect(button).toBeDisabled();
-  await button.click({ force: true });
-  // A split would show its session in the sidebar by now.
-  await window.waitForTimeout(500);
-  await expect(window.locator('.session')).toHaveCount(0);
-  expect(await mindalJson<Session[]>(dataDir, ['session', 'list'])).toEqual([]);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-split-button-disabled.png') });
 });
 
