@@ -96,12 +96,12 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - [x] Unit tests: `writeSetting` (comments and unknown keys kept, through a symbolic link, no file → the default text with the value, a wrong value or an unparsable file leaves the file), `settingsProblems` for each kind of error the module writes, `themeNames`, `min`/`max`
 
 ### Task 2: The settings window in main, its page entry and IPC
-- [ ] `electron.vite.config.ts`: a second renderer input `settings.html` (with a minimal `src/renderer/settings.html` and `settings-page.ts` placeholder, filled in Task 4)
-- [ ] `app-page.ts`: the settings page (file and dev-server URL); unit tests in `app-page.test.ts`
-- [ ] `src/main/settings-window.ts`: `createSettingsWindow` (system frame, title "Settings", ~640×720, min 480×400, shared preload and webPreferences, `removeMenu()` off macOS, navigation only to its page, window-open denied, shown on `ready-to-show`, closing destroys it)
-- [ ] `ipc.ts`: messages from the main page and the settings page are answered (`pages: AppPage[]`)
-- [ ] `bridge.ts`: `dataDir`, `openSettings`, `openPath`, `showItemInFolder` options; methods `app.settings` (`{path, state, problems, themes}`), `app.setSetting {key, value}` (`writeSetting`, `invalid_params` passed back), `app.openSettingsFile` (`ensureSettingsFile`, `openPath`; on its error `showItemInFolder` and an `internal` error with the text), `app.openSettings`; `bridge.test.ts` cases for each
-- [ ] `index.ts`: one `settingsWindow`; `openSettings()` reveals it or creates it; it does not block quitting; `sendCommand` sends commands to the main window, and `session.close` with the settings window focused closes it
+- [x] `electron.vite.config.ts`: a second renderer input `settings.html` (with a minimal `src/renderer/settings.html` and `settings-page.ts` placeholder, filled in Task 4)
+- [x] `app-page.ts`: the settings page (file and dev-server URL); unit tests in `app-page.test.ts`
+- [x] `src/main/settings-window.ts`: `createSettingsWindow` (system frame, title "Settings", ~640×720, min 480×400, shared preload and webPreferences, `removeMenu()` off macOS, navigation only to its page, window-open denied, shown on `ready-to-show`, closing destroys it)
+- [x] `ipc.ts`: messages from the main page and the settings page are answered (`pages: AppPage[]`)
+- [x] `bridge.ts`: `dataDir`, `openSettings`, `openPath`, `showItemInFolder` options; methods `app.settings` (`{path, state, problems, themes}`), `app.setSetting {key, value}` (`writeSetting`, `invalid_params` passed back), `app.openSettingsFile` (`ensureSettingsFile`, `openPath`; on its error `showItemInFolder` and an `internal` error with the text), `app.openSettings`; `bridge.test.ts` cases for each
+- [x] `index.ts`: one `settingsWindow`; `openSettings()` reveals it or creates it; it does not block quitting; `sendCommand` sends commands to the main window, and `session.close` with the settings window focused closes it
 
 ### Task 3: Settings… in the menu and Cmd/Ctrl+, (user-facing)
 - [ ] `commands.ts`: `settings.open` (`Settings…`, `Cmd+,` / `Ctrl+,`); `shortcuts.ts` matches `,`; the main window's `runCommand` invokes `app.openSettings`
@@ -143,3 +143,5 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - `menu.test.ts` checks that Edit's items stay roles, beside the E2E paste check. Why: a later change that turned Paste into a command sent to the main window would paste into a terminal, and `webContents.paste()` alone would not catch it.
 - `themeNames()` leaves out `themes/dark.json` and `themes/light.json`, and files whose name `terminal.theme` does not accept. Why: `dark` and `light` always name the built-in themes, so such files can never be chosen and would show twice in the theme list.
 - `settingsProblems()` tells a wrong value's key by the exact start of the problem `parseSettings` writes for it (`settings.yaml: <key> must be <allowed>; `), built by the same helper. Why: the text and its key cannot drift apart, and `errors` stays a plain list.
+- `app.setSetting` answers `{ok}`, and the settings window takes the new values from `settings.changed`. Why: one path for every change (the window, the CLI, a hand edit), so the window never shows a value the Model does not use.
+- A crashed settings window is not reloaded; closing it and opening Settings again makes a new one. Why: it holds no state of its own, unlike the main window's terminals.

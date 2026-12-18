@@ -19,7 +19,11 @@
 //   context menu is drawn by the page on every OS (no request). The window closes sessions and
 //   workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user first
 //   (`confirmClose`): a session when a program runs in it, a workspace always; the agent API's
-//   `session.close` / `workspace.close` never ask.
+//   `session.close` / `workspace.close` never ask. For the settings window: `app.settings` (the
+//   file's path, the settings in use, their problems by setting and the theme files),
+//   `app.setSetting` (writes one setting as `mindal settings set` does; the core's watcher then
+//   sends `settings.changed`), `app.openSettingsFile` (opens `settings.yaml` in the default app,
+//   else shows it in its folder) and `app.openSettings` (opens the settings window).
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -33,6 +37,7 @@
 import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Core } from '../core/core';
+import { ensureSettingsFile, settingsPath, settingsProblems, themeNames, writeSetting } from '../core/settings';
 import { isClaudeSessionId } from '../core/claude-id';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
@@ -53,6 +58,7 @@ import {
   UNLOCK_KEY,
   type OutputMessage,
   type PageMenu,
+  type SettingsPageState,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -82,6 +88,14 @@ export interface BridgeOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
   notice?: AppNotice;
+  /** The data folder: its `settings.yaml` and `themes/` (the settings window's methods). */
+  dataDir?: string;
+  /** Opens the settings window, or brings it forward (`app.openSettings`). */
+  openSettings?: () => void;
+  /** Opens a file in its default app (Electron's `shell.openPath`): an error message, or '' when it opened. */
+  openPath?: (path: string) => Promise<string> | string;
+  /** Shows a file in its folder (Electron's `shell.showItemInFolder`). */
+  showItemInFolder?: (path: string) => void;
   /** The app menu as the page draws it, or null when the page draws no menu (macOS). */
   appMenu?: () => PageMenu | null;
   /** Runs the app menu item with a page id; false when there is no such item. */
@@ -275,6 +289,16 @@ export class WindowBridge {
         return this.closeSession(params);
       case 'app.closeWorkspace':
         return this.closeWorkspace(params);
+      case 'app.settings':
+        return this.settings();
+      case 'app.setSetting':
+        return this.setSetting(params);
+      case 'app.openSettingsFile':
+        return this.openSettingsFile();
+      case 'app.openSettings':
+        if (!this.options.openSettings) throw new MindalError('internal', 'The settings window cannot be opened here');
+        this.options.openSettings();
+        return { ok: true };
       default:
         return this.core.dispatch(method, params);
     }
@@ -417,6 +441,51 @@ export class WindowBridge {
     if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
     // The parsed form, the one the check saw: the raw text may hold characters URL parsing drops.
     await this.options.openExternal(new URL(url).href);
+    return { ok: true };
+  }
+
+  /** The data folder, for the settings window's methods. */
+  private dataDir(): string {
+    if (this.options.dataDir === undefined) throw new MindalError('internal', 'The settings are not available here');
+    return this.options.dataDir;
+  }
+
+  /** What the settings window shows: the file, the settings in use, their problems and the theme files. */
+  private settings(): SettingsPageState {
+    const dataDir = this.dataDir();
+    const state = this.core.model.getSettings();
+    return { path: settingsPath(dataDir), state, problems: settingsProblems(state), themes: themeNames(dataDir) };
+  }
+
+  /**
+   * One setting from the settings window, written as `mindal settings set` writes it: a wrong key
+   * or value, or a file that does not parse, is refused (`invalid_params`) and the file is left.
+   * The core's watcher applies the new file and sends `settings.changed`.
+   */
+  private setSetting(params: Params): { ok: true } {
+    const key = params?.key;
+    const value = params?.value;
+    if (typeof key !== 'string' || typeof value !== 'string') throw new MindalError('invalid_params', 'key and value must be strings');
+    writeSetting(this.dataDir(), key, value);
+    return { ok: true };
+  }
+
+  /**
+   * Opens `settings.yaml` (written with the defaults when missing) in the default app. When no
+   * app opens it (`.yaml` often has none on macOS and Windows), the file is shown in its folder
+   * and the request fails with the reason, which the window shows.
+   */
+  private async openSettingsFile(): Promise<{ ok: true }> {
+    const dataDir = this.dataDir();
+    const { openPath, showItemInFolder } = this.options;
+    if (!openPath) throw new MindalError('internal', 'Files cannot be opened here');
+    ensureSettingsFile(dataDir);
+    const path = settingsPath(dataDir);
+    const error = await openPath(path);
+    if (error) {
+      showItemInFolder?.(path);
+      throw new MindalError('internal', showItemInFolder ? `${error}; the file is shown in its folder instead` : error);
+    }
     return { ok: true };
   }
 

@@ -94,7 +94,7 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
-| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
+| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/settings-window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the settings window (one at a time, closing destroys it), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
@@ -800,7 +800,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     the renderer shows it at the top with a Dismiss button (`app.dismissNotice`, which clears
     it in main, so a reload does not show it again).
 - **IPC** (`src/main/ipc.ts`, channels in `src/preload/messages.ts`; `mindal:command` in
-  `src/preload/commands.ts`, sent by `index.ts` to the focused window, else the main window): `mindal:invoke`
+  `src/preload/commands.ts`, sent by `index.ts` to the main window; Close Session with the settings window focused closes that window instead): `mindal:invoke`
   `(method, params)` → `{result}` or `{error: {code, message}}` (errors travel as data so the
   code survives IPC; the preload turns them back into an `Error` with `code`); `mindal:event`
   (main → window: one Model event); `mindal:output` (main → window: `{kind: 'data', session,
@@ -818,15 +818,22 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the focus).
   One `WindowBridge` per window contents; a reload (a main-frame
   `did-start-navigation` to the app's page) or a crashed renderer resets it, its destruction
-  disposes it. Only the app's page is answered: `mindal:invoke` and `mindal:ack` from a frame
-  whose URL is not the app's page (`app-page.ts`: the built `index.html`, or the dev server's
-  origin when unpackaged) get an error or are ignored.
+  disposes it. Only the app's pages are answered: `mindal:invoke` and `mindal:ack` from a frame
+  whose URL is neither the main window's page nor the settings window's (`app-page.ts`: the built
+  `index.html` and `settings.html`, or the dev server's origin when unpackaged) get an error or
+  are ignored.
 - **The window's page** (`src/main/window.ts`, `src/main/app-page.ts`): the window shows only
   the app's page, which alone gets the preload's `window.mindal`. Navigation a page starts
   (`will-navigate`, `will-frame-navigate`: a link, a file dropped where the renderer does not
   take it) is cancelled unless it goes to the app's page itself, and `setWindowOpenHandler`
   denies new windows. Loads from main and reloads (View → Reload, the crash reload) are not
   affected.
+- **The settings window** (`src/main/settings-window.ts`, `index.ts`'s `openSettings()`): its own
+  BrowserWindow showing `settings.html` (a second renderer input in `electron.vite.config.ts`),
+  with the system frame and title bar on every OS, titled "Settings", 640×720 (min 480×400), the
+  main window's preload and webPreferences, no menu bar off macOS (`removeMenu()`), and the same
+  navigation rules for its own page. Main keeps one: a second open restores, shows and focuses
+  it. Closing it destroys it (no hide to the tray); it never holds up a quit.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
   (`{workspaces, sessions, notice}`), `app.dismissNotice` → `{ok}`, `app.openLink {url}` → `{ok}`
   (http, https and mailto only, through Electron's `shell.openExternal`), `app.menu` → the
@@ -836,7 +843,14 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   binds `runMenuItem` and `windowState` to the request's contents and its window through
   `windowOf`), `app.viewState {selected, focused}` → `{ok}` (passed to main with the request's
   window: what it shows, for the notifications), `app.badgeImage {count, image}` → `{ok}` (a
-  count of at least 1 and a PNG data URL of at most 256 KiB, the Windows overlay icon), `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
+  count of at least 1 and a PNG data URL of at most 256 KiB, the Windows overlay icon), for the
+  settings window `app.settings` → `{path, state, problems, themes}` (the file, the Model's
+  settings, `settingsProblems(state)` and `themeNames(dataDir)`), `app.setSetting {key, value}` →
+  `{ok}` (`writeSetting`, as `mindal settings set`; its `invalid_params` goes back as is, the file
+  untouched; the core's watcher then sends `settings.changed`), `app.openSettingsFile` → `{ok}`
+  (`ensureSettingsFile`, then Electron's `shell.openPath`; when that fails, `shell.showItemInFolder`
+  and an `internal` error with its reason) and `app.openSettings` → `{ok}` (opens or focuses the
+  settings window), `session.snapshot {session, workspace?}` → `{data, seq, cols, rows}`,
   `session.resize {session, workspace?, cols, rows}` → `{ok}` (`cols`/`rows` at least 1), `session.input {session, data, binary?}` → `{ok}` (a
   locked session drops the input, focus reports aside; Enter unlocks it, unsent; `binary` input is written byte for byte), `workspace.new`
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the

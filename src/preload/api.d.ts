@@ -12,7 +12,8 @@ export interface MindalApi {
    * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
    * `app.windowState`, `app.viewState`, `app.badgeImage`, `app.closeSession`, `app.closeWorkspace`,
    * `app.claudeSessions`, `app.resumeClaude`, `app.newClaude`, `app.splitSession`, `session.snapshot`,
-   * `session.resize`, `session.input`, `workspace.new`).
+   * `session.resize`, `session.input`, `workspace.new`; for the settings window `app.settings`,
+   * `app.setSetting`, `app.openSettingsFile`, `app.openSettings`).
    * Rejects with an `Error` whose `code` is the protocol error code.
    */
   invoke<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;

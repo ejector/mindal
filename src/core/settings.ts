@@ -10,13 +10,14 @@ import { isAlias, isMap, isScalar, isSeq, parse, parseDocument, type Document } 
 import { atomicWrite } from './atomic-write';
 import { defaultSettings, sameValue, SETTINGS, showValue, THEME_NAME, type SettingSpec, type SettingValue } from './settings-table';
 import { builtInTheme, DARK_THEME, parseThemeFile } from './terminal-theme';
-import { MindalError, type AppSettings, type SettingsState } from './types';
+import { MindalError, type AppSettings, type SettingsProblem, type SettingsState } from './types';
 
 // `parseSettings` writes a wrong value's problem through `wrongValuePrefix` and `withTerminalTheme`
 // a theme file's through `themeFileShown`; `settingsProblems` tells which setting each is about by
 // the same helpers.
 
 export { defaultSettings, SETTINGS, type SettingSpec } from './settings-table';
+export type { SettingsProblem } from './types';
 
 export const SETTINGS_FILE = 'settings.yaml';
 /** The folder of the theme files `terminal.theme` names (`<data folder>/themes/<name>.json`). */
@@ -77,12 +78,6 @@ function wrongValuePrefix(spec: SettingSpec): string {
 /** A theme file as its problems name it: `themes/<file>`. */
 function themeFileShown(file: string): string {
   return `${THEMES_FOLDER}/${file}`;
-}
-
-/** A problem of the settings and the setting it is about (null: the file as a whole). */
-export interface SettingsProblem {
-  key: string | null;
-  text: string;
 }
 
 /**

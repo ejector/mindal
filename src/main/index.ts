@@ -1,5 +1,5 @@
 // Electron main: data folder, single-instance lock, the core (Model, sessions, agent API), the
-// CLI shim, the window, the tray, the app menu, the IPC bridge and quitting.
+// CLI shim, the window, the settings window, the tray, the app menu, the IPC bridge and quitting.
 //
 // Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
 // app menu or the dock, after a confirmation when sessions are running. A termination signal
@@ -13,7 +13,7 @@ import { MindalError } from '../core/protocol';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
+import { BADGE_CHANNEL, SELECT_CHANNEL, TITLE_BAR_COLOR, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
 import { appPage } from './app-page';
 import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
 import { fileGate, type AppNotice } from './bridge';
@@ -22,6 +22,7 @@ import { setupIpc } from './ipc';
 import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { resourcePath } from './resources';
+import { createSettingsWindow } from './settings-window';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
 import { createMainWindow } from './window';
@@ -41,11 +42,15 @@ if (dataDirOverride) app.setPath('userData', resolve(dataDirOverride));
 const dataDir = app.getPath('userData');
 /** The window's page; `npm run dev` (electron-vite dev) sets ELECTRON_RENDERER_URL to its dev server. */
 const page = appPage(app.isPackaged, process.env, __dirname);
+/** The settings window's page. */
+const settingsPage = appPage(app.isPackaged, process.env, __dirname, 'settings');
 
 let core: Core | null = null;
 /** Settles once the core started (or failed to): a quit during startup waits for it. */
 let coreStarted: Promise<void> = Promise.resolve();
 let mainWindow: BrowserWindow | null = null;
+/** The settings window while it is open (one at a time). */
+let settingsWindow: BrowserWindow | null = null;
 /** Removes the IPC handlers and stops the window bridges (before the core shuts down). */
 let stopIpc: (() => void) | null = null;
 /** Kept referenced: a collected Tray disappears from the menu bar. */
@@ -114,6 +119,23 @@ function showWindow(): void {
     return;
   }
   reveal(mainWindow);
+}
+
+/**
+ * Opens the settings window (Settings… in the menu, Cmd/Ctrl+,), or brings the open one forward.
+ * It does not keep the app from quitting: it closes with it.
+ */
+function openSettings(): void {
+  if (quitting || !core) return;
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    reveal(settingsWindow);
+    return;
+  }
+  const window = createSettingsWindow({ page: settingsPage, background: TITLE_BAR_COLOR });
+  settingsWindow = window;
+  window.on('closed', () => {
+    if (settingsWindow === window) settingsWindow = null;
+  });
 }
 
 /** Brings a window forward: restored if minimized, shown and focused. */
@@ -224,9 +246,17 @@ async function pickFolder(window: BrowserWindow | null): Promise<string | null> 
   return result.canceled ? null : (result.filePaths[0] ?? null);
 }
 
-/** A menu command goes to the window (the focused one, else the main window). */
+/**
+ * A menu command goes to the main window. With the settings window focused, Close Session (⌘W)
+ * closes the settings window instead, as ⌘W closes a macOS Settings window.
+ */
 function sendCommand(command: AppCommand): void {
-  const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  const settings = settingsWindow;
+  if (settings && !settings.isDestroyed() && settings.isFocused() && command.command === 'session.close') {
+    settings.close();
+    return;
+  }
+  const target = mainWindow;
   if (target && !target.isDestroyed()) target.webContents.send(COMMAND_CHANNEL, command);
 }
 
@@ -328,9 +358,11 @@ async function start(): Promise<void> {
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };
     stopIpc = setupIpc({
       core,
-      page,
+      pages: [page, settingsPage],
       pickFolder,
       notice,
+      dataDir,
+      openSettings,
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       appMenu,
       runMenuItem,

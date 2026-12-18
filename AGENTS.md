@@ -28,6 +28,7 @@ read them and wait for their statuses, which the sidebar shows.
   [`docs/plans/2026-12-12-splits.md`](docs/plans/2026-12-12-splits.md)
 - Session bar graphic meters (a meter's `style`, the template's `meter style: graphic`, meters drawn as rounded bars) plan and decisions: [`docs/plans/2026-12-11-graphic-meters.md`](docs/plans/2026-12-11-graphic-meters.md)
 - Claude sessions menu loading (`Loading…` in the submenu, grown session files read from where the last read stopped) plan and decisions: [`docs/plans/2026-12-17-claude-menu-loading.md`](docs/plans/2026-12-17-claude-menu-loading.md)
+- Settings window (Settings…, Cmd/Ctrl+,) plan and decisions: [`docs/plans/2026-12-18-settings-window.md`](docs/plans/2026-12-18-settings-window.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -159,7 +160,8 @@ src/
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
-                        app-page.ts (the window's only page, no Electron),
+                        app-page.ts (the app's pages: the main window's and the
+                        settings window's, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
@@ -168,12 +170,15 @@ src/
                         item lookup, role actions, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
+                        settings-window.ts (the settings window: one BrowserWindow
+                        showing settings.html),
                         resources.ts (paths of the icons in `resources/`)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
                         messages.ts the IPC channels and payloads, the title bar's constants
                         and the `PageMenu` types, commands.ts the menu commands and the
                         per-OS shortcut table (shared with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
+                        settings.html, settings-page.ts (the settings window's page),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),

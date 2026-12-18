@@ -1,6 +1,7 @@
 // Bridges the window to the core over IPC: requests (`mindal:invoke`), acks, Model events and
 // session output. The logic is in `bridge.ts` (no Electron); this file wires it to a window.
-// Only the app's own page is answered: requests and acks from any other page or frame are ignored.
+// Only the app's own pages (the main window's and the settings window's) are answered: requests
+// and acks from any other page or frame are ignored.
 import { ipcMain, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { Core } from '../core/core';
 import { toErrorPayload } from '../core/protocol';
@@ -21,14 +22,18 @@ import type { CloseQuestion } from './lifecycle';
 
 export interface IpcOptions {
   core: Core;
-  /** The app's page: the only one whose messages are answered. */
-  page: AppPage;
+  /** The app's pages (the main window's and the settings window's): the only ones whose messages are answered. */
+  pages: AppPage[];
   /** The native folder picker for a new workspace. */
   pickFolder: (window: BrowserWindow | null) => Promise<string | null>;
   /** The window a request came from. */
   windowOf: (contents: WebContents) => BrowserWindow | null;
   /** The app's notice for the windows (a corrupted state was reset). */
   notice?: AppNotice;
+  /** The data folder: its `settings.yaml` and `themes/` (the settings window). */
+  dataDir?: string;
+  /** Opens the settings window, or brings it forward (`app.openSettings`). */
+  openSettings?: () => void;
   /** The app menu as the page draws it, or null when the page draws none. */
   appMenu?: () => PageMenu | null;
   /** Runs the app menu item with a page id for `contents` and its window (`windowOf`); false when there is none. */
@@ -52,6 +57,7 @@ export interface IpcOptions {
 export function setupIpc(options: IpcOptions): () => void {
   const bridges = new Map<number, WindowBridge>();
   const { runMenuItem, windowState, confirmClose, onViewState, badgeImage } = options;
+  const isPage = (url: string): boolean => options.pages.some((page) => isAppPage(page, url));
 
   const bridgeFor = (contents: WebContents): WindowBridge => {
     const existing = bridges.get(contents.id);
@@ -65,6 +71,10 @@ export function setupIpc(options: IpcOptions): () => void {
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
       openExternal: (url) => shell.openExternal(url),
+      dataDir: options.dataDir,
+      openSettings: options.openSettings,
+      openPath: (path) => shell.openPath(path),
+      showItemInFolder: (path) => shell.showItemInFolder(path),
       notice: options.notice,
       appMenu: options.appMenu,
       runMenuItem: runMenuItem && ((id) => runMenuItem(id, contents, options.windowOf(contents))),
@@ -80,7 +90,7 @@ export function setupIpc(options: IpcOptions): () => void {
     // A reload (or a crashed renderer) starts with nothing attached. Navigation to another page
     // is cancelled (`window.ts`) and keeps the page and what it attached, so it resets nothing.
     contents.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument && isAppPage(options.page, details.url)) bridge.reset();
+      if (details.isMainFrame && !details.isSameDocument && isPage(details.url)) bridge.reset();
     });
     contents.on('render-process-gone', () => bridge.reset());
     contents.once('destroyed', () => {
@@ -90,10 +100,10 @@ export function setupIpc(options: IpcOptions): () => void {
     return bridge;
   };
 
-  /** Whether a message comes from the app's page (a destroyed or navigated-away frame does not). */
+  /** Whether a message comes from one of the app's pages (a destroyed or navigated-away frame does not). */
   const fromAppPage = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => {
     const url = event.senderFrame?.url;
-    return url !== undefined && isAppPage(options.page, url);
+    return url !== undefined && isPage(url);
   };
 
   ipcMain.handle(INVOKE_CHANNEL, async (event, method: unknown, params: unknown): Promise<InvokeReply> => {
