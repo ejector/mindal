@@ -71,9 +71,11 @@ session below it. Closing a session keeps its children: they move up one level, 
 dragged session moves with its children among its siblings.
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
-View menu or a session's right-click menu) opens a new shell in the session's current folder
-(the selected one, or the one right-clicked) to the right of it and focuses it; in the sidebar
-it comes after that session and its children, at the same level. A
+View menu, the Split Session button at the right of the title bar, a rectangle split in two, or
+a session's right-click menu) opens a new shell in the session's current folder (the selected
+one, or the one right-clicked) to the right of it and focuses it; in the sidebar it comes after
+that session and its children, at the same level. The button's tooltip shows the shortcut; it is
+dimmed while no session is left to split. A
 split takes any number of panes, each an ordinary session with its own sidebar row, status, bar
 and lock. Selecting any of them (a click, the keyboard, ⌘J, `mindal session select`) shows the
 whole split and focuses that pane; Focus Next / Previous Pane (⌥⌘→ / ⌥⌘←, Alt+Right / Alt+Left

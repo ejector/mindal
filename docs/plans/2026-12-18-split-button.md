@@ -122,9 +122,9 @@ click → `TitleBar` (enabled?) → `actions.splitSession()` → `app.splitSessi
 - [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass (the existing title bar tests unchanged); look at the screenshots in `test-results/screenshots/`
 
 ### Task 3: Docs
-- [ ] README.md: the splits paragraph lists the title bar's Split Session button among the ways to split
-- [ ] ARCHITECTURE.md: the Title bar row (component table) and the "Window frame and title bar" section name the split button (its click runs `actions.splitSession`, its tooltip from `SHORTCUTS`, disabled with no selected session, the grid's right column)
-- [ ] AGENTS.md: the plan's link in the plan list; the source layout's `title-bar.ts` description names the split button and `title.ts`'s names the shortcut text
+- [x] README.md: the splits paragraph lists the title bar's Split Session button among the ways to split
+- [x] ARCHITECTURE.md: the Title bar row (component table) and the "Window frame and title bar" section name the split button (its click runs `actions.splitSession`, its tooltip from `SHORTCUTS`, disabled with no selected session, the grid's right column)
+- [x] AGENTS.md: the plan's link in the plan list; the source layout's `title-bar.ts` description names the split button and `title.ts`'s names the shortcut text
 
 ## Decisions
 

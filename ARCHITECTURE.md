@@ -97,7 +97,7 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
-| Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
+| Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title, the Split Session button); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title and the Split Session button's tooltip (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Attention | `src/main/attention.ts`, `src/main/index.ts`, `src/renderer/badge-image.ts` | system notifications when a session not looked at becomes a status `notifications.statuses` lists, their click (show, focus, select), the badge with the number of blocked and done sessions; the rules and `AttentionWatch` without Electron values | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close question's texts, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
 | Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the session tree's rows (`tree.ts`), dragging rows to reorder (`drag-order.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`), the panes a selection shows and the widths a divider drag gives (`split-layout.ts`), the dividers between panes (`split-sash.ts`) |
@@ -673,17 +673,32 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `autoHideMenuBar`, which a lone Alt would bring back). Left to right the bar holds the app
   icon and the page menu (Windows, Linux) or the traffic lights' gap (macOS,
   `TRAFFIC_LIGHT_GAP`; dropped in full screen, where macOS hides the lights), the title in the
-  middle, and on the right the space of the window buttons: the bar's content keeps to
-  `env(titlebar-area-x/width)`. A three-column grid keeps the title centred while it fits and
-  cuts it with an ellipsis after the left part and before the window buttons. The bar, its
-  empty parts and the title drag the window (`-webkit-app-region: drag`; a double-click
-  maximizes it as the OS does); the icon, the menu and the open list do not, and while a list is
+  middle, the Split Session button at the right end of the content area, and on the right the
+  space of the window buttons: the bar's content keeps to `env(titlebar-area-x/width)`, so off
+  macOS the button sits left of them. A three-column grid (`minmax(auto, 1fr) minmax(0, auto)
+  minmax(auto, 1fr)`) keeps the title centred while it fits and cuts it with an ellipsis after
+  the left part and before the button. The bar, its empty parts and the title drag the window
+  (`-webkit-app-region: drag`; a double-click maximizes it as the OS does); the icon, the menu,
+  the button and the open list do not, and while a list is
   open the whole bar does not (`menu-open`), so a press on it reaches the page and closes the
   list. `main.ts` sets the CSS variables `--titlebar-height`, `--sidebar-bg` and
   `--traffic-light-gap` from the constants in `src/preload/messages.ts`, which the window
   options use too, so the page and the frame cannot drift. Full screen comes from
   `app.windowState` at start and `mindal:window-state` after (`enter-full-screen` /
   `leave-full-screen`); a message that arrives first wins.
+- **Split Session button** (`src/renderer/title-bar.ts`, like VS Code's Split Terminal button):
+  an icon-only `<button>` (an inline SVG drawn in the project: a rounded rectangle with one
+  vertical line, `currentColor`) in `.titlebar-right`, on every OS. Its click runs
+  `actions.splitSession()` (`main.ts`: `setSplitHandler`), the same path as Cmd+\ /
+  Ctrl+Shift+5 and View → Split Session (`app.splitSession`; main, preload and core have no
+  button code): a new shell right of the selected session (in a split, the focused pane), selected
+  and focused. Its native `title` tooltip is `splitButtonTooltip(platform)` (`title.ts`): the
+  `session.split` entry of `SHORTCUTS` with its accelerator as the OS shows it (`shortcutText`:
+  on macOS modifier symbols in macOS's order, `Split Session (⌘\)`; elsewhere the accelerator,
+  `Split Session (Ctrl+Shift+5)`). It is disabled (dimmed, no action) while `state.selected` is
+  null, i.e. while no terminal is shown (`setSplitEnabled` at setup and on every state change).
+  It never takes the keyboard focus (`tabIndex = -1`, `mousedown` prevented), and its hover
+  highlight is the menu tops' on every OS.
 - **Title** (`src/renderer/title.ts`): the middle of the bar shows `<session> — <workspace>`
   for the selected session (the sidebar's names, not the program's terminal title), or `Mindal`
   with none selected; the OS window title (taskbar, Alt+Tab, Mission Control) is the same text
