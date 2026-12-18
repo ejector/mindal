@@ -25,8 +25,8 @@ interface ParsedAccelerator {
   meta: boolean;
   /** `KeyboardEvent.code` of the key (physical key, so Shift+] still matches `BracketRight`). */
   code: string;
-  /** For a letter key: the lowercase letter, matched against the layout's character (`key`). */
-  letter?: string;
+  /** For a letter or `,`: the lowercase character, matched against the layout's character (`key`). */
+  char?: string;
 }
 
 const NAMED_CODES: Record<string, string> = {
@@ -34,7 +34,6 @@ const NAMED_CODES: Record<string, string> = {
   ']': 'BracketRight',
   '=': 'Equal',
   '-': 'Minus',
-  ',': 'Comma',
   // Electron's names of the keypad's + and -.
   numadd: 'NumpadAdd',
   numsub: 'NumpadSubtract',
@@ -55,10 +54,13 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
   const key = parts.pop() ?? '';
   const mods = new Set(parts.map((p) => p.toLowerCase()));
   let code: string;
-  let letter: string | undefined;
+  let char: string | undefined;
   if (/^[A-Z]$/i.test(key)) {
     code = `Key${key.toUpperCase()}`;
-    letter = key.toLowerCase();
+    char = key.toLowerCase();
+  } else if (key === ',') {
+    code = 'Comma';
+    char = key;
   } else if (/^[0-9]$/.test(key)) code = `Digit${key}`;
   else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) code = key;
   else code = NAMED_CODES[key] ?? key;
@@ -68,21 +70,23 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
     alt: mods.has('alt') || mods.has('option'),
     meta: mods.has('cmd') || mods.has('command') || mods.has('super') || mods.has('meta'),
     code,
-    ...(letter === undefined ? {} : { letter }),
+    ...(char === undefined ? {} : { char }),
   };
 }
 
 /**
- * Whether the event's key is the accelerator's key. A letter matches the character the layout
- * gives (AZERTY's Cmd+Z is on the `KeyW` key, Dvorak's Cmd+, on `KeyW` is no letter), and the
- * physical key only when the layout gives a letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that Cmd+key is Cmd+W).
- * Digits, brackets, `=`, `-`, `,`, `\`, the arrows, the keypad's + and - and Tab match the physical key.
+ * Whether the event's key is the accelerator's key. A letter or `,` matches the character the
+ * layout gives (AZERTY's Cmd+Z is on the `KeyW` key and its `,` on `KeyM`; Dvorak's `Comma` key
+ * gives `w`, so that Cmd+key is Cmd+W only), and the physical key only when the layout gives a
+ * letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that Cmd+key is
+ * Cmd+W). Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and - and Tab match the
+ * physical key (Shift changes their character).
  */
 function matchesKey(event: KeyLike, a: ParsedAccelerator): boolean {
-  if (a.letter === undefined) return event.code === a.code;
+  if (a.char === undefined) return event.code === a.code;
   const key = event.key.toLowerCase();
-  if (/^[a-z]$/.test(key)) return key === a.letter;
-  return /^\p{L}$/u.test(key) && event.code === a.code;
+  if (key === a.char) return true;
+  return /^\p{L}$/u.test(key) && !/^[a-z]$/.test(key) && event.code === a.code;
 }
 
 /** True when the event is exactly this accelerator (same modifiers, same key). */

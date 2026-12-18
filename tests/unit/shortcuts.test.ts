@@ -26,7 +26,7 @@ function key(code: string, mods: Partial<Pick<KeyLike, 'ctrlKey' | 'shiftKey' | 
 
 describe('parseAccelerator / matchesAccelerator', () => {
   it('parses modifiers and keys into physical key codes', () => {
-    expect(parseAccelerator('Ctrl+Shift+T')).toEqual({ ctrl: true, shift: true, alt: false, meta: false, code: 'KeyT', letter: 't' });
+    expect(parseAccelerator('Ctrl+Shift+T')).toEqual({ ctrl: true, shift: true, alt: false, meta: false, code: 'KeyT', char: 't' });
     expect(parseAccelerator('Cmd+Shift+]')).toEqual({ ctrl: false, shift: true, alt: false, meta: true, code: 'BracketRight' });
     expect(parseAccelerator('Alt+3')).toMatchObject({ alt: true, code: 'Digit3' });
     expect(parseAccelerator('Ctrl+Tab')).toMatchObject({ ctrl: true, code: 'Tab' });
@@ -39,8 +39,8 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(parseAccelerator('Cmd+\\')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Backslash' });
     expect(parseAccelerator('Alt+Cmd+Right')).toEqual({ ctrl: false, shift: false, alt: true, meta: true, code: 'ArrowRight' });
     expect(parseAccelerator('Alt+Left')).toEqual({ ctrl: false, shift: false, alt: true, meta: false, code: 'ArrowLeft' });
-    expect(parseAccelerator('Cmd+,')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Comma' });
-    expect(parseAccelerator('Ctrl+,')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'Comma' });
+    expect(parseAccelerator('Cmd+,')).toEqual({ ctrl: false, shift: false, alt: false, meta: true, code: 'Comma', char: ',' });
+    expect(parseAccelerator('Ctrl+,')).toEqual({ ctrl: true, shift: false, alt: false, meta: false, code: 'Comma', char: ',' });
   });
 
   it('needs exactly the same modifiers', () => {
@@ -53,13 +53,14 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true }, 'T'), 'Ctrl+Shift+T')).toBe(true);
   });
 
-  it("matches letters by the layout's character, and by the physical key only for another script", () => {
+  it("matches letters and `,` by the layout's character, and by the physical key only for another script", () => {
     // AZERTY: the key at QWERTY's W types z, the one at QWERTY's Z types w.
     expect(commandFor(key('KeyW', { metaKey: true }, 'z'), 'darwin')).toBeNull();
     expect(commandFor(key('KeyZ', { metaKey: true }, 'w'), 'darwin')).toEqual({ command: 'session.close' });
     expect(commandFor(key('KeyZ', { ctrlKey: true, shiftKey: true }, 'W'), 'linux')).toEqual({ command: 'session.close' });
     // Dvorak: the key at QWERTY's W types a comma, the one at QWERTY's T types y.
-    expect(commandFor(key('KeyW', { metaKey: true }, ','), 'darwin')).toBeNull();
+    expect(commandFor(key('KeyW', { metaKey: true }, ','), 'darwin')).toEqual({ command: 'settings.open' });
+    expect(commandFor(key('Comma', { metaKey: true }, 'w'), 'darwin')).toEqual({ command: 'session.close' });
     expect(commandFor(key('KeyT', { metaKey: true }, 'y'), 'darwin')).toBeNull();
     expect(commandFor(key('KeyK', { metaKey: true }, 't'), 'darwin')).toEqual({ command: 'session.new' });
     // Cyrillic layout: no Latin letter, so the physical key decides.
@@ -67,6 +68,14 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(commandFor(key('KeyT', { ctrlKey: true, shiftKey: true }, '\u0415'), 'linux')).toEqual({ command: 'session.new' });
     expect(isAppShortcut(key('KeyC', { ctrlKey: true, shiftKey: true }, '\u0421'), 'linux')).toBe(true);
     expect(isAppShortcut(key('KeyC', { ctrlKey: true, shiftKey: true }, ','), 'linux')).toBe(false);
+    // AZERTY: `,` is on the key at QWERTY's M, and the `Comma` key types `;`.
+    expect(commandFor(key('KeyM', { ctrlKey: true }, ','), 'linux')).toEqual({ command: 'settings.open' });
+    expect(commandFor(key('Comma', { ctrlKey: true }, ';'), 'win32')).toBeNull();
+    expect(isAppShortcut(key('Comma', { ctrlKey: true }, ';'), 'win32')).toBe(false);
+    expect(commandFor(key('KeyM', { metaKey: true }, ','), 'darwin')).toEqual({ command: 'settings.open' });
+    // Cyrillic layout: the `Comma` key types a letter, so the physical key decides.
+    expect(commandFor(key('Comma', { metaKey: true }, '\u0431'), 'darwin')).toEqual({ command: 'settings.open' });
+    expect(commandFor(key('Comma', { ctrlKey: true }, '\u0431'), 'linux')).toEqual({ command: 'settings.open' });
     // Digits, brackets and Tab stay physical keys (AZERTY's 1 key types &).
     expect(commandFor(key('Digit1', { metaKey: true }, '&'), 'darwin')).toEqual({ command: 'session.number', number: 1 });
   });
