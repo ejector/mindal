@@ -1,7 +1,8 @@
 // The title bar the page draws: the window frame per OS (Electron's window buttons over the bar
 // off macOS, centred traffic lights on macOS, no native menu bar), the title following the
 // selection, renames and closes, the drag regions, a narrow window, the notice bar below it; the
-// page menu (on macOS through `MINDAL_TEST_PAGE_MENU=1`) and, off macOS, the native menu's
+// Split Session button (a click splits the selected session, its tooltip, disabled with no
+// session); the page menu (on macOS through `MINDAL_TEST_PAGE_MENU=1`) and, off macOS, the native menu's
 // accelerators with its menu bar hidden.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +23,7 @@ import {
   screenshotDir,
   selectedSession,
   sessionRow,
+  shownPanes,
   tempDir,
   terminalText,
   typeCommand,
@@ -234,9 +236,69 @@ test('the title is centred; in a narrow window it is cut before the left part an
     expect(narrow.x).toBeGreaterThanOrEqual(TRAFFIC_LIGHT_X + TRAFFIC_LIGHTS_WIDTH);
   }
   // The title ends before the content area's right edge: off macOS the window buttons' left edge,
-  // on macOS (no overlay) only the window's right edge.
+  // on macOS (no overlay) only the window's right edge; and before the Split Session button.
   expect(narrow.x + narrow.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
+  expect(narrow.x + narrow.width).toBeLessThanOrEqual((await box(window, '.titlebar-split'))!.x + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-narrow.png') });
+});
+
+test('the Split Session button splits the selected session; the new pane takes the keyboard', async () => {
+  launched = await launchApp();
+  const { window } = launched;
+  const shell = await readySelectedSession(launched);
+  const button = window.locator('.titlebar-split');
+  await expect(button).toBeEnabled();
+  await expect(button).toHaveAttribute('title', offMac ? 'Split Session (Ctrl+Shift+5)' : 'Split Session (⌘\\)');
+  await expect(button).toHaveAttribute('aria-label', 'Split Session');
+  expect(await appRegion(window, '.titlebar-split')).toBe('no-drag');
+  // At the content area's right end: off macOS left of the window buttons; inside the bar.
+  const place = (await box(window, '.titlebar-split'))!;
+  const bar = (await box(window, '#titlebar'))!;
+  expect(place.x + place.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
+  expect(place.x + place.width).toBeGreaterThan((await contentAreaRight(window)) - 40);
+  expect(place.y).toBeGreaterThanOrEqual(bar.y);
+  expect(place.y + place.height).toBeLessThanOrEqual(bar.y + bar.height);
+  // The icon has the title's colour.
+  const colours = await window.evaluate(() => ({
+    button: getComputedStyle(document.querySelector('.titlebar-split')!).color,
+    title: getComputedStyle(document.querySelector('.titlebar-title')!).color,
+  }));
+  expect(colours.button).toBe(colours.title);
+  await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-split-button.png') });
+  // Highlighted on hover as the menu's top-level items are.
+  await button.hover();
+  await expect(button).toHaveCSS('background-color', 'rgba(255, 255, 255, 0.1)');
+  // A page screenshot clipped to the bar (an element screenshot drops the hover).
+  await window.screenshot({ path: join(screenshotDir, 'title-bar-split-button-hover.png'), clip: bar });
+
+  await button.click();
+  await expect.poll(() => shownPanes(window).then((panes) => panes.length)).toBe(2);
+  const [left, created] = await shownPanes(window);
+  expect(left).toBe(shell);
+  expect(created).not.toBe(shell);
+  await expect.poll(() => selectedSession(window)).toBe(created);
+  await expect.poll(() => terminalFocused(window, created!)).toBe(true);
+  await expectTerminalText(window, created!, PROMPT_AT_END, windows ? 20_000 : 10_000);
+  await expectTyped(launched, created!, 'after-split-button');
+  await screenshot(window, 'title-bar-split-button-split');
+});
+
+test('with no session left the Split Session button is disabled and a click opens none', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const button = window.locator('.titlebar-split');
+  await expect(button).toBeEnabled();
+
+  expect((await mindal(dataDir, ['session', 'close', shell])).code).toBe(0);
+  await expect(window.locator('.session')).toHaveCount(0);
+  await expect(button).toBeDisabled();
+  await button.click({ force: true });
+  // A split would show its session in the sidebar by now.
+  await window.waitForTimeout(500);
+  await expect(window.locator('.session')).toHaveCount(0);
+  expect(await mindalJson<Session[]>(dataDir, ['session', 'list'])).toEqual([]);
+  await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-split-button-disabled.png') });
 });
 
 test('full screen drops the traffic lights\' gap (macOS)', async () => {
@@ -624,6 +686,7 @@ test('a narrow window cuts the title after the page menu', async () => {
   const lastMenu = (await menuTop(window, 'Window').boundingBox())!;
   expect(title.x).toBeGreaterThanOrEqual(lastMenu.x + lastMenu.width - 0.5);
   expect(title.x + title.width).toBeLessThanOrEqual((await contentAreaRight(window)) + 0.5);
+  expect(title.x + title.width).toBeLessThanOrEqual((await box(window, '.titlebar-split'))!.x + 0.5);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-menu-narrow.png') });
 
   // A list near the right edge stays inside the window. The lists are narrower than the room
