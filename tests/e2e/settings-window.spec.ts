@@ -2,8 +2,12 @@
 // whose requests main answers as it answers the main window's.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
-import { launchApp, mindalJson, screenshot, type LaunchedApp } from './helpers';
+import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { launchApp, mindal, mindalJson, readySelectedSession, screenshot, terminalLook, terminalText, type LaunchedApp } from './helpers';
+
+const mac = process.platform === 'darwin';
+/** Cmd+, on macOS, Ctrl+, elsewhere. */
+const SETTINGS_KEY = mac ? 'Meta+Comma' : 'Control+Comma';
 
 let launched: LaunchedApp | null = null;
 
@@ -28,6 +32,26 @@ async function openSettings(window: Page): Promise<void> {
 /** How many settings windows main has open. */
 function settingsWindowCount(launch: LaunchedApp): Promise<number> {
   return launch.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.getTitle() === 'Settings').length);
+}
+
+/** Whether the settings window has the focus (undefined when there is none). */
+function settingsFocused(app: ElectronApplication): Promise<boolean | undefined> {
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Settings')?.isFocused());
+}
+
+/** Gives the main window the focus. */
+async function focusMainWindow(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    // macOS: an app that is not active gets no window focus.
+    electronApp.focus({ steal: true });
+    BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Settings')?.focus();
+  });
+  await expect.poll(() => settingsFocused(app)).toBe(false);
+}
+
+/** Every comment of `text` (from ` #` to the end of its line). */
+function comments(text: string): string[] {
+  return text.split('\n').flatMap((line) => line.match(/(?:^|\s)(#.*)$/)?.[1] ?? []);
 }
 
 test('app.openSettings opens one settings window, whose page main answers', async () => {
@@ -128,4 +152,196 @@ test('a value refused because settings.yaml did not parse recovers once the file
   await expect(error).toHaveText('');
   expect(readFileSync(file, 'utf8')).toBe('bar:\n  height: 30\n');
   await screenshot(page, 'settings-window-parse-recovered');
+});
+
+test('Cmd/Ctrl+, and Settings… open one settings window and bring it forward; Cmd+W closes it on macOS', async () => {
+  launched = await launchApp();
+  const { app, window } = launched;
+  await readySelectedSession(launched);
+  // The key in the main window (its terminal has the focus).
+  await window.keyboard.press(SETTINGS_KEY);
+  const page = await settingsPage(launched);
+  await expect.poll(() => settingsFocused(app)).toBe(true);
+
+  // Again, with the main window in front: the same window comes forward.
+  await focusMainWindow(app);
+  await window.keyboard.press(SETTINGS_KEY);
+  await expect.poll(() => settingsFocused(app)).toBe(true);
+  expect(await settingsWindowCount(launched)).toBe(1);
+
+  // The menu item (clicked from main by its id) does the same.
+  await focusMainWindow(app);
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('settings.open')?.click());
+  await expect.poll(() => settingsFocused(app)).toBe(true);
+  expect(await settingsWindowCount(launched)).toBe(1);
+
+  // The key in the settings window: it is open already, nothing changes.
+  await page.keyboard.press(SETTINGS_KEY);
+  expect(await settingsWindowCount(launched)).toBe(1);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
+
+  if (mac) {
+    // Cmd+W closes the settings window, not a session. The window closes before the key is
+    // released, so the press itself fails ("Target page… has been closed").
+    const sessions = (await mindalJson<unknown[]>(launched.dataDir, ['session', 'list'])).length;
+    await page.keyboard.press('Meta+W').catch(() => {});
+    await expect.poll(() => settingsWindowCount(launched!)).toBe(0);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    expect((await mindalJson<unknown[]>(launched.dataDir, ['session', 'list'])).length).toBe(sessions);
+  }
+});
+
+test('font size and theme set in the window change the terminal, settings.yaml keeps its comments, and mindal settings set shows in the window', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const file = join(dataDir, 'settings.yaml');
+  const session = await readySelectedSession(launched);
+  expect(await terminalLook(window, session)).toMatchObject({ fontSize: 13, background: '#1e1e1e' });
+  const before = readFileSync(file, 'utf8');
+  await openSettings(window);
+  const page = await settingsPage(launched);
+  await expect(page.locator('#field-terminal-font-size')).toHaveValue('13');
+
+  await page.locator('#field-terminal-font-size').fill('16');
+  await page.locator('#field-terminal-font-size').press('Enter');
+  await expect.poll(() => terminalLook(window, session)).toMatchObject({ fontSize: 16 });
+  await page.locator('#field-terminal-theme').selectOption('light');
+  await expect.poll(() => terminalLook(window, session)).toMatchObject({ background: '#ffffff' });
+
+  const after = readFileSync(file, 'utf8');
+  expect(after).toMatch(/^ {2}font-size: 16 .*# terminal text/m);
+  expect(after).toMatch(/^ {2}theme: "?light"? .*# dark, light/m);
+  // Every comment of the default file is still there.
+  expect(comments(after)).toEqual(comments(before));
+  await screenshot(window, 'settings-window-light-terminal');
+
+  // `mindal settings set` while the window is open: its field shows the new value.
+  const set = await mindal(dataDir, ['settings', 'set', 'bar.height', '30']);
+  expect(set, set.stderr).toMatchObject({ code: 0 });
+  await expect(page.locator('#field-bar-height')).toHaveValue('30');
+  await screenshot(page, 'settings-window-changed');
+});
+
+test('the file\'s problems show under their fields and are fixed from them; a wrong typed value is refused', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const file = join(dataDir, 'settings.yaml');
+  const defaults = readFileSync(file, 'utf8');
+  await openSettings(window);
+  const page = await settingsPage(launched);
+  const errorOf = (key: string) => page.locator(`.field[data-key="${key}"] .field-error`);
+  /** Writes the file and refreshes the page as window focus does (the watcher may come later). */
+  const writeFile = async (text: string): Promise<void> => {
+    writeFileSync(file, text);
+    await page.evaluate(() => globalThis.dispatchEvent(new Event('focus')));
+  };
+
+  // A wrong colour and a text size out of range: each error under its field, the defaults shown.
+  const broken = defaults.replace('"#d4d4d4"', 'red').replace(/^( {2}font-size: )12\b/m, '$199');
+  expect(broken).toContain('color: red');
+  expect(broken).toContain('font-size: 99');
+  await writeFile(broken);
+  await expect(errorOf('bar.color')).toContainText('bar.color must be');
+  await expect(errorOf('bar.font-size')).toContainText('bar.font-size must be');
+  await expect(page.locator('.field[data-key="bar.color"]')).toHaveClass(/invalid/);
+  await expect(page.locator('#field-bar-color')).toHaveValue('#d4d4d4');
+  await expect(page.locator('#field-bar-font-size')).toHaveValue('12');
+  await expect(page.locator('#settings-problems li')).toHaveCount(0);
+  await page.locator('.field[data-key="bar.color"]').scrollIntoViewIfNeeded();
+  await screenshot(page, 'settings-window-problems');
+
+  // Choosing a colour in the picker fixes the colour.
+  await page.locator('.field[data-key="bar.color"] input[type="color"]').fill('#336699');
+  await expect.poll(() => readFileSync(file, 'utf8')).toMatch(/^ {2}color: "#336699"/m);
+  await expect(errorOf('bar.color')).toHaveText('');
+  await expect(page.locator('#field-bar-color')).toHaveValue('#336699');
+
+  // Enter on the default shown writes it, which fixes the text size.
+  await page.locator('#field-bar-font-size').press('Enter');
+  await expect.poll(() => readFileSync(file, 'utf8')).toMatch(/^ {2}font-size: 12 /m);
+  await expect(errorOf('bar.font-size')).toHaveText('');
+
+  // A height out of range typed: refused with the reason, the typed text kept, the file left.
+  const good = readFileSync(file, 'utf8');
+  await page.locator('#field-bar-height').fill('99');
+  await page.locator('#field-bar-height').press('Enter');
+  await expect(errorOf('bar.height')).toHaveText('bar.height must be a whole number from 20 to 48: 99');
+  await expect(page.locator('#field-bar-height')).toHaveValue('99');
+  expect(readFileSync(file, 'utf8')).toBe(good);
+  await page.locator('.field[data-key="bar.height"]').scrollIntoViewIfNeeded();
+  await screenshot(page, 'settings-window-refused');
+  // Corrected, it is written and the reason goes.
+  await page.locator('#field-bar-height').fill('32');
+  await page.locator('#field-bar-height').press('Enter');
+  await expect.poll(() => readFileSync(file, 'utf8')).toMatch(/^ {2}height: 32 /m);
+  await expect(errorOf('bar.height')).toHaveText('');
+});
+
+test('text pasted in the settings window lands in its field, not in the terminal', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const session = await readySelectedSession(launched);
+  const saved = await app.evaluate(({ clipboard }) => clipboard.readText());
+  try {
+    await openSettings(window);
+    const page = await settingsPage(launched);
+    await expect.poll(() => settingsFocused(app)).toBe(true);
+    const font = page.locator('#field-terminal-font-family');
+    await font.fill('');
+    await app.evaluate(({ clipboard }) => clipboard.writeText('Pasted Mono, monospace'));
+    if (mac) {
+      // Paste is a role on the focused window's contents; `MenuItem.click()` runs no role on
+      // macOS, so the role's action runs from main.
+      await app.evaluate(({ BrowserWindow }) => {
+        const focused = BrowserWindow.getFocusedWindow();
+        if (focused?.getTitle() !== 'Settings') throw new Error(`the focused window is ${focused?.getTitle() ?? 'none'}`);
+        focused.webContents.paste();
+      });
+    } else {
+      // The settings window has no menu: Chromium's own editing key pastes.
+      await font.press('Control+V');
+    }
+    await expect(font).toHaveValue('Pasted Mono, monospace');
+    await font.press('Enter');
+    await expect.poll(() => terminalLook(window, session)).toMatchObject({ fontFamily: 'Pasted Mono, monospace' });
+    expect(readFileSync(join(dataDir, 'settings.yaml'), 'utf8')).toContain('font-family: "Pasted Mono, monospace"');
+    expect(await terminalText(window, session)).not.toContain('Pasted Mono');
+  } finally {
+    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
+  }
+});
+
+test('Open settings.yaml opens the file, or shows it in its folder with the reason', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const file = join(dataDir, 'settings.yaml');
+  // Nothing opens: main records the paths instead.
+  await app.evaluate(({ shell }) => {
+    const rec = globalThis as unknown as { opened: string[]; shown: string[]; openError: string };
+    rec.opened = [];
+    rec.shown = [];
+    rec.openError = '';
+    shell.openPath = (path: string) => {
+      rec.opened.push(path);
+      return Promise.resolve(rec.openError);
+    };
+    shell.showItemInFolder = (path: string) => void rec.shown.push(path);
+  });
+  const recorded = () =>
+    app.evaluate(() => {
+      const rec = globalThis as unknown as { opened: string[]; shown: string[] };
+      return { opened: rec.opened, shown: rec.shown };
+    });
+  await openSettings(window);
+  const page = await settingsPage(launched);
+  await page.locator('#settings-open').click();
+  await expect.poll(recorded).toEqual({ opened: [file], shown: [] });
+  await expect(page.locator('#settings-open-error')).toHaveText('');
+
+  // No app opens `.yaml`: the file is shown in its folder, and the window says why.
+  await app.evaluate(() => ((globalThis as unknown as { openError: string }).openError = 'No application knows how to open the file'));
+  await page.locator('#settings-open').click();
+  await expect.poll(recorded).toEqual({ opened: [file, file], shown: [file] });
+  await expect(page.locator('#settings-open-error')).toContainText('No application knows how to open the file');
+  await screenshot(page, 'settings-window-open-failed');
 });

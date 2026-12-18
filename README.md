@@ -244,6 +244,16 @@ Where each bar setting lives: the bar's height, text size and text colour are ap
 
 ## Settings
 
+Settings… (⌘, on macOS, in the app menu; Ctrl+, on Windows and Linux, in File) opens the settings
+window: every setting below in groups (Terminal, Session bar, Notifications, Restore), with a
+field, checkbox, theme list or colour picker each. A change applies at once and is written to
+`settings.yaml`, keeping its comments; a typed value is written on Enter or when you leave the
+field. A value that is not allowed is not saved and its field says why. The window follows the
+file: an edit of `settings.yaml` or `mindal settings set` shows in its fields, and a wrong value
+in the file shows its message under the field it is about (setting the field fixes it). "Open
+settings.yaml" opens the file in your editor, or shows it in its folder when no app opens
+`.yaml` files.
+
 Mindal creates `settings.yaml` in the data folder at its first start, with the defaults and
 comments:
 
@@ -277,7 +287,9 @@ keeps the file's comments; both work without a running Mindal. On the command li
 
 `terminal.font-family` and `terminal.font-size` set every terminal's font; ⌘= / ⌘- / ⌘0
 (Ctrl+= / Ctrl+- / Ctrl+0 on Windows and Linux, also in the View menu) make the text larger,
-smaller (within 6–48 px) and back to `terminal.font-size` for the running app only.
+smaller (within 6–48 px) and back to `terminal.font-size` for the running app only. The
+settings window's font size field shows the file's value, not the zoomed one, and a change of it
+ends the zoom.
 
 `terminal.theme` is `dark`, `light` or the name of a theme file `themes/<name>.json` in the data
 folder: a JSON object of `#rrggbb` colours (`background`, `foreground`, `cursor`,
@@ -362,6 +374,7 @@ The OS decides whether the notifications show. Allow them in:
 | Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
+| Settings… | ⌘, | Ctrl+, |
 | Quit | ⌘Q | Ctrl+Shift+Q |
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
