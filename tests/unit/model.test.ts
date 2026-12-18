@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Model, programName, treeOrder } from '../../src/core/model';
+import { Model, nextStatusMsg, programName, treeOrder } from '../../src/core/model';
 import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type EventMessage, type ErrorCode } from '../../src/core/protocol';
 
@@ -436,6 +436,161 @@ describe('statuses', () => {
     const { model, id } = withSession();
     expect(model.getReported(id)).toBeNull();
     expect(model.getReported('s_none')).toBeNull();
+  });
+});
+
+describe('status messages', () => {
+  function withSession() {
+    const ctx = setup();
+    ctx.model.createWorkspace({ name: 'w' });
+    const s = ctx.model.createSession({ workspace: 'w' });
+    const id = s.id;
+    const set = (state: string, extra: Record<string, unknown> = {}) =>
+      ctx.model.setStatus({ session: id, state, ...extra }).status.msg;
+    const hook = (state: string) => set(state, { keepMsg: true });
+    return { ...ctx, id, set, hook };
+  }
+
+  it('nextStatusMsg: a given msg wins, a plain report clears, keepMsg keeps by state', () => {
+    const working = { state: 'working' as const, msg: 'm', at: 0 };
+    const done = { state: 'done' as const, msg: 'm', at: 0 };
+    const empty = { state: 'idle' as const, msg: null, at: 0 };
+    expect(nextStatusMsg(working, null, 'working', 'new', true)).toBe('new');
+    expect(nextStatusMsg(working, null, 'working', '', true)).toBe('');
+    expect(nextStatusMsg(working, 'k', 'working', undefined, false)).toBeNull();
+    for (const state of ['working', 'blocked', 'error'] as const) {
+      expect(nextStatusMsg(working, 'k', state, undefined, true)).toBe('m');
+      expect(nextStatusMsg(empty, 'k', state, undefined, true)).toBe('k');
+      expect(nextStatusMsg(empty, null, state, undefined, true)).toBeNull();
+    }
+    expect(nextStatusMsg(working, 'k', 'idle', undefined, true)).toBeNull();
+    expect(nextStatusMsg(working, 'k', 'done', undefined, true)).toBeNull();
+    expect(nextStatusMsg(done, 'k', 'done', undefined, true)).toBe('m');
+  });
+
+  it('a keepMsg report keeps the message while working or blocked', () => {
+    const { set, hook } = withSession();
+    expect(set('working', { msg: 'running the tests' })).toBe('running the tests');
+    expect(hook('working')).toBe('running the tests');
+    expect(hook('blocked')).toBe('running the tests');
+    expect(hook('working')).toBe('running the tests');
+    expect(hook('error')).toBe('running the tests');
+    expect(set('working', { msg: 'next step', keepMsg: true })).toBe('next step');
+  });
+
+  it('a keepMsg report clears it on done or idle from another state, keeps it on done from done', () => {
+    const { set, hook } = withSession();
+    set('working', { msg: 'm' });
+    expect(hook('done')).toBeNull();
+    set('done', { msg: 'finished' });
+    expect(hook('done')).toBe('finished');
+    set('working', { msg: 'm' });
+    expect(hook('idle')).toBeNull();
+    set('idle', { msg: 'x' });
+    expect(hook('idle')).toBeNull();
+  });
+
+  it('a plain report without msg clears it, and msg "" too', () => {
+    const { set, hook } = withSession();
+    set('working', { msg: 'm' });
+    expect(set('working')).toBeNull();
+    expect(hook('working')).toBeNull();
+    set('working', { msg: 'm' });
+    expect(set('working', { msg: '' })).toBe('');
+  });
+
+  it('markSeen or agentInput of a blocked session puts the message aside for the next keepMsg report', () => {
+    const { model, id, set, hook } = withSession();
+    for (const state of ['working', 'blocked'] as const) {
+      set('blocked', { msg: 'waiting for the answer' });
+      expect(model.markSeen({ session: id }).status).toMatchObject({ state: 'idle', msg: null });
+      expect(model.getSession(id)?.status.msg).toBeNull();
+      expect(hook(state)).toBe('waiting for the answer');
+    }
+    set('blocked', { msg: 'asked the orchestrator' });
+    expect(model.agentInput(id).status).toMatchObject({ state: 'idle', msg: null });
+    expect(hook('working')).toBe('asked the orchestrator');
+  });
+
+  it('keeps the message across two blocked reports each followed by markSeen, and across a press', () => {
+    const { model, id, set, hook } = withSession();
+    set('working', { msg: 'editing' });
+    hook('blocked');
+    model.markSeen({ session: id });
+    expect(hook('blocked')).toBe('editing');
+    model.markSeen({ session: id });
+    expect(hook('working')).toBe('editing');
+
+    hook('blocked');
+    model.agentInput(id);
+    expect(hook('working')).toBe('editing');
+  });
+
+  it('a blocked reset without a message leaves the kept one; the kept one is used once', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    // A plain blocked report without msg drops the kept message.
+    set('blocked');
+    model.markSeen({ session: id });
+    expect(hook('working')).toBeNull();
+
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    expect(hook('working')).toBe('m');
+    set('working');
+    expect(hook('working')).toBeNull();
+  });
+
+  it('blocked seen, then an idle hook, then a working hook gives no message', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    expect(hook('idle')).toBeNull();
+    expect(hook('working')).toBeNull();
+  });
+
+  it('the kept message is dropped by a plain set and by markSeen/agentInput of done', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    set('working', { msg: 'other' });
+    expect(set('working')).toBeNull();
+    expect(hook('working')).toBeNull();
+
+    for (const reset of [() => model.markSeen({ session: id }), () => model.agentInput(id)]) {
+      set('blocked', { msg: 'm' });
+      model.markSeen({ session: id });
+      set('done', { msg: 'finished', keepMsg: true });
+      expect(reset().status).toMatchObject({ state: 'idle', msg: null });
+      expect(hook('working')).toBeNull();
+    }
+  });
+
+  it('a done session seen loses its message for good', () => {
+    const { model, id, set, hook } = withSession();
+    set('working', { msg: 'm' });
+    set('done', { msg: 'finished' });
+    model.markSeen({ session: id });
+    expect(hook('working')).toBeNull();
+  });
+
+  it('the kept message never shows on the wire', () => {
+    const { model, events, id, set } = withSession();
+    set('blocked', { msg: 'secret' });
+    events.length = 0;
+    model.markSeen({ session: id });
+    expect(JSON.stringify(events)).not.toContain('secret');
+    expect(JSON.stringify(model.listSessions({}))).not.toContain('secret');
+    expect(JSON.stringify(model.exportState())).not.toContain('secret');
+  });
+
+  it('keepMsg must be a boolean', () => {
+    const { model, id } = withSession();
+    for (const keepMsg of ['yes', 1, null, {}]) {
+      expectError(() => model.setStatus({ session: id, state: 'working', keepMsg }), 'invalid_params');
+    }
+    expect(model.setStatus({ session: id, state: 'working', keepMsg: false }).status.msg).toBeNull();
   });
 });
 
