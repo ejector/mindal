@@ -88,6 +88,13 @@ describe('shortcutText', () => {
     expect(shortcutText('Cmd++', 'darwin')).toBe('⌘+');
   });
 
+  it("reads the modifiers as the window's key matcher does (any case, Super and Meta as ⌘)", () => {
+    expect(shortcutText('cmd+\\', 'darwin')).toBe('⌘\\');
+    expect(shortcutText('Super+K', 'darwin')).toBe('⌘K');
+    expect(shortcutText('Meta+Option+K', 'darwin')).toBe('⌥⌘K');
+    expect(shortcutText('control+SHIFT+K', 'darwin')).toBe('⌃⇧K');
+  });
+
   it('keeps accelerators unchanged off macOS', () => {
     expect(shortcutText('Ctrl+Shift+5', 'linux')).toBe('Ctrl+Shift+5');
     expect(shortcutText('Ctrl+Shift+5', 'win32')).toBe('Ctrl+Shift+5');
