@@ -526,7 +526,7 @@ describe('status messages', () => {
     expect(hook('working')).toBe('editing');
   });
 
-  it('a blocked reset without a message leaves the kept one; the kept one is used once', () => {
+  it('a plain report drops the kept message; the kept one is used once', () => {
     const { model, id, set, hook } = withSession();
     set('blocked', { msg: 'm' });
     model.markSeen({ session: id });
@@ -550,21 +550,30 @@ describe('status messages', () => {
     expect(hook('working')).toBeNull();
   });
 
-  it('the kept message is dropped by a plain set and by markSeen/agentInput of done', () => {
+  it('the kept message is dropped by a plain set', () => {
     const { model, id, set, hook } = withSession();
     set('blocked', { msg: 'm' });
     model.markSeen({ session: id });
     set('working', { msg: 'other' });
     expect(set('working')).toBeNull();
     expect(hook('working')).toBeNull();
+  });
 
+  it('a done message is never put aside by markSeen or agentInput', () => {
+    const { model, id, set, hook } = withSession();
     for (const reset of [() => model.markSeen({ session: id }), () => model.agentInput(id)]) {
-      set('blocked', { msg: 'm' });
-      model.markSeen({ session: id });
-      set('done', { msg: 'finished', keepMsg: true });
+      set('done', { msg: 'finished' });
       expect(reset().status).toMatchObject({ state: 'idle', msg: null });
       expect(hook('working')).toBeNull();
     }
+  });
+
+  it('dropKeptMsg (the end of the command line) drops the kept message', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    model.dropKeptMsg(id);
+    expect(hook('working')).toBeNull();
   });
 
   it('a done session seen loses its message for good', () => {

@@ -296,7 +296,8 @@ export class Model {
   private readonly reported = new Map<SessionId, StatusState | null>();
   /**
    * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
-   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus` drops it. Never on the wire.
+   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
+   * command line (`dropKeptMsg`) and its close drop it. Never on the wire.
    */
   private readonly keptMsg = new Map<SessionId, string>();
   /**
@@ -955,14 +956,24 @@ export class Model {
   }
 
   /**
+   * The session's command line ended (the shell's own end of the line): its kept-aside message
+   * goes, so a later program (a `claude` started again after one that was killed without its
+   * `idle` hook) never brings it back.
+   */
+  dropKeptMsg(id: SessionId): void {
+    this.keptMsg.delete(id);
+  }
+
+  /**
    * `blocked`/`done` → `idle`. A `blocked` session's message is put aside for the next `keepMsg`
-   * report (its turn goes on after the answer); without a message an entry already there stays
-   * (the hooks report one prompt twice). A `done` session's message goes, kept one included.
+   * report (its turn goes on after the answer); a `done` session's message goes. An entry exists
+   * only while the session is `idle` after such a reset (every `setStatus` drops it), so a
+   * `done` session never has one here. The hooks report one permission prompt twice: the second
+   * `blocked` report brings the kept message back, and its reset puts it aside again.
    */
   private resetSeen(s: Session): void {
     if (!SEEN_RESETS.has(s.status.state)) return;
-    if (s.status.state === 'done') this.keptMsg.delete(s.id);
-    else if (s.status.msg !== null && s.status.msg !== '') this.keptMsg.set(s.id, s.status.msg);
+    if (s.status.state === 'blocked' && s.status.msg) this.keptMsg.set(s.id, s.status.msg);
     s.status = { state: 'idle', msg: null, at: this.now() };
     this.emitEvent('session.status', s);
   }

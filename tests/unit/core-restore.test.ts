@@ -332,3 +332,28 @@ describe('the restore line in the core', () => {
     await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({}));
   });
 });
+
+describe('the kept status message in the core', () => {
+  it("the shell's own end of the line drops it: a claude killed without its idle hook leaves no message", async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+    await core.dispatch('session.markSeen', { session: id });
+    // A D a program prints (no nonce) is no end of the line: the message stays kept.
+    pty.output('\x1b]133;D;0\x07');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+    await core.dispatch('session.markSeen', { session: id });
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', keepMsg: true });
+    await core.dispatch('session.markSeen', { session: id });
+    // claude is killed: the shell ends the line, no hook runs.
+    pty.end(137);
+    await core.host.get(id)!.flush();
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBeNull();
+  });
+});

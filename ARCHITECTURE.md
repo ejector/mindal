@@ -162,9 +162,12 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   `invalid_params`; `status set --hook` sends it) gives `null` for `idle`, keeps the message on
   `done` only from `done`, and for `working`/`blocked`/`error` keeps the current message, or brings
   back the kept-aside one when there is none. Kept aside: the reset of a `blocked` session (by
-  `markSeen` or an agent's write/press) moves its message into a private `keptMsg` map (a
-  `blocked` session without a message leaves an entry already there); every `setStatus`, the reset
-  of a `done` session and the session's close drop the entry. The kept message is never on the
+  `markSeen` or an agent's write/press) moves its message into a private `keptMsg` map; every
+  `setStatus`, the shell's own end of the session's command line (`Model.dropKeptMsg`, from the
+  core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one) and
+  the session's close drop the entry, so one exists only while the session is `idle` after a
+  `blocked` reset. When the hooks report one permission prompt twice, the second `blocked` report
+  brings the kept message back and its reset puts it aside again. The kept message is never on the
   wire (`session.status`, `session.list`, `--json`) nor saved.
 - Operations: `workspace.list|create|rename|move|close`,
   `session.list|get|create|rename|move|close|fold|unsplit|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
