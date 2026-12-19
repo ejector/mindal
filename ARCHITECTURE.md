@@ -1336,8 +1336,9 @@ close-by-ID statements and the exception),
 a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
 
 - `skills/mindal/SKILL.md` (frontmatter `name`, `description`, `allowed-tools`: `Bash(mindal
-  skill show)` and `Bash('<shim>' skill show)`) tells the agent to run `mindal skill show`, or
-  `'<shim>' skill show` outside a session.
+  skill show)`, `Bash('<shim>' skill show)`, `Bash(mindal status set:*)` and `Bash('<shim>'
+  status set:*)`, so the status messages the skill asks for raise no permission prompt) tells
+  the agent to run `mindal skill show`, or `'<shim>' skill show` outside a session.
 - `settings.json` gets one synchronous command hook per event (timeout 10 s):
   `UserPromptSubmit`, `PostToolUse` → `working`; `Notification` (matcher `permission_prompt`),
   `PermissionRequest` → `blocked`; `Stop` → `done`; `SessionEnd` → `idle` (verified against

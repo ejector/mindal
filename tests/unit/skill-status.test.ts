@@ -38,21 +38,31 @@ describe("the skill's statuses section", () => {
     expect(flat).toContain("Claude Code's hooks keep it while you go on working");
     expect(flat).toContain('across a permission prompt or question answered by the user or an orchestrator');
     expect(flat).toContain('you need not send it again');
-    expect(flat).toContain('It goes at the end of your turn (`done`), on `idle`, on a `status set` of yours without `--msg`');
+    expect(flat).toContain('It goes at the end of your turn (`done`), when Claude Code ends (`idle`), on a `status set` of yours without `--msg`');
     expect(flat).toContain('when the user opens your `done` session');
     expect(flat).toContain('never saved');
   });
 
   it("quotes session list's STATUS column as the CLI prints it, and the JSON field", () => {
-    const session = {
+    const session: Session = {
       id: 's_1',
       workspace: 'w_1',
       name: 'agent',
+      cwd: '/p',
+      mode: 'shell',
+      exec: null,
+      owner: 'user',
+      parent: null,
+      folded: false,
+      userInput: 'unlocked',
       state: 'running',
       exitCode: null,
-      status: { state: 'working', msg: 'reading the parser' },
       title: '',
-    } as unknown as Session;
+      status: { state: 'working', msg: 'reading the parser', at: 0 },
+      bar: [],
+      split: null,
+      splitPlace: null,
+    };
     const table = formatSessions([session], new Map([['w_1', 'demo']]));
     expect(table).toContain('working: reading the parser');
     expect(flat).toContain('STATUS `working: reading the parser`');
