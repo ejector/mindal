@@ -1,6 +1,6 @@
-// `status set --hook`: the nested-claude check over a process table.
+// `status set --hook`: the nested-agent check (Claude Code or Codex) over a process table.
 import { describe, expect, it } from 'vitest';
-import { countClaudeRuns, hookShouldReport, isClaudeProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
+import { countAgentRuns, hookShouldReport, isAgentProcess, isClaudeProcess, isCodexProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
 
 /** A `ps` table from `[pid, ppid, command]` rows. */
 function ps(rows: Array<[number, number, string]>): string {
@@ -46,13 +46,50 @@ describe('isClaudeProcess', () => {
   });
 });
 
-/** `sessionChain` then `countClaudeRuns`, as `hookShouldReport` uses them. */
+describe('isCodexProcess', () => {
+  it('knows the native codex binary by name', () => {
+    // npm: node_modules/@openai/codex/vendor/<triple>/bin/codex (the launcher starts it).
+    expect(isCodexProcess('/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex', 'comm')).toBe(true);
+    expect(isCodexProcess('/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex --yolo', 'args')).toBe(true);
+    // Homebrew's cask link and the desktop app's bundled CLI.
+    expect(isCodexProcess('/opt/homebrew/bin/codex', 'comm')).toBe(true);
+    expect(isCodexProcess('/Applications/Codex.app/Contents/Resources/CodexCLI.app/Contents/MacOS/codex', 'comm')).toBe(true);
+    expect(isCodexProcess('codex exec "fix it"', 'args')).toBe(true);
+  });
+
+  it('knows Codex run by a JS runtime from its script', () => {
+    expect(isCodexProcess('node /usr/local/lib/node_modules/@openai/codex/bin/codex.js', 'args')).toBe(true);
+    expect(isCodexProcess('node /usr/local/bin/codex --no-daemon', 'args')).toBe(true);
+    expect(isCodexProcess('bun --smol /home/u/.npm/_npx/1/node_modules/@openai/codex/bin/codex.js exec hi', 'args')).toBe(true);
+    // macOS: `comm` is the runtime; the command line comes from `args`.
+    expect(isCodexProcess('/opt/homebrew/bin/node', 'comm', 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js')).toBe(true);
+    expect(isCodexProcess('/opt/homebrew/bin/node', 'comm', 'node /opt/homebrew/bin/codex')).toBe(true);
+    expect(isCodexProcess('/opt/homebrew/bin/node', 'comm')).toBe(false);
+  });
+
+  it('does not take helpers, shells or other scripts for codex', () => {
+    expect(isCodexProcess('/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex-linux-sandbox', 'comm')).toBe(false);
+    expect(isCodexProcess('codex-linux-sandbox --sandbox-policy x', 'args')).toBe(false);
+    expect(isCodexProcess('/bin/zsh', 'comm')).toBe(false);
+    expect(isCodexProcess('node /x/server.js codex', 'args')).toBe(false);
+    expect(isCodexProcess('/usr/bin/python3 /usr/local/bin/codex', 'args')).toBe(false);
+    expect(isCodexProcess('/opt/homebrew/bin/node', 'comm', 'node /x/codex.js')).toBe(false);
+  });
+
+  it('isAgentProcess is Claude Code or Codex', () => {
+    expect(isAgentProcess('claude', 'comm')).toBe(true);
+    expect(isAgentProcess('/opt/homebrew/bin/codex', 'comm')).toBe(true);
+    expect(isAgentProcess('/bin/zsh', 'comm')).toBe(false);
+  });
+});
+
+/** `sessionChain` then `countAgentRuns`, as `hookShouldReport` uses them. */
 function runs(table: ReturnType<typeof parseProcessTable>, startPid: number, appPid?: number): number | 'outside' | null {
   const chain = sessionChain(table, startPid, appPid);
-  return Array.isArray(chain) ? countClaudeRuns(chain, 'comm') : chain;
+  return Array.isArray(chain) ? countAgentRuns(chain, 'comm') : chain;
 }
 
-describe('sessionChain and countClaudeRuns', () => {
+describe('sessionChain and countAgentRuns', () => {
   // app 100 → session shell 200 → claude 300 (the agent, one process) → Bash tool zsh 400 →
   // claude 500 → its hook sh 600. The agent's own hook: sh 700. A `claude` started by a `claude`
   // directly (`claude rc` starts its sessions as `claude --print --sdk-url …`): 310 → hook sh 710.
@@ -106,6 +143,41 @@ describe('sessionChain and countClaudeRuns', () => {
   it('returns null when the chain cannot be read', () => {
     expect(runs(table, 999, 100)).toBeNull();
   });
+
+  // Codex chains: app 100 → zsh 200 → the native codex 300 → its hook sh 310; an npm install's
+  // launcher node 400 → native codex 410 → hook sh 420; claude 500 → Bash tool zsh 510 → codex 520
+  // (`codex exec`) → hook sh 530; codex 600 → its command shell zsh 610 → claude 620 → hook sh 630.
+  const codex = parseProcessTable(
+    ps([
+      [100, 1, 'Electron'],
+      [200, 100, '/bin/zsh'],
+      [300, 200, '/opt/homebrew/bin/codex'],
+      [310, 300, '/bin/sh'],
+      [400, 200, '/opt/homebrew/bin/node'],
+      [410, 400, '/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex'],
+      [420, 410, '/bin/sh'],
+      [500, 200, 'claude'],
+      [510, 500, '/bin/zsh'],
+      [520, 510, '/opt/homebrew/bin/codex'],
+      [530, 520, '/bin/sh'],
+      [600, 200, '/opt/homebrew/bin/codex'],
+      [610, 600, '/bin/zsh'],
+      [620, 610, 'claude'],
+      [630, 620, '/bin/sh'],
+    ]),
+  );
+
+  it('counts codex runs as agent runs, mixed with claude', () => {
+    expect(runs(codex, 310, 100)).toBe(1);
+    // The launcher's node is no agent without its command line; with it, it counts with the binary.
+    expect(runs(codex, 420, 100)).toBe(1);
+    const chain = sessionChain(codex, 420, 100);
+    if (!Array.isArray(chain)) throw new Error('no chain');
+    for (const info of chain) if (info.pid === 400) info.args = 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js';
+    expect(countAgentRuns(chain, 'comm')).toBe(1);
+    expect(runs(codex, 530, 100)).toBe(2);
+    expect(runs(codex, 630, 100)).toBe(2);
+  });
 });
 
 describe('hookShouldReport', () => {
@@ -120,11 +192,34 @@ describe('hookShouldReport', () => {
   ]);
   const env = { MINDAL_APP_PID: '100' };
 
-  it('is false only for a nested claude and outside Mindal', () => {
+  it('is false only for a nested agent and outside Mindal', () => {
     expect(hookShouldReport({ env, platform: 'darwin', startPid: 500, readTable: () => table })).toBe(false);
     expect(hookShouldReport({ env, platform: 'darwin', startPid: 300, readTable: () => table })).toBe(true);
     expect(hookShouldReport({ env, platform: 'darwin', startPid: 700, readTable: () => table })).toBe(false);
     expect(hookShouldReport({ env: {}, platform: 'darwin', startPid: 700, readTable: () => table })).toBe(true);
+  });
+
+  it('is false for a codex under a claude (and the reverse), true for a codex alone, false outside Mindal', () => {
+    const agents = ps([
+      [100, 1, 'Electron'],
+      [200, 100, '/bin/zsh'],
+      [300, 200, 'claude'],
+      [310, 300, '/bin/zsh'],
+      [320, 310, '/opt/homebrew/bin/codex'],
+      [330, 320, '/bin/sh'],
+      [400, 200, '/opt/homebrew/bin/codex'],
+      [410, 400, '/bin/sh'],
+      [420, 400, '/bin/zsh'],
+      [430, 420, 'claude'],
+      [440, 430, 'sh'],
+      [500, 1, '/opt/homebrew/bin/codex'], // Codex's background app-server, outside Mindal's tree
+      [510, 500, '/bin/sh'],
+    ]);
+    const report = (startPid: number) => hookShouldReport({ env, platform: 'darwin', startPid, readTable: () => agents });
+    expect(report(330)).toBe(false);
+    expect(report(440)).toBe(false);
+    expect(report(410)).toBe(true);
+    expect(report(510)).toBe(false);
   });
 
   it('reports when ps fails, the chain is broken, and always on Windows', () => {

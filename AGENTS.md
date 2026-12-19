@@ -58,6 +58,9 @@ read them and wait for their statuses, which the sidebar shows.
 Tests must never touch the real user setup:
 
 - Never the real `~/.claude`: set `CLAUDE_CONFIG_DIR` to a temp folder.
+- Never the real `~/.codex`: set `CODEX_HOME` to a temp folder. `sanitizedEnv()` drops an
+  inherited `CODEX_HOME` and every other `CODEX_*` variable; `claudeEnv()` and the E2E
+  `launchApp()` set `CODEX_HOME` to a temp folder.
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
   writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
 - Never the real home folder or the user's shell startup files: anything that starts Mindal
@@ -69,11 +72,11 @@ Tests must never touch the real user setup:
   the environment of launched apps and child processes: use `sanitizedEnv()` from
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
 - Never the real Claude setup in what a Claude Code hook or status line runs (`mindal bar report`,
-  `status set --hook`): run them with `claudeEnv(tempRoot, extra, claudeJson?)` from
-  `tests/test-env.ts` (a temp `CLAUDE_CONFIG_DIR` holding the test's `.claude.json`, temp
-  `HOME`/`USERPROFILE`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` empty, no
-  `CLAUDE_CODE_USE_*`, `MINDAL_APP_PID` = the test's PID); a test about the API key sets it in
-  `extra`.
+  `status set --hook`), or in what a Codex hook runs: run them with
+  `claudeEnv(tempRoot, extra, claudeJson?)` from `tests/test-env.ts` (a temp `CLAUDE_CONFIG_DIR`
+  holding the test's `.claude.json`, a temp `CODEX_HOME`, temp `HOME`/`USERPROFILE`,
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` empty, no `CLAUDE_CODE_USE_*`, `MINDAL_APP_PID` =
+  the test's PID); a test about the API key sets it in `extra`.
 - The one exception: `tests/real-claude/` (`npm run test:real-claude`, opt-in with
   `MINDAL_REAL_CLAUDE=1`, never part of `npm test`) runs the real `claude` with the real login,
   config and `HOME` (`startRunCore({home, unset})`; no login exists in a temp
@@ -300,7 +303,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
-- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `CLAUDE_CONFIG_DIR` = `<dataDir>/claude`, `HOME` =
+- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `CLAUDE_CONFIG_DIR` = `<dataDir>/claude`, `CODEX_HOME` = `<dataDir>/codex`, `HOME` =
   `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
   capture and the default workspace never use the user's home or startup files,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile'` with `PS1='$ '` set in the temp home's `.bashrc`

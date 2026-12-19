@@ -80,6 +80,8 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   env.MINDAL_DATA_DIR = dataDir;
   // The sidebar's context menu reads Claude's session folder: never the real one.
   env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');
+  // `mindal setup codex` writes Codex's hooks there: never the real `~/.codex`.
+  env.CODEX_HOME = join(dataDir, 'codex');
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   // Notifications are recorded in main, never shown (`globalThis.mindalTestNotifications`).
   env.MINDAL_TEST_NOTIFICATIONS = '1';
