@@ -1103,7 +1103,8 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     let spawned = false;
     void s.whenSpawned().then(() => (spawned = true));
     const written = s.write('echo hi');
-    await new Promise((r) => setTimeout(r, 10));
+    // A whole turn of the event loop: nothing spawns before the promise resolves.
+    await new Promise((r) => setImmediate(r));
     expect(backend.spawned).toHaveLength(0);
     expect([s.state, s.shell, s.shellKind, spawned]).toEqual(['starting', null, null, false]);
     resolve({ shell: zsh, notice: null });
@@ -1124,7 +1125,8 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     void host.close(s.id);
     resolve({ shell: zsh, notice: 'a notice\r\n' });
     await spawned;
-    await new Promise((r) => setTimeout(r, 10));
+    // The resolved shellFor's own continuation runs within this turn of the event loop.
+    await new Promise((r) => setImmediate(r));
     expect(backend.spawned).toHaveLength(0);
     expect(s.state).toBe('exited');
     expect(events.onExit).not.toHaveBeenCalled();
@@ -1149,6 +1151,19 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     expect(b.readText()[0]).toBe('mindal: failed to start the shell: no shell later');
     expect(events.onExit).toHaveBeenCalledWith('s_shg1', 1);
     expect(events.onExit).toHaveBeenCalledWith('s_shg2', 1);
+    await host.dispose();
+  });
+
+  it('a spawn that throws after shellFor resolved ends the session with a line saying so', async () => {
+    // A null start makes spawn throw before the PTY is asked for one.
+    const { backend, host, events } = makeHost({ extra: { shellFor: () => Promise.resolve(null as unknown as ShellStart) } });
+    const s = host.start(shellSpec('s_shi1'));
+    await s.whenSpawned();
+    await s.flush();
+    expect(backend.spawned).toHaveLength(0);
+    expect(s.state).toBe('exited');
+    expect(s.readText()[0]).toBe('mindal: failed to start the shell: No shell for s_shi1');
+    expect(events.onExit).toHaveBeenCalledWith('s_shi1', 1);
     await host.dispose();
   });
 

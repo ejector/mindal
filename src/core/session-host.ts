@@ -997,9 +997,13 @@ export class SessionHost {
         return session;
       }
       if (start instanceof Promise) {
-        void start.then((s) => this.spawn(session, spec, cwd, base, null, shown, s), failed).catch((error: unknown) => {
-          console.error(`SessionHost: starting ${spec.id} failed:`, error);
-        });
+        // A throw in spawn itself ends the session too: nothing else would leave `starting`.
+        void start
+          .then((s) => this.spawn(session, spec, cwd, base, null, shown, s))
+          .catch(failed)
+          .catch((error: unknown) => {
+            console.error(`SessionHost: starting ${spec.id} failed:`, error);
+          });
       } else {
         this.spawn(session, spec, cwd, base, null, shown, start);
       }

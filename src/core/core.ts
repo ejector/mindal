@@ -17,7 +17,7 @@ import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
-import { choiceSearchesPath, defaultShell, parseShellOverride, resolveShellChoice, runningShellKind, type ShellSpec } from './shell';
+import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
@@ -420,8 +420,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const shellOverride = options.shellOverride ? parseShellOverride(options.shellOverride) : undefined;
   const platform = options.host?.platform ?? process.platform;
   /** Resolves a shell choice now, with the login env's PATH when it is captured (`resolveShellChoice`). */
-  const resolveChoice = (value: string): ShellSpec | null =>
-    resolveShellChoice(value, { platform, env: options.shellEnv ?? process.env, loginEnv: loginEnvValue, override: shellOverride });
+  const choiceLookup = (): ShellChoiceLookup => ({ platform, env: options.shellEnv ?? process.env, loginEnv: loginEnvValue, override: shellOverride });
+  const resolveChoice = (value: string): ShellSpec | null => resolveShellChoice(value, choiceLookup());
   /**
    * The shell a choice starts now: the shell it names, else the default shell with Mindal's line
    * saying so (a path that does not exist, a choice not installed or not on this OS).
@@ -430,7 +430,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const shell = resolveChoice(value);
     if (shell) return { shell, notice: null };
     return {
-      shell: resolveChoice('default') ?? defaultShell({ platform }),
+      shell: defaultShellChoice(choiceLookup()),
       notice: `mindal: shell not found: ${value.trim()}; started the default shell\r\n`,
     };
   };
@@ -489,6 +489,26 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    */
   const choiceSyntax = (choice: string | null): LineSyntax =>
     runningShellKind(shellStart(choice ?? model.getSettings().values.terminal.shell).shell.file, host.platform) === 'pwsh' ? 'pwsh' : 'posix';
+  /** Whether a closed-lines rewrite waits for the login env (`dropClosedAssignments`). */
+  let closedRewritePending = false;
+  /**
+   * A closed session's line without its `VAR=value` words (restore turned off), read with
+   * `choiceSyntax`. A choice looked up on the login env's PATH is not known before that env is
+   * captured (a bare `pwsh` would read as not found, so as the default shell's quoting): its line
+   * stays as it is until then, and all closed lines are rewritten again once the env is captured
+   * while restore is still off.
+   */
+  const dropClosedAssignments = (line: string, closed: ClosedSession): string => {
+    if (!waitsForLoginEnv(closed.shell ?? model.getSettings().values.terminal.shell)) return withoutAssignments(line, choiceSyntax(closed.shell));
+    if (!closedRewritePending) {
+      closedRewritePending = true;
+      void loginEnvReady.then(() => {
+        closedRewritePending = false;
+        if (!stopping && restoreOff) model.rewriteClosedLines(dropClosedAssignments);
+      });
+    }
+    return line;
+  };
   /**
    * The running `claude` line of an exec session whose program is `claude` (`--exec "claude …"`,
    * kept as `restore.commands: [claude]` would keep it), with the quoting it is read with: `sh -c`'s
@@ -498,7 +518,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const execClaudeLine = (id: SessionId): { line: RestoreLine; syntax: LineSyntax } | null => {
     const session = model.getSession(id);
     if (!session || session.mode !== 'exec' || session.exec === null || session.state !== 'running') return null;
-    const syntax: LineSyntax = process.platform === 'win32' ? choiceSyntax(session.shell) : 'posix';
+    // An exec session has no own shell (the Model refuses exec with shell): its reopened shell
+    // session follows `terminal.shell`.
+    const syntax: LineSyntax = process.platform === 'win32' ? choiceSyntax(null) : 'posix';
     const line = keptLine(session.exec, ['claude'], syntax);
     if (line === null || programOf(line, syntax) !== 'claude') return null;
     return { line: { line, cwd: session.cwd }, syntax };
@@ -689,7 +711,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Restore turned off while Mindal runs: the closed sessions' lines lose their `VAR=value` words
     // as at a startup with restore off (see `closedWithoutAssignments`), so state.json holds no
     // line as typed.
-    if (restoreOff) model.rewriteClosedLines((line, closed) => withoutAssignments(line, choiceSyntax(closed.shell)));
+    if (restoreOff) model.rewriteClosedLines(dropClosedAssignments);
     settingsWatcher.watchTheme(themeFileName(state.values));
   };
   const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
@@ -703,7 +725,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const mode = model.getSettings().values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
       // The user turned restore off: the closed sessions' lines lose their `VAR=value` words too
       // (a close made while restore was on kept them), so state.json holds no line as typed.
-      if (mode === 'drop' && restored.state.closed) restored.state.closed = closedWithoutAssignments(restored.state.closed, (closed) => choiceSyntax(closed.shell));
+      if (mode === 'drop' && restored.state.closed) restored.state.closed = closedWithoutAssignments(restored.state.closed, dropClosedAssignments);
       model.load(restored.state);
       // The listed closed sessions keep their history for a reopen.
       const closedIds = (restored.state.closed ?? []).flatMap((entry) => entry.sessions.map((s) => s.id));
@@ -853,7 +875,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
 
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext, reopen, findShell, options.onSelect);
+  const dispatch = createDispatch(model, host, routeContext, reopen, findShell, () => stopping, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -1214,15 +1236,13 @@ function takeSavedLines(
 }
 
 /**
- * The list of closed sessions with each line's `VAR=value` words removed (`withoutAssignments`,
- * read with each session's `syntax`): the lines stay, so a reopen still resumes Claude.
+ * The list of closed sessions with each line's `VAR=value` words removed by `drop` (the core's
+ * `dropClosedAssignments`): the lines stay, so a reopen still resumes Claude.
  */
-function closedWithoutAssignments(closed: readonly ClosedEntry[], syntax: (session: ClosedSession) => LineSyntax): ClosedEntry[] {
+function closedWithoutAssignments(closed: readonly ClosedEntry[], drop: (line: string, session: ClosedSession) => string): ClosedEntry[] {
   return closed.map((entry) => ({
     ...entry,
-    sessions: entry.sessions.map((s) =>
-      s.restoreLine ? { ...s, restoreLine: { ...s.restoreLine, line: withoutAssignments(s.restoreLine.line, syntax(s)) } } : s,
-    ),
+    sessions: entry.sessions.map((s) => (s.restoreLine ? { ...s, restoreLine: { ...s.restoreLine, line: drop(s.restoreLine.line, s) } } : s)),
   }));
 }
 
@@ -1369,6 +1389,7 @@ function createDispatch(
   route: RouteContext,
   reopen: (params: Params) => Promise<Session>,
   findShell: (value: string) => Promise<ShellSpec | null>,
+  isStopping: () => boolean,
   onSelect?: (session: SessionId) => void,
 ): Dispatch {
   /** A session's running process host; `exited` when it has exited. */
@@ -1417,14 +1438,18 @@ function createDispatch(
     'workspace.close': (p) => model.closeWorkspace(p),
     'session.list': (p) => model.listSessions(p),
     'session.get': (p) => model.resolveSession(p),
-    // A shell given for the session must be found first: none is made otherwise. A shell given with
-    // an exec, or not a non-empty string, is left to the Model's checks.
+    // A shell given for the session must be found first: none is made otherwise (nor once Mindal
+    // stops meanwhile). A shell given with an exec, or not a non-empty string, is left to the
+    // Model's checks.
     'session.create': async (p) => {
       const shell = p?.shell;
       const exec = p?.exec;
       const withExec = typeof exec === 'string' && exec.trim() !== '';
       if (typeof shell === 'string' && shell.trim() !== '' && !withExec) {
-        if ((await findShell(shell)) === null) throw new MindalError('invalid_params', `Shell not found: ${shell.trim()}`);
+        const found = await findShell(shell);
+        // The lookup may have waited for the login env: a shutdown meanwhile makes no session.
+        if (isStopping()) throw new MindalError('internal', 'Mindal is shutting down');
+        if (found === null) throw new MindalError('invalid_params', `Shell not found: ${shell.trim()}`);
       }
       return model.createSession(p);
     },

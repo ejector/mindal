@@ -3,11 +3,12 @@
 // the fallback to the default shell with a notice, a bare name looked up on the login environment's
 // PATH once it is captured, a setting changed while sessions run, restart and reopen. The shells are
 // empty executable files in a temp folder: the fake PTY never runs them.
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
+import type { ClosedEntry } from '../../src/core/model';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type Session, type SessionId } from '../../src/core/protocol';
 
@@ -157,6 +158,25 @@ async function create(core: Core, params: Record<string, unknown> = {}): Promise
   return (await core.dispatch('session.create', { workspace: ws, ...params })) as Session;
 }
 
+/**
+ * One whole turn of the event loop, its microtasks included: a spawn or a lookup that does not wait
+ * for the login environment happens within it.
+ */
+function settle(): Promise<void> {
+  return new Promise((r) => setImmediate(r));
+}
+
+/** Gives every closed session in `state.json` the saved line `line` (a closed session's resume line). */
+function setClosedLines(s: Setup, line: string): void {
+  const path = join(s.dataDir, 'state.json');
+  const state = JSON.parse(readFileSync(path, 'utf8')) as { closed?: ClosedEntry[] };
+  for (const entry of state.closed ?? []) for (const session of entry.sessions) session.restoreLine = { line, cwd: s.home };
+  writeFileSync(path, JSON.stringify(state));
+}
+
+/** The saved line of a listed closed session. */
+const closedLine = (core: Core, id: SessionId): string | undefined => core.model.closedEntry({ session: id }).sessions[0]!.restoreLine?.line;
+
 async function errorOf(p: Promise<unknown>): Promise<string> {
   try {
     await p;
@@ -255,10 +275,11 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     let made: Session | null = null;
     const creating = create(core, { shell: 'fish' }).then((x) => (made = x));
     const missing = errorOf(create(core, { shell: 'nosuchshell' }));
-    await new Promise((r) => setTimeout(r, 30));
+    let spawned = false;
+    void core.host.get(first)!.whenSpawned().then(() => (spawned = true));
+    await settle();
     expect(ptys).toHaveLength(0);
-    expect(core.host.get(first)!.state).toBe('starting');
-    expect(made).toBeNull();
+    expect([core.host.get(first)!.state, spawned, made]).toEqual(['starting', false, null]);
     resolveLogin({ PATH: s.loginBin });
     await creating;
     expect(await missing).toBe('invalid_params: Shell not found: nosuchshell');
@@ -291,13 +312,51 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
 
     let resolveLogin!: (env: Env) => void;
     const run2 = await launch(s, new Promise<Env>((r) => (resolveLogin = r)));
-    await new Promise((r) => setTimeout(r, 30));
-    expect(run2.ptys).toHaveLength(0);
+    let spawned = false;
+    void run2.core.host.get(id)!.whenSpawned().then(() => (spawned = true));
+    await settle();
+    expect([run2.ptys.length, spawned]).toEqual([0, false]);
     resolveLogin({ PATH: s.loginBin });
     await run2.core.whenRestored();
     const pty = spawnOf(run2.ptys, id);
     expect(pty.options.file).toBe(join(s.loginBin, 'zsh'));
     expect(pty.written.join('')).toBe(`claude --resume ${ID1}\r`);
+  });
+
+  it("restore turned off drops a closed line's VAR=value words with the quoting of the shell its session would start", async () => {
+    const s = makeRoot();
+    // `pwsh` as a bare name is only on the login PATH here.
+    executable(join(s.loginBin, 'pwsh'));
+    rmSync(join(s.shells, 'pwsh'));
+    writeSettings(s, null, true);
+    const run1 = await launch(s);
+    const following = (await create(run1.core)).id;
+    const pwsh = (await create(run1.core, { shell: 'pwsh' })).id;
+    const zsh = (await create(run1.core, { shell: 'zsh' })).id;
+    for (const id of [following, pwsh, zsh]) await run1.core.dispatch('session.close', { session: id });
+    await quit(run1.core);
+    setClosedLines(s, 'FOO=1 claude');
+
+    // At a startup with restore off, before the login environment is captured: the posix line at
+    // once; `pwsh` and `zsh` are not known yet, so their lines wait for the capture.
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    let resolveLogin!: (env: Env) => void;
+    const run2 = await launch(s, new Promise<Env>((r) => (resolveLogin = r)));
+    expect([following, pwsh, zsh].map((id) => closedLine(run2.core, id))).toEqual(['claude', 'FOO=1 claude', 'FOO=1 claude']);
+    resolveLogin({ PATH: s.loginBin });
+    // In PowerShell `FOO=1` is the program: its line stays as it is.
+    await vi.waitFor(() => expect(closedLine(run2.core, zsh)).toBe('claude'));
+    expect(closedLine(run2.core, pwsh)).toBe('FOO=1 claude');
+    await quit(run2.core);
+
+    // Turned off while Mindal runs (the login environment captured).
+    setClosedLines(s, 'FOO=1 claude');
+    writeSettings(s, null, true);
+    const run3 = await launch(s);
+    expect([following, pwsh, zsh].map((id) => closedLine(run3.core, id))).toEqual(['FOO=1 claude', 'FOO=1 claude', 'FOO=1 claude']);
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    await vi.waitFor(() => expect(closedLine(run3.core, following)).toBe('claude'), { timeout: 5000 });
+    expect([closedLine(run3.core, pwsh), closedLine(run3.core, zsh)]).toEqual(['FOO=1 claude', 'claude']);
   });
 
   it('restart and reopen: a following session gets the setting of now, a session with its own shell keeps it', async () => {

@@ -5,12 +5,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   choiceSearchesPath,
   defaultShell,
+  defaultShellChoice,
   execPlan,
   findExecutable,
   gitBashPath,
   parseShellOverride,
   pathKey,
-  resolveShell,
   runningShellKind,
   resolveShellChoice,
   SHELL_CHOICES,
@@ -62,9 +62,9 @@ describe('defaultShell', () => {
     expect(without.file).toBe('D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
   });
 
-  it('resolveShell uses the override as is', () => {
-    expect(resolveShell('/bin/sh -i')).toEqual({ file: '/bin/sh', args: ['-i'] });
-    expect(resolveShell(undefined, { platform: 'darwin', env: { SHELL: '/bin/bash' } })).toEqual({ file: '/bin/bash', args: ['-l'] });
+  it('defaultShellChoice uses the override as is, else the default shell', () => {
+    expect(defaultShellChoice({ override: { file: '/bin/sh', args: ['-i'] } })).toEqual({ file: '/bin/sh', args: ['-i'] });
+    expect(defaultShellChoice({ platform: 'darwin', env: { SHELL: '/bin/bash' } })).toEqual({ file: '/bin/bash', args: ['-l'] });
   });
 });
 

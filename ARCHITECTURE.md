@@ -461,8 +461,10 @@ shim there), installs the shell-integration scripts
 into `<dataDir>/shell-integration`, writes `<dataDir>/settings.yaml` with the defaults and comments
 when there is none (`ensureSettingsFile`; a failure is logged), creates the Model (default
 settings), the Persistence and the SessionHost
-(shell = the override or the default shell; exec sessions use the login environment captured
-once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), loads the saved state,
+(`shellFor`: a shell session starts its own shell or `terminal.shell` of that moment, the shell
+override standing for `default`, a name looked up on the PATH after the login environment is
+captured, the default shell with a notice when not found; exec sessions use the login environment
+captured once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), loads the saved state,
 then starts watching `settings.yaml` (below; after the steps that may throw, before the first
 read, so a change saved during the start is not missed) and gives the Model the settings read
 from it (`readSettingsChoice`), wires them, and at the end starts serving the API (`core.api`):
@@ -495,7 +497,10 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   program is `claude` (`execClaudeLine`) it records the exec line's resume line the same way, and
   the reopened shell types it. A startup with restore turned off (`restoreTurnedOff`) removes the
   `VAR=value` words of the closed sessions' lines too (`closedWithoutAssignments`), and so does a
-  settings reload that turns it off (`Model.rewriteClosedLines`, which schedules a save). Caveat: a
+  settings reload that turns it off (`Model.rewriteClosedLines`, which schedules a save), each line
+  read with the quoting of the shell its session would start (`dropClosedAssignments`; a line whose
+  shell is a name looked up on the login PATH waits until the login environment is captured, then
+  the closed lines are rewritten again while restore is still off). Caveat: a
   report from the closed session's dying processes (e.g. Claude's SessionEnd hook) can reach the
   session reopened under the same ID moments after the close (not filtered; see the reopen plan's
   Decisions). Every event except `session.status`, `session.bar`, `settings.changed` and a
@@ -1316,7 +1321,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     target is chosen; the typing goes on in the background (an error is logged): wait until the
     shell is ready, clear the line of an idle shell (Ctrl+E then Ctrl+U for bash, zsh, fish and
     PowerShell outside Windows; Esc alone, then the text after 50 ms, for PowerShell on Windows;
-    nothing for an unknown shell; text typed there and not sent is lost), then `claude --resume
+    nothing for a shell without Mindal's integration: an unknown shell, or a known one with other
+    arguments; text typed there and not sent is lost), then `claude --resume
     <uuid>` (`claude attach <jobId>` for a Claude session running in the background, which
     `--resume` refuses) and Enter through `Core.typeLine` (the host's write and press, not
     `session.write`/`session.press`: the user's own typing, so a blocked/done status stays and no

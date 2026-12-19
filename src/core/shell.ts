@@ -143,11 +143,6 @@ export function defaultShell(lookup: ShellLookup = {}): ShellSpec {
   return { file: win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoLogo'] };
 }
 
-/** The shell for new sessions: the override when given (used as is), else the default shell. */
-export function resolveShell(override?: string | ShellSpec, lookup: ShellLookup = {}): ShellSpec {
-  return override ? parseShellOverride(override) : defaultShell(lookup);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Shell choices (`terminal.shell`, `session new --shell`)
 
@@ -206,6 +201,15 @@ export function gitBashPath(
   return candidates.find((path) => isFile(path)) ?? null;
 }
 
+/** What the choice `default` starts (never null): `lookup.override` when given, else `defaultShell()`. */
+export function defaultShellChoice(lookup: ShellChoiceLookup = {}): ShellSpec {
+  if (lookup.override) return parseShellOverride(lookup.override);
+  const platform = lookup.platform ?? process.platform;
+  const env = lookup.env ?? process.env;
+  const findIn = lookup.findExecutable ?? ((name: string, e: Record<string, string | undefined>) => findExecutable(name, e, platform));
+  return defaultShell({ platform, env, findExecutable: (name) => findIn(name, env) });
+}
+
 /**
  * The program and arguments of a shell choice, or null when it cannot be found here (a named
  * choice not installed or not on this OS, a missing file or name).
@@ -236,9 +240,7 @@ export function resolveShellChoice(value: string, lookup: ShellChoiceLookup = {}
   const choice = value.trim();
   switch (choice) {
     case 'default':
-      return lookup.override
-        ? parseShellOverride(lookup.override)
-        : defaultShell({ platform, env, findExecutable: (name) => findIn(name, env) });
+      return defaultShellChoice(lookup);
     case 'pwsh':
       return spec(find('pwsh'), ['-NoLogo']);
     case 'powershell':
