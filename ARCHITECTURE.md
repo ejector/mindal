@@ -476,10 +476,17 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   the new shell's first prompt mark (`RESTORE_READY_TIMEOUT_MS`), then `setClaudeSession`; a
   `claude attach` line as it is; nothing else; nothing when the user ran a command or typed at the
   prompt first, nor into a shell Mindal does not inject. The core keeps the `claude` line running
-  in each session in memory (`claudeLines`, set and cleared as the restore line, for any
-  `restore.*`) for `ModelOptions.reopenLine`, which records it as its resume line (no prompt
-  reaches `state.json`; while `restore.enabled` is false its leading `VAR=value` words are dropped
-  too, `withoutAssignments`), only with a Claude id of this run. Every event except `session.status`, `session.bar`, `settings.changed` and a
+  in each session in memory (`claudeLines`, for any `restore.*`: set as the restore line, cleared
+  at every end of the line but a job stop's, a killed `claude` included) for
+  `ModelOptions.reopenLine`, which records it as its resume line (no prompt reaches `state.json`;
+  while `restore.enabled` is false its leading `VAR=value` words are dropped too,
+  `withoutAssignments`), only with a Claude id of this run; for a running exec session whose
+  program is `claude` (`execClaudeLine`) it records the exec line's resume line the same way, and
+  the reopened shell types it. A startup with restore turned off (`restoreTurnedOff`) removes the
+  `VAR=value` words of the closed sessions' lines too (`closedWithoutAssignments`). Caveat: a
+  report from the closed session's dying processes (e.g. Claude's SessionEnd hook) can reach the
+  session reopened under the same ID moments after the close (not filtered; see the reopen plan's
+  Decisions). Every event except `session.status`, `session.bar`, `settings.changed` and a
   `session.updated` that only changes the title (programs animate their titles) schedules a
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown.

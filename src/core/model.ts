@@ -76,6 +76,10 @@ export type ClosedBy = 'window' | 'agent';
  */
 export interface ClosedEntry {
   by: ClosedBy;
+  /**
+   * When the close happened. Nothing reads it yet (the list's order gives recency): it is kept for
+   * a later list of recent closes.
+   */
   at: number;
   sessions: ClosedSession[];
 }

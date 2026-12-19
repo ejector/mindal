@@ -57,7 +57,8 @@ your ID: it is not one of the child's helpers and stays open when you close the 
 Closed one by mistake? `mindal session reopen <s>` with the ID of the session you closed brings it
 back under that same ID: in its workspace at its old place in the tree, with its name, folder,
 owner, input lock and the output it had, then a `── reopened ·` line and a new shell (a session
-that ran a program comes back as a shell); when Claude Code ran in it, Claude is resumed there
+that ran a program comes back as a shell); when Claude Code ran in it, also as that program,
+Claude is resumed there
 (`claude … --resume <id>`). A close with `--with-helpers` comes back whole, also from a helper's
 ID. It prints the ID (`--json`: the session) and does not change what the window shows. Always
 pass the ID you closed: without `<s>` it reopens the newest close of anyone, possibly a session

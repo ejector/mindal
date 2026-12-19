@@ -72,8 +72,9 @@ selects it; with nothing to reopen it does nothing. An agent brings back a sessi
 through the CLI. A reopened session comes back under the same ID, in its workspace at its old place
 in the tree (under its parent when that one is still open, else at the top level; never back into a
 split), with its name, folder, owner and the output it had, then a `── reopened · <date> <time> ──`
-line and a new shell in its folder. When Claude Code ran in it, `claude … --resume <id>` is typed
-at the new shell's first prompt, whatever `restore.enabled` says; no other program is run again.
+line and a new shell in its folder. When Claude Code ran in it (also as its `--exec` program),
+`claude … --resume <id>` is typed at the new shell's first prompt, whatever `restore.enabled`
+says; no other program is run again.
 Helpers closed with it (`Close All`, `--with-helpers`) come back with it in their tree, and helpers
 that moved up a level when it closed alone move back under it. Mindal remembers the newest 20
 closes made in the window and, apart from them, the newest 20 made through the CLI, also across a

@@ -12,7 +12,7 @@ import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from '
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ClosedSession, type ModelState, type Params, type RestoreLine } from './model';
+import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
@@ -287,9 +287,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const jobLines = new Map<SessionId, 'foreground' | 'other'>();
   /**
    * The `claude` line (`claude attach` included) running in each session now, with its folder,
-   * whatever `restore.enabled` and `restore.commands` say: set and cleared as the restore line is
-   * (see `commandStarted`, `lineEnded`), in memory only. A close records it for a reopen
-   * (`reopenLine`).
+   * whatever `restore.enabled` and `restore.commands` say: set as the restore line is (see
+   * `commandStarted`) and cleared at every end of the line but a job stop's (see `lineEnded`), in
+   * memory only. A close records it for a reopen (`reopenLine`).
    */
   const claudeLines = new Map<SessionId, RestoreLine>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
@@ -366,10 +366,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // and so sent `keepMsg`), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
     // resumes it, message and all), or the line was `jobs`/`bg` or `fg` for no such job.
     if (!jobStop && job !== 'other' && !noSuchJob) model.dropKeptMsg(id);
-    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) {
-      model.setRestoreLine(id, null);
-      claudeLines.delete(id);
-    }
+    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);
+    // A reopen happens within the run: a `claude` killed from outside (`KILLED_EXIT_CODES`) is no
+    // longer running, so only a live job (stopped, or left by a job-control line) keeps its line.
+    if (!stopping && job !== 'other' && !noSuchJob && !jobStop) claudeLines.delete(id);
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
@@ -418,17 +418,36 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   });
   /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
   const syntaxOf = (id: SessionId): LineSyntax => (host.get(id)?.shellKind === 'pwsh' ? 'pwsh' : 'posix');
+  /** The quoting of the configured shell, which every reopened session runs. */
+  const shellSyntax = (): LineSyntax => (host.shellKind === 'pwsh' ? 'pwsh' : 'posix');
+  /**
+   * The running `claude` line of an exec session whose program is `claude` (`--exec "claude …"`,
+   * kept as `restore.commands: [claude]` would keep it), with the quoting it is read with: `sh -c`'s
+   * off Windows; on Windows (cmd.exe) the shell's that types its resume line. Null for any other
+   * session, and once the program exited.
+   */
+  const execClaudeLine = (id: SessionId): { line: RestoreLine; syntax: LineSyntax } | null => {
+    const session = model.getSession(id);
+    if (!session || session.mode !== 'exec' || session.exec === null || session.state !== 'running') return null;
+    const syntax: LineSyntax = process.platform === 'win32' ? shellSyntax() : 'posix';
+    const line = keptLine(session.exec, ['claude'], syntax);
+    if (line === null || programOf(line, syntax) !== 'claude') return null;
+    return { line: { line, cwd: session.cwd }, syntax };
+  };
   /**
    * The line a close of the session records for a reopen (`ModelOptions.reopenLine`): its running
    * `claude attach` line as it is; its running `claude` line as its resume line (`claudeResumeLine`:
-   * the prompt left out, so no prompt is saved), only with a Claude id of this run; else none.
+   * the prompt left out, so no prompt is saved), only with a Claude id of this run; else none. The
+   * running `claude` line of an exec session is its program (`execClaudeLine`); the reopened
+   * shell types its resume line.
    * While `restore.enabled` is false the line also loses its `VAR=value` words (`withoutAssignments`):
    * the entry reaches state.json, which then holds no line as typed.
    */
   const reopenLine = (id: SessionId): RestoreLine | null => {
-    const line = claudeLines.get(id);
+    const exec = execClaudeLine(id);
+    const line = exec?.line ?? claudeLines.get(id);
     if (!line) return null;
-    const syntax = syntaxOf(id);
+    const syntax = exec?.syntax ?? syntaxOf(id);
     const saved = (text: string): RestoreLine => ({
       line: model.getSettings().values.restore.enabled ? text : withoutAssignments(text, syntax),
       cwd: line.cwd,
@@ -601,6 +620,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   try {
     if (loaded.kind === 'loaded') {
       const restored = restoreState(loaded.state);
+      const mode = model.getSettings().values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
+      // The user turned restore off: the closed sessions' lines lose their `VAR=value` words too
+      // (a close made while restore was on kept them), so state.json holds no line as typed.
+      if (mode === 'drop' && restored.state.closed) restored.state.closed = closedWithoutAssignments(restored.state.closed, shellSyntax());
       model.load(restored.state);
       // The listed closed sessions keep their history for a reopen.
       const closedIds = (restored.state.closed ?? []).flatMap((entry) => entry.sessions.map((s) => s.id));
@@ -614,8 +637,6 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
           host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
         }
       }
-      const settings = model.getSettings();
-      const mode = settings.values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
       savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, mode);
     } else {
       // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
@@ -1086,7 +1107,8 @@ interface SavedLine {
  * restored now are taken with their Claude ids and stay in the Model until `typeSavedLines` decides
  * about them; every other session's line and Claude id are dropped now (a new shell runs neither; a
  * line typed again reports itself, and a `claude` line its id, through OSC 633 E when it starts).
- * With `drop` (the user turned restore off) every line and id is dropped. With `keep` (false, but the file
+ * With `drop` (the user turned restore off) every line and id is dropped (the closed sessions' lines
+ * only lose their `VAR=value` words: see `closedWithoutAssignments`). With `keep` (false, but the file
  * does not set `restore.enabled: false`: see `restoreTurnedOff`), the restored shells' lines and ids
  * stay as they are, not typed, for a launch whose settings can be read.
  */
@@ -1108,6 +1130,17 @@ function takeSavedLines(
     model.setClaudeSession(id, null);
   }
   return taken;
+}
+
+/**
+ * The list of closed sessions with each line's `VAR=value` words removed (`withoutAssignments`,
+ * read with `syntax`): the lines stay, so a reopen still resumes Claude.
+ */
+function closedWithoutAssignments(closed: readonly ClosedEntry[], syntax: LineSyntax): ClosedEntry[] {
+  return closed.map((entry) => ({
+    ...entry,
+    sessions: entry.sessions.map((s) => (s.restoreLine ? { ...s, restoreLine: { ...s.restoreLine, line: withoutAssignments(s.restoreLine.line, syntax) } } : s)),
+  }));
 }
 
 /**

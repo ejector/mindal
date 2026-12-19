@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { reopenSeparator, startCore, type Core } from '../../src/core/core';
+import { JOB_STOP_EXIT_CODES, reopenSeparator, startCore, type Core } from '../../src/core/core';
 import type { ClosedEntry } from '../../src/core/model';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
 import type { Session, SessionId } from '../../src/core/protocol';
@@ -326,6 +326,81 @@ describe('closed sessions in the core', () => {
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]?.restoreLine).toEqual({ line: `FOO=1 claude --resume ${CLAUDE_ID}`, cwd: s.proj }));
+  });
+
+  it("drops the VAR=value words of the closed sessions' lines at a startup with restore turned off, and still resumes", async () => {
+    const s = dataFolder();
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
+    conversation(s, CLAUDE_ID);
+    const { core: first, ptyOf } = await start(s);
+    const x = await newSession(first, s, 'agent');
+    ptyOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
+    await first.host.get(x.id)!.flush();
+    await first.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    await first.dispatch('session.close', { session: x.id });
+    await quit(first);
+    expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).toContain('sk-ant-hidden');
+
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    const { core: second, ptyOf: ptyOf2 } = await start(s);
+    expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).not.toContain('sk-ant-hidden');
+    expect(savedClosed(s)[0]!.sessions[0]!.restoreLine).toEqual({ line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj });
+
+    await second.dispatch('session.reopen', { session: x.id });
+    await second.whenReopened();
+    expect(ptyOf2(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+  });
+
+  it('records the resume line of an exec session whose program is claude, and the reopened shell types it', async () => {
+    const s = dataFolder();
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const x = await newSession(core, s, 'agent', { exec: 'FOO=1 claude --model opus "fix the secret bug"' });
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    await core.dispatch('session.close', { session: x.id });
+    // Restore is off: the recorded line has no VAR=value words and no prompt (the session's
+    // `exec` field keeps its command as every saved exec session does).
+    await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]?.restoreLine).toEqual({ line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj }));
+
+    const back = (await core.dispatch('session.reopen', { session: x.id })) as Session;
+    expect(back).toMatchObject({ mode: 'shell', exec: null });
+    await core.whenReopened();
+    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+  });
+
+  it('records no exec line without a Claude id of this run, nor for another program', async () => {
+    const s = dataFolder();
+    const { core } = await start(s);
+    const noId = await newSession(core, s, 'no-id', { exec: 'claude' });
+    const other = await newSession(core, s, 'other', { exec: 'npm run dev' });
+    await core.dispatch('session.setBar', { session: other.id, items: [], claudeSession: CLAUDE_ID });
+    await core.dispatch('session.close', { session: noId.id });
+    await core.dispatch('session.close', { session: other.id });
+    expect(core.model.closedEntry({ session: noId.id }).sessions[0]!.restoreLine).toBeUndefined();
+    expect(core.model.closedEntry({ session: other.id }).sessions[0]!.restoreLine).toBeUndefined();
+  });
+
+  it('records no line for a claude killed from outside, but keeps one stopped by the job control', async () => {
+    const s = dataFolder();
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const killed = await newSession(core, s, 'killed');
+    const stopped = await newSession(core, s, 'stopped');
+    const stopCode = [...JOB_STOP_EXIT_CODES][0]!;
+    for (const [x, code] of [
+      [killed, 137],
+      [stopped, stopCode],
+    ] as const) {
+      const pty = ptyOf(x.id);
+      pty.run('claude', s.proj);
+      await core.host.get(x.id)!.flush();
+      await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+      pty.output(`\x1b]133;D;${code};${pty.nonce}\x07\x1b]133;A\x07$ `);
+      await core.host.get(x.id)!.flush();
+      await core.dispatch('session.close', { session: x.id });
+    }
+    expect(core.model.closedEntry({ session: killed.id }).sessions[0]!.restoreLine).toBeUndefined();
+    expect(core.model.closedEntry({ session: stopped.id }).sessions[0]!.restoreLine).toEqual({ line: `claude --resume ${CLAUDE_ID}`, cwd: s.proj });
   });
 
   it('forgets the previous Claude id at a new claude line that restore.commands does not keep', async () => {
