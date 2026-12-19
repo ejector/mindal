@@ -31,6 +31,8 @@ read them and wait for their statuses, which the sidebar shows.
 - Activity line (a session's status message as a dim line under its name in the sidebar; hooks keep the message) plan and decisions: [`docs/plans/2026-12-19-activity-line.md`](docs/plans/2026-12-19-activity-line.md)
 - Close with helpers (closing a session with its child sessions: the window's three-button question, `session close --with-helpers`) plan and decisions: [`docs/plans/2026-12-19-close-with-helpers.md`](docs/plans/2026-12-19-close-with-helpers.md)
 - Reopen a closed session (Reopen Closed Session, ⌘⇧T / Ctrl+Alt+Shift+T, `mindal session reopen`: the list of closes, histories kept at a close, the Claude resume) plan and decisions: [`docs/plans/2026-12-19-reopen-session.md`](docs/plans/2026-12-19-reopen-session.md)
+- Join open sessions into a split (`mindal session join <s> --split-of <t>`, the sidebar's Split
+  With submenu) plan and decisions: [`docs/plans/2026-12-19-join-split.md`](docs/plans/2026-12-19-join-split.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -189,8 +191,8 @@ src/
                         menu-model.ts (the page menu's state, no DOM),
                         app-settings.ts (the app settings' CSS variables and message, the
                         terminal zoom `TerminalZoom`, no DOM),
-                        context-menu.ts (the sidebar's context menu items, the Claude sessions
-                        submenu and the popup's state, no DOM),
+                        context-menu.ts (the sidebar's context menu items, the Split With and
+                        Claude sessions submenus and the popup's state, no DOM),
                         popup-menu.ts (the page-drawn context menu's DOM),
                         drag-order.ts (where a dragged sidebar row lands: the final position
                         among siblings, no DOM),
@@ -198,7 +200,7 @@ src/
                         row's status, ancestors, descendants; no DOM),
                         split-layout.ts (the panes a selection shows, next/previous pane, the
                         pane after a close, widths after a divider drag, the sidebar's split
-                        numbers; no DOM),
+                        numbers, Split With's candidates and which session joins; no DOM),
                         menu-list.ts (a menu list's DOM: rows, keys, focus; shared by
                         title-bar.ts and popup-menu.ts),
                         sidebar-width.ts (the sidebar's width limits and saved value,
@@ -317,7 +319,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   relaunch on the same data folder (`launchApp({ dataDir })`); the focused pane is the one whose
   `.pane` holds `document.activeElement`. The focused pane's outline is a pseudo-element: read it
   with `getComputedStyle(pane, '::after')`; the sidebar's marks are `.split-mark` in a row and
-  the shown split's rows carry `.in-shown-split`.
+  the shown split's rows carry `.in-shown-split`. Split With is opened by a click on its submenu
+  row (`.menu-entry.menu-submenu` with that text) and picked in `#context-submenu-list` by the
+  item's `data-id` (`splitWith:<session id>`); a disabled row (`aria-disabled`) needs
+  `click({ force: true })`. Where a test picks the Claude Sessions row of a session's menu, it
+  filters the submenu rows by text (a session's menu has two). Joins from the CLI are `mindal
+  session join`.
 - Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`

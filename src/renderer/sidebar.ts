@@ -46,10 +46,11 @@ import {
   claudeSubmenu,
   fillClaudeSubmenu,
   sessionMenu,
+  splitWithPick,
   type ReplaceableMenu,
 } from './context-menu';
 import { isRenameKey } from './shortcuts';
-import { splitNumbers } from './split-layout';
+import { joinCandidates, splitNumbers, splitOf } from './split-layout';
 import type { AppState } from './state';
 import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
 
@@ -66,6 +67,11 @@ export interface SidebarActions {
   splitSession(id: SessionId): void;
   /** Takes the session out of its split (it keeps running). */
   unsplitSession(id: SessionId): void;
+  /**
+   * Split With: shows session `withSession` beside `id` (one joins the other's split, `menuJoin`),
+   * then selects `id` and focuses its pane.
+   */
+  joinFromMenu(id: SessionId, withSession: SessionId): void;
   closeWorkspace(id: WorkspaceId): void;
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
@@ -604,6 +610,14 @@ export class Sidebar {
     });
   }
 
+  /** A session row's menu: Split With lists its workspace's sessions not in its split, in sidebar order. */
+  private sessionMenuFor(id: SessionId): PageMenuItem[] {
+    const session = this.state.session(id);
+    const splits = session ? (this.state.workspace(session.workspace)?.splits ?? []) : [];
+    const candidates = session ? joinCandidates(this.state.sessionsOf(session.workspace), splits, id) : [];
+    return sessionMenu(splitOf(splits, id) !== undefined, candidates);
+  }
+
   private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
     const exists = (): boolean => (kind === 'session' ? !!this.state.session(id) : !!this.state.workspace(id));
     if (this.editing || !exists()) return;
@@ -616,7 +630,7 @@ export class Sidebar {
     try {
       // The menu opens with `Loading…` in its Claude Sessions submenu; main's rows replace it
       // whenever they arrive while it is open.
-      const base = kind === 'session' ? sessionMenu(this.state.splitOf(id) !== undefined) : WORKSPACE_MENU;
+      const base = kind === 'session' ? this.sessionMenuFor(id) : WORKSPACE_MENU;
       const claude = claudeSubmenu(null, Date.now());
       const submenu = base.length + claude.findIndex((item) => item.kind === 'submenu');
       const menu = this.actions.contextMenu([...base, ...claude], x, y);
@@ -631,6 +645,11 @@ export class Sidebar {
     }
     // An agent may have closed the item while the menu was open: its items have nothing to act on.
     if (!exists()) return;
+    const splitWith = splitWithPick(picked);
+    if (splitWith !== null) {
+      this.actions.joinFromMenu(id, splitWith);
+      return;
+    }
     const claude = claudePick(picked);
     if (claude !== null) {
       void this.actions.resumeClaude(target, claude).catch(() => {});

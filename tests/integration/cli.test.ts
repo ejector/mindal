@@ -298,6 +298,87 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'close', other.id]);
   });
 
+  it('joins open sessions into a split with session join', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'join-ws', '--cwd', home]);
+    const make = (name: string, extra: string[] = []) => json<Session>(['session', 'new', '--workspace', ws.id, '--name', name, ...extra]);
+    const a = await make('a');
+    const b = await make('b');
+    const c = await make('c');
+    const d = await make('d');
+    const e = await make('e', ['--parent', 'a']);
+    const listed = () => json<Session[]>(['session', 'list', '--workspace', 'join-ws']);
+    const splits = async () => (await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === ws.id)!.splits;
+    const order = async () => (await listed()).map((s) => s.name);
+    const rowsBefore = await listed();
+
+    // Two lone sessions make a new split [a, b] with equal widths; the plain output is empty.
+    expect(await ok(['session', 'join', b.id, '--split-of', a.id])).toBe('');
+    const first = await splits();
+    expect(first).toEqual([{ id: expect.stringMatching(/^sp_[a-z0-9]+$/), sessions: [a.id, b.id], sizes: [0.5, 0.5] }]);
+    const sp = first[0]!.id;
+    expect((await listed()).filter((s) => s.split !== null).map((s) => [s.name, s.split, s.splitPlace])).toEqual([
+      ['a', sp, 1],
+      ['b', sp, 2],
+    ]);
+
+    // By name with --workspace, into a split: right after the target, widths equal; --json prints
+    // the joined session with its split fields.
+    expect(await json<Session>(['session', 'join', 'c', '--split-of', 'a', '--workspace', 'join-ws'])).toMatchObject({
+      id: c.id,
+      split: sp,
+      splitPlace: 2,
+    });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id], sizes: [1 / 3, 1 / 3, 1 / 3] }]);
+
+    // A session in another split leaves it; a split left with one session ends. A --split-of name
+    // is looked up in the session's own workspace when the session is an ID.
+    await ok(['session', 'join', e.id, '--split-of', d.id]);
+    const de = (await splits()).find((x) => x.id !== sp)!;
+    expect(de.sessions).toEqual([d.id, e.id]);
+    expect(await json<Session>(['session', 'join', d.id, '--split-of', 'b'])).toMatchObject({ split: sp, splitPlace: 4 });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id, d.id], sizes: [0.25, 0.25, 0.25, 0.25] }]);
+    expect((await listed()).find((s) => s.id === e.id)).toMatchObject({ split: null, splitPlace: null });
+
+    // Already in the target's split: nothing changes, no error.
+    expect(await json<Session>(['session', 'join', b.id, '--split-of', a.id])).toMatchObject({ id: b.id, split: sp, splitPlace: 3 });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id, d.id], sizes: [0.25, 0.25, 0.25, 0.25] }]);
+
+    // Only splits changed: the rows, parents, owners and locks are as they were.
+    const pick = (list: Session[]) => list.map((s) => ({ id: s.id, parent: s.parent, owner: s.owner, userInput: s.userInput }));
+    expect(pick(await listed())).toEqual(pick(rowsBefore));
+    expect(await order()).toEqual(['a', 'e', 'b', 'c', 'd']);
+
+    // Errors: --split-of missing or empty exits 2, the same session 2, a session of another
+    // workspace 2 (in the option's wording), an unknown target or session 3; nothing changes.
+    expect(await jsonError(['session', 'join', b.id])).toMatchObject({ exit: 2, message: 'Missing option --split-of <s>' });
+    expect(await jsonError(['session', 'join', b.id, '--split-of', ''])).toMatchObject({ exit: 2, message: '--split-of needs a session' });
+    expect(await jsonError(['session', 'join', b.id, '--split-of', ' '])).toMatchObject({ exit: 2, message: '--split-of needs a session' });
+    expect(await jsonError(['session', 'join', a.id, '--split-of', a.id])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: 'A session cannot join its own split',
+    });
+    const other = await json<Workspace>(['workspace', 'new', 'join-other', '--cwd', home]);
+    const foreign = await json<Session>(['session', 'new', '--workspace', other.id]);
+    expect(await jsonError(['session', 'join', e.id, '--split-of', foreign.id])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: `--split-of names a session of another workspace: ${foreign.id}`,
+    });
+    const plain = await cli(['session', 'join', foreign.id, '--split-of', a.id]);
+    expect(plain).toMatchObject({ code: 2, stdout: '' });
+    expect(plain.stderr).toContain(`--split-of names a session of another workspace: ${a.id}`);
+    expect(await jsonError(['session', 'join', e.id, '--split-of', 'none'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['session', 'join', 'none', '--split-of', 'a', '--workspace', 'join-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id, d.id], sizes: [0.25, 0.25, 0.25, 0.25] }]);
+    expect((await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === other.id)!.splits).toEqual([]);
+
+    // The help says what it does.
+    expect(await ok(['session', 'join', '--help'])).toMatch(/--split-of <s>\s+join the split of this session, right after it/);
+    await ok(['workspace', 'close', ws.id]);
+    await ok(['workspace', 'close', other.id]);
+  });
+
   it("places a --split-of session of a child under the child's parent, owned by that parent", async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'split-child-ws', '--cwd', home]);
     const lead = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'lead']);
@@ -816,6 +897,7 @@ describe('mindal CLI without a running Mindal', () => {
     ['session', 'rename', 's_abcd', 'y'],
     ['session', 'close', 's_abcd'],
     ['session', 'unsplit', 's_abcd'],
+    ['session', 'join', 's_abcd', '--split-of', 's_efgh'],
     ['session', 'reopen'],
     ['session', 'reopen', 's_abcd'],
     ['status', 'set', 's_abcd', 'done'],
@@ -981,6 +1063,10 @@ describe('mindal CLI without a running Mindal', () => {
     expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
     expect(await cli(['session', 'new', '--workspace', 'x', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
     expect((await cli(['session', 'unsplit'], { env })).code).toBe(2);
+    expect(await cli(['session', 'join', 's_abcd'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Missing option --split-of <s>') });
+    expect(await cli(['session', 'join', 's_abcd', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect(await cli(['session', 'join', 's_abcd', '--split-of', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect((await cli(['session', 'join', '--split-of', 's_abcd'], { env })).code).toBe(2);
     expect(await cli(['session', 'reopen', 'worker'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('not a name') });
     expect((await cli(['nope'], { env })).code).toBe(2);
   });

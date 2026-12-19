@@ -9,7 +9,10 @@
 // blocked until it is focused; a sidebar drag refits every shown pane while it goes on. The user's
 // split commands: Cmd+\ (Ctrl+Shift+5) opens a focused pane in the session's folder, the pane keys
 // move the focus (wrapping), Alt+Right reaches the program when no split is shown, and the
-// sidebar's context menu splits a session and moves one out of its split. An agent's
+// sidebar's context menu splits a session and moves one out of its split, and its Split With
+// submenu joins an open session (the picked one joins the row's split, or a lone row session joins
+// the picked one's split), selecting and focusing the row's session; `session join` from the CLI
+// changes the view only for the shown split, and a joined split survives a relaunch. An agent's
 // `--split-of` lands in the sidebar where Cmd+\ on the same session lands: unlocked on a
 // top-level session, owned by the parent and locked on a child. The sidebar marks each split's
 // sessions with the split's number and highlights the shown split's rows; the focused pane of a
@@ -489,7 +492,7 @@ test("the sidebar's context menu splits a session and moves one out of its split
   const shell = await readySelectedSession(launched);
 
   // Split Session: a focused pane right of it.
-  await pickFromRowMenu(window, shell, 'Split Session', ['Rename…', 'Split Session', 'Close Session', 'Claude Sessions']);
+  await pickFromRowMenu(window, shell, 'Split Session', ['Rename…', 'Split Session', 'Split With', 'Close Session', 'Claude Sessions']);
   await expect.poll(async () => (await shownPanes(window)).length).toBe(2);
   const split = (await shownPanes(window))[1]!;
   await expect.poll(() => selectedSession(window)).toBe(split);
@@ -498,7 +501,7 @@ test("the sidebar's context menu splits a session and moves one out of its split
   await expect.poll(() => shownPanes(window)).toEqual([shell, split, b.id]);
 
   // Move Out of Split on the selected session: it shows alone, focused; the rest stays a split.
-  await pickFromRowMenu(window, split, 'Move Out of Split', ['Rename…', 'Split Session', 'Move Out of Split', 'Close Session', 'Claude Sessions']);
+  await pickFromRowMenu(window, split, 'Move Out of Split', ['Rename…', 'Split Session', 'Split With', 'Move Out of Split', 'Close Session', 'Claude Sessions']);
   await expect.poll(() => shownPanes(window)).toEqual([split]);
   expect(await selectedSession(window)).toBe(split);
   await expect.poll(() => focusedPane(window)).toBe(split);
@@ -512,6 +515,184 @@ test("the sidebar's context menu splits a session and moves one out of its split
   await expect.poll(() => shownPanes(window)).toEqual([shell]);
   expect(await selectedSession(window)).toBe(shell);
   await expect(window.locator('.split-sash')).toHaveCount(0);
+});
+
+/** The Split With submenu's labels on a session's row (the menu is left open). */
+async function splitWithLabels(window: Page, session: string): Promise<string[]> {
+  await rowOf(window, session).locator('.session-name').click({ button: 'right' });
+  await expect(contextMenu(window)).toBeVisible();
+  await contextMenu(window).locator('.menu-entry.menu-submenu', { hasText: 'Split With' }).click();
+  await expect(window.locator('#context-submenu-list')).toBeVisible();
+  return window.locator('#context-submenu-list .menu-label').allTextContents();
+}
+
+/** Right-click on a session's row → Split With → the session `pick`. */
+async function splitWith(window: Page, session: string, pick: string, screenshotName?: string): Promise<void> {
+  await splitWithLabels(window, session);
+  const item = window.locator(`#context-submenu-list .menu-entry[data-id="splitWith:${pick}"]`);
+  await item.hover();
+  if (screenshotName) await screenshot(window, screenshotName);
+  await item.click();
+  await expect(contextMenu(window)).toHaveCount(0);
+}
+
+/** The sidebar's session rows (IDs) in order. */
+function rowIds(window: Page): Promise<string[]> {
+  return window.locator('.session').evaluateAll((list) => list.map((row) => (row as HTMLElement).dataset.id ?? ''));
+}
+
+/** Whether the panes' widths are equal (within 2 CSS px). */
+async function equalWidths(window: Page): Promise<boolean> {
+  const widths = await paneWidths(window);
+  return widths.length > 1 && widths.every((w) => Math.abs(w - widths[0]!) <= 2);
+}
+
+test("Split With in the sidebar's context menu shows an open session beside the row's session, which is selected and focused", async () => {
+  launched = await launchApp({ env: { MINDAL_TEST_PAGE_MENU: '1' } });
+  const { window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const a = await newSession(dataDir, 'a');
+  const b = await newSession(dataDir, 'b');
+  const c = await newSession(dataDir, 'c');
+  await expect.poll(() => rowIds(window)).toEqual([shell, a.id, b.id, c.id]);
+  const order = await rowIds(window);
+  const mark = (id: string) => rowOf(window, id).locator('.split-mark');
+
+  // A → Split With → B: the other sessions of the workspace in sidebar order; B joins A's split.
+  expect(await splitWithLabels(window, a.id)).toEqual(['shell', 'b', 'c']);
+  await window.keyboard.press('Escape');
+  await window.keyboard.press('Escape');
+  await expect(contextMenu(window)).toHaveCount(0);
+  await splitWith(window, a.id, b.id, 'split-with-menu');
+  await expect.poll(() => shownPanes(window)).toEqual([a.id, b.id]);
+  await expect.poll(() => selectedSession(window)).toBe(a.id);
+  await expect.poll(() => focusedPane(window)).toBe(a.id);
+  await expect.poll(() => equalWidths(window)).toBe(true);
+  const listed = await sessions(dataDir);
+  const split = listed.find((s) => s.id === a.id)!.split;
+  expect(split).toMatch(/^sp_/);
+  expect(listed.find((s) => s.id === a.id)).toMatchObject({ split, splitPlace: 1 });
+  expect(listed.find((s) => s.id === b.id)).toMatchObject({ split, splitPlace: 2 });
+  // The rows keep their order; the sidebar marks both as one split.
+  expect(await rowIds(window)).toEqual(order);
+  for (const id of [a.id, b.id]) {
+    await expect(mark(id)).toHaveText('1');
+    await expect(rowOf(window, id)).toHaveClass(/in-shown-split/);
+  }
+  await expect(mark(shell)).toBeHidden();
+  await window.mouse.move(0, 0);
+  await screenshot(window, 'split-with-joined');
+
+  // A's menu no longer offers B, already in its split.
+  expect(await splitWithLabels(window, a.id)).toEqual(['shell', 'c']);
+  await window.keyboard.press('Escape');
+  await window.keyboard.press('Escape');
+
+  // The lone shell → Split With → A (in [A, B]): shell joins A's split right after A, so [A, B]
+  // stays whole; shell is selected and focused.
+  await splitWith(window, shell, a.id);
+  await expect.poll(() => shownPanes(window)).toEqual([a.id, shell, b.id]);
+  await expect.poll(() => selectedSession(window)).toBe(shell);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  await expect.poll(() => equalWidths(window)).toBe(true);
+  expect(await rowIds(window)).toEqual(order);
+  for (const id of [shell, a.id, b.id]) await expect(mark(id)).toHaveText('1');
+  await expect(mark(c.id)).toBeHidden();
+  // The shown pane takes the keyboard.
+  await window.keyboard.type('echo typed-after-join');
+  await window.keyboard.press('Enter');
+  await expectTerminalText(window, shell, /^typed-after-join$/m);
+  await window.mouse.move(0, 0);
+  await screenshot(window, 'split-with-lone-joins');
+
+  // C → Split With → B (in a split, C in none): C joins B's split right after B. The pick opens
+  // C as a click does: its blocked status is reset to idle.
+  const blocked = await mindal(dataDir, ['status', 'set', c.id, 'blocked']);
+  expect(blocked.code, blocked.stderr).toBe(0);
+  await expect.poll(async () => (await sessions(dataDir)).find((s) => s.id === c.id)?.status.state).toBe('blocked');
+  await splitWith(window, c.id, b.id);
+  await expect.poll(() => shownPanes(window)).toEqual([a.id, shell, b.id, c.id]);
+  await expect.poll(() => selectedSession(window)).toBe(c.id);
+  await expect.poll(() => focusedPane(window)).toBe(c.id);
+  await expect.poll(async () => (await sessions(dataDir)).find((s) => s.id === c.id)?.status.state).toBe('idle');
+  // Every session is in C's split now: Split With has nothing to list and is disabled (that a
+  // disabled row opens no submenu is checked by context-menu.test.ts).
+  await rowOf(window, c.id).locator('.session-name').click({ button: 'right' });
+  const row = contextMenu(window).locator('.menu-entry.menu-submenu', { hasText: 'Split With' });
+  await expect(row).toHaveClass(/disabled/);
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
+  await window.keyboard.press('Escape');
+  await expect(contextMenu(window)).toHaveCount(0);
+});
+
+test('`session join` from the CLI changes the view only for the shown split; a joined split survives a relaunch', async () => {
+  const dataDir = tempDir('mindal-e2e-split-join-');
+  extraDirs.push(dataDir);
+  launched = await launchApp({ dataDir });
+  const { window } = launched;
+  const shell = await readySelectedSession(launched);
+  const a = await newSession(dataDir, 'a');
+  const b = await newSession(dataDir, 'b');
+  const c = await newSession(dataDir, 'c');
+  await expect.poll(() => rowIds(window)).toEqual([shell, a.id, b.id, c.id]);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  const mark = (id: string) => rowOf(window, id).locator('.split-mark');
+
+  // Two sessions the user does not look at: the sidebar marks them, the view and selection stay.
+  expect(await mindal(dataDir, ['session', 'join', 'b', '--split-of', 'a', '--workspace', 'default'])).toEqual({ code: 0, stdout: '', stderr: '' });
+  for (const id of [a.id, b.id]) await expect(mark(id)).toHaveText('1');
+  expect(await shownPanes(window)).toEqual([shell]);
+  expect(await selectedSession(window)).toBe(shell);
+  expect(await focusedPane(window)).toBe(shell);
+  await expect(window.locator('.split-sash')).toHaveCount(0);
+
+  // Into the selected session's split: the new pane shows beside it at once; selection and focus stay.
+  const joined = await mindalJson<Session>(dataDir, ['session', 'join', c.id, '--split-of', shell]);
+  expect(joined).toMatchObject({ id: c.id, splitPlace: 2 });
+  await expect.poll(() => shownPanes(window)).toEqual([shell, c.id]);
+  expect(await selectedSession(window)).toBe(shell);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  await expect.poll(() => equalWidths(window)).toBe(true);
+
+  // A leaves [A, B] for the shown split, right after shell: [A, B] ends, B is shown in no split.
+  expect((await mindal(dataDir, ['session', 'join', a.id, '--split-of', shell])).code).toBe(0);
+  await expect.poll(() => shownPanes(window)).toEqual([shell, a.id, c.id]);
+  await expect.poll(() => equalWidths(window)).toBe(true);
+  await expect(mark(b.id)).toBeHidden();
+  expect((await sessions(dataDir)).find((s) => s.id === b.id)).toMatchObject({ split: null, splitPlace: null });
+  expect(await selectedSession(window)).toBe(shell);
+  expect(await rowIds(window)).toEqual([shell, a.id, b.id, c.id]);
+  await window.mouse.move(0, 0);
+  await screenshot(window, 'split-join-cli');
+
+  // C leaves the shown split for B: its pane goes at once; shell stays selected and focused.
+  expect((await mindal(dataDir, ['session', 'join', c.id, '--split-of', b.id])).code).toBe(0);
+  await expect.poll(() => shownPanes(window)).toEqual([shell, a.id]);
+  await expect.poll(() => equalWidths(window)).toBe(true);
+  expect(await selectedSession(window)).toBe(shell);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  // [B, C] is the workspace's second split: the sidebar marks it apart from [shell, A].
+  for (const id of [shell, a.id]) await expect(mark(id)).toHaveText('1');
+  for (const id of [b.id, c.id]) await expect(mark(id)).toHaveText('2');
+
+  // The selected shell moves into [B, C], right after B: [shell, A] ends, the view follows shell,
+  // which stays selected and focused.
+  expect((await mindal(dataDir, ['session', 'join', shell, '--split-of', b.id])).code).toBe(0);
+  await expect.poll(() => shownPanes(window)).toEqual([b.id, shell, c.id]);
+  await expect.poll(() => equalWidths(window)).toBe(true);
+  expect(await selectedSession(window)).toBe(shell);
+  await expect.poll(() => focusedPane(window)).toBe(shell);
+  await expect(mark(a.id)).toBeHidden();
+  for (const id of [shell, b.id, c.id]) await expect(mark(id)).toHaveText('1');
+  expect((await sessions(dataDir)).find((s) => s.id === a.id)).toMatchObject({ split: null, splitPlace: null });
+  expect(await rowIds(window)).toEqual([shell, a.id, b.id, c.id]);
+
+  // A relaunch shows the joined split again.
+  await launched.close(); // the data folder stays: it was given to launchApp
+  launched = await launchApp({ dataDir });
+  await readySelectedSession(launched);
+  await expect.poll(() => shownPanes(launched!.window)).toEqual([b.id, shell, c.id]);
+  await screenshot(launched.window, 'split-join-relaunch');
 });
 
 test("an agent's --split-of lands where Cmd+\\ on the same session lands: unlocked at the top level, under the parent and locked on a child", async () => {

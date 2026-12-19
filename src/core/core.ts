@@ -1362,6 +1362,7 @@ function createDispatch(
     'session.reopen': (p) => reopen(p),
     'session.fold': (p) => model.foldSession(p),
     'session.unsplit': (p) => model.unsplitSession(p),
+    'session.join': (p) => model.joinSession(p),
     'split.resize': (p) => model.resizeSplit(p),
     // The window selects the session (and shows itself when hidden); run-core has no window.
     'session.select': (p) => {

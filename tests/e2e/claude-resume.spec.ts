@@ -139,7 +139,8 @@ async function prepare({
 
 const contextMenu = (window: Page) => window.locator('.context-menu');
 const submenu = (window: Page) => window.locator('#context-submenu-list');
-const submenuRow = (window: Page) => contextMenu(window).locator('.menu-entry.menu-submenu');
+/** The Claude Sessions row (a session's menu also has the Split With submenu row). */
+const submenuRow = (window: Page) => contextMenu(window).locator('.menu-entry.menu-submenu', { hasText: 'Claude Sessions' });
 const submenuLabels = (window: Page) => submenu(window).locator('.menu-label').allTextContents();
 
 async function rightClickWorkspace(window: Page, name: string): Promise<void> {
