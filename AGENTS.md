@@ -33,6 +33,9 @@ read them and wait for their statuses, which the sidebar shows.
 - Reopen a closed session (Reopen Closed Session, ⌘⇧T / Ctrl+Alt+Shift+T, `mindal session reopen`: the list of closes, histories kept at a close, the Claude resume) plan and decisions: [`docs/plans/2026-12-19-reopen-session.md`](docs/plans/2026-12-19-reopen-session.md)
 - Join open sessions into a split (`mindal session join <s> --split-of <t>`, the sidebar's Split
   With submenu) plan and decisions: [`docs/plans/2026-12-19-join-split.md`](docs/plans/2026-12-19-join-split.md)
+- Codex statuses (`mindal setup codex`: Codex hooks in `$CODEX_HOME/hooks.json`, the event mapping,
+  the trust step, the nested-agent guard counting Codex) plan and decisions:
+  [`docs/plans/2026-12-19-codex-status.md`](docs/plans/2026-12-19-codex-status.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
