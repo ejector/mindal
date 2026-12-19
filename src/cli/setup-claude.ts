@@ -276,7 +276,7 @@ export function mergeHooks(settings: Record<string, unknown>, shim: string): Rec
  * The file to write for `path`: the end of its symlink chain when it is a symlink (whether or not
  * that target exists), else `path` itself.
  */
-function writeTarget(path: string): string {
+export function writeTarget(path: string): string {
   let current = path;
   for (let hops = 0; hops < 40; hops++) {
     let link: string;
@@ -292,7 +292,8 @@ function writeTarget(path: string): string {
   throw new SettingsError(`${path}: too many levels of symbolic links`);
 }
 
-function readIfExists(path: string): string | null {
+/** A file's text, or null when it does not exist. */
+export function readIfExists(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
   } catch (error) {

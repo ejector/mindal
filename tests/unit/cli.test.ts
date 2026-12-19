@@ -207,6 +207,7 @@ describe('parseArgs', () => {
       'settings set',
       'skill show',
       'setup claude',
+      'setup codex',
     ]);
   });
 
@@ -552,6 +553,21 @@ describe('runCli without a server', () => {
     const result = await run(['setup', 'claude'], { MINDAL_DATA_DIR: join(root, 'empty'), CLAUDE_CONFIG_DIR: config });
     expect(result.code).toBe(1);
     expect(result.stderr).toMatch(/^mindal: .*settings\.json is not valid JSON/);
+  });
+
+  it('runs setup codex without Mindal and fails with exit 1 for a hooks.json it cannot merge', async () => {
+    const codex = join(root, 'codex-home');
+    const env = { MINDAL_DATA_DIR: join(root, 'empty'), CODEX_HOME: codex };
+    const setup = await run(['setup', 'codex'], env);
+    expect(setup).toMatchObject({ code: 0, stderr: '' });
+    expect(setup.stdout).toContain(`Installed Mindal's status hooks into Codex (${codex})`);
+    expect(JSON.parse((await run(['setup', 'codex', '--json'], env)).stdout)).toMatchObject({ installed: true, changed: false, codexHome: codex });
+    const bad = join(root, 'codex-bad');
+    mkdirSync(bad, { recursive: true });
+    writeFileSync(join(bad, 'hooks.json'), '{"hooks": []}');
+    const result = await run(['setup', 'codex'], { MINDAL_DATA_DIR: join(root, 'empty'), CODEX_HOME: bad });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^mindal: "hooks" in hooks\.json is not an object .*nothing was changed/);
   });
 
   it('prints the skill with the rules agents need', async () => {

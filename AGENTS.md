@@ -217,7 +217,9 @@ src/
                         lock-line.ts, session-bar.ts (a pane's session bar under its
                         terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
-                        setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
+                        setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
+                        setup-codex.ts (`mindal setup codex`: Codex's status hooks in
+                        `<codex home>/hooks.json`), hook-guard.ts
                         (`status set --hook`: the nested-agent check (claude or codex) over `ps`), report-target.ts (which
                         sessions a hook or status line report goes to: background routing,
                         stale run ids), claude-plan.ts
@@ -289,6 +291,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   name); keep a shell between two fake `claude` processes, or they count as one. Fake attach
   clients are a Node script named `claude`, run as `claude attach <id>` (ps shows
   `<node> …/claude attach <id>`).
+- `setup codex` tests always set `CODEX_HOME` to a temp folder (`setupCodex` and `runCli` read it
+  from the env they are given; `core.cli` of `startRunCore()` gets it as an extra variable). Codex
+  hook commands are tested as Codex runs them (`tests/integration/codex-hooks.test.ts`): read back
+  from the `hooks.json` that `setupCodex` wrote, run by `/bin/sh -c` with Codex's hook JSON on
+  stdin as a child of a fake `codex` (a symlink to `/bin/bash` named `codex` running a script, so
+  the shell is not exec'd away), with `claudeEnv()`. An agent directly under a native `codex`
+  starts a new run: put a fake `codex` directly over another agent only where the test means two
+  runs.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`

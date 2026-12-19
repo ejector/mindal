@@ -23,6 +23,7 @@ import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotR
 import { claudeSessionOf, routeReport } from './report-target';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
+import { setupCodex } from './setup-codex';
 import skillText from './skill.md?raw';
 
 export const EXIT = { ok: 0, error: 1, usage: 2, notFound: 3, notRunning: 4 } as const;
@@ -1065,6 +1066,30 @@ export const COMMANDS: Command[] = [
     options: [],
     run: async (ctx) => {
       const result = await setupClaude({ env: ctx.env, cwd: ctx.cwd });
+      return { json: result, text: result.message };
+    },
+  },
+  {
+    noun: 'setup',
+    verb: 'codex',
+    summary: "Install Mindal's status hooks into Codex",
+    details: [
+      'Adds status hooks to <codex home>/hooks.json, so Codex sessions in Mindal report their',
+      'status: UserPromptSubmit, PreToolUse and PostToolUse → working, PermissionRequest →',
+      'blocked, Stop → done, Interrupt (Esc in a turn) and SessionEnd → idle. The hooks are',
+      'silent and do nothing outside a Mindal session.',
+      '<codex home> is $CODEX_HOME or ~/.codex. The other hooks and keys of hooks.json stay where',
+      'they are (the original is copied once to hooks.json.mindal-backup); config.toml and its',
+      '`notify` are never changed.',
+      'Codex runs new or changed hooks only after you trust them: start codex, open /hooks and',
+      "trust Mindal's hooks (again after their command changes, e.g. another shim path).",
+      'Running it again changes nothing. Works without a running Mindal; run it from a Mindal',
+      'session, so the hooks name the shim of the Mindal you use.',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const result = await setupCodex({ env: ctx.env, cwd: ctx.cwd });
       return { json: result, text: result.message };
     },
   },
