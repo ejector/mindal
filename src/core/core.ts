@@ -36,6 +36,11 @@ export const SNAPSHOT_INTERVAL_MS = 30_000;
 export const RESTARTED_EXITED_LINE = 'Session exited: the app was restarted';
 /** Changes to `settings.yaml` are read this long after the last one (an editor's save is several events). */
 export const SETTINGS_DEBOUNCE_MS = 100;
+/**
+ * A shell choice's resolution (a PATH walk) is reused this long; a shell installed or removed since
+ * is seen after it (or at once after a read of `settings.yaml`).
+ */
+export const SHELL_CACHE_MS = 5_000;
 /** Sessions a routed background report was applied to are checked this often for a command that ended without OSC 133 marks. */
 export const ROUTED_CHECK_MS = 2_000;
 /**
@@ -236,13 +241,21 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   /** The login environment once captured (null before, and when the capture failed): a shell's bare name is looked up on its PATH. */
   let loginEnvValue: Env | null = null;
   let loginEnvSettled = false;
+  /**
+   * Shell choices resolved lately (`resolveChoice`), by their trimmed value: a lookup walks the
+   * PATH's folders with synchronous file checks on main's event loop. Cleared when the login env
+   * is captured and at each read of `settings.yaml`; an entry is used for `SHELL_CACHE_MS`.
+   */
+  const shellCache = new Map<string, { spec: ShellSpec | null; at: number }>();
   const loginEnvReady: Promise<void> = Promise.resolve(loginEnv).then(
     (env) => {
       loginEnvValue = env;
       loginEnvSettled = true;
+      shellCache.clear();
     },
     () => {
       loginEnvSettled = true;
+      shellCache.clear();
     },
   );
   const resolveClaudeConfigDir = async (): Promise<string> => {
@@ -419,9 +432,24 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   let restoreOff = false;
   const shellOverride = options.shellOverride ? parseShellOverride(options.shellOverride) : undefined;
   const platform = options.host?.platform ?? process.platform;
-  /** Resolves a shell choice now, with the login env's PATH when it is captured (`resolveShellChoice`). */
   const choiceLookup = (): ShellChoiceLookup => ({ platform, env: options.shellEnv ?? process.env, loginEnv: loginEnvValue, override: shellOverride });
-  const resolveChoice = (value: string): ShellSpec | null => resolveShellChoice(value, choiceLookup());
+  /**
+   * Resolves a shell choice, with the login env's PATH when it is captured (`resolveShellChoice`):
+   * from `shellCache` when it was resolved less than `SHELL_CACHE_MS` ago, except a choice found
+   * missing when `fresh` (`session.create`'s check sees a shell installed just before).
+   */
+  const resolveChoice = (value: string, fresh = false): ShellSpec | null => {
+    const key = value.trim();
+    const now = performance.now();
+    const cached = shellCache.get(key);
+    let spec: ShellSpec | null;
+    if (cached && now - cached.at < SHELL_CACHE_MS && !(fresh && cached.spec === null)) spec = cached.spec;
+    else {
+      spec = resolveShellChoice(value, choiceLookup());
+      shellCache.set(key, { spec, at: now });
+    }
+    return spec && { file: spec.file, args: [...spec.args] };
+  };
   /**
    * The shell a choice starts now: the shell it names, else the default shell with Mindal's line
    * saying so (a path that does not exist, a choice not installed or not on this OS).
@@ -430,7 +458,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const shell = resolveChoice(value);
     if (shell) return { shell, notice: null };
     return {
-      shell: defaultShellChoice(choiceLookup()),
+      shell: resolveChoice('default') ?? defaultShellChoice(choiceLookup()),
       notice: `mindal: shell not found: ${value.trim()}; started the default shell\r\n`,
     };
   };
@@ -447,7 +475,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   /** A shell given to `session.create`, resolved (null: not found), after the login env when it needs it. */
   const findShell = async (value: string): Promise<ShellSpec | null> => {
     if (waitsForLoginEnv(value)) await loginEnvReady;
-    return resolveChoice(value);
+    return resolveChoice(value, true);
   };
   const host = new SessionHost({
     ...options.host,
@@ -704,6 +732,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // Each read resolves the theme and watches the theme file it names.
   const applySettings = (): void => {
     const read = readSettingsChoice(dataDir);
+    // A shell installed or removed before an edit of the settings is seen by the next session.
+    shellCache.clear();
     const state = read.state;
     restoreOff = read.restoreOff;
     terminalTheme = state.terminalTheme;

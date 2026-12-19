@@ -127,10 +127,10 @@ describe('resolveShellChoice', () => {
     expect(resolveShellChoice('fish', lookup)).toEqual({ file: '/a/fish', args: ['-l'] });
   });
 
-  it('pwsh: on the PATH (macOS/Linux: the login PATH first), with -NoLogo; null when not installed', () => {
+  it('pwsh: on the PATH (macOS/Linux: the login PATH first, a login shell), with -NoLogo; null when not installed', () => {
     const paths = { LOGIN: { pwsh: '/opt/homebrew/bin/pwsh' }, APP: { pwsh: '/usr/local/bin/pwsh' } };
-    expect(resolveShellChoice('pwsh', fake({ platform: 'darwin', env: { PATH: 'APP' }, loginEnv: { PATH: 'LOGIN' }, paths }))).toEqual({ file: '/opt/homebrew/bin/pwsh', args: ['-NoLogo'] });
-    expect(resolveShellChoice('pwsh', fake({ platform: 'linux', env: { PATH: 'APP' }, paths }))).toEqual({ file: '/usr/local/bin/pwsh', args: ['-NoLogo'] });
+    expect(resolveShellChoice('pwsh', fake({ platform: 'darwin', env: { PATH: 'APP' }, loginEnv: { PATH: 'LOGIN' }, paths }))).toEqual({ file: '/opt/homebrew/bin/pwsh', args: ['-l', '-NoLogo'] });
+    expect(resolveShellChoice('pwsh', fake({ platform: 'linux', env: { PATH: 'APP' }, paths }))).toEqual({ file: '/usr/local/bin/pwsh', args: ['-l', '-NoLogo'] });
     expect(resolveShellChoice('pwsh', fake({ platform: 'linux', env: { PATH: 'NONE' }, loginEnv: { PATH: 'NONE' }, paths }))).toBeNull();
     const win = fake({ platform: 'win32', env: { Path: 'W' }, paths: { W: { pwsh: 'C:\\PS\\7\\pwsh.exe' } } });
     expect(resolveShellChoice('pwsh', win)).toEqual({ file: 'C:\\PS\\7\\pwsh.exe', args: ['-NoLogo'] });

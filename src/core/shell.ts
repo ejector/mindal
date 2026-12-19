@@ -215,7 +215,8 @@ export function defaultShellChoice(lookup: ShellChoiceLookup = {}): ShellSpec {
  * choice not installed or not on this OS, a missing file or name).
  *
  * - `default`: `lookup.override` when given, else `defaultShell()`.
- * - `pwsh`: PowerShell 7 on the PATH (macOS/Linux: the login env's PATH first), `-NoLogo`.
+ * - `pwsh`: PowerShell 7 on the PATH (macOS/Linux: the login env's PATH first), `-NoLogo`
+ *   (macOS/Linux: `-l -NoLogo`, a login shell like the default).
  * - `powershell`, `cmd`, `git-bash`, `wsl` (Windows only): Windows PowerShell (`-NoLogo`),
  *   `%ComSpec%`, Git Bash (`--login -i`, see `gitBashPath`), `wsl.exe`.
  * - Anything else is a command line: the whole value when it is an existing file's absolute path
@@ -242,7 +243,8 @@ export function resolveShellChoice(value: string, lookup: ShellChoiceLookup = {}
     case 'default':
       return defaultShellChoice(lookup);
     case 'pwsh':
-      return spec(find('pwsh'), ['-NoLogo']);
+      // macOS/Linux: a login shell like the default (`-l` must come first), so its profile sets PATH.
+      return spec(find('pwsh'), windows ? ['-NoLogo'] : ['-l', '-NoLogo']);
     case 'powershell':
       return windows ? spec(existing(win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')), ['-NoLogo']) : null;
     case 'cmd': {

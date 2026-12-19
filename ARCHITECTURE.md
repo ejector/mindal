@@ -336,7 +336,7 @@ in `docs/plans/2026-12-19-join-split.md`), the sidebar's split marks, and the RE
     `-l` on macOS/Linux; on Windows `pwsh` from PATH, else Windows PowerShell, with `-NoLogo`
     (`defaultShell`). A shell override (tests: `MINDAL_TEST_SHELL`, `startCore({shellOverride})`)
     is a command line used as is, without login args, and stands for `default` only.
-  - `pwsh` (`-NoLogo`) from the PATH; on Windows only `powershell` (System32's Windows PowerShell,
+  - `pwsh` (`-NoLogo`; macOS/Linux `-l -NoLogo`, a login shell) from the PATH; on Windows only `powershell` (System32's Windows PowerShell,
     `-NoLogo`), `cmd` (`%ComSpec%` when it exists, else System32's `cmd.exe`), `git-bash`
     (`gitBashPath`, as VS Code: `Git\bin\bash.exe` under `%ProgramW6432%`, `%ProgramFiles%`,
     `%ProgramFiles(x86)%`, `%LocalAppData%\Programs`, then next to `git.exe` on the PATH; never a
@@ -354,7 +354,10 @@ in `docs/plans/2026-12-19-join-split.md`), the sidebar's split marks, and the RE
   (`defaultShellChoice`) with the notice `mindal: shell not found: <value>; started the default
   shell` written into the terminal before the spawn. `session.create` with a `shell` (and no
   `exec`) resolves it first (after the login environment when it needs it) and answers
-  `invalid_params` `Shell not found: <value>` without making a session.
+  `invalid_params` `Shell not found: <value>` without making a session. A resolution (a walk over
+  the PATH's folders with synchronous file checks) is kept per trimmed value for `SHELL_CACHE_MS`
+  (5 s) and dropped when the login environment is captured and at each read of `settings.yaml`;
+  `session.create`'s check looks a choice cached as missing up again.
 - **Exec:** `/bin/sh -c` runs a script that first checks the program (`command -v`; missing →
   `mindal: command not found: <program>` and exit 127), then `exec <command>` for a simple
   command (plain `<command>` for compound commands or leading `VAR=value`). Windows:

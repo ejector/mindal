@@ -130,6 +130,12 @@ describe('shellIntegration', () => {
     expect(result.args[3]).toContain("ReadAllText('C:\\Users\\o''k\\si\\pwsh\\mindal.ps1')");
   });
 
+  it('PowerShell on macOS/Linux (the pwsh choice): -l stays first, the integration kept', () => {
+    const result = shellIntegration({ file: '/opt/homebrew/bin/pwsh', args: ['-l', '-NoLogo'] }, env, dir, 'darwin');
+    expect(result.injected).toBe(true);
+    expect(result.args.slice(0, 4)).toEqual(['-l', '-NoLogo', '-NoExit', '-Command']);
+  });
+
   it("the nonce: in MINDAL_NONCE for zsh, bash and fish; in PowerShell's -Command text, out of its environment", () => {
     const nonce = '0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f';
     for (const file of ['/bin/zsh', '/bin/bash', '/usr/bin/fish']) {

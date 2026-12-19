@@ -378,7 +378,8 @@ that ask the terminal for its colours get the theme's.
   `powershell` (Windows PowerShell), `cmd` (`cmd.exe`), `git-bash` (Git for Windows' `bash.exe`,
   found under Program Files or `%LocalAppData%\Programs`, or next to `git.exe` on the `PATH`; never
   a plain `bash`, which may be WSL's) and `wsl` (`wsl.exe`, the default distribution's shell).
-  PowerShell starts with `-NoLogo`, Git Bash with `--login -i`.
+  PowerShell starts with `-NoLogo` (`pwsh` on macOS and Linux with `-l -NoLogo`, a login shell
+  like the default), Git Bash with `--login -i`.
 - Any other value is a shell's path or command line: `/bin/zsh`, `fish`, `"/opt/my shells/zsh"`,
   `/bin/bash --noprofile`. The program is an absolute path, or a name looked up on the `PATH` of
   your login shell's environment (so Homebrew's folder counts even when Mindal was started from

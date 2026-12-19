@@ -3,7 +3,7 @@
 // the fallback to the default shell with a notice, a bare name looked up on the login environment's
 // PATH once it is captured, a setting changed while sessions run, restart and reopen. The shells are
 // empty executable files in a temp folder: the fake PTY never runs them.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -263,6 +263,32 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     const dflt = await create(core, { shell: 'default' });
     expect(dflt.shell).toBe('default');
     expect(spawnOf(ptys, dflt.id).options.file).toBe(OVERRIDE);
+  });
+
+  it('resolutions are reused for a while; session.create looks a missing shell up again', async () => {
+    const s = makeRoot();
+    const later = join(s.shells, 'later-zsh');
+    writeSettings(s, later);
+    const { core, ptys } = await launch(s);
+    // Not found: the default shell, and the miss is remembered.
+    expect(spawnOf(ptys, firstSession(core)).options.file).toBe(OVERRIDE);
+    executable(join(s.shells, 'later-zsh'));
+    // An explicit shell installed just before is found, and a new session of the setting gets it too.
+    const own = await create(core, { shell: later });
+    expect(spawnOf(ptys, own.id).options.file).toBe(later);
+    const following = await create(core);
+    expect(spawnOf(ptys, following.id).options.file).toBe(later);
+    // Removed: a session started within SHELL_CACHE_MS still gets the resolved path (no new PATH walk).
+    unlinkSync(later);
+    const next = await create(core);
+    expect(spawnOf(ptys, next.id).options.file).toBe(later);
+    // A read of settings.yaml drops what was resolved: the default shell with the notice.
+    await changeSetting(core, s, join(s.shells, 'zsh'));
+    await changeSetting(core, s, later);
+    const after = await create(core);
+    expect(spawnOf(ptys, after.id).options.file).toBe(OVERRIDE);
+    await core.host.get(after.id)!.flush();
+    expect(core.host.get(after.id)!.readText()[0]).toBe(`mindal: shell not found: ${later}; started the default shell`);
   });
 
   it('a bare name waits for the login environment and is looked up on its PATH first', async () => {
