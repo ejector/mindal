@@ -730,6 +730,56 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(Array.isArray(listed)).toBe(true);
   });
 
+  it('opens and closes a viewer over a session: markdown, HTML, URL, --json, session list', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'view-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', ws.id, '--name', 'viewed']);
+    const pages = join(root, 'pages');
+    mkdirSync(join(pages, 'sub'), { recursive: true });
+    writeFileSync(join(pages, 'plan.md'), '# Plan\n');
+    writeFileSync(join(pages, 'report.html'), '<h1>Report</h1>');
+    writeFileSync(join(pages, 'log.txt'), 'log');
+
+    // A relative path is taken from the CLI's folder; the text output is the kind and the target.
+    expect(await ok(['view', 'open', id, 'plan.md'], { cwd: pages })).toBe(`markdown ${join(pages, 'plan.md')}`);
+    let listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+    expect(listed[0]!.viewer).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 });
+    // The same target again reloads it (a new revision); --json prints the viewer, without a token.
+    const again = await json<Record<string, unknown>>(['view', 'open', 'viewed', '../plan.md', '--workspace', 'view-ws'], { cwd: join(pages, 'sub') });
+    expect(again).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 2 });
+    // Another target replaces it.
+    expect(await json(['view', 'open', id, join(pages, 'report.html'), '--js'])).toEqual({ kind: 'html', target: join(pages, 'report.html'), js: true, revision: 1 });
+    expect(await ok(['view', 'open', id, 'http://127.0.0.1:9'])).toBe('url http://127.0.0.1:9/');
+    listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+    expect(listed[0]!.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:9/', js: false, revision: 1 });
+
+    // Closing prints nothing (null with --json), and succeeds again without a viewer.
+    expect(await ok(['view', 'close', id])).toBe('');
+    expect(await json(['view', 'close', 'viewed', '--workspace', 'view-ws'])).toBeNull();
+    expect(await ok(['view', 'close', id])).toBe('');
+    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id]))[0]!.viewer).toBeNull();
+
+    // Bad targets: exit 2 (checked before connecting); an unknown session: exit 3.
+    const refused = async (args: string[], message: RegExp): Promise<void> => {
+      const result = await cli(['view', 'open', ...args], { cwd: pages });
+      expect(result, args.join(' ')).toMatchObject({ code: 2, stdout: '' });
+      expect(result.stderr).toMatch(message);
+    };
+    await refused([id, 'missing.md'], /^mindal: File not found: .*missing\.md\nRun 'mindal view open --help' for usage\.\n$/);
+    await refused([id, 'log.txt'], /cannot show log\.txt: the viewer shows markdown files/);
+    await refused([id, 'ftp://example.com/plan.md'], /cannot show ftp:\/\/example\.com\/plan\.md/);
+    await refused([id, 'plan.md', '--js'], /--js applies to HTML files only/);
+    await refused([id, 'sub'], /cannot show sub/);
+    expect(await jsonError(['view', 'open', id, join(pages, 'log.txt')])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await jsonError(['view', 'open', 's_zzzz', join(pages, 'plan.md')])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['view', 'open', 'ghost', join(pages, 'plan.md'), '--workspace', 'view-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['view', 'close', 's_zzzz'])).toMatchObject({ exit: 3, code: 'not_found' });
+
+    // Closing the session takes its viewer with it.
+    await ok(['view', 'open', id, join(pages, 'plan.md')]);
+    expect(await json<Session>(['session', 'close', id])).toMatchObject({ id, viewer: null });
+    await ok(['workspace', 'close', ws.id]);
+  });
+
   it('exits 3 for unknown or ambiguous targets', async () => {
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
@@ -1126,6 +1176,9 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await cli(['session', 'join', 's_abcd', '--split-of', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
     expect((await cli(['session', 'join', '--split-of', 's_abcd'], { env })).code).toBe(2);
     expect(await cli(['session', 'reopen', 'worker'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('not a name') });
+    expect(await cli(['view', 'open', 's_abcd', 'missing.md'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('File not found') });
+    expect(await cli(['view', 'open', 's_abcd', 'ftp://example.com/'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('cannot show ftp://example.com/') });
+    expect((await cli(['view', 'open', 's_abcd'], { env })).code).toBe(2);
     expect((await cli(['nope'], { env })).code).toBe(2);
   });
 });
