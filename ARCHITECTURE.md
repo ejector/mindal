@@ -1423,7 +1423,7 @@ Mindal is not running.
 | `session join <s> --split-of <s> [--workspace W]` | `session.join` (`{session, splitOf, workspace?}`: `<s>` goes right after the `--split-of` session in its split, or into a new split of the two, widths made equal; a session in another split leaves it, a split of one ends; nothing when already in that split; a `--split-of` name is looked up in the session's workspace). `--split-of` missing or empty exits 2 before connecting; the same session or one of another workspace exits 2 (`--split-of names a session of another workspace: <ref>`), an unknown one 3; the window's selection does not change | nothing; `--json` the joined session with its `split` and `splitPlace` |
 | `session select <s> [--workspace W]` | `session.select` (the window selects it, unfolding its parents, and shows itself without the focus when hidden; exit 1 `Mindal has no window` under run-core) | nothing; `--json` the session |
 | `session move <s> [--workspace W] (--to N\|last \| --before X \| --after X)` | `session.move` (as `workspace move`, among the session's siblings: `--to` is the place among them, not its `position`; `X` must be a sibling, else exit 2; the session moves with its descendants) | nothing; `--json` the moved session with its display `position` |
-| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested agent (a `claude` or `codex` run by another agent) or a hook JSON with `transcript_path: null` (Codex's internal threads); the hooks of Claude Code (`setup claude`) and Codex (`setup codex`; its Interrupt hook is an `idle --hook` too); a background Claude session's report goes to its `claude attach` sessions with the internal `background: true` and the job's `jobId`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`; `--hook` without `--msg` sends the internal `keepMsg: true`, so the hooks keep the agent's message, except a `working` whose stdin JSON has `hook_event_name: "UserPromptSubmit"` (a new turn: no `keepMsg`, the message goes), see "Status message") | nothing |
+| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested agent (a `claude` or `codex` run by another agent) or, for any state, a hook JSON with `transcript_path: null` (a Codex run without a transcript: its internal threads, `--ephemeral`); the hooks of Claude Code (`setup claude`) and Codex (`setup codex`; its Interrupt hook is an `idle --hook` too); a background Claude session's report goes to its `claude attach` sessions with the internal `background: true` and the job's `jobId`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`; `--hook` without `--msg` sends the internal `keepMsg: true`, so the hooks keep the agent's message, except a `working` whose stdin JSON has `hook_event_name: "UserPromptSubmit"` (a new turn: no `keepMsg`, the message goes), see "Status message") | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
 | `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; a run of spacers between items as two spaces; or `(empty)` when no item but separators and spacers is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
@@ -1505,17 +1505,18 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   given again for this one); only then does the message say sessions
   report their session bar.
 - The SessionEnd hook's `status set <s> idle --hook` (for Codex also its Interrupt hook, Esc in a
-  turn) also clears the session bar after the same nested-agent check. It reads the hook's JSON from stdin only when stdin is not a terminal,
+  turn) also clears the session bar after the same nested-agent check. Every `--hook` reads the hook's JSON from stdin only when stdin is not a terminal,
   for at most 500 ms (then it uses what came in by then); `reason: "clear"` (`/clear`) keeps the
   bar, anything else (also empty, cut or invalid input) clears it, so a hand-run
   `status set idle --hook` never hangs.
 - Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
-  (read for a hook only with `CLAUDE_JOB_DIR` set, for `idle` or for `working` without `--msg`
-  (its `hook_event_name`: UserPromptSubmit starts a new turn), same 500 ms bound; any other
-  hook reads no stdin) or the status line JSON gives `session_id`. A hook JSON with
-  `"transcript_path": null` (`isEphemeralHook`: Codex's ephemeral internal threads, such as memory
-  consolidation, which send prompt and tool events but never `Stop`) reports nothing
-  (`{skipped: true}`, no connection); their events are all among those that read stdin. A
+  (read for every `--hook` state, same 500 ms bound, parsed once; Claude Code and Codex close
+  stdin after it, so the read waits for nothing; its `hook_event_name` tells UserPromptSubmit's
+  new turn) or the status line JSON gives `session_id`. A hook JSON with
+  `"transcript_path": null` (`isEphemeralHook`: a Codex run without a transcript, i.e. Codex's
+  ephemeral internal threads, such as memory consolidation, which send prompt and tool events
+  but never `Stop`, and a user's `codex --ephemeral` / `codex exec --ephemeral` run) reports
+  nothing for any state (`{skipped: true}`, no connection), so such a run shows no status at all. A
   background report (`CLAUDE_JOB_DIR`'s last part, lower case, is a valid job id —
   `isClaudeJobId`, the rule `backgroundClaudeJobs` uses — and equals the first 8 characters of
   `session_id`, lower case) skips the nested-agent guard and goes to every session `session.route

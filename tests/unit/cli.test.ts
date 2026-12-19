@@ -599,7 +599,8 @@ describe('isEphemeralHook', () => {
     expect(isEphemeralHook(hookObject('{"hook_event_name":"UserPromptSubmit","transcript_path":null}'))).toBe(true);
     expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse","transcript_path":"/tmp/rollout.jsonl"}'))).toBe(false);
     expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
-    expect(isEphemeralHook(hookObject('{"transcript_path":undefined}'))).toBe(false);
+    expect(isEphemeralHook({ transcript_path: undefined })).toBe(false);
+    expect(isEphemeralHook({ transcript_path: '' })).toBe(false);
     expect(isEphemeralHook(hookObject(''))).toBe(false);
     expect(isEphemeralHook(hookObject('null'))).toBe(false);
     expect(isEphemeralHook(undefined)).toBe(false);
@@ -790,18 +791,20 @@ describe('routed background reports (status set --hook, bar report)', () => {
   });
 
   it('status set --hook skips a hook JSON with transcript_path null without calling Mindal', async () => {
-    for (const state of ['working', 'idle']) {
+    for (const state of ['working', 'blocked', 'done', 'idle']) {
       const input = JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit', transcript_path: null });
       const { run, calls } = await runRouted(['status', 'set', 's_named', state, '--hook'], input, {});
       expect(await run).toEqual({ json: { skipped: true }, text: null });
       expect(calls).toEqual([]);
     }
-    const kept = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, transcript_path: '/t.jsonl' }), {});
-    await kept.run;
-    expect(kept.calls.filter(([method]) => method === 'session.setStatus')).toHaveLength(3);
+    for (const state of ['working', 'blocked', 'done']) {
+      const kept = await runRouted(['status', 'set', 's_named', state, '--hook'], JSON.stringify({ session_id: UUID, transcript_path: '/t.jsonl' }), {});
+      await kept.run;
+      expect(kept.calls.filter(([method]) => method === 'session.setStatus')).toHaveLength(3);
+    }
   });
 
-  it('status set --hook reads stdin only under the background supervisor, for idle or for working without --msg', async () => {
+  it('status set --hook reads stdin for every state, with or without the background supervisor', async () => {
     const reads = async (state: string, hookEnv: Record<string, string | undefined>, extra: string[] = []): Promise<number> => {
       let count = 0;
       const parsed = command(['status', 'set', 's_named', state, '--hook', ...extra]);
@@ -826,11 +829,67 @@ describe('routed background reports (status set --hook, bar report)', () => {
       return count;
     };
     const plain = { ...env, CLAUDE_JOB_DIR: undefined };
-    expect(await reads('blocked', plain)).toBe(0);
-    expect(await reads('done', plain)).toBe(0);
-    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(0);
+    expect(await reads('blocked', plain)).toBe(1);
+    expect(await reads('done', plain)).toBe(1);
+    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(1);
     expect(await reads('working', plain)).toBe(1);
     expect(await reads('idle', plain)).toBe(1);
-    expect(await reads('working', env)).toBe(1);
+    expect(await reads('error', plain)).toBe(1);
+    expect(await reads('done', env)).toBe(1);
+  });
+});
+
+describe('status set --hook outside the background supervisor (a Codex or Claude Code hook in a Mindal session)', () => {
+  // No CLAUDE_JOB_DIR: the report goes to the session named once the nested-agent guard lets it.
+  // MINDAL_APP_PID is this process's parent, so the guard's walk ends at once (no agent above).
+  const env = {
+    ...claudeEnv(join(root, 'plain-hook'), { MINDAL_DATA_DIR: join(root, 'plain-hook-data'), MINDAL_SESSION_ID: 's_named', MINDAL_RUN_ID: 'run-1' }),
+    MINDAL_APP_PID: String(process.ppid),
+  };
+
+  async function runHook(state: string, stdin: string, extra: string[] = []) {
+    const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+    const parsed = command(['status', 'set', 's_named', state, '--hook', ...extra]);
+    const result = await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env,
+      cwd: root,
+      print: () => {},
+      readStdin: async () => stdin,
+      call: async (method, params) => {
+        calls.push([method, params]);
+        return {};
+      },
+      connection: async () => {
+        throw new Error('no connection');
+      },
+    });
+    return { result, calls };
+  }
+
+  it('reports nothing for any state when the JSON has transcript_path null (a Codex run without a transcript)', async () => {
+    for (const state of ['working', 'blocked', 'done', 'idle']) {
+      const { result, calls } = await runHook(state, JSON.stringify({ session_id: 'thread-1', hook_event_name: 'Stop', transcript_path: null }));
+      expect(result).toEqual({ json: { skipped: true }, text: null });
+      expect(calls).toEqual([]);
+    }
+    const withMsg = await runHook('working', JSON.stringify({ transcript_path: null }), ['--msg', 'testing']);
+    expect(withMsg.calls).toEqual([]);
+  });
+
+  it('reports to the session named, with the run id, when the JSON has a transcript path', async () => {
+    for (const state of ['working', 'blocked', 'done']) {
+      const { calls } = await runHook(state, JSON.stringify({ session_id: 'thread-1', transcript_path: '/t/rollout.jsonl' }));
+      expect(calls).toEqual([['session.setStatus', { session: 's_named', state, keepMsg: true, runId: 'run-1' }]]);
+    }
+    const idle = await runHook('idle', JSON.stringify({ session_id: 'thread-1', transcript_path: '/t/rollout.jsonl', reason: 'other' }));
+    expect(idle.calls.map(([method]) => method)).toEqual(['session.setStatus', 'session.setBar']);
+  });
+
+  it('reports as before when stdin holds no JSON (a terminal, or nothing came in time)', async () => {
+    const { calls } = await runHook('blocked', '');
+    expect(calls).toEqual([['session.setStatus', { session: 's_named', state: 'blocked', keepMsg: true, runId: 'run-1' }]]);
   });
 });

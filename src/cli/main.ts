@@ -272,7 +272,7 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
   return items;
 }
 
-/** How long every `status set --hook` waits for the hook's JSON on stdin (`session_id`, and `reason` for SessionEnd). */
+/** How long every `status set --hook` waits for the hook's JSON on stdin (read for every state). */
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**
@@ -308,10 +308,11 @@ export function isPromptSubmit(hook: Record<string, unknown> | undefined): boole
 }
 
 /**
- * Whether the hook's JSON (as `hookObject` gave it) comes from one of Codex's ephemeral internal
- * threads (`"transcript_path": null`, e.g. memory consolidation): they send prompt and tool events
- * but no `Stop`, so their reports would leave a session working. A missing `transcript_path` or no
- * JSON object is not.
+ * Whether the hook's JSON (as `hookObject` gave it) comes from a Codex run without a transcript
+ * (`"transcript_path": null`): Codex's internal threads (e.g. memory consolidation), which send
+ * prompt and tool events but no `Stop`, so their reports would leave a session working, and a
+ * user's `--ephemeral` run. `status set --hook` reports nothing for such a JSON, whatever the
+ * state. A missing `transcript_path` or no JSON object is not.
  */
 export function isEphemeralHook(hook: Record<string, unknown> | undefined): boolean {
   return hook !== undefined && hook.transcript_path === null;
@@ -745,11 +746,11 @@ export const COMMANDS: Command[] = [
       `States: ${STATUS_STATES.join(', ')}.`,
       '--hook is meant only for the hook commands of Claude Code and Codex (`mindal setup claude`',
       'and `mindal setup codex` install them): it reads stdin, so elsewhere it may consume input',
-      'meant for the next command. The hook\'s JSON is read from stdin when it is not a terminal,',
-      `for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s background supervisor (CLAUDE_JOB_DIR set), for`,
-      '`idle` or for `working` without --msg. A JSON with `"transcript_path": null` (Codex\'s',
-      'internal threads, which never end their turn) reports nothing. The Claude session id in the',
-      'JSON decides where the status goes:',
+      'meant for the next command. For every state the hook\'s JSON is read from stdin when it is',
+      `not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms. A JSON with \`"transcript_path": null\` reports`,
+      'nothing for any state: a Codex run without a transcript (Codex\'s internal threads, which',
+      'never end their turn, and a `codex --ephemeral` or `codex exec --ephemeral` run) shows no',
+      'status at all. The Claude session id in the JSON decides where the status goes:',
       '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
       '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
       '    (not the session named), none when it is not attached; a session goes back to idle',
@@ -790,16 +791,15 @@ export const COMMANDS: Command[] = [
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
       if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
-      // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
-      // Read only where it matters: the Claude session id for a report under the background
-      // supervisor, `reason` for the SessionEnd hook, `hook_event_name` for a `working` hook
-      // without --msg (UserPromptSubmit starts a new turn). Any other hook waits for nothing. The
-      // events of Codex's ephemeral threads (prompt, tools) are all among those read.
-      const needsInput =
-        !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle' || (ctx.args.state === 'working' && msg === undefined);
-      // Parsed once: PostToolUse's JSON holds the tool's whole response.
-      const input = needsInput ? hookObject(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS)) : undefined;
-      // Codex's ephemeral internal threads (`transcript_path: null`) never send Stop: no report.
+      // A hook: its JSON is read for every state (Claude Code and Codex close stdin after it, so
+      // the read waits for nothing). It names the Claude session, which decides where the report
+      // goes under the background supervisor (report-target.ts); `reason` tells the SessionEnd
+      // hook's /clear, `hook_event_name` the UserPromptSubmit hook's new turn, and
+      // `transcript_path` a run without a transcript. Parsed once: PostToolUse's JSON holds the
+      // tool's whole response.
+      const input = hookObject(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS));
+      // A Codex run without a transcript (its internal threads, which never send Stop, and a
+      // `--ephemeral` run) reports nothing for any state, so it never shows half its statuses.
       if (isEphemeralHook(input)) return { json: { skipped: true }, text: null };
       const routed = await routeReport(
         { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
