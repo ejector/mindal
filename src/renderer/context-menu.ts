@@ -1,7 +1,8 @@
 // The sidebar's context menus (no DOM, unit-tested): the items of a session's (`sessionMenu`:
 // Split Session, the Split With submenu of the sessions it can be shown beside (`splitWithPick`),
-// and Move Out of Split for a session in a split) and a workspace's right-click menu, the Claude Sessions submenu (`New`, then `Loading…` until main's rows arrive, then the
-// rows) (`claudeSubmenu`, `claudeSubmenuItems`, `ago`, `CLAUDE_ITEM_PREFIX`), the helpers the
+// and Move Out of Split for a session in a split) and a workspace's right-click menu, the Claude
+// Sessions submenu (`New`, then `Loading…` until main's rows arrive, then the rows)
+// (`claudeSubmenu`, `claudeSubmenuItems`, `ago`, `CLAUDE_ITEM_PREFIX`), the helpers the
 // sidebar uses with it (`fillClaudeSubmenu`, which puts the rows into the open menu once they
 // arrive, and `claudePick`), and `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`),
 // whose submenu's items can be replaced while it is open (`setSubmenuItems`).
@@ -15,6 +16,7 @@
 import type { ClaudeSessionRow } from '../core/types';
 import type { PageMenuItem, PageMenuLeaf } from '../preload/messages';
 import { navigable, runnable, stepItem, type MenuAction } from './menu-model';
+import type { JoinCandidate } from './split-layout';
 
 /** The ids of the context menus' items: the sidebar runs them. */
 export const CONTEXT_ITEM = {
@@ -40,7 +42,7 @@ export const SPLIT_WITH_PREFIX = 'splitWith:';
  * beside, in sidebar order; disabled when there are none), Move Out of Split only for a session in
  * a split (`inSplit`).
  */
-export function sessionMenu(inSplit: boolean, splitWith: readonly { id: string; name: string }[]): PageMenuItem[] {
+export function sessionMenu(inSplit: boolean, splitWith: readonly JoinCandidate[]): PageMenuItem[] {
   return [
     item(CONTEXT_ITEM.sessionRename, 'Rename…'),
     item(CONTEXT_ITEM.sessionSplit, 'Split Session'),

@@ -49,6 +49,8 @@ const mac = process.platform === 'darwin';
 const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
 const NEXT_PANE = mac ? 'Alt+Meta+ArrowRight' : 'Alt+ArrowRight';
 const PREVIOUS_PANE = mac ? 'Alt+Meta+ArrowLeft' : 'Alt+ArrowLeft';
+/** How long the page waits before a hover opens a submenu (`HOVER_DELAY_MS` in popup-menu.ts). */
+const HOVER_DELAY_MS = 250;
 
 let launched: LaunchedApp | null = null;
 const extraDirs: string[] = [];
@@ -605,16 +607,22 @@ test("Split With in the sidebar's context menu shows an open session beside the 
   await window.mouse.move(0, 0);
   await screenshot(window, 'split-with-lone-joins');
 
-  // C → Split With → B (in a split, C in none): C joins B's split right after B.
+  // C → Split With → B (in a split, C in none): C joins B's split right after B. The pick opens
+  // C as a click does: its blocked status is reset to idle.
+  const blocked = await mindal(dataDir, ['status', 'set', c.id, 'blocked']);
+  expect(blocked.code, blocked.stderr).toBe(0);
+  await expect.poll(async () => (await sessions(dataDir)).find((s) => s.id === c.id)?.status.state).toBe('blocked');
   await splitWith(window, c.id, b.id);
   await expect.poll(() => shownPanes(window)).toEqual([a.id, shell, b.id, c.id]);
   await expect.poll(() => selectedSession(window)).toBe(c.id);
   await expect.poll(() => focusedPane(window)).toBe(c.id);
+  await expect.poll(async () => (await sessions(dataDir)).find((s) => s.id === c.id)?.status.state).toBe('idle');
   // Every session is in C's split now: Split With has nothing to list and is disabled.
   await rowOf(window, c.id).locator('.session-name').click({ button: 'right' });
   const row = contextMenu(window).locator('.menu-entry.menu-submenu', { hasText: 'Split With' });
   await expect(row).toHaveClass(/disabled/);
   await row.click({ force: true }); // aria-disabled: Playwright would wait for it to be enabled
+  await window.waitForTimeout(HOVER_DELAY_MS * 2); // a hover would have opened it by now
   await expect(window.locator('#context-submenu-list')).toHaveCount(0);
   await window.keyboard.press('Escape');
   await expect(contextMenu(window)).toHaveCount(0);

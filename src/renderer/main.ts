@@ -247,8 +247,8 @@ const actions = {
     void run('session.unsplit', { session: id });
   },
   /**
-   * Split With from the sidebar: `with` is shown beside `id` (one joins the other's split,
-   * `menuJoin`), then `id` is selected and its pane focused. The split reaches the state through
+   * Split With from the sidebar: `withSession` is shown beside `id` (one joins the other's split,
+   * `menuJoin`), then `id` is opened as by a click (selected, its pane focused, marked seen). The split reaches the state through
    * the join's events, and the terminal area shows the selected session's split.
    */
   async joinFromMenu(id: SessionId, withSession: SessionId): Promise<void> {
@@ -256,9 +256,7 @@ const actions = {
     const splits = (session && state.workspace(session.workspace)?.splits) ?? [];
     const joined = await run<Session>('session.join', menuJoin(splits, id, withSession));
     if (!joined || !state.session(id)) return;
-    state.select(id);
-    terminals.focus();
-    markShownSeen(true);
+    actions.selectSession(id);
   },
   async newWorkspace(): Promise<void> {
     const created = await run<{ workspace: Workspace; session: Session } | null>('workspace.new');

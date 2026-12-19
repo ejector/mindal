@@ -50,7 +50,7 @@ import {
   type ReplaceableMenu,
 } from './context-menu';
 import { isRenameKey } from './shortcuts';
-import { joinCandidates, splitNumbers } from './split-layout';
+import { joinCandidates, splitNumbers, splitOf } from './split-layout';
 import type { AppState } from './state';
 import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
 
@@ -68,8 +68,8 @@ export interface SidebarActions {
   /** Takes the session out of its split (it keeps running). */
   unsplitSession(id: SessionId): void;
   /**
-   * Split With: shows session `with` beside `id` (one joins the other's split, `menuJoin`), then
-   * selects `id` and focuses its pane.
+   * Split With: shows session `withSession` beside `id` (one joins the other's split, `menuJoin`),
+   * then selects `id` and focuses its pane.
    */
   joinFromMenu(id: SessionId, withSession: SessionId): void;
   closeWorkspace(id: WorkspaceId): void;
@@ -611,11 +611,11 @@ export class Sidebar {
   }
 
   /** A session row's menu: Split With lists its workspace's sessions not in its split, in sidebar order. */
-  private sessionMenu(id: SessionId): PageMenuItem[] {
+  private sessionMenuFor(id: SessionId): PageMenuItem[] {
     const session = this.state.session(id);
     const splits = session ? (this.state.workspace(session.workspace)?.splits ?? []) : [];
     const candidates = session ? joinCandidates(this.state.sessionsOf(session.workspace), splits, id) : [];
-    return sessionMenu(this.state.splitOf(id) !== undefined, candidates);
+    return sessionMenu(splitOf(splits, id) !== undefined, candidates);
   }
 
   private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
@@ -630,7 +630,7 @@ export class Sidebar {
     try {
       // The menu opens with `Loading…` in its Claude Sessions submenu; main's rows replace it
       // whenever they arrive while it is open.
-      const base = kind === 'session' ? this.sessionMenu(id) : WORKSPACE_MENU;
+      const base = kind === 'session' ? this.sessionMenuFor(id) : WORKSPACE_MENU;
       const claude = claudeSubmenu(null, Date.now());
       const submenu = base.length + claude.findIndex((item) => item.kind === 'submenu');
       const menu = this.actions.contextMenu([...base, ...claude], x, y);
