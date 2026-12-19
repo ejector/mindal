@@ -256,38 +256,35 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**
- * A hook's JSON object: `input` parsed when it is a string (the hook's stdin), else taken as
- * already parsed; undefined when it is not a JSON object. `status set --hook` parses its stdin
- * once (PostToolUse's JSON holds the tool's whole response) and hands the result to every check.
+ * A hook's JSON object parsed from its stdin `text`; undefined when it is not a JSON object.
+ * `status set --hook` parses its stdin once (PostToolUse's JSON holds the tool's whole response)
+ * and hands the result to every check.
  */
-export function hookObject(input: string | unknown): Record<string, unknown> | undefined {
-  let value: unknown = input;
-  if (typeof input === 'string') {
-    try {
-      value = JSON.parse(input);
-    } catch {
-      return undefined;
-    }
+export function hookObject(text: string): Record<string, unknown> | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
   }
   return isObject(value) ? value : undefined;
 }
 
 /**
- * Whether the SessionEnd hook's JSON (its text, or the object `hookObject` gave) says `/clear`
- * ended the Claude session (`reason: "clear"`): the same Claude goes on, so its bar stays. Empty
- * or invalid input does not.
+ * Whether the SessionEnd hook's JSON (as `hookObject` gave it) says `/clear` ended the Claude
+ * session (`reason: "clear"`): the same Claude goes on, so its bar stays. No JSON object does not.
  */
-export function sessionEndKeepsBar(input: string | unknown): boolean {
-  return hookObject(input)?.reason === 'clear';
+export function sessionEndKeepsBar(hook: Record<string, unknown> | undefined): boolean {
+  return hook?.reason === 'clear';
 }
 
 /**
- * Whether the hook's JSON (its text, or the object `hookObject` gave) is the UserPromptSubmit
- * hook's (`hook_event_name`): a new prompt starts a new turn, so its `working` report keeps no
- * message from the last one. Empty or invalid input is not.
+ * Whether the hook's JSON (as `hookObject` gave it) is the UserPromptSubmit hook's
+ * (`hook_event_name`): a new prompt starts a new turn, so its `working` report keeps no message
+ * from the last one. No JSON object is not.
  */
-export function isPromptSubmit(input: string | unknown): boolean {
-  return hookObject(input)?.hook_event_name === 'UserPromptSubmit';
+export function isPromptSubmit(hook: Record<string, unknown> | undefined): boolean {
+  return hook?.hook_event_name === 'UserPromptSubmit';
 }
 
 /**
@@ -668,11 +665,11 @@ export const COMMANDS: Command[] = [
       'so does the user opening a done session or an agent writing into it. A --hook report',
       'without --msg keeps it while the session goes on working, gets blocked or reports an error',
       '(not a done session\'s message, which tells what ended), and clears it on done from another',
-      'state (the turn ended) and on idle. The user opening a',
-      'blocked session (or an agent writing into it) hides it and keeps it aside: the next working,',
-      'blocked or error --hook report without --msg shows it again. The UserPromptSubmit hook\'s',
-      '`working --hook` (its JSON\'s "hook_event_name") starts a new turn: it clears the message and',
-      'the one kept aside. Never saved: after a restart sessions start idle without one.',
+      'state (the turn ended) and on idle. The user opening a blocked session (or an agent writing',
+      'into it) hides it and keeps it aside: the next working, blocked or error --hook report',
+      'without --msg shows it again. The UserPromptSubmit hook\'s `working --hook` (its JSON\'s',
+      '"hook_event_name") starts a new turn: it clears the message and the one kept aside. Never',
+      'saved: after a restart sessions start idle without one.',
       'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
       'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
       'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',

@@ -13,6 +13,7 @@ import {
   formatSessions,
   formatTable,
   formatWorkspaces,
+  hookObject,
   isPromptSubmit,
   parseArgs,
   parseItemsOption,
@@ -553,22 +554,22 @@ describe('runCli without a server', () => {
 
 describe('sessionEndKeepsBar', () => {
   it('keeps the bar only for reason "clear"', () => {
-    expect(sessionEndKeepsBar('{"hook_event_name":"SessionEnd","reason":"clear"}')).toBe(true);
-    expect(sessionEndKeepsBar('{"reason":"logout"}')).toBe(false);
-    expect(sessionEndKeepsBar('{"reason":"prompt_input_exit"}')).toBe(false);
-    expect(sessionEndKeepsBar('')).toBe(false);
-    expect(sessionEndKeepsBar('{"reason":"clear"')).toBe(false);
-    expect(sessionEndKeepsBar('"clear"')).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"hook_event_name":"SessionEnd","reason":"clear"}'))).toBe(true);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"logout"}'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"prompt_input_exit"}'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject(''))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"clear"'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('"clear"'))).toBe(false);
   });
 });
 
 describe('isPromptSubmit', () => {
   it('is true only for the UserPromptSubmit hook\'s JSON', () => {
-    expect(isPromptSubmit('{"hook_event_name":"UserPromptSubmit","prompt":"hi"}')).toBe(true);
-    expect(isPromptSubmit('{"hook_event_name":"PostToolUse"}')).toBe(false);
-    expect(isPromptSubmit('')).toBe(false);
-    expect(isPromptSubmit('{"hook_event_name":"UserPromptSubmit"')).toBe(false);
-    expect(isPromptSubmit('"UserPromptSubmit"')).toBe(false);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit","prompt":"hi"}'))).toBe(true);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
+    expect(isPromptSubmit(hookObject(''))).toBe(false);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit"'))).toBe(false);
+    expect(isPromptSubmit(hookObject('"UserPromptSubmit"'))).toBe(false);
   });
 });
 
