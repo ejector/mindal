@@ -548,15 +548,16 @@ export const COMMANDS: Command[] = [
     details: [
       'The text is typed as from a keyboard. It does NOT press Enter: run',
       '`mindal session press <s> enter` next to run a command or send a message.',
-      'A new shell session gets the text once its first prompt is shown (fails with a timeout',
-      'otherwise); a running program gets it at once. Multi-line text is sent as a bracketed',
+      'A new shell session gets the text once its first prompt is shown, or once its output goes',
+      'quiet for a shell without Mindal\'s integration (cmd, wsl, sh, …); it fails with a timeout',
+      'otherwise. A running program gets it at once. Multi-line text is sent as a bracketed',
       'paste when the program supports it. Put -- before a text that starts with -: an',
       "option word (-h, --help, --json, …) is taken as that option otherwise, e.g.",
       "`mindal session write <s> -- '--help'`.",
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'text', help: 'the text to type' }],
-    options: [SESSION_WORKSPACE, { name: 'timeout', value: 'seconds', help: "how long to wait for a new shell's first prompt (default: 10)" }],
+    options: [SESSION_WORKSPACE, { name: 'timeout', value: 'seconds', help: 'how long to wait for a new shell to be ready (default: 10)' }],
     run: async (ctx) => {
       const params = { ...sessionRef(ctx), text: ctx.args.text };
       const timeout = timeoutMs(ctx, 'mindal session write');

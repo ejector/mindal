@@ -100,8 +100,8 @@ its siblings.
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
 View menu or a session's right-click menu) opens a new shell in the session's current folder
-(the selected one, or the one right-clicked; its own shell when it was started with `--shell`) to
-the right of it and focuses it; in the sidebar
+(the selected one, or the one right-clicked; its own shell when it has one, given by `--shell` or
+by splitting such a session) to the right of it and focuses it; in the sidebar
 it comes after that session and its children, at the same level. A
 split takes any number of panes, each an ordinary session with its own sidebar row, status, bar
 and lock. Selecting any of them (a click, the keyboard, ⌘J, `mindal session select`) shows the
@@ -392,10 +392,10 @@ the CLI, Split Session, the first session of a new workspace. Running sessions k
 they started with. Programs started with `--exec` do not use it (`/bin/sh -c` on macOS and Linux,
 `cmd.exe` on Windows). There is no shell per workspace. `mindal session new --shell <value>`
 gives one session its own shell, with the same values; Split Session and `--split-of` of such a
-session give the new session that shell too. After a restart or a reopen a session started with
-`--shell` runs that shell again, and any other session runs the shell `terminal.shell` names at
-that moment (`default` is looked up again, so a changed login shell or a newly installed
-PowerShell 7 is used).
+session give the new session that shell too. After a restart or a reopen a session with its own
+shell (given by `--shell`, or by splitting such a session) runs that shell again, and any other
+session runs the shell `terminal.shell` names at that moment (`default` is looked up again, so a
+changed login shell or a newly installed PowerShell 7 is used).
 
 `mindal settings set` checks only that the value is not empty: whether the shell exists is known
 when a session starts (a `settings.yaml` may be shared between systems). A shell from the setting
