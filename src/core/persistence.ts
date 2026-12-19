@@ -221,7 +221,7 @@ function parseClosedEntry(value: unknown, workspaceIds: ReadonlySet<string>): Cl
     const ref = (x: unknown): x is string | null | undefined => x === undefined || x === null || isSessionId(x);
     check(ref(v.prev) && ref(v.next), `closed session ${saved.id}: prev or next is invalid`);
     check(v.movedChildren === undefined || (Array.isArray(v.movedChildren) && v.movedChildren.every(isSessionId)), `closed session ${saved.id}: movedChildren is invalid`);
-    return { ...saved, prev: v.prev ?? null, next: v.next ?? null, movedChildren: [...((v.movedChildren as string[] | undefined) ?? [])] };
+    return { ...saved, prev: v.prev ?? null, next: v.next ?? null, movedChildren: [...new Set((v.movedChildren as string[] | undefined) ?? [])] };
   });
   const top = parsed[0]!;
   check(workspaceIds.has(top.workspace), `closed session ${top.id}: unknown workspace`);

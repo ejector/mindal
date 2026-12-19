@@ -381,7 +381,7 @@ describe('Persistence closed sessions', () => {
     const live = model.createSession({ workspace: ws.id, name: 'live' }).id;
     model.setRestoreLine(b, { line: 'claude', cwd: '/w' });
     model.setClaudeSession(b, '11111111-2222-4333-8444-555555555555');
-    model.closeSession({ session: a, withHelpers: true, by: 'window' });
+    model.closeSession({ session: a, withHelpers: true }, 'window');
     model.closeSession({ session: b });
     return { state: model.exportState(), ws: ws.id, a, a1, b, live };
   }
@@ -434,7 +434,21 @@ describe('Persistence closed sessions', () => {
     expect(parseSavedState({ version: 1, ...state, closed: { x: 1 } })).not.toHaveProperty('closed');
   });
 
-  it('puts inner sessions in tree order, keeps the newest entries of each kind and retires listed IDs', () => {
+  it('puts inner sessions in tree order and removes repeated movedChildren', () => {
+    const { state, b, live } = closedState();
+    const agent = state.closed![0]!;
+    const top = agent.sessions[0]!;
+    const inner = (id: string, parent: string) => ({ ...top, id, name: id.slice(2), parent, prev: null, next: null, movedChildren: [] });
+    const entry = {
+      ...agent,
+      sessions: [{ ...top, movedChildren: [live, live] }, inner('s_c001', b), inner('s_c002', b), inner('s_c011', 's_c001')],
+    };
+    const parsed = parseSavedState({ version: 1, ...state, closed: [entry] });
+    expect(parsed.closed!.map((e) => e.sessions.map((s) => s.id))).toEqual([[b, 's_c001', 's_c011', 's_c002']]);
+    expect(parsed.closed![0]!.sessions[0]!.movedChildren).toEqual([live]);
+  });
+
+  it('keeps the newest entries of each kind and retires listed IDs', () => {
     const { state, a, a1 } = closedState();
     const window = state.closed![1]!;
     const entries = [];

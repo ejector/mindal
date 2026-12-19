@@ -381,7 +381,8 @@ export class Model {
   private readonly onSavedChange: (id: SessionId) => void;
   /**
    * IDs of closed workspaces and sessions and of ended splits, never pruned: an agent may still
-   * hold one, and it must never name a new one. `exportState` saves the split IDs apart, in
+   * hold one, and it must never name a new one. The one exception: a reopen takes the IDs of the
+   * sessions it brings back out while they are live again, and their next close puts them back. `exportState` saves the split IDs apart, in
    * `retiredSplitIds`. Grows by one short ID per close or ended split (about 14 bytes of
    * `state.json`, some 0.5 MB after 36,000 of them), which the debounced state save writes in full.
    */
@@ -919,18 +920,18 @@ export class Model {
    * `workspace.updated`). Its children move up a level (`removeSession`), or, with `withHelpers`
    * true, close with it at any depth (`removeSubtree`). Returns the closed session.
    * Before anything is removed, the close goes first into the list of closed sessions as one entry
-   * (`closedEntryOf`), marked `window` when the internal `by` param is `'window'` (the window's
-   * closes; not documented for the API) and `agent` otherwise; each kind then keeps its newest
+   * (`closedEntryOf`), marked `by`: `agent` by default (the agent API's `session.close` never
+   * passes another), `window` from the bridge, which calls the Model directly for the window's
+   * closes; each kind then keeps its newest
    * `MAX_CLOSED_PER_KIND` entries, the others are reported through `onClosedDropped` once the
    * close is done.
    */
-  closeSession(params: Params): Session {
+  closeSession(params: Params, by: ClosedBy = 'agent'): Session {
     const withHelpers = params?.withHelpers;
     if (withHelpers !== undefined && typeof withHelpers !== 'boolean') {
       throw new MindalError('invalid_params', 'withHelpers must be true or false');
     }
     const s = this.findSession(params);
-    const by: ClosedBy = params?.by === 'window' ? 'window' : 'agent';
     this.closed.unshift(this.closedEntryOf(s, withHelpers === true, by));
     const dropped = this.trimClosed();
     const closed = withHelpers === true ? this.removeSubtree(s.id) : this.removeSession(s.id, true);
@@ -942,6 +943,8 @@ export class Model {
    * The entry a close of the live session `s` records: with helpers, its block (it and its
    * descendants in tree order), else the session alone with its children's IDs (they move up a
    * level) as `movedChildren`; the top's `prev` / `next` are its siblings before and after it.
+   * A restore line or Claude id still the one `load` read (`isLoaded`: nothing ran since the
+   * restart) stays out: no program of this run is behind it.
    */
   private closedEntryOf(s: Session, withHelpers: boolean, by: ClosedBy): ClosedEntry {
     const ws = this.workspaces.get(s.workspace)!;
@@ -949,14 +952,17 @@ export class Model {
     const place = siblings.indexOf(s.id);
     const ids = withHelpers ? ws.sessions.slice(ws.sessions.indexOf(s.id), this.blockEnd(ws, s.id)) : [s.id];
     const movedChildren = withHelpers ? [] : ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.id);
-    const sessions = ids.map(
-      (id, i): ClosedSession => ({
-        ...this.savedSession(clone(this.sessions.get(id)!)),
+    const sessions = ids.map((id, i): ClosedSession => {
+      const saved = this.savedSession(clone(this.sessions.get(id)!));
+      if (this.isLoaded(id, 'line')) delete saved.restoreLine;
+      if (this.isLoaded(id, 'claudeId')) delete saved.claudeSession;
+      return {
+        ...saved,
         prev: i === 0 ? (siblings[place - 1] ?? null) : null,
         next: i === 0 ? (siblings[place + 1] ?? null) : null,
         movedChildren: i === 0 ? movedChildren : [],
-      }),
-    );
+      };
+    });
     return { by, at: this.now(), sessions };
   }
 
@@ -1037,7 +1043,7 @@ export class Model {
       return s !== undefined && s.workspace === ws.id && s.parent === parent;
     };
     // Moved-up children still under the parent they moved to (then `parent` is that parent).
-    const adopted = top.movedChildren.filter((id) => isSibling(id) && this.sessions.get(id)!.parent === top.parent);
+    const adopted = [...new Set(top.movedChildren)].filter((id) => isSibling(id) && this.sessions.get(id)!.parent === top.parent);
     const blocks: SessionId[] = [];
     let index: number;
     if (adopted.length > 0) {

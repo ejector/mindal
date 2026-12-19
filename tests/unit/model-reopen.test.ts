@@ -87,7 +87,7 @@ describe('recording closes', () => {
     const a11 = add('a11', { parent: a1 });
     const a2 = add('a2', { parent: a });
     const b = add('b');
-    model.closeSession({ session: a, withHelpers: true, by: 'window' });
+    model.closeSession({ session: a, withHelpers: true }, 'window');
     const entry = model.closedEntry({});
     expect(entry.by).toBe('window');
     expect(entry.sessions.map((s) => [s.id, s.parent, s.prev, s.next, s.movedChildren])).toEqual([
@@ -99,13 +99,34 @@ describe('recording closes', () => {
     for (const id of [a, a1, a11, a2]) expect(model.isListedClosed(id)).toBe(true);
   });
 
-  it('records the window kind only for by "window"', () => {
+  it('records the window kind only from the second argument; a by param is ignored', () => {
     const { model, add } = setup();
     const ids = [add('a'), add('b'), add('c')];
-    model.closeSession({ session: ids[0], by: 'window' });
-    model.closeSession({ session: ids[1], by: 'other' });
+    model.closeSession({ session: ids[0] }, 'window');
+    model.closeSession({ session: ids[1], by: 'window' });
     model.closeSession({ session: ids[2] });
     expect(model.exportState().closed!.map((e) => e.by)).toEqual(['agent', 'agent', 'window']);
+  });
+
+  it('leaves out a restore line and Claude id still the ones load read', () => {
+    const { model: source, add } = setup();
+    const a = add('a');
+    const b = add('b');
+    for (const id of [a, b]) {
+      source.setRestoreLine(id, { line: 'claude', cwd: '/w' });
+      source.setClaudeSession(id, CLAUDE_ID);
+    }
+    const model = new Model({ defaultCwd: '/home/u', now: () => 5 });
+    model.load(source.exportState());
+    model.closeSession({ session: a });
+    const stale = model.closedEntry({ session: a }).sessions[0]!;
+    expect(stale).not.toHaveProperty('restoreLine');
+    expect(stale).not.toHaveProperty('claudeSession');
+    // Set again in this run (a command started, a status line reported): recorded.
+    model.setRestoreLine(b, { line: 'claude', cwd: '/w' });
+    model.setClaudeSession(b, CLAUDE_ID);
+    model.closeSession({ session: b });
+    expect(model.closedEntry({ session: b }).sessions[0]).toMatchObject({ restoreLine: { line: 'claude', cwd: '/w' }, claudeSession: CLAUDE_ID });
   });
 
   it('a workspace close records nothing and drops its entries; other workspaces keep theirs', () => {
@@ -129,7 +150,7 @@ describe('recording closes', () => {
     const windowIds: SessionId[] = [];
     for (let i = 0; i < 3; i++) {
       windowIds.push(add(`w${i}`));
-      model.closeSession({ session: windowIds[i], by: 'window' });
+      model.closeSession({ session: windowIds[i] }, 'window');
     }
     const agentIds: SessionId[] = [];
     for (let i = 0; i < MAX_CLOSED_PER_KIND + 2; i++) {
@@ -149,7 +170,7 @@ describe('recording closes', () => {
     const { model, add } = setup();
     const mine = add('mine');
     const helper = add('helper');
-    model.closeSession({ session: mine, by: 'window' });
+    model.closeSession({ session: mine }, 'window');
     model.closeSession({ session: helper });
     expect(model.closedEntry({ by: 'window' }).sessions[0]!.id).toBe(mine);
     expect(model.closedEntry({ by: 'agent' }).sessions[0]!.id).toBe(helper);
@@ -314,6 +335,24 @@ describe('reopening', () => {
     ]);
   });
 
+  it('moves a helper listed twice in movedChildren back once', () => {
+    const { model: source, add } = setup();
+    const t = add('t');
+    const c1 = add('c1', { parent: t });
+    add('c11', { parent: c1 });
+    source.closeSession({ session: t });
+    const state = source.exportState();
+    state.closed![0]!.sessions[0]!.movedChildren = [c1, c1];
+    const model = new Model({ defaultCwd: '/home/u', now: () => 5 });
+    model.load(state);
+    model.reopenSession({ session: t });
+    expect(model.listSessions().map((s) => s.name)).toEqual(['t', 'c1', 'c11']);
+    expect(model.getSession(c1)!.parent).toBe(t);
+    const again = new Model({ defaultCwd: '/home/u' });
+    again.load(model.exportState());
+    expect(again.listSessions().map((s) => s.name)).toEqual(['t', 'c1', 'c11']);
+  });
+
   it('leaves a moved-up helper that now has another parent where it is', () => {
     const { model, add, tree } = setup();
     const p = add('p');
@@ -376,7 +415,7 @@ describe('reopening', () => {
     const b = add('b');
     source.setRestoreLine(b, { line: 'claude', cwd: '/w' });
     source.setClaudeSession(b, CLAUDE_ID);
-    source.closeSession({ session: a, withHelpers: true, by: 'window' });
+    source.closeSession({ session: a, withHelpers: true }, 'window');
     source.closeSession({ session: b });
     const state = source.exportState();
     expect(state.closed!.map((e) => [e.by, e.sessions.map((s) => s.id)])).toEqual([

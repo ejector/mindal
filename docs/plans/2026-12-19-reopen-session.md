@@ -114,10 +114,12 @@ item that reopen the newest close made from the window.
   - `ClosedEntry = { by: 'window' | 'agent'; at: number; sessions: ClosedSession[] }`: one close;
     `sessions` in tree order (pre-order), the top session first; `at` in seconds.
   - `ModelState.closed?: ClosedEntry[]` (newest first; written only when non-empty).
-- `closeSession(params)`: params gain the internal `by` (`'window'` only from the bridge; anything
-  else, absent included, is `agent`; not documented for the API). Before removing, it builds the
+- `closeSession(params, by = 'agent')`: a second argument, not a param, so the agent API's
+  `session.close` always records `agent`; only the bridge passes `'window'`, calling
+  `core.model.closeSession` directly. Before removing, it builds the
   entry from the live maps (fields, restore line, Claude id, prev/next siblings, for a plain close
-  the IDs of its children) and puts it first in the list; then trims each kind to
+  the IDs of its children; a restore line or Claude id still the one `load` read is left out: no
+  program of this run is behind it) and puts it first in the list; then trims each kind to
   `MAX_CLOSED_PER_KIND = 20`. `closeWorkspace` records nothing and drops the entries of that
   workspace. Dropped entries (cap or workspace close) are reported through the new
   `ModelOptions.onClosedDropped(ids: SessionId[])` (the core deletes their snapshots). Closed IDs
@@ -195,8 +197,8 @@ item that reopen the newest close made from the window.
 - `src/preload/commands.ts`: `session.reopen` command, label `Reopen Closed Session`, `Cmd+Shift+T` /
   `Ctrl+Alt+Shift+T`; `src/main/menu.ts`: File menu right after `Close Session` (the page menu
   follows from the template).
-- `src/main/bridge.ts`: `app.closeSession` passes `by: 'window'` to every `session.close` it sends
-  (Close, Close All, Close Only This Session). New `app.reopenSession` → `core.dispatch('session.reopen',
+- `src/main/bridge.ts`: `app.closeSession` closes through `core.model.closeSession(params, 'window')`
+  instead of `session.close` (Close, Close All, Close Only This Session). New `app.reopenSession` → `core.dispatch('session.reopen',
   { by: 'window' })`; a `not_found` (nothing to reopen) answers `null`.
 - `src/renderer/main.ts`: the `session.reopen` command → `app.reopenSession`; on a session:
   `state.upsertSession`, `reveal` (unfold folded ancestors), `state.select`, focus the terminal;
@@ -215,7 +217,7 @@ state.json), `AGENTS.md` (plan link).
   key, invalid entries dropped, prune keeps listed snapshots. Core with a fake PTY (as
   `core-restore.test.ts`): history written at close, prelude with separator on reopen, Claude
   resume line typed with `restore.enabled` false, dropped entries' snapshots deleted. Bridge:
-  `by: 'window'` on closes, `app.reopenSession` null when empty. Commands/menu: the new item and
+  closes recorded as `window`, `app.reopenSession` null when empty. Commands/menu: the new item and
   its keys.
 - Integration (`tests/integration/cli.test.ts`): close → reopen, `--json`, helper ID of a
   with-helpers entry, errors, reopen after a run-core restart, fake `claude` resumed.
@@ -240,7 +242,7 @@ state.json), `AGENTS.md` (plan link).
 
 ### Task 1: Record closed sessions and reopen them in the Model
 - [x] `src/core/model.ts`: exported types `ClosedSession` (saved session + `prev`, `next`, `movedChildren`) and `ClosedEntry` (`by`, `at`, `sessions` in tree order, top first); `ModelState.closed?` (newest first, written only when non-empty); `load` / `exportState` carry it
-- [x] `closeSession` records one entry per close before removing (a with-helpers close: the whole subtree; a plain close: the top's children IDs as `movedChildren`; restore line and Claude id from the live maps; `by` = `'window'` only when the internal param says so, else `'agent'`); each kind trimmed to `MAX_CLOSED_PER_KIND = 20`; `closeWorkspace` records nothing and drops that workspace's entries; dropped entries reported through `ModelOptions.onClosedDropped(ids)`; closed IDs stay retired while listed; `isListedClosed(id)`
+- [x] `closeSession` records one entry per close before removing (a with-helpers close: the whole subtree; a plain close: the top's children IDs as `movedChildren`; restore line and Claude id from the live maps, left out while still the ones `load` read; `by` = `'window'` only from `closeSession`'s second argument, which the API's `session.close` never passes, else `'agent'`); each kind trimmed to `MAX_CLOSED_PER_KIND = 20`; `closeWorkspace` records nothing and drops that workspace's entries; dropped entries reported through `ModelOptions.onClosedDropped(ids)`; closed IDs stay retired while listed; `isListedClosed(id)`
 - [x] `closedEntry({session?, by?})` (the entry holding a closed ID, or the newest one, of kind `by` when given; `not_found` `Closed session not found: <id>` / `No closed session to reopen`) and `reopenSession({session?, by?})` as the architecture says: entry out of the list and its IDs out of `retired`; placement (parent open or not; after `prev`, else before `next`, else last); inner sessions in their tree after the top; moved-up children still under the top's saved parent moved back under it as whole blocks in their saved order, the top placed right before the first of them; shell mode, `exec` null, running, idle, empty bar, no split, unique name, owner and input lock kept, folded only with children; restore line and Claude id not put back; events `session.created` per session in tree order, `session.updated` per moved-back child, one `workspace.updated`; returns the named session or the top
 - [x] `src/core/persistence.ts`: `parseSavedState` reads `closed` leniently (not an array → empty; an invalid entry, a `by` that is not `window`/`agent`, a live or twice-listed ID, an unknown workspace, an empty `sessions` → that entry dropped, the file not corrupt); a file without it loads with an empty list; `pruneSnapshots` callers keep live and listed closed IDs
 - [x] Unit tests (`tests/unit/model-reopen.test.ts`, `tests/unit/persistence.test.ts`): recording (fields, place, line, Claude id, kind), with-helpers entry, workspace close drops, caps per kind, an agent's close after a window close leaves `closedEntry({by: 'window'})` on the window's entry, placement cases, inner tree, moved-back helpers (and one moved elsewhere left alone), events order, taken name suffixed, exec → shell, folded only with children, `not_found` cases, IDs out of `retired` and back in on the next close, `exportState`/`load` round-trip; persistence round-trip, missing key, invalid entries dropped
@@ -256,7 +258,7 @@ state.json), `AGENTS.md` (plan link).
 
 ### Task 3: Reopen from the window (user-facing)
 - [ ] `src/preload/commands.ts`: `session.reopen`, label `Reopen Closed Session`, `Cmd+Shift+T` / `Ctrl+Alt+Shift+T`; `src/main/menu.ts`: File menu item right after `Close Session`; shortcut and menu unit tests updated
-- [ ] `src/main/bridge.ts`: every `session.close` sent by `app.closeSession` (Close, Close All, Close Only This Session) carries `by: 'window'`; `app.reopenSession` → `session.reopen {by: 'window'}`, a `not_found` answers `null`; unit tests in `tests/unit/bridge.test.ts`
+- [ ] `src/main/bridge.ts`: every close made by `app.closeSession` (Close, Close All, Close Only This Session) calls `core.model.closeSession(params, 'window')`; `app.reopenSession` → `session.reopen {by: 'window'}`, a `not_found` answers `null`; unit tests in `tests/unit/bridge.test.ts`
 - [ ] `src/renderer/main.ts`: the `session.reopen` command calls `app.reopenSession`; on a session: `state.upsertSession`, `reveal`, `state.select`, focus the terminal; `null` does nothing; renderer state keyed by session ID takes a session that comes back under a removed ID
 - [ ] E2E (`tests/e2e/reopen.spec.ts`): close by the shortcut, reopen by the shortcut → back at its row, selected, its history and `── reopened ·` shown, a new prompt; a parent with a child and a grandchild closed with `Close All`, one reopen → the three back in their tree; close → reopen → close → reopen of the same session; the File menu item (page menu with `MINDAL_TEST_PAGE_MENU=1`) reopens; an agent's `mindal session close` between a window close and the shortcut does not change what comes back; screenshots
 - [ ] Docs: README (the keyboard shortcuts table, the reopen paragraph: what is remembered, 20 per kind, across a restart, helpers, the ID, workspace and split cases, Claude resumed regardless of `restore.enabled`), `ARCHITECTURE.md` (the window's reopen), `AGENTS.md` (this plan's link)
