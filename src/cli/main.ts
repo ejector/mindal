@@ -446,9 +446,17 @@ export const COMMANDS: Command[] = [
     verb: 'new',
     summary: 'Create a session and print its ID',
     usage:
-      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command>] [--parent <s> | --top] [--split-of <s>] [--json]',
+      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command> | --shell <shell>] [--parent <s> | --top] [--split-of <s>] [--json]',
     details: [
-      'The session runs your login shell, or the program of --exec instead of a shell.',
+      'The session runs a shell, or the program of --exec instead of a shell.',
+      'The shell is the terminal.shell setting (`mindal settings`; your login shell by default),',
+      'or the shell of --shell: default (the login shell; PowerShell on Windows), pwsh, powershell,',
+      "cmd, git-bash, wsl (the last four only on Windows), or a shell's path or command line",
+      '(e.g. /bin/zsh, fish, "bash --noprofile"). A name without a folder is looked up on the PATH;',
+      'a program without arguments starts as a login shell on macOS and Linux. A shell that cannot',
+      'be found is an error and no session is made. A session given --shell keeps that shell (also',
+      'after a restart or a reopen); one without it follows the setting.',
+      'A --split-of session without --shell gets the --shell of the session it splits, if it had one.',
       'Created from inside a Mindal session, the new session belongs to the calling session',
       'and its keyboard input is locked until the user unlocks it (except a --split-of session',
       'without --parent/--top; see below).',
@@ -471,6 +479,7 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
+      { name: 'shell', value: 'shell', help: "run this shell instead of the terminal.shell setting: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line" },
       { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
       { name: 'top', help: 'make a top-level session, also when called from inside a session' },
       { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
@@ -481,6 +490,9 @@ export const COMMANDS: Command[] = [
       const name = stringOption(ctx, 'name');
       const cwd = stringOption(ctx, 'cwd');
       const exec = stringOption(ctx, 'exec');
+      const shell = stringOption(ctx, 'shell');
+      if (shell !== undefined && exec !== undefined) throw new UsageError('Give either --exec or --shell, not both', help);
+      if (shell !== undefined && shell.trim() === '') throw new UsageError('--shell needs a shell', help);
       const parent = stringOption(ctx, 'parent');
       const top = ctx.options.top === true;
       if (parent !== undefined && top) throw new UsageError('Give either --parent or --top, not both', help);
@@ -491,6 +503,7 @@ export const COMMANDS: Command[] = [
       if (name !== undefined) params.name = name;
       if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
       if (exec !== undefined) params.exec = exec;
+      if (shell !== undefined) params.shell = shell;
       if (ctx.env.MINDAL_SESSION_ID) params.owner = ctx.env.MINDAL_SESSION_ID;
       if (top) params.top = true;
       else if (parent !== undefined) {

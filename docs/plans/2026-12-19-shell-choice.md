@@ -135,10 +135,10 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
 - [x] Integration tests (real PTY, clean shells, temp HOME/ZDOTDIR): `terminal.shell` set to a zsh path (prompt marks and OSC 7 folder), to `/bin/bash --noprofile --norc` (injected), to `/bin/sh` (not injected: `session write` works after the quiet period, the session exits normally), to a missing path (default shell and the notice); fish cases only when fish is installed
 
 ### Task 4: `session new --shell` (user-facing)
-- [ ] `src/cli/main.ts`: `--shell <value>` on `session new` → `params.shell`; with `--exec` a `UsageError` before connecting; help text and details list the values and say the setting is used without it
-- [ ] `--json` of `session new/list/get` carries `shell`
-- [ ] CLI integration tests in `tests/integration/cli.test.ts`: `--shell <path>` runs that shell (`echo $0` or the root process), `--shell` + `--exec` usage error, `--shell /missing` fails and `session list` shows no new session, `--split-of` of a session with its own shell runs that shell
-- [ ] `src/cli/skill.md`: when to use `--shell` (a session needing a given shell, Windows `cmd`/`git-bash`), with a test if the skill has content tests
+- [x] `src/cli/main.ts`: `--shell <value>` on `session new` → `params.shell`; with `--exec` a `UsageError` before connecting; help text and details list the values and say the setting is used without it
+- [x] `--json` of `session new/list/get` carries `shell`
+- [x] CLI integration tests in `tests/integration/cli.test.ts`: `--shell <path>` runs that shell (`echo $0` or the root process), `--shell` + `--exec` usage error, `--shell /missing` fails and `session list` shows no new session, `--split-of` of a session with its own shell runs that shell
+- [x] `src/cli/skill.md`: when to use `--shell` (a session needing a given shell, Windows `cmd`/`git-bash`), with a test if the skill has content tests
 
 ### Task 5: Window E2E and Windows checks
 - [ ] E2E (`tests/e2e/shell-choice.spec.ts`): `mindal settings set terminal.shell <zsh path>` through the app's shim, then a new session from the window runs zsh (the default stays bash for the other sessions), shows its prompt, and after `cd` Split Session opens in that folder; screenshots in `test-results/screenshots/`; skip on Windows
@@ -180,3 +180,5 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
 - Not done: a line saved for a restart is typed with the quoting of the shell the restored session starts, also when the setting changed between runs to a shell of another syntax. Why: beyond the task.
 - Not done: `session list/get --json` show only a session's own shell (null when it follows the setting), not the program it runs, nor whether it has the shell integration. Why: beyond the task.
 - Not done: a program that refuses `-l` cannot be given without arguments on macOS/Linux (give it its arguments instead). Why: beyond the task.
+- `--shell` with `--exec`, and an empty or blank `--shell`, are usage errors of the CLI before it connects (exit 2). Why: like `--parent` with `--top` and an empty `--split-of`; the core refuses both as well.
+- The CLI has no `session get`: the session's `shell` shows in the `--json` of `session new` and `session list` (the agent API's `session.get` carries it too). Why: the CLI's session commands are unchanged by this task.
