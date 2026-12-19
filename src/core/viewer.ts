@@ -58,6 +58,7 @@ export function viewerScope(file: string, home: string | null, platform: ViewerP
   return dir;
 }
 
+/** A requested path: the file to serve, or why none is served (outside the scope, missing). */
 export type ScopedPath = { path: string } | { outside: true } | { missing: true };
 
 export interface ScopeOptions {
@@ -82,8 +83,6 @@ async function isWholeFolder(realScope: string, options: ScopeOptions, platform:
   return samePath(p, realScope, realHome, platform);
 }
 
-export type RequestedFile = { path: string } | { outside: true } | { missing: true };
-
 /** Whether a URL path segment is a Windows drive (`C:`). */
 function isDriveSegment(segment: string): boolean {
   return /^[A-Za-z]:$/.test(segment);
@@ -95,7 +94,7 @@ function isDriveSegment(segment: string): boolean {
  * `\\server\share\a.png` as `/UNC/server/share/a.png`). `{missing}` for a path that does not
  * decode, `{outside}` for a Windows path with no drive or UNC root (it names no file).
  */
-export function requestedFile(requestPath: string, platform: ViewerPlatform = process.platform): RequestedFile {
+export function requestedFile(requestPath: string, platform: ViewerPlatform = process.platform): ScopedPath {
   const p = pathOf(platform);
   let segments: string[];
   try {

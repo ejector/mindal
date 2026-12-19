@@ -189,7 +189,8 @@ src/
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
-                        app-page.ts (the window's only page, no Electron),
+                        app-page.ts (the window's only page and the web permissions it is
+                        granted, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
@@ -212,7 +213,7 @@ src/
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
                         messages.ts the IPC channels and payloads (`VIEWER_CHANNEL`,
                         `viewerMessage`, a viewer frame's name `viewerFrameName` and
-                        `viewerFrameSession`), the title
+                        `sessionOfFrameName`), the title
                         bar's constants and the `PageMenu` types, commands.ts the menu commands, the
                         per-OS shortcut table and the key matcher `commandFor` (shared
                         with main and renderer)

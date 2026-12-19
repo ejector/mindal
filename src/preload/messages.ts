@@ -186,7 +186,7 @@ export function viewerFrameName(session: SessionId): string {
 }
 
 /** The session a viewer frame's name names (`viewerFrameName`), or null for any other name. */
-export function viewerFrameSession(name: string): SessionId | null {
+export function sessionOfFrameName(name: string): SessionId | null {
   return name.startsWith(VIEWER_FRAME_PREFIX) && name.length > VIEWER_FRAME_PREFIX.length ? name.slice(VIEWER_FRAME_PREFIX.length) : null;
 }
 

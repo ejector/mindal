@@ -31,6 +31,8 @@ class FakePty implements PtyProcess {
   }
 }
 
+/** How often the tests' cores poll a viewer's file. */
+const WATCH_INTERVAL_MS = 50;
 const roots: string[] = [];
 const cores: Core[] = [];
 
@@ -72,7 +74,7 @@ async function setup(options: { refusedViewerOrigins?: string[] } = {}): Promise
     loginEnv: {},
     snapshotIntervalMs: 60_000,
     settingsDebounceMs: 20,
-    viewerWatchIntervalMs: 50,
+    viewerWatchIntervalMs: WATCH_INTERVAL_MS,
     refusedViewerOrigins: options.refusedViewerOrigins,
     host: { killGraceMs: 10 },
   });
@@ -106,6 +108,13 @@ function head(response: ViewerResponse): { status: number; headers: Record<strin
   if (!Buffer.isBuffer(response.body)) (response.body as Readable).destroy();
   return { status: response.status, headers: response.headers };
 }
+
+/**
+ * Waits until the viewers' file watchers have their baseline: `fs.watchFile` takes its first `stat`
+ * on libuv's thread pool after `view.open` returns, and a change made before it is never reported.
+ * A few poll intervals cover it.
+ */
+const watchersStarted = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 4 * WATCH_INTERVAL_MS));
 
 const revision = (core: Core, id: SessionId): number | undefined => core.model.getSession(id)?.viewer?.revision;
 
@@ -278,6 +287,7 @@ describe('following the file', () => {
     const file = join(docs, 'plan.md');
     await core.dispatch('view.open', { session, target: file });
     const url = core.viewerFrameUrl(session)!;
+    await watchersStarted();
     writeFileSync(file, '# Plan, rewritten\n');
     await vi.waitFor(() => expect(revision(core, session)).toBe(2), { timeout: 5000 });
     // The token stays: the frame reloads the same URL.
@@ -314,6 +324,7 @@ describe('following the file', () => {
     await core.dispatch('view.open', { session, target: file });
     await core.dispatch('view.close', { session });
     expect(events).toBe(2);
+    await watchersStarted();
     writeFileSync(file, '# Changed after the close\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
     expect(bumpsOf(session)).toBe(0);
@@ -335,6 +346,7 @@ describe('following the file', () => {
     // span a whole poll interval, so the report's own poll has run since that change.
     const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
     await core.dispatch('view.open', { session: other, target: join(docs, 'plan.md') });
+    await watchersStarted();
     writeFileSync(join(docs, 'notes.txt'), 'other notes, longer');
     writeFileSync(join(docs, 'plan.md'), '# Plan, changed\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });

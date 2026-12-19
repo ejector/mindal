@@ -659,10 +659,9 @@ test('a page’s own navigation or popup opens nothing, even right after a click
     'quiet.md': '# Quiet\n\nNothing to click here.\n',
   });
 
-  // The right pane's terminal has the keyboard (clicked long enough ago).
+  // The right pane's terminal has the keyboard (a click there never counts for a viewer).
   await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
   await expect.poll(() => selectedSession(window)).toBe(second.id);
-  await window.waitForTimeout(1500);
   await countNavigations(app, 'https://example.com/by-script');
   await viewOpen(dataDir, first, join(dir, 'restless.html'), ['--js']);
   await expectViewerShown(window, first, 'restless.html');
@@ -707,7 +706,6 @@ test('a page’s own navigation or popup opens nothing, even right after a click
   await viewOpen(dataDir, first, join(dir, 'calm.html'));
   await expect(viewerFrame(window, first).locator('h1')).toHaveText('Calm');
   await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
-  await window.waitForTimeout(1500);
   await viewerFrame(window, first).locator('#web').click();
   await expect.poll(() => externalOpens(app)).toEqual(['https://example.com/clicked']);
   // The click in the viewer selected its session, as a click in its terminal does.

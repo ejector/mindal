@@ -147,7 +147,7 @@ describe('reloadKeepingScroll', () => {
       reload: () => (steps.push('reload'), reloads),
       waitForLoad: () => (steps.push('wait'), { loaded, cancel: () => (steps.push('cancel'), settle(false)) }),
     };
-    return { options, steps, written, settle };
+    return { options, steps, written, settle, loaded };
   }
 
   it('reads the position, waits for the load from before the reload, then sets it again', async () => {
@@ -167,7 +167,9 @@ describe('reloadKeepingScroll', () => {
     const failed = setup({ x: 0, y: 30 });
     expect(await reloadKeepingScroll(failed.options)).toBe(true);
     failed.settle(false);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The code's own reaction to the load was chained before this one, so it has run by now.
+    await failed.loaded.then(() => undefined);
+    expect(failed.steps).toEqual(['read', 'wait', 'reload']);
     expect(failed.written).toEqual([]);
     // A frame that could not reload.
     const refused = setup({ x: 0, y: 30 }, false);

@@ -8,14 +8,14 @@
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
-import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, protocol, type Tray, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, protocol, session, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { MindalError } from '../core/protocol';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
 import { BADGE_CHANNEL, SELECT_CHANNEL, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
-import { appPage } from './app-page';
+import { appPage, permissionGranted } from './app-page';
 import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
 import { fileGate, type AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
@@ -314,6 +314,18 @@ async function failStart(error: unknown): Promise<void> {
 }
 
 /**
+ * Grants web permissions (camera, microphone, geolocation, storage access, …) only as
+ * `permissionGranted` allows: the viewers load pages from anywhere into this session, and
+ * Electron grants every request without a handler.
+ */
+function denyPermissions(): void {
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    callback(permissionGranted(page, permission, details.requestingUrl));
+  });
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, _origin, details) => permissionGranted(page, permission, details.requestingUrl));
+}
+
+/**
  * Answers the viewer scheme from the core: an open viewer's file in its scope (streamed, with the
  * request's `Range`), its rendered markdown or a helper page; anything else 404.
  */
@@ -367,6 +379,7 @@ async function start(): Promise<void> {
       },
     });
     handleViewerScheme(core);
+    denyPermissions();
     // A corrupted state file was reset: the window says so until the user dismisses it.
     let noticeText = core.corruptStateCopy ? corruptStateNotice(core.corruptStateCopy) : null;
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };

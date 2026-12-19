@@ -9,7 +9,7 @@
 import { VIEWER_SCHEME, viewerUrlToken } from '../core/viewer';
 import type { ViewerKind } from '../core/types';
 import { commandFor, type AppCommand, type KeyLike } from '../preload/commands';
-import { viewerFrameSession } from '../preload/messages';
+import { sessionOfFrameName } from '../preload/messages';
 
 export { VIEWER_SCHEME };
 
@@ -247,7 +247,7 @@ export class ViewerFrameSessions {
 
   /** A viewer frame starts a navigation: the first one records the session its `name` names. */
   note(id: number, name: string): void {
-    if (!this.sessions.has(id)) this.sessions.set(id, viewerFrameSession(name));
+    if (!this.sessions.has(id)) this.sessions.set(id, sessionOfFrameName(name));
   }
 
   /** The session of the viewer frame `id`, or null (not noted, or not named as a viewer's frame). */

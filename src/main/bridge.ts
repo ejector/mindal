@@ -462,10 +462,10 @@ export class WindowBridge {
 
   /** The window's frames that show a session's viewer (`viewerFramesOf`). */
   private framesOf(session: Session): ViewerFrameHandle[] {
-    return session.viewer ? this.viewerFramesOf({ session: session.id, kind: session.viewer.kind, target: session.viewer.target }) : [];
+    return session.viewer ? this.framesOfViewer({ session: session.id, kind: session.viewer.kind, target: session.viewer.target }) : [];
   }
 
-  private viewerFramesOf(viewer: OpenSessionViewer, frames = this.options.viewerFrames?.() ?? []): ViewerFrameHandle[] {
+  private framesOfViewer(viewer: OpenSessionViewer, frames = this.options.viewerFrames?.() ?? []): ViewerFrameHandle[] {
     const token = viewer.kind === 'url' ? null : viewerUrlToken(this.core.viewerFrameUrl(viewer.session) ?? '');
     return viewerFramesOf({ ...viewer, token }, frames);
   }
@@ -483,7 +483,7 @@ export class WindowBridge {
     const frames = this.options.viewerFrames?.() ?? [];
     for (const viewer of this.core.model.openViewers()) {
       if (viewer.kind === 'url') continue;
-      for (const frame of this.viewerFramesOf(viewer, frames)) void frame.reload().catch(() => false);
+      for (const frame of this.framesOfViewer(viewer, frames)) void frame.reload().catch(() => false);
     }
   }
 
