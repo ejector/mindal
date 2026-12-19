@@ -852,15 +852,51 @@ body.pane-resizing * {
   color: var(--text);
 }
 
+/* The page under the strip, and Mindal's error panel over it when the page could not be loaded. */
+.viewer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+}
+
 /* Markdown is drawn in the terminal theme's colours; an HTML or web page as a browser draws it,
    on white unless it sets its own background. */
 .viewer-frame {
-  flex: 1 1 auto;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
   border: none;
   display: block;
   background: var(--terminal-bg);
+}
+
+.viewer-failure {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 24px;
+  overflow: auto;
+  /* The strip's colours: readable over a light terminal theme too. */
+  background: var(--sidebar-bg);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+.viewer-failure[hidden] {
+  display: none;
+}
+
+.viewer-failure-title {
+  font-weight: 600;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.viewer-failure-detail {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
 }
 
 .viewer[data-kind='html'] .viewer-frame,

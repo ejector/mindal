@@ -6,6 +6,7 @@
 import { VIEWER_SCHEME } from '../core/viewer';
 import type { ViewerKind } from '../core/types';
 import { commandFor, type AppCommand, type KeyLike } from '../preload/commands';
+import { viewerFrameName } from '../preload/messages';
 
 export { VIEWER_SCHEME };
 
@@ -24,6 +25,11 @@ export const VIEWER_SCHEME_PRIVILEGES = {
 export interface OpenViewerInfo {
   kind: ViewerKind;
   target: string;
+}
+
+/** An open viewer with its session (`core.openViewers()`). */
+export interface OpenSessionViewer extends OpenViewerInfo {
+  session: string;
 }
 
 /** How long after the user's input a refused web navigation or popup opens in the default browser. */
@@ -146,4 +152,28 @@ export function shortcutForInput(input: InputLike, platform: string, splitShown:
     metaKey: input.meta,
   };
   return commandFor(key, platform, splitShown);
+}
+
+/**
+ * The sessions whose viewer a failed load of a viewer frame (`did-fail-load`) belongs to: a file
+ * viewer's by the token in the URL (`viewerSession`); a URL viewer's by the frame's name
+ * (`viewerFrameName`), else every open URL viewer whose target has the URL's origin (a page's
+ * script renamed its frame).
+ */
+export function failedViewerSessions(
+  url: string,
+  frameName: string,
+  viewers: readonly OpenSessionViewer[],
+  viewerSession: (url: string) => string | null,
+): string[] {
+  const parsed = parse(url);
+  if (!parsed) return [];
+  if (parsed.protocol === `${VIEWER_SCHEME}:`) {
+    const session = viewerSession(url);
+    return session === null ? [] : [session];
+  }
+  if (!isWeb(parsed)) return [];
+  const candidates = viewers.filter((viewer) => viewer.kind === 'url' && parse(viewer.target)?.origin === parsed.origin).map((viewer) => viewer.session);
+  const named = candidates.find((session) => viewerFrameName(session) === frameName);
+  return named !== undefined ? [named] : candidates;
 }

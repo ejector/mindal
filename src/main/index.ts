@@ -78,6 +78,9 @@ let attention: AttentionWatch<unknown> | null = null;
  */
 const testNotifications = process.env.MINDAL_TEST_NOTIFICATIONS === '1';
 
+/** Whether each window's page shows a split (`app.splitShown`): the pane keys of its viewer frames. */
+const splitShownIn = new WeakMap<WebContents, boolean>();
+
 function openWindow(): BrowserWindow {
   const window = createMainWindow({
     page,
@@ -85,6 +88,9 @@ function openWindow(): BrowserWindow {
     onSessionEnd: () => void shutdownAndExit(),
     terminalBackground: core?.settings().terminalTheme.background ?? DARK_THEME.background,
     openViewers: () => core?.openViewers() ?? [],
+    viewerSession: (url) => core?.viewerSession(url) ?? null,
+    // Called only once the window exists (its key handler).
+    splitShown: () => !window.isDestroyed() && (splitShownIn.get(window.webContents) ?? false),
   });
   // Whether the page can receive a selection: not while it loads (at start, a reload after a
   // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:
@@ -376,6 +382,7 @@ async function start(): Promise<void> {
         if (window && window === mainWindow) view = next;
       },
       badgeImage: showBadgeImage,
+      onSplitShown: (shown, contents) => splitShownIn.set(contents, shown),
       // E2E holds the Claude sessions listing back until this file exists (the menu's `Loading…`).
       claudeSessionsGate: claudeSessionsGate(),
       // Lower flow-control limits let E2E tests force a resync.

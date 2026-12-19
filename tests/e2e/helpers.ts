@@ -212,12 +212,16 @@ interface MindalDebug {
   knownViewer(session: string): Viewer | null;
 }
 
-/** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`. */
+/** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`, its error panel and focus. */
 export interface ViewerDebug {
   shown: boolean;
   label: string;
   src: string | null;
   sandbox: string;
+  /** The error panel's text while it is shown (the page could not be loaded), else null. */
+  failure: string | null;
+  /** Whether the keyboard focus is in the viewer (its frame or its strip). */
+  focused: boolean;
 }
 
 /** The session's viewer as the window shows it (null without one, or when the window has not opened the session). */

@@ -1,10 +1,13 @@
 // The window's rules for viewer frames (`src/main/viewer-protocol.ts`): the scheme's privileges,
 // which navigations a viewer frame may make, when a refused web link opens in the default browser,
-// and which keys the app takes while a viewer frame has the keyboard focus.
+// which keys the app takes while a viewer frame has the keyboard focus, and which session a viewer
+// frame's failed load belongs to; the window's `VIEWER_CHANNEL` messages checked.
 import { describe, expect, it } from 'vitest';
+import { viewerFrameName, viewerMessage } from '../../src/preload/messages';
 import {
   EXTERNAL_OPEN_WINDOW_MS,
   ExternalOpens,
+  failedViewerSessions,
   opensExternally,
   shortcutForInput,
   VIEWER_SCHEME,
@@ -203,5 +206,43 @@ describe('shortcutForInput', () => {
     expect(shortcutForInput(input('KeyW', { meta: true }, { type: 'keyUp' }), 'darwin', false)).toBeNull();
     expect(shortcutForInput(input('KeyW', { meta: true }, { type: 'char' }), 'darwin', false)).toBeNull();
     expect(shortcutForInput(input('KeyW', { meta: true }, { isComposing: true }), 'darwin', false)).toBeNull();
+  });
+});
+
+describe('failedViewerSessions', () => {
+  const viewers = [
+    { session: 's_a', kind: 'url' as const, target: 'http://127.0.0.1:3000/' },
+    { session: 's_b', kind: 'url' as const, target: 'http://127.0.0.1:3000/docs' },
+    { session: 's_c', kind: 'url' as const, target: 'http://127.0.0.1:4000/' },
+    { session: 's_d', kind: 'markdown' as const, target: '/home/me/plan.md' },
+  ];
+  const byToken = (url: string): string | null => (url.startsWith('mindal-view://abc/') ? 's_d' : null);
+
+  it("finds a file viewer's session by the token in the URL", () => {
+    expect(failedViewerSessions('mindal-view://abc/home/me/plan.md', '', viewers, byToken)).toEqual(['s_d']);
+    expect(failedViewerSessions('mindal-view://other/home/me/plan.md', '', viewers, byToken)).toEqual([]);
+  });
+
+  it("finds a URL viewer's session by its frame's name, else every URL viewer of the origin", () => {
+    expect(failedViewerSessions('http://127.0.0.1:3000/', viewerFrameName('s_b'), viewers, byToken)).toEqual(['s_b']);
+    expect(failedViewerSessions('http://127.0.0.1:3000/x', 'renamed', viewers, byToken)).toEqual(['s_a', 's_b']);
+    // A name of a session whose viewer shows another origin does not count.
+    expect(failedViewerSessions('http://127.0.0.1:3000/', viewerFrameName('s_c'), viewers, byToken)).toEqual(['s_a', 's_b']);
+    expect(failedViewerSessions('http://127.0.0.1:5000/', viewerFrameName('s_a'), viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('ftp://127.0.0.1/', '', viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('not a url', '', viewers, byToken)).toEqual([]);
+  });
+});
+
+describe('viewerMessage', () => {
+  it('takes a viewer navigation or failure and nothing else', () => {
+    expect(viewerMessage({ session: 's_a', url: 'mindal-view://abc/a.md' })).toEqual({ session: 's_a', url: 'mindal-view://abc/a.md' });
+    expect(viewerMessage({ session: 's_a', failed: { url: 'http://x/', error: 'ERR_CONNECTION_REFUSED' }, extra: 1 })).toEqual({
+      session: 's_a',
+      failed: { url: 'http://x/', error: 'ERR_CONNECTION_REFUSED' },
+    });
+    for (const bad of [null, 'x', {}, { session: 1, url: 'u' }, { session: 's_a' }, { session: 's_a', failed: { url: 'u' } }]) {
+      expect(viewerMessage(bad)).toBeNull();
+    }
   });
 });

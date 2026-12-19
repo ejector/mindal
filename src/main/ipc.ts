@@ -16,7 +16,7 @@ import {
 } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import type { ViewState } from './attention';
-import { WindowBridge, type AppNotice } from './bridge';
+import { WindowBridge, type AppNotice, type ViewerFrameHandle } from './bridge';
 import type { CloseQuestion } from './lifecycle';
 
 export interface IpcOptions {
@@ -46,6 +46,8 @@ export interface IpcOptions {
   onViewState?: (view: ViewState, window: BrowserWindow | null) => void;
   /** The badge image a request's window (`windowOf`) drew for `count` (`app.badgeImage`). */
   badgeImage?: (count: number, image: string, window: BrowserWindow | null) => void;
+  /** The window shows a split or not (`app.splitShown` from `contents`' page). */
+  onSplitShown?: (shown: boolean, contents: WebContents) => void;
   /** Flow-control limits (tests lower them to force a resync); the bridge's defaults otherwise. */
   maxPendingChars?: number;
   maxUnackedChars?: number;
@@ -54,7 +56,7 @@ export interface IpcOptions {
 /** Registers the IPC handlers; one bridge per window contents. Returns the function that removes them. */
 export function setupIpc(options: IpcOptions): () => void {
   const bridges = new Map<number, WindowBridge>();
-  const { runMenuItem, windowState, confirmClose, onViewState, badgeImage } = options;
+  const { runMenuItem, windowState, confirmClose, onViewState, badgeImage, onSplitShown } = options;
 
   const bridgeFor = (contents: WebContents): WindowBridge => {
     const existing = bridges.get(contents.id);
@@ -76,6 +78,8 @@ export function setupIpc(options: IpcOptions): () => void {
       confirmClose: confirmClose && ((question, signal) => confirmClose(question, signal, options.windowOf(contents))),
       onViewState: onViewState && ((view) => onViewState(view, options.windowOf(contents))),
       badgeImage: badgeImage && ((count, image) => badgeImage(count, image, options.windowOf(contents))),
+      splitShown: onSplitShown && ((shown) => onSplitShown(shown, contents)),
+      viewerFrames: () => viewerFrames(contents),
       maxPendingChars: options.maxPendingChars,
       maxUnackedChars: options.maxUnackedChars,
     });
@@ -120,4 +124,31 @@ export function setupIpc(options: IpcOptions): () => void {
     for (const bridge of bridges.values()) bridge.dispose();
     bridges.clear();
   };
+}
+
+/**
+ * The viewer frames of a window: the app page's child frames (the page holds no other iframes; a
+ * frame nested in a viewer's page is not one). A frame disposed meanwhile is left out.
+ */
+function viewerFrames(contents: WebContents): ViewerFrameHandle[] {
+  if (contents.isDestroyed()) return [];
+  const handles: ViewerFrameHandle[] = [];
+  for (const frame of contents.mainFrame.frames) {
+    try {
+      handles.push({
+        url: frame.url,
+        name: frame.name,
+        reload: () => {
+          try {
+            return frame.reload();
+          } catch {
+            return false;
+          }
+        },
+      });
+    } catch {
+      // disposed
+    }
+  }
+  return handles;
 }

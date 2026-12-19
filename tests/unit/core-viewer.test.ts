@@ -248,6 +248,18 @@ describe('tokens, frame URLs and responses', () => {
     expect(await core.viewerPath(viewerFileUrl('0'.repeat(32), join(docs, 'plan.md')))).toBeNull();
   });
 
+  it('tells the session of a viewer URL by its token (viewerSession)', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    const url = core.viewerFrameUrl(session)!;
+    expect(core.viewerSession(url)).toBe(session);
+    expect(core.viewerSession(new URL('../outside.html', url).href)).toBe(session);
+    expect(core.viewerSession(viewerFileUrl('0'.repeat(32), join(docs, 'plan.md')))).toBeNull();
+    expect(core.viewerSession('https://example.com/')).toBeNull();
+    await core.dispatch('view.close', { session });
+    expect(core.viewerSession(url)).toBeNull();
+  });
+
   it('lists the open viewers (openViewers)', async () => {
     const { core, docs, session } = await setup();
     const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;

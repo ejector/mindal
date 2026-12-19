@@ -422,18 +422,37 @@ class Pane {
     return !this.element.hidden;
   }
 
-  /** Shows, updates or removes the viewer over the terminal; the terminal is never hidden or resized for it. */
+  /**
+   * Shows, updates or removes the viewer over the terminal; the terminal is never hidden or
+   * resized for it, but it is `inert` while covered (Tab out of the page never lands in its text
+   * area). The keyboard focus follows: a viewer that appears while the terminal has the focus
+   * takes it, and a viewer that goes while it has the focus (its Close button, Close Session, `view
+   * close`) gives it back to the terminal.
+   */
   setViewer(viewer: Viewer | null, actions: ViewerActions): void {
     if (viewer === null) {
-      this.viewer?.dispose();
+      if (this.viewer === null) return;
+      const hadFocus = this.viewer.hasFocus();
+      this.viewer.dispose();
       this.viewer = null;
+      this.view.element.inert = false;
+      if (hadFocus) this.view.focus();
     } else if (this.viewer === null) {
+      const terminalHadFocus = this.view.element.contains(document.activeElement);
       this.viewer = new ViewerView(this.view.session, viewer, actions);
       // After the terminal in the DOM (the Tab order), laid over it by the pane's grid.
       this.view.element.after(this.viewer.element);
+      this.view.element.inert = true;
+      if (terminalHadFocus) this.viewer.focus();
     } else {
       this.viewer.update(viewer);
     }
+  }
+
+  /** Puts the keyboard focus into the pane: its viewer's page when it has one, else its terminal. */
+  focus(): void {
+    if (this.viewer) this.viewer.focus();
+    else this.view.focus();
   }
 
   dispose(): void {
@@ -509,6 +528,7 @@ export class TerminalArea {
       frame = requestAnimationFrame(() => this.fitShown());
     });
     this.handleFileDrops();
+    this.watchFrameFocus();
   }
 
   private shownPanes(): Pane[] {
@@ -570,7 +590,7 @@ export class TerminalArea {
         // the focus (and so focusin) may not move until the window is activated.
         this.options.activate(pane.view.session);
         pane.view.input(text);
-        pane.view.focus();
+        pane.focus();
       },
       capture,
     );
@@ -583,7 +603,7 @@ export class TerminalArea {
     // pane's terminal the keyboard too: a press in the terminal focuses it already.
     pane.element.addEventListener('mousedown', (event) => {
       this.options.activate(session);
-      if (event.target instanceof Node && !pane.view.element.contains(event.target)) pane.view.focus();
+      if (event.target instanceof Node && !pane.view.element.contains(event.target)) pane.focus();
     });
     pane.element.addEventListener('focusin', () => this.options.activate(session));
     this.resizes.observe(pane.view.element);
@@ -756,9 +776,42 @@ export class TerminalArea {
     return pane?.viewer?.debug(pane.shown) ?? null;
   }
 
-  /** Puts the keyboard focus into the focused pane's terminal. */
+  /** Puts the keyboard focus into the focused pane: its viewer's page when it has one, else its terminal. */
   focus(): void {
-    if (this.focused !== null) this.panes.get(this.focused)?.view.focus();
+    if (this.focused !== null) this.panes.get(this.focused)?.focus();
+  }
+
+  /** Whether the focused pane shows a viewer (Close Session closes it then, not the session). */
+  focusedViewer(): SessionId | null {
+    const pane = this.focused === null ? undefined : this.panes.get(this.focused);
+    return pane?.viewer ? pane.view.session : null;
+  }
+
+  /**
+   * A viewer's frame got the keyboard focus (a click into its page): the window's own `blur`
+   * shows it, as a cross-origin frame sends the page no `mousedown` or `focusin`. Its pane's
+   * session is selected, as a click in its terminal does.
+   */
+  private watchFrameFocus(): void {
+    window.addEventListener('blur', () => {
+      // The focus has moved by the next task (`document.activeElement` is the frame then).
+      setTimeout(() => {
+        const active = document.activeElement;
+        for (const pane of this.shownPanes()) {
+          if (pane.viewer?.isFrame(active)) this.options.activate(pane.view.session);
+        }
+      }, 0);
+    });
+  }
+
+  /** Shows one of a viewer's own pages in it (`VIEWER_CHANNEL`: a local `target="_blank"` link). */
+  navigateViewer(session: SessionId, url: string): void {
+    this.panes.get(session)?.viewer?.navigate(url);
+  }
+
+  /** A viewer's page could not be loaded (`VIEWER_CHANNEL`): its error panel. */
+  viewerFailed(session: SessionId, failure: { url: string; error: string }): void {
+    this.panes.get(session)?.viewer?.showFailure(failure);
   }
 
   /** Removes the panes of sessions that no longer exist and brings the lock lines up to date. */

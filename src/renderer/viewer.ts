@@ -43,3 +43,19 @@ export function viewerChange(before: Viewer | null, after: Viewer | null): Viewe
   if (before.kind !== after.kind || before.target !== after.target || before.js !== after.js) return 'replace';
   return before.revision === after.revision ? 'none' : 'reload';
 }
+
+/**
+ * The opened file's URL loaded again after a change while the frame shows another page (after a
+ * link): `?r=<revision>` makes it a new URL (the scheme's handler ignores the query).
+ */
+export function revisionUrl(url: string, revision: number): string {
+  const parsed = new URL(url);
+  parsed.search = `?r=${revision}`;
+  parsed.hash = '';
+  return parsed.href;
+}
+
+/** What the error panel says when a viewer's page could not be loaded. */
+export function failureText(failure: { url: string; error: string }): { title: string; detail: string } {
+  return { title: `Could not show ${failure.url}`, detail: failure.error === '' ? 'The page did not load.' : failure.error };
+}

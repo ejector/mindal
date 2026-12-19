@@ -144,3 +144,39 @@ export interface WindowStateMessage {
   /** macOS hides the traffic lights in full screen: the bar drops its left gap. */
   fullScreen: boolean;
 }
+
+/**
+ * Main → renderer: a `ViewerMessage` about a session's viewer frame (`mindal view open`), which
+ * the page cannot see itself across the frame's origin.
+ */
+export const VIEWER_CHANNEL = 'mindal:viewer';
+
+/**
+ * - `{session, url}`: a local `target="_blank"` link or `window.open` in the viewer's page to one
+ *   of its own `mindal-view:` URLs: the viewer shows that page.
+ * - `{session, failed: {url, error}}`: the viewer's page could not be loaded (nothing listens at
+ *   a URL, a server refuses to be framed): the viewer shows Mindal's error panel until its next load.
+ */
+export type ViewerMessage = { session: SessionId; url: string } | { session: SessionId; failed: { url: string; error: string } };
+
+/**
+ * A viewer frame's `name`: its session's ID (no secret: `session list` shows it). Main reads it
+ * back (`WebFrameMain.name`) to tell which session a URL viewer's frame belongs to; a page's own
+ * script may rename its frame, and main then goes by the frame's origin.
+ */
+export function viewerFrameName(session: SessionId): string {
+  return `mindal-viewer:${session}`;
+}
+
+/** A `ViewerMessage` from untrusted data (IPC), or null when it is not one. */
+export function viewerMessage(value: unknown): ViewerMessage | null {
+  if (!value || typeof value !== 'object') return null;
+  const message = value as Record<string, unknown>;
+  if (typeof message.session !== 'string') return null;
+  if (typeof message.url === 'string') return { session: message.session, url: message.url };
+  const failed = message.failed as Record<string, unknown> | null | undefined;
+  if (failed && typeof failed === 'object' && typeof failed.url === 'string' && typeof failed.error === 'string') {
+    return { session: message.session, failed: { url: failed.url, error: failed.error } };
+  }
+  return null;
+}

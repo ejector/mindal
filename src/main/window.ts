@@ -6,13 +6,14 @@
 // The page draws the title bar (`title-bar.ts`): the system title bar is hidden, and off macOS the
 // native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
-import { BrowserWindow, shell, type WebContents, type WebFrameMain } from 'electron';
-import { TERMINAL_BG_SWITCH, WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
+import { BrowserWindow, shell, webFrameMain, type WebContents, type WebFrameMain } from 'electron';
+import { COMMAND_CHANNEL } from '../preload/commands';
+import { TERMINAL_BG_SWITCH, VIEWER_CHANNEL, WINDOW_STATE_CHANNEL, type ViewerMessage, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
 import { titleBarOptions } from './title-bar';
-import { ExternalOpens, viewerNavigationAllowed, type OpenViewerInfo } from './viewer-protocol';
+import { ExternalOpens, failedViewerSessions, shortcutForInput, viewerNavigationAllowed, type OpenSessionViewer } from './viewer-protocol';
 
 export interface MainWindowOptions {
   /** The page to show (see `app-page.ts`). */
@@ -24,7 +25,11 @@ export interface MainWindowOptions {
   /** The terminal theme's background (`#rrggbb`): the window's own and the page's first one. */
   terminalBackground: string;
   /** The open viewers (`core.openViewers()`): which web origins a viewer frame may load. */
-  openViewers: () => readonly OpenViewerInfo[];
+  openViewers: () => readonly OpenSessionViewer[];
+  /** The session whose open file viewer a `mindal-view:` URL belongs to (`core.viewerSession`), or null. */
+  viewerSession: (url: string) => string | null;
+  /** Whether the window's page shows a split now (`app.splitShown`): the pane keys off macOS. */
+  splitShown: () => boolean;
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
@@ -74,11 +79,12 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   const page = options.page;
   const contents = win.webContents;
   const externalOpens = new ExternalOpens();
-  contents.on('input-event', (_event, input) => {
-    // Any frame's mouse press: the first click on a link in a viewer without the focus counts.
-    // Keys only in a viewer frame: typing in a terminal never lets a page's redirect through.
-    if (input.type === 'mouseDown' || input.type === 'mouseUp') externalOpens.input(Date.now());
-    else if ((input.type === 'keyDown' || input.type === 'rawKeyDown') && viewerFocused(contents)) externalOpens.input(Date.now());
+  // Any frame's mouse press: the first click on a link in a viewer without the focus counts.
+  // `before-mouse-event` sees a press before it is routed into a viewer's frame (out of process,
+  // whose input `input-event` never sees). Keys count only while a viewer frame has the focus
+  // (`before-input-event` below): typing in a terminal never lets a page's redirect through.
+  contents.on('before-mouse-event', (_event, mouse) => {
+    if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') externalOpens.input(Date.now());
   });
   const openOutside = (url: string): void => {
     if (!externalOpens.take(url, Date.now())) return;
@@ -114,11 +120,48 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   contents.on('will-redirect', (event) => {
     if (!event.isMainFrame) checkSubFrame(event);
   });
+  const sendViewer = (message: ViewerMessage): void => {
+    if (!contents.isDestroyed()) contents.send(VIEWER_CHANNEL, message);
+  };
   // The app's page opens no windows. A viewer's popup (a `target="_blank"` link, `window.open`)
-  // to the web opens in the default browser right after the user's input; any other is dropped.
+  // to one of an open viewer's own pages is shown in that viewer; to the web it opens in the
+  // default browser right after the user's input; any other is dropped.
   contents.setWindowOpenHandler((details) => {
-    openOutside(details.url);
+    const session = options.viewerSession(details.url);
+    if (session !== null) sendViewer({ session, url: details.url });
+    else openOutside(details.url);
     return { action: 'deny' };
+  });
+  // A viewer frame's page that could not be loaded (nothing listens at a URL, a server refuses to
+  // be framed): Electron leaves a sub-frame blank, so the window shows Mindal's error panel in
+  // the viewer. A cancelled navigation (ERR_ABORTED, -3: a refused link) is no failure.
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame, frameProcessId, frameRoutingId) => {
+    if (isMainFrame || errorCode === -3) return;
+    let name: string;
+    try {
+      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      // Only the viewer frames themselves (the app page's children), not a page's own iframes.
+      if (!frame || frame.parent === null || frame.parent.parent !== null) return;
+      name = frame.name;
+    } catch {
+      return; // disposed meanwhile
+    }
+    for (const session of failedViewerSessions(validatedURL, name, options.openViewers(), options.viewerSession)) {
+      sendViewer({ session, failed: { url: validatedURL, error: errorDescription } });
+    }
+  });
+  // The app's shortcuts while a viewer frame has the keyboard focus: its keys never reach the
+  // page's own key handler (`main.ts`), so main matches them against the shortcut table and sends
+  // the command as the menu does. Cancelling the key also keeps the menu's accelerator from
+  // running it a second time. Copy, paste, reload, developer tools and quit are no commands: the
+  // menu's roles act on the focused frame (copy copies the viewer's selection).
+  contents.on('before-input-event', (event, input) => {
+    if (!viewerFocused(contents)) return;
+    if (input.type === 'keyDown' || input.type === 'rawKeyDown') externalOpens.input(Date.now());
+    const command = shortcutForInput(input, process.platform, options.splitShown());
+    if (!command) return;
+    event.preventDefault();
+    contents.send(COMMAND_CHANNEL, command);
   });
 
   win.on('close', (event) => {

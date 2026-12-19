@@ -23,7 +23,10 @@
 //   `session.close` / `workspace.close` never ask. The window's closes are recorded as `window`
 //   closes (`Model.closeSession(params, 'window')`); `app.reopenSession` brings back the newest
 //   of them (`session.reopen` with `by: window`), null when there is none. `app.viewerFrame`
-//   gives the URL a session's viewer frame loads (`core.viewerFrameUrl`).
+//   gives the URL a session's viewer frame loads (`core.viewerFrameUrl`), `app.reloadViewer`
+//   reloads a file viewer's frame that shows its opened file (its file changed), `app.openViewer`
+//   opens the page a viewer shows in the default browser (Open in Browser) and `app.splitShown`
+//   tells main whether a split is shown (the pane keys of a viewer frame's `before-input-event`).
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -36,6 +39,7 @@
 //   throttled.
 import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Core } from '../core/core';
 import { isClaudeSessionId } from '../core/claude-id';
 import type { Params } from '../core/model';
@@ -50,6 +54,7 @@ import {
   type WorkspaceId,
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import { viewerUrlToken } from '../core/viewer';
 import type { ViewState } from './attention';
 import {
   closeHelpersQuestion,
@@ -61,6 +66,7 @@ import {
 import {
   FOCUS_REPORTS,
   UNLOCK_KEY,
+  viewerFrameName,
   type OutputMessage,
   type PageMenu,
   type SnapshotResult,
@@ -83,7 +89,7 @@ export const MAX_UNACKED_CHARS = 1024 * 1024;
 export interface BridgeOptions {
   core: Pick<
     Core,
-    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl'
+    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath'
   >;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
@@ -116,6 +122,10 @@ export interface BridgeOptions {
   onViewState?: (view: ViewState) => void;
   /** The badge for `count` the page drew (`app.badgeImage`: a PNG data URL), for the Windows overlay icon. */
   badgeImage?: (count: number, image: string) => void;
+  /** Whether the window shows a split now (`app.splitShown`): main's key matcher for viewer frames needs it. */
+  splitShown?: (shown: boolean) => void;
+  /** The window's viewer frames now (the app page's child frames): `app.reloadViewer`, `app.openViewer`. */
+  viewerFrames?: () => ViewerFrameHandle[];
   flushMs?: number;
   quietFlushMs?: number;
   maxPendingChars?: number;
@@ -202,6 +212,34 @@ export function workspaceNameFor(folder: string): string {
   if (name === '') return FALLBACK_WORKSPACE_NAME;
   // A folder named like an ID (`s_ab12`) would never resolve by name.
   return nameProblem(name) ? `${name} folder` : name;
+}
+
+/** The link schemes Open in Browser (`app.openViewer`) opens: a file by its own address, or a web page. */
+const VIEWER_BROWSER_SCHEMES = new Set(['file:', 'http:', 'https:']);
+
+/** One of the window's viewer frames as main sees it (`WebFrameMain`). */
+export interface ViewerFrameHandle {
+  /** The URL the frame shows now. */
+  url: string;
+  /** The frame's name (the window sets `viewerFrameName(session)`; a page's script may change it). */
+  name: string;
+  /** Loads the frame's page again (Chromium keeps its scroll position); false when it could not. */
+  reload(): boolean;
+}
+
+/** A URL without its query and fragment (a viewer URL with `?r=<revision>` is the same page). */
+function withoutQuery(url: string): string {
+  return url.replace(/[?#].*$/s, '');
+}
+
+/** A URL's origin, or null. */
+function originOf(url: string): string | null {
+  try {
+    const origin = new URL(url).origin;
+    return origin === 'null' ? null : origin;
+  } catch {
+    return null;
+  }
 }
 
 /** The answer of `app.viewerFrame`: the URL the session's viewer frame loads, null without a viewer. */
@@ -298,6 +336,12 @@ export class WindowBridge {
         return this.reopenSession();
       case 'app.viewerFrame':
         return this.viewerFrame(params);
+      case 'app.reloadViewer':
+        return this.reloadViewer(params);
+      case 'app.openViewer':
+        return this.openViewer(params);
+      case 'app.splitShown':
+        return this.splitShown(params);
       default:
         return this.core.dispatch(method, params);
     }
@@ -408,6 +452,82 @@ export class WindowBridge {
   private viewerFrame(params: Params): ViewerFrame {
     const session = this.core.model.resolveSession(params);
     return { url: this.core.viewerFrameUrl(session.id) };
+  }
+
+  /**
+   * The window's frames that show a session's viewer: a file viewer's by the token in their URL
+   * (any page of its scope); a URL viewer's by their name (`viewerFrameName`), else by its target's
+   * origin (a page's script renamed its frame).
+   */
+  private framesOf(session: Session): ViewerFrameHandle[] {
+    const viewer = session.viewer;
+    if (!viewer) return [];
+    const frames = this.options.viewerFrames?.() ?? [];
+    if (viewer.kind !== 'url') {
+      const token = viewerUrlToken(this.core.viewerFrameUrl(session.id) ?? '');
+      return token === null ? [] : frames.filter((frame) => viewerUrlToken(frame.url) === token);
+    }
+    const named = frames.filter((frame) => frame.name === viewerFrameName(session.id));
+    if (named.length > 0) return named;
+    const origin = originOf(viewer.target);
+    return origin === null ? [] : frames.filter((frame) => originOf(frame.url) === origin);
+  }
+
+  /**
+   * A file viewer's file changed (a revision bump): its frame is reloaded when it shows the opened
+   * file (Chromium keeps the scroll position), `{reloaded: true}`. `{reloaded: false}` when it shows
+   * another page (after a link), nothing yet, or the viewer is a URL viewer: the window then loads
+   * the opened page itself.
+   */
+  private reloadViewer(params: Params): { reloaded: boolean } {
+    const session = this.core.model.resolveSession(params);
+    if (!session.viewer || session.viewer.kind === 'url') return { reloaded: false };
+    const opened = this.core.viewerFrameUrl(session.id);
+    if (opened === null) return { reloaded: false };
+    let reloaded = false;
+    for (const frame of this.framesOf(session)) {
+      if (withoutQuery(frame.url) === opened && frame.reload()) reloaded = true;
+    }
+    return { reloaded };
+  }
+
+  /**
+   * Open in Browser: the page the session's viewer shows now, in the default browser. A file by
+   * its own `file://` address (never a viewer URL, which stops working when the viewer closes), a
+   * web page by its current address; the opened file or URL when the frame shows nothing yet or a
+   * helper page (a file outside the scope, a missing file).
+   */
+  private async openViewer(params: Params): Promise<{ ok: true }> {
+    const session = this.core.model.resolveSession(params);
+    const viewer = session.viewer;
+    if (!viewer) throw new MindalError('invalid_params', `Session ${session.id} shows no viewer`);
+    const current = this.framesOf(session)[0]?.url ?? '';
+    let url: string | null = null;
+    if (viewerUrlToken(current) !== null) {
+      const path = await this.core.viewerPath(current);
+      if (path !== null) url = pathToFileURL(path).href;
+    } else if (/^https?:/i.test(current)) {
+      url = current;
+    }
+    url ??= viewer.kind === 'url' ? viewer.target : pathToFileURL(viewer.target).href;
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new MindalError('invalid_params', `${url} cannot be opened in the browser`);
+    }
+    if (!VIEWER_BROWSER_SCHEMES.has(parsed.protocol)) throw new MindalError('invalid_params', `${url} cannot be opened in the browser`);
+    if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
+    await this.options.openExternal(parsed.href);
+    return { ok: true };
+  }
+
+  /** The window shows a split or not (`before-input-event` matches the pane keys by it). */
+  private splitShown(params: Params): { ok: true } {
+    const shown = params?.shown;
+    if (typeof shown !== 'boolean') throw new MindalError('invalid_params', 'shown must be a boolean');
+    this.options.splitShown?.(shown);
+    return { ok: true };
   }
 
   private resize(params: Params): { ok: true } {

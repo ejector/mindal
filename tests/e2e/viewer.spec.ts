@@ -7,19 +7,30 @@
 // pane (the other pane takes typed text); the strip's Close button, `view close`, a second open
 // replacing the first, a closed session taking its viewer along; the terminal under it keeps its
 // columns and rows; a viewer opened on a session that is not shown appears when it is shown, and
-// a reloaded window shows it again.
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+// a reloaded window shows it again. Keys and focus: the viewer takes the keyboard wherever the
+// terminal would (a click on its row, Next Session), the app's shortcuts sent from main
+// (`webContents.sendInputEvent`) while its frame has the focus act as from the terminal (Close
+// Session closes the viewer), Tab through a page never reaches the covered terminal, the sidebar's
+// arrow keys move past it, and closing it gives the terminal the keyboard. Links: web links and
+// Open in Browser go to `shell.openExternal` (replaced in main), a page's own navigation without a
+// click opens nothing, a local `target="_blank"` link opens in the viewer. A rewrite or a rename
+// over the file updates it; a URL nothing listens on shows Mindal's error panel; copy copies the
+// viewer's selection.
+import { copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
-import { expect, test, type Frame, type Page } from '@playwright/test';
+import { pathToFileURL } from 'node:url';
+import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
   expectTerminalText,
   knownViewer,
   launchApp,
+  mac,
   mindal,
   mindalJson,
+  PROMPT_AT_END_WRAPPED,
   readySelectedSession,
   removeTempDir,
   repoRoot,
@@ -30,9 +41,11 @@ import {
   tempDir,
   terminalLook,
   terminalSize,
+  terminalText,
   typeCommand,
   viewerFrame,
   viewerState,
+  workspaceGroup,
   type LaunchedApp,
 } from './helpers';
 
@@ -111,6 +124,58 @@ function probe(frame: Frame): Promise<{ mindal: string; require: string; parent:
 function rgb(hex: string): string {
   const n = Number.parseInt(hex.slice(1), 16);
   return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+}
+
+/** A key sent from main (`webContents.sendInputEvent`), as the OS's would come: it reaches the focused frame. */
+function sendKey(app: ElectronApplication, key: { keyCode: string; modifiers: string[] }): Promise<void> {
+  return app.evaluate(({ BrowserWindow }, { keyCode, mods }) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+    const modifiers = mods as Electron.KeyboardInputEvent['modifiers'];
+    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  }, { keyCode: key.keyCode, mods: key.modifiers });
+}
+
+/** Close Session and Next Session as `sendInputEvent` takes them on this OS. */
+const CLOSE_SESSION = mac ? { keyCode: 'W', modifiers: ['meta'] } : { keyCode: 'W', modifiers: ['control', 'shift'] };
+const NEXT_SESSION = mac ? { keyCode: ']', modifiers: ['meta', 'shift'] } : { keyCode: 'Tab', modifiers: ['control'] };
+
+/** Whether main sees a viewer frame (a frame but the app page's own) with the keyboard focus. */
+function frameFocused(app: ElectronApplication): Promise<boolean> {
+  return app.evaluate(({ BrowserWindow }) => {
+    const frame = BrowserWindow.getAllWindows()[0]!.webContents.focusedFrame;
+    return frame !== null && frame.parent !== null;
+  });
+}
+
+/** Replaces `shell.openExternal` in main: the URLs it is asked to open are recorded instead. */
+function recordExternalOpens(app: ElectronApplication): Promise<void> {
+  return app.evaluate(({ shell }) => {
+    const scope = globalThis as unknown as { mindalTestOpened: string[] };
+    scope.mindalTestOpened = [];
+    shell.openExternal = async (url: string) => {
+      scope.mindalTestOpened.push(url);
+    };
+  });
+}
+
+/** The URLs `shell.openExternal` was asked to open since `recordExternalOpens`. */
+function externalOpens(app: ElectronApplication): Promise<string[]> {
+  return app.evaluate(() => [...(globalThis as unknown as { mindalTestOpened: string[] }).mindalTestOpened]);
+}
+
+/** Whether the keyboard focus is in the session's terminal (its xterm.js text area). */
+function terminalFocused(window: Page, session: string): Promise<boolean> {
+  return window.evaluate((id) => document.querySelector(`.terminal-view[data-session="${id}"]`)?.contains(document.activeElement) ?? false, session);
+}
+
+/** A port on 127.0.0.1 nothing listens on (just freed). */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
 }
 
 /** A session's viewer as `session list --json` gives it. */
@@ -232,8 +297,8 @@ test('shows an HTML page with its CSS, picture and web font, not a file outside 
       }),
     )
     .toBe('loaded');
-  // Open in Browser waits for main's `app.openViewer` (Task 6).
-  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeHidden();
+  // An HTML page offers Open in Browser.
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeVisible();
   await screenshot(window, 'viewer-html');
 
   // A page beside it opens in the viewer; the strip keeps naming the opened file, whose name goes back to it.
@@ -321,7 +386,7 @@ test('shows a URL page from a local server with its same-origin module script', 
   const page = viewerFrame(window, id);
   await expect(page.locator('#out')).toHaveText(`module ran on ${origin}`);
   expect(await probe(await frameOf(window, id))).toEqual({ mindal: 'undefined', require: 'undefined', parent: 'threw' });
-  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeHidden();
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeVisible();
   await screenshot(window, 'viewer-url');
 });
 
@@ -416,4 +481,278 @@ test('a reloaded window shows the viewer again', async () => {
   await window.waitForLoadState('domcontentloaded');
   await expectViewerShown(window, id, 'kept.md');
   await expect(viewerFrame(window, id).locator('h1')).toHaveText('Kept over a reload');
+  // The reloaded window gives the keyboard to the viewer, not to the terminal under it.
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await expect.poll(() => terminalFocused(window, id)).toBe(false);
+});
+
+test('takes the keyboard where the terminal would; the app’s shortcuts work from its frame; Close Session closes it', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const other = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other']);
+  const dir = folder();
+  writeFiles(dir, { 'keys.md': '# Keys\n\nA page with [a link](keys.md) to tab to.\n' });
+  const size = (await terminalSize(window, id))!;
+
+  // Opened over the focused terminal, the viewer takes the keyboard: typing reaches no terminal.
+  await viewOpen(dataDir, id, join(dir, 'keys.md'));
+  await expectViewerShown(window, id, 'keys.md');
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Keys');
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await expect.poll(() => frameFocused(app)).toBe(true);
+  await window.keyboard.type('zzfirst');
+  // Tab through the page several times, then type.
+  for (let n = 0; n < 6; n++) await window.keyboard.press('Tab');
+  await window.keyboard.type('zztabbed');
+  await window.waitForTimeout(300);
+  expect(await terminalText(window, id)).not.toMatch(/zz/);
+
+  // Next Session from inside the frame selects the next session, as from the terminal.
+  await sendKey(app, NEXT_SESSION);
+  await expect.poll(() => selectedSession(window)).toBe(other.id);
+  await expect.poll(() => terminalFocused(window, other.id)).toBe(true);
+
+  // Back by a click on its row: the viewer takes the keyboard, not the covered terminal.
+  await sessionRow(window, 'shell').click();
+  await expect.poll(() => selectedSession(window)).toBe(id);
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await window.keyboard.type('zzclicked');
+  // And by Next Session pressed in the other session's terminal.
+  await sendKey(app, NEXT_SESSION);
+  await expect.poll(() => selectedSession(window)).toBe(other.id);
+  await window.keyboard.press(mac ? 'Meta+Shift+BracketRight' : 'Control+Tab');
+  await expect.poll(() => selectedSession(window)).toBe(id);
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await window.keyboard.type('zznext');
+  await window.waitForTimeout(300);
+  expect(await terminalText(window, id)).not.toMatch(/zz/);
+
+  // The focused sidebar's arrow keys move past it, the sidebar keeping the keyboard.
+  await workspaceGroup(window, 'default').locator('.workspace-row').click();
+  await expect(window.locator('.sidebar-list')).toBeFocused();
+  await window.keyboard.press('ArrowDown');
+  await expect.poll(() => selectedSession(window)).toBe(id);
+  await window.keyboard.press('ArrowDown');
+  await expect.poll(() => selectedSession(window)).toBe(other.id);
+  await window.keyboard.press('ArrowUp');
+  await expect.poll(() => selectedSession(window)).toBe(id);
+  await expect(window.locator('.sidebar-list')).toBeFocused();
+
+  // Close Session sent while the frame has the focus closes the viewer, not the session; the
+  // terminal takes the keyboard and typed text.
+  await window.keyboard.press('Escape'); // the sidebar gives the keyboard to the pane: the viewer
+  await expect.poll(() => frameFocused(app)).toBe(true);
+  await sendKey(app, CLOSE_SESSION);
+  await expect.poll(() => viewerState(window, id)).toBeNull();
+  await expect.poll(() => terminalFocused(window, id)).toBe(true);
+  expect((await mindalJson<Session[]>(dataDir, ['session', 'list'])).map((s) => s.id)).toContain(id);
+  await typeCommand(launched, 'echo typed-after-close');
+  await expectTerminalText(window, id, /typed-after-close\n[^\n]*typed-after-close/);
+  expect(await terminalText(window, id)).not.toMatch(/zz/);
+  expect(await terminalSize(window, id)).toEqual(size);
+
+  // The strip's Close button gives the terminal the keyboard too.
+  await viewOpen(dataDir, id, join(dir, 'keys.md'));
+  await expectViewerShown(window, id, 'keys.md');
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await window.locator(`.pane[data-session="${id}"] .viewer-close`).click();
+  await expect.poll(() => viewerState(window, id)).toBeNull();
+  await expect.poll(() => terminalFocused(window, id)).toBe(true);
+  await typeCommand(launched, 'echo typed-after-button');
+  await expectTerminalText(window, id, /typed-after-button\n[^\n]*typed-after-button/);
+});
+
+test('web links and Open in Browser go to the default browser; a local target="_blank" link opens in the viewer', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  await recordExternalOpens(app);
+  const dir = folder();
+  writeFiles(dir, {
+    'links.md': '# Links\n\nA [web link](https://example.com/from-markdown).\n',
+    'report.html': [
+      '<!doctype html><title>Report</title><h1 id="title">Report</h1>',
+      '<p><a id="web-blank" target="_blank" href="https://example.com/blank">A web page in a new tab</a></p>',
+      '<p><a id="local-blank" target="_blank" href="details.html">Details in a new tab</a></p>',
+    ].join('\n'),
+    'details.html': '<!doctype html><title>Details</title><h1>The details</h1>',
+  });
+
+  // A markdown page's web link: the browser, and the viewer stays.
+  await viewOpen(dataDir, id, join(dir, 'links.md'));
+  await expectViewerShown(window, id, 'links.md');
+  const page = viewerFrame(window, id);
+  await page.locator('a', { hasText: 'web link' }).click();
+  await expect.poll(() => externalOpens(app)).toEqual(['https://example.com/from-markdown']);
+  await expect(page.locator('h1')).toHaveText('Links');
+
+  // An HTML page: a `target="_blank"` web link goes to the browser; a local one opens in the viewer.
+  await viewOpen(dataDir, id, join(dir, 'report.html'));
+  await expectViewerShown(window, id, 'report.html');
+  await expect(page.locator('#title')).toHaveText('Report');
+  await page.locator('#web-blank').click();
+  await expect.poll(() => externalOpens(app)).toEqual(['https://example.com/from-markdown', 'https://example.com/blank']);
+  await expect(page.locator('#title')).toHaveText('Report');
+  await page.locator('#local-blank').click();
+  await expect(page.locator('h1')).toHaveText('The details');
+  expect(await externalOpens(app)).toHaveLength(2);
+
+  // Open in Browser: the page the viewer shows, by its own file address.
+  const browser = window.locator(`.pane[data-session="${id}"] .viewer-browser`);
+  await expect(browser).toBeVisible();
+  await browser.click();
+  await expect.poll(async () => (await externalOpens(app))[2]).toBe(pathToFileURL(join(dir, 'details.html')).href);
+  await window.locator(`.pane[data-session="${id}"] .viewer-name`).click();
+  await expect(page.locator('#title')).toHaveText('Report');
+  await browser.click();
+  await expect.poll(async () => (await externalOpens(app))[3]).toBe(pathToFileURL(join(dir, 'report.html')).href);
+  await screenshot(window, 'viewer-html-strip');
+});
+
+test('a page’s own navigation opens nothing; one click on a web link right after the other pane’s terminal does', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const first = await readySelectedSession(launched);
+  const second = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'right', '--split-of', first]);
+  await expect.poll(() => shownPanes(window)).toEqual([first, second.id]);
+  await expectTerminalText(window, second.id, PROMPT_AT_END_WRAPPED);
+  await recordExternalOpens(app);
+  const dir = folder();
+  writeFiles(dir, {
+    // Tries to leave for the web on its own, over and over.
+    'restless.html': [
+      '<!doctype html><title>Restless</title><h1>Restless</h1>',
+      '<script>setInterval(() => { location.href = "https://example.com/by-script"; }, 100);</script>',
+    ].join('\n'),
+    'calm.html': '<!doctype html><title>Calm</title><h1>Calm</h1><p><a id="web" href="https://example.com/clicked">A web link</a></p>',
+  });
+
+  // The right pane's terminal has the keyboard (clicked long enough ago).
+  await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
+  await expect.poll(() => selectedSession(window)).toBe(second.id);
+  await window.waitForTimeout(1500);
+  await viewOpen(dataDir, first, join(dir, 'restless.html'), ['--js']);
+  await expectViewerShown(window, first, 'restless.html');
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
+  await window.waitForTimeout(1000);
+  // Typing into the other pane's terminal never lets the page's redirect through.
+  await typeCommand(launched, 'echo typed-beside-a-restless-page');
+  await expectTerminalText(window, second.id, /typed-beside-a-restless-page\n[^\n]*typed-beside-a-restless-page/);
+  await window.waitForTimeout(1000);
+  expect(await externalOpens(app)).toEqual([]);
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
+  expect(await selectedSession(window)).toBe(second.id);
+
+  // A calm page: the user clicks the other pane's terminal, then once on a web link in the viewer.
+  await viewOpen(dataDir, first, join(dir, 'calm.html'));
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Calm');
+  await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
+  await window.waitForTimeout(1500);
+  await viewerFrame(window, first).locator('#web').click();
+  await expect.poll(() => externalOpens(app)).toEqual(['https://example.com/clicked']);
+  // The click in the viewer selected its session, as a click in its terminal does.
+  await expect.poll(() => selectedSession(window)).toBe(first);
+});
+
+test('follows its file: a rewrite and a rename over it update it; after a link, a change brings the opened file back', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  writeFiles(dir, { 'live.md': '# First\n\nSee [the other page](other.md).\n', 'other.md': '# Other\n' });
+
+  await viewOpen(dataDir, id, join(dir, 'live.md'));
+  await expectViewerShown(window, id, 'live.md');
+  const page = viewerFrame(window, id);
+  await expect(page.locator('h1')).toHaveText('First');
+  // A rewrite in place.
+  writeFileSync(join(dir, 'live.md'), '# Second\n\nSee [the other page](other.md).\n');
+  await expect(page.locator('h1')).toHaveText('Second', { timeout: 5000 });
+  // A temp file renamed over it, as editors and agents write.
+  writeFileSync(join(dir, 'live.md.tmp'), '# Third\n\nSee [the other page](other.md).\n');
+  renameSync(join(dir, 'live.md.tmp'), join(dir, 'live.md'));
+  await expect(page.locator('h1')).toHaveText('Third', { timeout: 5000 });
+  // After a link to another page, a change of the opened file brings it back.
+  await page.locator('a', { hasText: 'the other page' }).click();
+  await expect(page.locator('h1')).toHaveText('Other');
+  writeFileSync(join(dir, 'other.md'), '# Other, changed\n');
+  await window.waitForTimeout(1500);
+  await expect(page.locator('h1')).toHaveText('Other'); // a linked page's change reloads nothing
+  writeFileSync(join(dir, 'live.md'), '# Fourth\n\nSee [the other page](other.md).\n');
+  await expect(page.locator('h1')).toHaveText('Fourth', { timeout: 5000 });
+  // And a click on the strip's name.
+  await page.locator('a', { hasText: 'the other page' }).click();
+  await expect(page.locator('h1')).toHaveText('Other, changed');
+  await window.locator(`.pane[data-session="${id}"] .viewer-name`).click();
+  await expect(page.locator('h1')).toHaveText('Fourth');
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer`)).toHaveCount(1);
+});
+
+test('a URL nothing listens on, or one that refuses to be framed, shows Mindal’s error in the viewer', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}/`;
+
+  await viewOpen(dataDir, id, url);
+  await expect.poll(async () => (await viewerState(window, id))?.failure ?? null).toMatch(/ERR_CONNECTION_REFUSED/);
+  const failure = (await viewerState(window, id))!.failure!;
+  expect(failure).toContain(url);
+  // The strip stays, with Open in Browser.
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-name`)).toHaveText(url);
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeVisible();
+  await screenshot(window, 'viewer-url-failed');
+
+  // Once a server answers, `view open` with the same URL loads it and the panel goes away.
+  server = createServer((request, response) => {
+    if (request.url === '/denied') {
+      response.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY' });
+      response.end('<!doctype html><title>Denied</title><h1>Not in a frame</h1>');
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end('<!doctype html><title>Up</title><h1>Up now</h1>');
+  });
+  await new Promise<void>((resolve) => server!.listen(port, '127.0.0.1', resolve));
+  await viewOpen(dataDir, id, url);
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Up now');
+  expect((await viewerState(window, id))?.failure).toBeNull();
+
+  // A page that refuses to be framed.
+  await viewOpen(dataDir, id, `${url}denied`);
+  await expect.poll(async () => (await viewerState(window, id))?.failure ?? null).toMatch(/ERR_BLOCKED_BY_RESPONSE/);
+});
+
+test('copies the text selected in the viewer', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  writeFiles(dir, { 'copy.md': '# Copy\n\nSelect-this-sentence for the clipboard.\n' });
+  const saved = await app.evaluate(({ clipboard }) => clipboard.readText());
+  try {
+    await app.evaluate(({ clipboard }) => clipboard.writeText('before'));
+    await viewOpen(dataDir, id, join(dir, 'copy.md'));
+    await expectViewerShown(window, id, 'copy.md');
+    await expect(viewerFrame(window, id).locator('p')).toHaveText('Select-this-sentence for the clipboard.');
+    await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+    const frame = await frameOf(window, id);
+    await frame.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('p')!);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    // Copy as the menu's role does it (`webContents.copy()`: the focused frame's selection); off
+    // macOS by its key, which the frame's key handling leaves to the menu.
+    if (mac) await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.copy());
+    else await sendKey(app, { keyCode: 'C', modifiers: ['control', 'shift'] });
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe('Select-this-sentence for the clipboard.');
+    expect(await viewerState(window, id)).not.toBeNull();
+  } finally {
+    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
+  }
 });

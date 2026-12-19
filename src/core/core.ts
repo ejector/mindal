@@ -211,6 +211,8 @@ export interface Core {
    * an unknown or closed token, a path out of the viewer's scope or a missing file.
    */
   viewerPath(url: string): Promise<string | null>;
+  /** The session whose open file viewer a viewer URL belongs to (by its token), or null. */
+  viewerSession(url: string): SessionId | null;
   /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
   openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -1202,6 +1204,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       if (!entry) return null;
       const found = await scopedPath(entry.scope, entry.file, new URL(url).pathname, { home });
       return 'path' in found ? found.path : null;
+    },
+    viewerSession: (url) => {
+      const token = viewerUrlToken(url);
+      const id = token === null ? undefined : viewerTokens.get(token);
+      return id !== undefined && viewerRecords.has(id) ? id : null;
     },
     openViewers: () => model.openViewers(),
     shutdown,

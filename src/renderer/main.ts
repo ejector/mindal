@@ -56,9 +56,19 @@ const terminals = new TerminalArea(terminalElement, {
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
   splitShown,
   viewerOf: (session) => state.session(session)?.viewer ?? null,
-  closeViewer: (session) => void run('view.close', { session }),
-  // No `openViewerInBrowser` yet: main answers `app.openViewer` from Task 6 of the viewer's plan on.
+  closeViewer: (session) => void closeViewer(session),
+  openViewerInBrowser: (session) => void run('app.openViewer', { session }),
 });
+
+/**
+ * Closes a session's viewer (its Close button, Close Session on its pane); the session stays and
+ * its terminal takes the keyboard focus when it is the focused pane. The viewer is gone by the
+ * answer (its `session.viewer` event comes first).
+ */
+async function closeViewer(session: SessionId): Promise<void> {
+  await run('view.close', { session });
+  if (state.selected === session && !sidebar.hasFocus()) terminals.focus();
+}
 
 /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
 function splitShown(): boolean {
@@ -381,6 +391,7 @@ state.onChange(() => {
   if (terminals.show(state.panes(), state.selected) && !sidebar.hasFocus()) terminals.focus();
   markShownSeen(false);
   reportView();
+  reportSplitShown();
 });
 window.addEventListener('focus', () => {
   markShownSeen(false);
@@ -403,15 +414,33 @@ function reportView(): void {
   void api.invoke('app.viewState', view).catch(() => (reportedView = ''));
 }
 
+/** Whether main last heard that a split is shown (`app.splitShown`), null before the first report. */
+let reportedSplit: boolean | null = null;
+
+/**
+ * Tells main whether a split is shown: while a viewer's frame has the keyboard focus, main matches
+ * the app's shortcuts itself, and off macOS the pane keys are the app's only in a split.
+ */
+function reportSplitShown(): void {
+  const shown = splitShown();
+  if (shown === reportedSplit) return;
+  reportedSplit = shown;
+  void api.invoke('app.splitShown', { shown }).catch(() => (reportedSplit = null));
+}
+
 /** A command from the app menu (its shortcuts). */
 function runCommand(command: AppCommand): void {
   switch (command.command) {
     case 'session.new':
       void actions.newSession();
       break;
-    case 'session.close':
-      actions.closeSession();
+    case 'session.close': {
+      // The focused pane's viewer goes first, as agterm's ⌘W closes an overlay.
+      const viewer = terminals.focusedViewer();
+      if (viewer !== null) void closeViewer(viewer);
+      else actions.closeSession();
       break;
+    }
     case 'session.reopen':
       void actions.reopenSession();
       break;
@@ -467,6 +496,11 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
+// A viewer frame's local `target="_blank"` link (its own page), or its page that failed to load.
+api.onViewer((message) => {
+  if ('url' in message) terminals.navigateViewer(message.session, message.url);
+  else terminals.viewerFailed(message.session, message.failed);
+});
 // `mindal session select`: the sessions above it unfold and it is selected (the window's state
 // may learn of a new session after the request). Selected by an agent, not opened by the user:
 // its blocked/done counts as seen only while the window has the focus (`state.onChange`). Only

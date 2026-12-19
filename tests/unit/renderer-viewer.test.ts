@@ -2,7 +2,7 @@
 // frame's sandbox per kind and what a change of the session's viewer does to its frame.
 import { describe, expect, it } from 'vitest';
 import type { Viewer } from '../../src/core/types';
-import { frameSandbox, opensInBrowser, viewerChange, viewerLabel } from '../../src/renderer/viewer';
+import { failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
 
 const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, ...extra });
 
@@ -61,5 +61,22 @@ describe('viewerChange', () => {
     const html = viewer({ kind: 'html', target: '/r.html' });
     expect(viewerChange(html, { ...html, js: true })).toBe('replace');
     expect(viewerChange(html, viewer({ kind: 'url', target: 'http://127.0.0.1/', revision: 5 }))).toBe('replace');
+  });
+});
+
+describe('revisionUrl', () => {
+  it('loads the opened file again under a new query, without a fragment', () => {
+    expect(revisionUrl('mindal-view://abc/home/me/plan.md', 4)).toBe('mindal-view://abc/home/me/plan.md?r=4');
+    expect(revisionUrl('mindal-view://abc/home/me/plan.md?r=3#top', 5)).toBe('mindal-view://abc/home/me/plan.md?r=5');
+  });
+});
+
+describe('failureText', () => {
+  it('names the URL and the error', () => {
+    expect(failureText({ url: 'http://127.0.0.1:3000/', error: 'ERR_CONNECTION_REFUSED' })).toEqual({
+      title: 'Could not show http://127.0.0.1:3000/',
+      detail: 'ERR_CONNECTION_REFUSED',
+    });
+    expect(failureText({ url: 'http://x/', error: '' }).detail).toBe('The page did not load.');
   });
 });

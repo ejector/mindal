@@ -1,7 +1,7 @@
 // Shape of `window.mindal`, shared by the preload and the renderer.
 import type { EventMessage, SessionId } from '../core/types';
 import type { AppCommand } from './commands';
-import type { BadgeMessage, OutputMessage, SelectMessage, WindowStateMessage } from './messages';
+import type { BadgeMessage, OutputMessage, SelectMessage, ViewerMessage, WindowStateMessage } from './messages';
 
 export interface MindalApi {
   readonly platform: string;
@@ -12,6 +12,7 @@ export interface MindalApi {
    * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
    * `app.windowState`, `app.viewState`, `app.badgeImage`, `app.closeSession`, `app.closeWorkspace`,
    * `app.reopenSession`, `app.claudeSessions`, `app.resumeClaude`, `app.newClaude`, `app.splitSession`,
+   * `app.viewerFrame`, `app.reloadViewer`, `app.openViewer`, `app.splitShown`,
    * `session.snapshot`, `session.resize`, `session.input`, `workspace.new`).
    * Rejects with an `Error` whose `code` is the protocol error code.
    */
@@ -28,6 +29,8 @@ export interface MindalApi {
   onSelect(listener: (message: SelectMessage) => void): () => void;
   /** Windows: draw the taskbar badge and send it back (`app.badgeImage`); returns the unsubscribe function. */
   onBadge(listener: (message: BadgeMessage) => void): () => void;
+  /** A viewer frame's link to one of its own pages, or its failed load (`VIEWER_CHANNEL`); returns the unsubscribe function. */
+  onViewer(listener: (message: ViewerMessage) => void): () => void;
   /** Tells main the terminal has parsed `chars` characters of a session's output (flow control). */
   ack(session: SessionId, chars: number): void;
   /** The path of a dropped file on disk; empty for a file that is not on disk. */
