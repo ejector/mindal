@@ -122,6 +122,12 @@ export interface ModelOptions {
    */
   onClosedDropped?: (ids: SessionId[]) => void;
   /**
+   * The line a close records for a reopen to type again (the core's: the `claude` line running in
+   * the session, as its resume line, whatever `restore.enabled` and `restore.commands` say), or
+   * null for none. Without it a close records the session's restore line.
+   */
+  reopenLine?: (id: SessionId) => RestoreLine | null;
+  /**
    * Called when an event listener throws. The error never reaches the operation's caller nor
    * stops the other listeners; defaults to `console.error`.
    */
@@ -394,6 +400,7 @@ export class Model {
    */
   private closed: ClosedEntry[] = [];
   private readonly onClosedDropped: (ids: SessionId[]) => void;
+  private readonly reopenLine: ((id: SessionId) => RestoreLine | null) | undefined;
   private readonly defaultCwd: string;
   private readonly now: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
@@ -410,6 +417,7 @@ export class Model {
     for (const id of options.retiredIds ?? []) this.retired.add(id);
     this.onSavedChange = options.onSavedChange ?? (() => undefined);
     this.onClosedDropped = options.onClosedDropped ?? (() => undefined);
+    this.reopenLine = options.reopenLine;
     this.onListenerError =
       options.onListenerError ?? ((error, message) => console.error(`Model: a ${message.event} listener failed:`, error));
   }
@@ -943,8 +951,9 @@ export class Model {
    * The entry a close of the live session `s` records: with helpers, its block (it and its
    * descendants in tree order), else the session alone with its children's IDs (they move up a
    * level) as `movedChildren`; the top's `prev` / `next` are its siblings before and after it.
-   * A restore line or Claude id still the one `load` read (`isLoaded`: nothing ran since the
-   * restart) stays out: no program of this run is behind it.
+   * The line is `reopenLine`'s when given, else the restore line. A restore line or Claude id
+   * still the one `load` read (`isLoaded`: nothing ran since the restart) stays out: no program of
+   * this run is behind it.
    */
   private closedEntryOf(s: Session, withHelpers: boolean, by: ClosedBy): ClosedEntry {
     const ws = this.workspaces.get(s.workspace)!;
@@ -954,7 +963,9 @@ export class Model {
     const movedChildren = withHelpers ? [] : ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.id);
     const sessions = ids.map((id, i): ClosedSession => {
       const saved = this.savedSession(clone(this.sessions.get(id)!));
-      if (this.isLoaded(id, 'line')) delete saved.restoreLine;
+      const line = this.reopenLine ? this.reopenLine(id) : this.isLoaded(id, 'line') ? null : (saved.restoreLine ?? null);
+      if (line) saved.restoreLine = { line: line.line, cwd: line.cwd };
+      else delete saved.restoreLine;
       if (this.isLoaded(id, 'claudeId')) delete saved.claudeSession;
       return {
         ...saved,

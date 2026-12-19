@@ -29,6 +29,8 @@ const { SerializeAddon } = ((serializeModule as { default?: SerializeExports }).
 export const DEFAULT_COLS = 120;
 export const DEFAULT_ROWS = 30;
 export const SCROLLBACK = 10_000;
+/** History snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
+export const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
 /** Readiness without shell integration: this long without output after the first output. */
 export const READY_QUIET_MS = 1000;
 /** Readiness of a shell with injected integration that never reports a prompt (broken by rc files). */
@@ -722,6 +724,26 @@ export class HostedSession {
   }
 
   /**
+   * The session's history as a snapshot keeps it (`history/<id>.snap`): the terminal serialized
+   * without modes and the alternate screen, the cursor moved below the last row with text, so a
+   * separator written after it goes below all the old output.
+   */
+  snapshot(): string {
+    return this.serialize(SNAPSHOT_OPTIONS) + this.cursorBelowContent();
+  }
+
+  /**
+   * The snapshot (`snapshot`) of the output written so far, taken once the terminal has parsed it:
+   * output that arrives after this call (the kill's, the exit line) is not in it. Rejects when the
+   * terminal is disposed first.
+   */
+  snapshotNow(): Promise<string> {
+    if (this.disposed) return Promise.reject(new Error(`Session ${this.id} is disposed`));
+    // A write's callback runs right after its own chunk is parsed, before any later chunk.
+    return new Promise((resolve) => this.terminal.write('', () => resolve(this.snapshot())));
+  }
+
+  /**
    * The sequences that give the window's terminal the colours the program set (see
    * `TerminalColors.windowSequences`); the window's snapshot starts with them, history snapshots don't.
    */
@@ -994,16 +1016,24 @@ export class SessionHost {
     return session;
   }
 
-  /** Kills a session's process tree and forgets it; its exit is not reported. */
-  close(id: SessionId): void {
+  /**
+   * Kills a session's process tree and forgets it; its exit is not reported. With `history`, it
+   * resolves the session's history as a snapshot keeps it (`HostedSession.snapshot`), of the
+   * output received before the kill (the exit line and anything printed after the kill are left
+   * out); the terminal is disposed only after it is taken. Without it (or for an unknown
+   * session), it resolves null.
+   */
+  close(id: SessionId, options: { history?: boolean } = {}): Promise<string | null> {
     const session = this.sessions.get(id);
-    if (!session) return;
+    if (!session) return Promise.resolve(null);
     this.sessions.delete(id);
+    const history: Promise<string | null> = options.history ? session.snapshotNow() : Promise.resolve(null);
     session.kill();
     // Kept until its SIGKILL round is out: a shutdown meanwhile sends it at once.
     this.closing.add(session);
-    void session.whenExited().then(() => session.dispose());
+    void Promise.all([session.whenExited(), history.catch(() => null)]).then(() => session.dispose());
     void session.whenKillDone().then(() => this.closing.delete(session));
+    return history;
   }
 
   /**

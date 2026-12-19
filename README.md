@@ -64,6 +64,15 @@ without helpers asks only when a program other than the shell runs in it, e.g.
 `Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
 at once. `mindal session close` and `mindal workspace close` never ask.
 
+An agent brings back a session it closed by mistake with `mindal session reopen <s>` (the closed
+session's ID): it comes back under the same ID, in its workspace at its old place in the tree,
+with its name, folder, owner and the output it had, then a `── reopened · <date> <time> ──` line and
+a new shell in its folder. When Claude Code ran in it, `claude … --resume <id>` is typed at the
+new shell's first prompt, whatever `restore.enabled` says; no other program is run again. Helpers
+closed with it (`--with-helpers`, `Close All`) come back with it. Mindal remembers the newest 20
+closes made through the CLI and the newest 20 made in the window, also across a restart; closing a
+workspace forgets the closes in it.
+
 Right-click a session in the sidebar to rename, split or close it (or move it out of its split),
 or a workspace to add a session to it, rename or close it.
 
@@ -149,6 +158,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
 | `mindal session close <s> [--with-helpers]` | close a session (its processes are stopped); its children move up a level, or, with `--with-helpers`, close with it at any depth. Never asks |
+| `mindal session reopen [<s>]` | bring back a closed session under its ID (`<s>`: the closed session's ID; without it the newest close): at its place, with its output, a `── reopened ·` line, a new shell and Claude Code resumed when it ran there; helpers closed with it come back too. Prints the ID of `<s>` (or of the close's top session); the window's selection stays |
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |

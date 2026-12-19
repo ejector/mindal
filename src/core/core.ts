@@ -4,13 +4,15 @@
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model. It
 // also turns the shells' command starts and ends into restore lines and Claude ids in the Model,
-// and at startup types the saved lines into the restored shells (`typeSavedLines`).
+// and at startup types the saved lines into the restored shells (`typeSavedLines`). A closed
+// session the Model lists for a reopen keeps its history in `history/<id>.snap`; `session.reopen`
+// starts it again with that history, the `── reopened ·` separator and its Claude resume line.
 import { randomBytes } from 'node:crypto';
 import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ModelState, type Params, type RestoreLine } from './model';
+import { Model, programName, type ClosedSession, type ModelState, type Params, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
@@ -36,8 +38,6 @@ export const RESTARTED_EXITED_LINE = 'Session exited: the app was restarted';
 export const SETTINGS_DEBOUNCE_MS = 100;
 /** Sessions a routed background report was applied to are checked this often for a command that ended without OSC 133 marks. */
 export const ROUTED_CHECK_MS = 2_000;
-/** Snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
-const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
 /**
  * Exit codes of a command line a signal from outside ended (128 + SIGHUP, SIGKILL, SIGTERM): its
  * restore line is kept. Not 130 (SIGINT): that is the user's Ctrl+C.
@@ -163,6 +163,11 @@ export interface Core {
    * Resolves at once when nothing was saved or `restore.enabled` is false.
    */
   whenRestored(): Promise<void>;
+  /**
+   * Settles once the reopens asked so far are done and their Claude lines typed (or found not to
+   * be typed); for tests.
+   */
+  whenReopened(): Promise<void>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
@@ -173,6 +178,12 @@ export interface Core {
 export function restartSeparator(date: Date): string {
   const t = localTimeParts(date);
   return `── restarted · ${t.year}-${t.month}-${t.day} ${t.hours}:${t.minutes} ──`;
+}
+
+/** `── reopened · 2026-12-07 15:30 ──` in local time: under a reopened session's history. */
+export function reopenSeparator(date: Date): string {
+  const t = localTimeParts(date);
+  return `── reopened · ${t.year}-${t.month}-${t.day} ${t.hours}:${t.minutes} ──`;
 }
 
 function optionalNumber(params: Params, key: string): number | undefined {
@@ -231,12 +242,23 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   } catch (error) {
     console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
   }
+  // Snapshot writes and deletes run one after another (`chain`): two writes of one session's file
+  // could finish in either order, so an older snapshot could replace a newer one.
+  let lastRound: Promise<void> = Promise.resolve();
+  const chain = (task: () => Promise<void> | void): Promise<void> => (lastRound = lastRound.catch(() => undefined).then(task));
   // The settings are read once the watcher runs (below): until then the Model holds the defaults.
   // A session's restore line and Claude session id send no event: their changes schedule the save.
   const model = new Model({
     defaultCwd: home,
     now: () => Math.floor(now().getTime() / 1000),
     onSavedChange: () => persistence.scheduleSave(),
+    // Entries that left the list without a reopen lose their history (after any write of it).
+    onClosedDropped: (ids) => {
+      void chain(() => {
+        for (const id of ids) if (!model.isListedClosed(id) && !model.getSession(id)) persistence.deleteSnapshot(id);
+      }).catch((error: unknown) => console.error('Mindal: deleting the history of closed sessions failed:', error));
+    },
+    reopenLine: (id) => reopenLine(id),
   });
   const persistence = new Persistence({
     dataDir,
@@ -263,6 +285,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const commandStarts = new Map<SessionId, number>();
   /** The kind of job-control line (`fg`, `bg`, …) each session runs now (see `commandStarted`). */
   const jobLines = new Map<SessionId, 'foreground' | 'other'>();
+  /**
+   * The `claude` line (`claude attach` included) running in each session now, with its folder,
+   * whatever `restore.enabled` and `restore.commands` say: set and cleared as the restore line is
+   * (see `commandStarted`, `lineEnded`), in memory only. A close records it for a reopen
+   * (`reopenLine`).
+   */
+  const claudeLines = new Map<SessionId, RestoreLine>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
   let stopping = false;
   /** Resets a routed session (its command ended); the caller clears the process-table cache. */
@@ -308,6 +337,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       return;
     }
     jobLines.delete(id);
+    const claudeLine = keptLine(line, ['claude'], syntax);
+    if (claudeLine !== null && programOf(claudeLine, syntax) === 'claude') claudeLines.set(id, { line: claudeLine, cwd: session.cwd });
+    else claudeLines.delete(id);
     const restore = model.getSettings().values.restore;
     const kept = keptLine(line, restore.commands, syntax);
     // The line itself (its prompt, its `VAR=value` words) is saved only while restore is on.
@@ -333,7 +365,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // and so sent `keepMsg`), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
     // resumes it, message and all), or the line was `jobs`/`bg` or `fg` for no such job.
     if (!jobStop && job !== 'other' && !noSuchJob) model.dropKeptMsg(id);
-    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);
+    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) {
+      model.setRestoreLine(id, null);
+      claudeLines.delete(id);
+    }
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
@@ -341,6 +376,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     commandEnds.delete(id);
     commandStarts.delete(id);
     jobLines.delete(id);
+    claudeLines.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
@@ -381,6 +417,19 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   });
   /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
   const syntaxOf = (id: SessionId): LineSyntax => (host.get(id)?.shellKind === 'pwsh' ? 'pwsh' : 'posix');
+  /**
+   * The line a close of the session records for a reopen (`ModelOptions.reopenLine`): its running
+   * `claude attach` line as it is; its running `claude` line as its resume line (`claudeResumeLine`:
+   * the prompt left out, so no prompt is saved), only with a Claude id of this run; else none.
+   */
+  const reopenLine = (id: SessionId): RestoreLine | null => {
+    const line = claudeLines.get(id);
+    if (!line) return null;
+    const syntax = syntaxOf(id);
+    if (isClaudeAttachLine(line.line, syntax)) return { ...line };
+    const claudeId = model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id);
+    return claudeId === null ? null : { line: claudeResumeLine(line.line, claudeId.toLowerCase(), syntax), cwd: line.cwd };
+  };
 
   /**
    * Types a line once the session is ready (see `Core.typeLine`; with `prompt`, once its shell
@@ -468,18 +517,47 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     session.onOutput(() => dirty.add(session.id));
   };
 
+  /** The history and separator of each session a reopen is about to start (`session.reopen`). */
+  const preludes = new Map<SessionId, string>();
+  /** The history writes of closed sessions the Model lists, until they are done. */
+  const historyWrites = new Map<SessionId, Promise<void>>();
+  /**
+   * Writes a listed closed session's history to its snapshot, after the snapshot writes before it
+   * (`chain`); not when the session left the list meanwhile (its drop deletes the file after this).
+   */
+  const keepHistory = (id: SessionId, history: Promise<string | null>): void => {
+    const write = chain(async () => {
+      const text = await history;
+      if (text !== null && model.isListedClosed(id)) await persistence.saveSnapshot(id, text);
+    });
+    historyWrites.set(id, write);
+    void write
+      .catch((error: unknown) => console.error(`Mindal: saving the history of closed ${id} failed:`, error))
+      .finally(() => {
+        if (historyWrites.get(id) === write) historyWrites.delete(id);
+      });
+  };
+
   const onEvent = (message: EventMessage): void => {
     switch (message.event) {
-      case 'session.created':
-        track(host.start(message.data));
+      case 'session.created': {
+        const prelude = preludes.get(message.data.id);
+        preludes.delete(message.data.id);
+        track(host.start(message.data, prelude === undefined ? {} : { prelude }));
         break;
-      case 'session.closed':
-        host.close(message.data.id);
-        forget(message.data.id);
-        dirty.delete(message.data.id);
-        tracked.delete(message.data.id);
-        persistence.deleteSnapshot(message.data.id);
+      }
+      case 'session.closed': {
+        const id = message.data.id;
+        // A session the Model lists for a reopen keeps its history, as it was at the close.
+        const listed = model.isListedClosed(id);
+        const history = host.close(id, { history: listed });
+        forget(id);
+        dirty.delete(id);
+        tracked.delete(id);
+        if (listed) keepHistory(id, history);
+        else persistence.deleteSnapshot(id);
         break;
+      }
     }
     // Statuses are not saved. A title change alone schedules no save either: programs animate
     // their titles (Claude Code several times a second), and the title is only restored for an
@@ -560,9 +638,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     await session.flush();
     if (host.get(id) !== session) return; // closed meanwhile
     // The cursor ends on the last row with text: the separator after a restart goes below it.
-    await persistence.saveSnapshot(id, session.serialize(SNAPSHOT_OPTIONS) + session.cursorBelowContent());
-    // Closed while the file was being written: `session.closed` deleted it before it existed.
-    if (host.get(id) !== session) persistence.deleteSnapshot(id);
+    await persistence.saveSnapshot(id, session.snapshot());
+    // Closed while the file was being written: `session.closed` deleted it before it existed. A
+    // listed closed session's history is written after this (`keepHistory`), and a reopened one's
+    // file is its own.
+    if (host.get(id) !== session && !model.isListedClosed(id) && !model.getSession(id)) persistence.deleteSnapshot(id);
   };
   const saveSnapshots = async (ids: Iterable<SessionId> = host.ids().filter((id) => tracked.has(id))): Promise<void> => {
     for (const id of [...ids]) {
@@ -573,10 +653,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       }
     }
   };
-  // Snapshot rounds run one after another: two writes of one session's file could finish in either
-  // order, so an older snapshot could replace a newer one.
-  let lastRound: Promise<void> = Promise.resolve();
-  const runRound = (ids?: Iterable<SessionId>): Promise<void> => (lastRound = lastRound.catch(() => undefined).then(() => saveSnapshots(ids)));
+  // Snapshot rounds run one after another, with the closed sessions' history writes (`chain`).
+  const runRound = (ids?: Iterable<SessionId>): Promise<void> => chain(() => saveSnapshots(ids));
   let timerRoundPending = false;
   const snapshotTimer = setInterval(() => {
     if (timerRoundPending) return; // the previous timer round is still writing
@@ -587,8 +665,83 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
   snapshotTimer.unref();
 
+  /**
+   * Types the Claude lines of reopened sessions (`session.reopen`), whatever `restore.enabled` and
+   * `restore.commands` say: a `claude` line (recorded as its resume line) with the session's Claude
+   * id, only when Claude still has that conversation's file (`claudeRestoreText`), then the Claude
+   * id is set again; a `claude attach` line as it is; no other line. Typed at the new shell's first
+   * prompt mark (`RESTORE_READY_TIMEOUT_MS`), never when the user ran a command or typed at the
+   * prompt first, nor into a shell Mindal does not inject (it never shows a prompt mark).
+   */
+  const typeReopenLines = async (sessions: readonly ClosedSession[]): Promise<void> => {
+    if (!host.injectsShells) return;
+    let configDir: Promise<string> | null = null;
+    await Promise.all(
+      sessions.map(async (saved) => {
+        const { id, restoreLine: line } = saved;
+        const hosted = host.get(id);
+        if (!line || !hosted) return;
+        const starts = commandStarts.get(id) ?? 0;
+        const cancelled = (): boolean => (commandStarts.get(id) ?? 0) !== starts || hosted.typedAtPrompt;
+        try {
+          const syntax = syntaxOf(id);
+          if (programOf(line.line, syntax) !== 'claude') return;
+          const attach = isClaudeAttachLine(line.line, syntax);
+          const claudeId = saved.claudeSession ?? null;
+          let text: string | null = line.line;
+          if (!attach) {
+            configDir ??= resolveClaudeConfigDir();
+            text = claudeId === null ? null : await claudeRestoreText(line, claudeId.toLowerCase(), await configDir, syntax);
+          }
+          if (text === null || stopping || host.get(id) !== hosted || cancelled()) return;
+          const typed = await typeLine(id, text, { timeoutMs: RESTORE_READY_TIMEOUT_MS, cancelled, prompt: true });
+          if (typed && !attach && !stopping && host.get(id) === hosted) model.setClaudeSession(id, claudeId);
+        } catch (error) {
+          if (stopping || host.get(id) !== hosted || (error instanceof MindalError && error.code === 'exited')) return;
+          console.error(`Mindal: typing the Claude line of reopened ${id} failed:`, error);
+        }
+      }),
+    );
+  };
+  /** The typing of reopened sessions' Claude lines still running (`whenReopened`). */
+  const reopenTyping = new Set<Promise<void>>();
+  /**
+   * `session.reopen {session?, by?}`: the entry `Model.closedEntry` finds comes back once its
+   * history writes are done; each of its sessions starts with its history, a reset and the
+   * `── reopened ·` separator (`preludes`, read by the `session.created` handler), then its Claude
+   * line is typed in the background (`typeReopenLines`). Returns the session named by `session`, or
+   * the entry's top session.
+   */
+  const reopenNow = async (params: Params): Promise<Session> => {
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    const first = model.closedEntry(params);
+    const target = optionalText(params, 'session') ?? first.sessions[0]!.id;
+    await Promise.all(first.sessions.map((s) => historyWrites.get(s.id)?.catch(() => undefined)));
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    // Found again: the entry may have left the list meanwhile (`not_found` then).
+    const entry = model.closedEntry({ session: target });
+    const separator = `\x1b[0m\r\n${reopenSeparator(now())}\r\n`;
+    for (const s of entry.sessions) preludes.set(s.id, (persistence.loadSnapshot(s.id) ?? '') + separator);
+    let session: Session;
+    try {
+      session = model.reopenSession({ session: target });
+    } finally {
+      for (const s of entry.sessions) preludes.delete(s.id);
+    }
+    const typing = typeReopenLines(entry.sessions).finally(() => reopenTyping.delete(typing));
+    reopenTyping.add(typing);
+    return session;
+  };
+  // Reopens run one at a time: each waits for its entry's history before it starts the sessions.
+  let reopenQueue: Promise<unknown> = Promise.resolve();
+  const reopen = (params: Params): Promise<Session> => {
+    const run = reopenQueue.then(() => reopenNow(params));
+    reopenQueue = run.catch(() => undefined);
+    return run;
+  };
+
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext, options.onSelect);
+  const dispatch = createDispatch(model, host, routeContext, reopen, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -711,6 +864,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       await typeLine(session, text, { timeoutMs });
     },
     whenRestored: () => restoring,
+    whenReopened: async () => {
+      await reopenQueue;
+      await Promise.all([...reopenTyping]);
+    },
     saveSnapshots: () => runRound(),
     shutdown,
   };
@@ -1078,7 +1235,13 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
 }
 
 /** The protocol methods served by the core (the API server and the IPC bridge call this). */
-function createDispatch(model: Model, host: SessionHost, route: RouteContext, onSelect?: (session: SessionId) => void): Dispatch {
+function createDispatch(
+  model: Model,
+  host: SessionHost,
+  route: RouteContext,
+  reopen: (params: Params) => Promise<Session>,
+  onSelect?: (session: SessionId) => void,
+): Dispatch {
   /** A session's running process host; `exited` when it has exited. */
   const running = (session: Session): HostedSession => {
     const hosted = host.get(session.id);
@@ -1129,6 +1292,7 @@ function createDispatch(model: Model, host: SessionHost, route: RouteContext, on
     'session.rename': (p) => model.renameSession(p),
     'session.move': (p) => model.moveSession(p),
     'session.close': (p) => model.closeSession(p),
+    'session.reopen': (p) => reopen(p),
     'session.fold': (p) => model.foldSession(p),
     'session.unsplit': (p) => model.unsplitSession(p),
     'split.resize': (p) => model.resizeSplit(p),

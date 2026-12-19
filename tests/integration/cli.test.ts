@@ -1,7 +1,7 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
 import { spawn } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -11,7 +11,7 @@ import type { AppSettings, EventMessage, Session, SettingsState, Workspace } fro
 import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
 import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
-import { sanitizedEnv } from '../test-env';
+import { claudeEnv, sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 // Short root: the socket path must stay below the unix limit. realpath: macOS's /private/var.
@@ -644,6 +644,161 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
   });
 });
 
+describe.runIf(posix)('mindal session reopen against run-core', () => {
+  const CLAUDE_ID = '11111111-2222-4333-8444-555555555555';
+  // Its own Mindal: a temp Claude config folder and a fake `claude` first on PATH, restarted below.
+  const reopenRoot = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-ro-')));
+  const config = join(reopenRoot, 'claude');
+  const fakeBin = join(reopenRoot, 'fake-bin');
+  const proj = join(reopenRoot, 'proj');
+  const coreEnv = { CLAUDE_CONFIG_DIR: config, PATH: `${fakeBin}:${process.env.PATH ?? ''}` };
+  let rc: RunCore | undefined;
+  let counter = 0;
+
+  beforeAll(async () => {
+    for (const dir of [config, fakeBin, proj]) mkdirSync(dir, { recursive: true });
+    // Prints its arguments, then runs until it reads `quit` (as Claude Code keeps running).
+    writeFileSync(join(fakeBin, 'claude'), '#!/bin/bash\necho "FAKE-CLAUDE $*"\nwhile read -r line; do [ "$line" = quit ] && exit 0; done\n');
+    chmodSync(join(fakeBin, 'claude'), 0o755);
+    rc = await startRunCore(reopenRoot, { env: coreEnv });
+  });
+
+  afterAll(async () => {
+    await rc?.stop();
+    rmSync(reopenRoot, { recursive: true, force: true });
+  });
+
+  const run = async (args: string[], extra?: Record<string, string>): Promise<string> => {
+    const result = await rc!.cli(args, extra);
+    expect(result, result.stderr).toMatchObject({ code: 0 });
+    return result.stdout.replace(/\n$/, '');
+  };
+  const runJson = async <T>(args: string[], extra?: Record<string, string>): Promise<T> => JSON.parse(await run([...args, '--json'], extra)) as T;
+  const failure = async (args: string[]): Promise<{ exit: number | null; code: string; message: string }> => {
+    const result = await rc!.cli([...args, '--json']);
+    return { exit: result.code, ...(JSON.parse(result.stdout) as { error: { code: string; message: string } }).error };
+  };
+  const readUntil = async (id: string, needle: RegExp): Promise<string> => {
+    let text = '';
+    await vi.waitFor(
+      async () => {
+        text = await run(['session', 'read', id]);
+        if (!needle.test(text)) throw new Error(`${String(needle)} not in:\n${text}`);
+      },
+      { timeout: 10_000, interval: 100 },
+    );
+    return text;
+  };
+  /** Types a command line into a session and waits for its output. */
+  const runIn = async (id: string, line: string, output: RegExp): Promise<void> => {
+    await run(['session', 'write', id, line]);
+    await run(['session', 'press', id, 'enter']);
+    await readUntil(id, output);
+  };
+  const workspace = async (name: string): Promise<Workspace> => runJson<Workspace>(['workspace', 'new', name, '--cwd', proj]);
+
+  it('brings a closed session back under its ID, name and folder, with its old output, the separator and a new prompt', async () => {
+    const ws = await workspace('reopen-ws');
+    const s = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'worker']);
+    await runIn(s.id, 'echo before-$((6*7))', /^before-42$/m);
+    expect(await run(['session', 'close', s.id])).toBe('');
+    expect((await failure(['session', 'read', s.id])).exit).toBe(3);
+
+    expect(await run(['session', 'reopen'])).toBe(s.id);
+    const back = (await runJson<Session[]>(['session', 'list', '--workspace', ws.id])).find((x) => x.id === s.id);
+    expect(back).toMatchObject({ name: 'worker', cwd: proj, state: 'running', parent: null });
+    const text = await readUntil(s.id, /── reopened · \d{4}-\d\d-\d\d \d\d:\d\d ──\n(.*\n)*\$/);
+    expect(text.indexOf('before-42')).toBeLessThan(text.indexOf('── reopened ·'));
+    // A new shell: it runs commands again.
+    await runIn(s.id, 'echo after-$((6*8))', /^after-48$/m);
+
+    // --json prints the session as `session new --json` does.
+    await run(['session', 'close', s.id]);
+    expect(await runJson<Session>(['session', 'reopen', s.id])).toMatchObject({ id: s.id, name: 'worker', workspace: ws.id, mode: 'shell' });
+    await run(['workspace', 'close', ws.id]);
+  });
+
+  it("brings back a --with-helpers close whole from a helper's ID and prints that ID", async () => {
+    const ws = await workspace('reopen-helpers');
+    const p = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'p']);
+    const c = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'c'], { MINDAL_SESSION_ID: p.id });
+    const g = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'g'], { MINDAL_SESSION_ID: c.id });
+    await run(['session', 'close', p.id, '--with-helpers']);
+    expect(await runJson<Session[]>(['session', 'list', '--workspace', ws.id])).toEqual([]);
+    expect(await run(['session', 'reopen', g.id])).toBe(g.id);
+    const listed = await runJson<Session[]>(['session', 'list', '--workspace', ws.id]);
+    expect(listed.map((x) => [x.id, x.parent])).toEqual([
+      [p.id, null],
+      [c.id, p.id],
+      [g.id, c.id],
+    ]);
+    await run(['workspace', 'close', ws.id]);
+  });
+
+  it('fails with clear errors: nothing to reopen, an unknown ID (exit 3), a name (exit 2)', async () => {
+    const empty = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-re-')));
+    const other = await startRunCore(empty);
+    try {
+      const none = await other.cli(['session', 'reopen']);
+      expect(none).toMatchObject({ code: 3, stderr: 'mindal: No closed session to reopen\n' });
+    } finally {
+      await other.stop();
+      rmSync(empty, { recursive: true, force: true });
+    }
+    expect(await failure(['session', 'reopen', 's_zzzz'])).toEqual({ exit: 3, code: 'not_found', message: 'Closed session not found: s_zzzz' });
+    expect(await failure(['session', 'reopen', 'worker'])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: "session reopen takes a closed session's ID (s_…), not a name",
+    });
+    expect(await failure(['session', 'reopen', 's_a', 's_b'])).toMatchObject({ exit: 2 });
+    const help = await run(['session', 'reopen', '--help']);
+    expect(help).toContain('Usage: mindal session reopen [<s>] [--json]');
+    expect(help).toContain('under its own');
+    expect(help).toContain("The window's shortcut reopens only the window's own closes.");
+  });
+
+  it('resumes a Claude Code that ran in the session with --resume <id>, with restore.enabled false', async () => {
+    const ws = await workspace('reopen-claude');
+    const s = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'agent']);
+    await runIn(s.id, 'claude --model opus "do the task"', /FAKE-CLAUDE --model opus do the task/);
+    // Claude's status line reports its session id.
+    const reported = await runProcess(
+      process.execPath,
+      [CLI, 'bar', 'report'],
+      claudeEnv(join(reopenRoot, `c${++counter}`), { MINDAL_SOCKET: rc!.socket, MINDAL_SESSION_ID: s.id, MINDAL_DATA_DIR: rc!.dataDir }),
+      reopenRoot,
+      JSON.stringify({ session_id: CLAUDE_ID }),
+    );
+    expect(reported, reported.stderr).toMatchObject({ code: 0 });
+    const conversation = join(config, 'projects', proj.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(conversation, { recursive: true });
+    writeFileSync(join(conversation, `${CLAUDE_ID}.jsonl`), '{"type":"user"}\n');
+    expect(readFileSync(join(rc!.dataDir, 'settings.yaml'), 'utf8')).toMatch(/enabled: false/);
+
+    await run(['session', 'close', s.id]);
+    await run(['session', 'reopen', s.id]);
+    const text = await readUntil(s.id, new RegExp(`FAKE-CLAUDE --model opus --resume ${CLAUDE_ID}`));
+    expect(text.indexOf('── reopened ·')).toBeLessThan(text.lastIndexOf('FAKE-CLAUDE'));
+    await run(['session', 'write', s.id, 'quit']);
+    await run(['session', 'press', s.id, 'enter']);
+    await run(['workspace', 'close', ws.id]);
+  });
+
+  it('reopens a session closed before a restart', async () => {
+    const ws = await workspace('reopen-restart');
+    const s = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'kept']);
+    await runIn(s.id, 'echo first-run-$((3*3))', /^first-run-9$/m);
+    await run(['session', 'close', s.id]);
+    await rc!.stop();
+    rc = await startRunCore(reopenRoot, { env: coreEnv });
+    expect(await run(['session', 'reopen', s.id])).toBe(s.id);
+    const text = await readUntil(s.id, /── reopened ·/);
+    expect(text).toMatch(/^first-run-9$/m);
+    await run(['workspace', 'close', ws.id]);
+  });
+});
+
 describe('mindal CLI without a running Mindal', () => {
   const env = { MINDAL_DATA_DIR: emptyDataDir };
   const serverCommands = [
@@ -661,6 +816,8 @@ describe('mindal CLI without a running Mindal', () => {
     ['session', 'rename', 's_abcd', 'y'],
     ['session', 'close', 's_abcd'],
     ['session', 'unsplit', 's_abcd'],
+    ['session', 'reopen'],
+    ['session', 'reopen', 's_abcd'],
     ['status', 'set', 's_abcd', 'done'],
     ['events'],
   ];
@@ -824,6 +981,7 @@ describe('mindal CLI without a running Mindal', () => {
     expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
     expect(await cli(['session', 'new', '--workspace', 'x', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
     expect((await cli(['session', 'unsplit'], { env })).code).toBe(2);
+    expect(await cli(['session', 'reopen', 'worker'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('not a name') });
     expect((await cli(['nope'], { env })).code).toBe(2);
   });
 });
