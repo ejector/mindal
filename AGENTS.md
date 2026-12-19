@@ -59,8 +59,9 @@ Tests must never touch the real user setup:
 
 - Never the real `~/.claude`: set `CLAUDE_CONFIG_DIR` to a temp folder.
 - Never the real `~/.codex`: set `CODEX_HOME` to a temp folder. `sanitizedEnv()` drops an
-  inherited `CODEX_HOME` and every other `CODEX_*` variable; `claudeEnv()` and the E2E
-  `launchApp()` set `CODEX_HOME` to a temp folder.
+  inherited `CODEX_HOME` and every other `CODEX_*` variable; `claudeEnv()`, the E2E
+  `launchApp()` and the E2E `mindal()` set `CODEX_HOME` to a temp folder (anything else that runs
+  `mindal setup codex` must set it too: without it the CLI writes `~/.codex/hooks.json`).
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
   writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
 - Never the real home folder or the user's shell startup files: anything that starts Mindal
@@ -320,7 +321,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
   prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given,
+  the app's own shim `<dataDir>/bin/mindal` with `CODEX_HOME` = `<dataDir>/codex` (an optional `input` is its stdin, empty when not given,
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
@@ -381,6 +382,15 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases
   of `context-menu.test.ts` (`Loading…`, `setSubmenuItems`, `fillClaudeSubmenu`) and
   `menu-model.test.ts`.
+- Codex E2E (`tests/e2e/codex-status.spec.ts`, skipped on Windows): a data folder of the test's
+  own with `settings.yaml` (`notifications.statuses: [blocked, done]`) written before
+  `launchApp({ dataDir })`; `mindal setup codex` through the app's shim writes
+  `<dataDir>/codex/hooks.json` (the temp `CODEX_HOME` of `launchApp()` and `mindal()`). The test
+  reads the PermissionRequest and Stop commands back from that file into a folder of its own, and
+  a fake `codex` (a POSIX script in a folder first on `PATH`, started by its full path through
+  `session new --exec`, so no real Codex can run) runs each as Codex does (`/bin/sh -c` as its
+  child, the hook JSON on stdin) once the test creates that event's `<event>.go` file. The session
+  is not selected, so its `blocked` and `done` raise notifications.
 - Activity line E2E (`tests/e2e/activity-line.spec.ts`): messages set with `mindal status set …
   --msg` on sessions that are not selected (the window marks its selected session seen); the hook
   reports run the app's shim with `claudeEnv()` as its env (`MINDAL_APP_PID` = the test's PID, so

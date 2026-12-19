@@ -208,9 +208,9 @@ PermissionRequest → `blocked --hook` (no stdin read); Stop → `done --hook`; 
 - [x] The skill tests (`tests/unit/skill-*.test.ts`) still pass; add a check that the skill names `mindal setup codex` and `codex "<task>"`; `ARCHITECTURE.md`'s skill description mentions the Codex lines.
 
 ### Task 5: E2E: Codex statuses in the sidebar and the notifications
-- [ ] `tests/e2e/codex-status.spec.ts` (skipped on Windows): a data folder of the test's own with `settings.yaml` written before the launch holding `notifications.statuses: [blocked, done]` (the default `[]` raises no notification), `launchApp({ dataDir })` (temp `CODEX_HOME`), `mindal setup codex` through the app's shim, two sessions with the second selected; in the first, a fake `codex` (a script named `codex` first on `PATH`) runs the commands of the written `hooks.json` for PermissionRequest and then, on a signal from the test, Stop, as Codex does (children of the `codex` process, the hook JSON on stdin); the first session's sidebar row shows `blocked`, then `done`; `globalThis.mindalTestNotifications` holds "Waiting for you" and "Done" for it; a screenshot to `test-results/screenshots/codex-status.png`.
-- [ ] `AGENTS.md` notes on tooling: the Codex E2E (fake `codex` on `PATH`, temp `CODEX_HOME`).
-- [ ] `npm run typecheck`, `npm test` and `npm run test:e2e` pass; look at the screenshot.
+- [x] `tests/e2e/codex-status.spec.ts` (skipped on Windows): a data folder of the test's own with `settings.yaml` written before the launch holding `notifications.statuses: [blocked, done]` (the default `[]` raises no notification), `launchApp({ dataDir })` (temp `CODEX_HOME`), `mindal setup codex` through the app's shim, two sessions with the second selected; in the first, a fake `codex` (a script named `codex` first on `PATH`) runs the commands of the written `hooks.json` for PermissionRequest and then, on a signal from the test, Stop, as Codex does (children of the `codex` process, the hook JSON on stdin); the first session's sidebar row shows `blocked`, then `done`; `globalThis.mindalTestNotifications` holds "Waiting for you" and "Done" for it; a screenshot to `test-results/screenshots/codex-status.png`.
+- [x] `AGENTS.md` notes on tooling: the Codex E2E (fake `codex` on `PATH`, temp `CODEX_HOME`).
+- [x] `npm run typecheck`, `npm test` and `npm run test:e2e` pass; look at the screenshot.
 
 ## Decisions
 
