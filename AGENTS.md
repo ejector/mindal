@@ -201,7 +201,9 @@ src/
                         resources.ts (paths of the icons in `resources/`),
                         viewer-protocol.ts (the viewer scheme's privileges, the viewer
                         frames' navigation/redirect/popup rules, `ExternalOpens`,
-                        shortcutForInput, which frames show a session's viewer
+                        where a press moved the focus (`FrameFocusWatch`),
+                        shortcutForInput, each viewer frame's session
+                        (`ViewerFrameSessions`), which frames show a session's viewer
                         (`viewerFramesOf`), whose viewer a failed load belongs to
                         (`failedViewerSessions`); no Electron values), viewer-scroll.ts
                         (a file viewer's scroll position kept over its reload: read and set
@@ -209,7 +211,8 @@ src/
                         target, `FrameScroll`, `reloadKeepingScroll`; no Electron values)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
                         messages.ts the IPC channels and payloads (`VIEWER_CHANNEL`,
-                        `viewerMessage`, a viewer frame's name `viewerFrameName`), the title
+                        `viewerMessage`, a viewer frame's name `viewerFrameName` and
+                        `viewerFrameSession`), the title
                         bar's constants and the `PageMenu` types, commands.ts the menu commands, the
                         per-OS shortcut table and the key matcher `commandFor` (shared
                         with main and renderer)

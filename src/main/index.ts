@@ -321,7 +321,9 @@ function handleViewerScheme(started: Core): void {
   protocol.handle(VIEWER_SCHEME, async (request) => {
     try {
       const answer = await started.viewerResponse(request.url, request.headers.get('range'));
-      // A Buffer of Node's own memory (never shared): typed as `ArrayBufferLike`, it is a plain view.
+      // A Buffer is a view, typed over `ArrayBufferLike`; a small one shares Node's pooled memory
+      // with other Buffers. `Response` copies only the view's own bytes (the Fetch spec copies a
+      // BufferSource body), so it never sends or keeps the rest of the pool.
       const body = Buffer.isBuffer(answer.body)
         ? (answer.body as Uint8Array<ArrayBuffer>)
         : (Readable.toWeb(answer.body) as ReadableStream<Uint8Array<ArrayBuffer>>);

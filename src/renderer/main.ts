@@ -516,9 +516,11 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
-// A viewer frame's local `target="_blank"` link (its own page), or its page that failed to load.
+// A viewer frame's local `target="_blank"` link (its own page), its page that failed to load, or
+// its frame that a mouse press gave the keyboard focus (its pane is selected).
 api.onViewer((message) => {
-  if ('url' in message) terminals.navigateViewer(message.session, message.url);
+  if ('focused' in message) terminals.viewerFocused(message.session);
+  else if ('url' in message) terminals.navigateViewer(message.session, message.url);
   else terminals.viewerFailed(message.session, message.failed);
 });
 // `mindal session select`: the sessions above it unfold and it is selected (the window's state

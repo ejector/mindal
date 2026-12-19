@@ -1,14 +1,15 @@
 // The window's rules for viewer frames (`mindal view open`): the sandboxed iframes the page lays
 // over a session's terminal. The viewer's scheme and its privileges, which navigations a viewer
 // frame may make, when a web link it was refused opens in the default browser instead, which keys
-// the app takes while a viewer frame has the keyboard focus, which of the window's frames show a
-// session's viewer (`viewerFramesOf`) and whose viewer a failed load belongs to. `index.ts`
-// registers the scheme, `window.ts` applies the rules, `bridge.ts` finds a viewer's frames. No
-// Electron values here (unit-tested).
+// the app takes while a viewer frame has the keyboard focus, which session each viewer frame
+// belongs to (`ViewerFrameSessions`), which of the window's frames show a session's viewer
+// (`viewerFramesOf`) and whose viewer a failed load belongs to. `index.ts` registers the scheme,
+// `window.ts` applies the rules, `bridge.ts` finds a viewer's frames. No Electron values here
+// (unit-tested).
 import { VIEWER_SCHEME, viewerUrlToken } from '../core/viewer';
 import type { ViewerKind } from '../core/types';
 import { commandFor, type AppCommand, type KeyLike } from '../preload/commands';
-import { isViewerFrameName, viewerFrameName } from '../preload/messages';
+import { viewerFrameSession } from '../preload/messages';
 
 export { VIEWER_SCHEME };
 
@@ -116,11 +117,32 @@ export function opensExternally(url: string, lastInputAt: number, now: number): 
 }
 
 /**
+ * Which viewer frame the user's input went to and which one a refused navigation or popup comes
+ * from, each by the frame tree ID of a viewer frame (the app page's child frame that holds it).
+ */
+export interface OpenSource {
+  /**
+   * The viewer frame that holds the keyboard focus now, or null when the app's page has it (the
+   * sidebar, a terminal, the title bar). A mouse press in a frame gives it the focus, so a press
+   * counts for the frame it went to.
+   */
+  focused: number | null;
+  /**
+   * The viewer frame the navigation or redirect comes from; undefined for a popup, whose opener
+   * Electron does not name (`setWindowOpenHandler`).
+   */
+  opener?: number | null;
+}
+
+/**
  * The user's last input and the one external open it allows: `input()` records a mouse press in
- * the window or a key press in a viewer frame; `take(url, now)` tells whether a refused
- * navigation or popup opens in the default browser (`opensExternally`) and, when it does, uses
- * the input up. One input opens at most one browser tab, as a browser allows one popup per user
- * activation: a page looping `window.open` after a click opens one tab, not dozens.
+ * the window or a key press in a viewer frame; `take(url, now, source)` tells whether a refused
+ * navigation or popup opens in the default browser and, when it does, uses the input up. It opens
+ * only when the input went to a viewer frame and to the very frame the navigation comes from
+ * (`OpenSource`), as a browser counts user activation per frame: a click in the sidebar, a
+ * terminal or another viewer never lets a page's own redirect through. It also needs
+ * `opensExternally`. One input opens at most one browser tab, as a browser allows one popup per
+ * user activation: a page looping `window.open` after a click opens one tab, not dozens.
  */
 export class ExternalOpens {
   private lastInputAt = -Infinity;
@@ -129,10 +151,56 @@ export class ExternalOpens {
     this.lastInputAt = now;
   }
 
-  take(url: string, now: number): boolean {
+  take(url: string, now: number, source: OpenSource): boolean {
+    if (source.focused === null) return false;
+    if (source.opener !== undefined && source.opener !== source.focused) return false;
     if (!opensExternally(url, this.lastInputAt, now)) return false;
     this.lastInputAt = -Infinity;
     return true;
+  }
+}
+
+/** How long after a mouse press main watches where the keyboard focus goes (`FrameFocusWatch`). */
+export const FOCUS_WATCH_MS = 1000;
+/** How often it looks meanwhile. */
+export const FOCUS_POLL_MS = 25;
+
+/**
+ * Where a mouse press moved the keyboard focus, by viewer frame (`focused()`: the frame tree ID of
+ * the viewer frame that holds it, null for the app's page). Electron emits no event when the focus
+ * moves between frames, and a press in a viewer's frame sends the app's page no `mousedown` (nor a
+ * `blur` when the focus comes straight from another viewer's frame). `pressed()` reads where the
+ * focus is and looks again every `FOCUS_POLL_MS` until it moves (the press reaches the frame's
+ * process after main saw it), for at most `FOCUS_WATCH_MS`: a move into a viewer frame is passed
+ * to `moved`. A new press starts the watch again.
+ */
+export class FrameFocusWatch {
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    private readonly focused: () => number | null,
+    private readonly moved: (frame: number) => void,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  pressed(): void {
+    this.stop();
+    const before = this.focused();
+    const started = this.now();
+    this.timer = setInterval(() => {
+      const current = this.focused();
+      if (current !== before) {
+        this.stop();
+        if (current !== null) this.moved(current);
+      } else if (this.now() - started >= FOCUS_WATCH_MS) {
+        this.stop();
+      }
+    }, FOCUS_POLL_MS);
+  }
+
+  stop(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
   }
 }
 
@@ -168,12 +236,37 @@ export function shortcutForInput(input: InputLike, platform: string, splitShown:
   return commandFor(key, platform, splitShown);
 }
 
+/**
+ * The session each of the window's viewer frames belongs to, by frame tree ID. A frame is noted at
+ * its first navigation (`note`), when it shows nothing yet and no page has run in it: its `name` is
+ * then still the one the window gave it (`viewerFrameName`). A page may rename its frame later
+ * (`window.name`), even to another session's name; that changes nothing here.
+ */
+export class ViewerFrameSessions {
+  private readonly sessions = new Map<number, string | null>();
+
+  /** A viewer frame starts a navigation: the first one records the session its `name` names. */
+  note(id: number, name: string): void {
+    if (!this.sessions.has(id)) this.sessions.set(id, viewerFrameSession(name));
+  }
+
+  /** The session of the viewer frame `id`, or null (not noted, or not named as a viewer's frame). */
+  session(id: number): string | null {
+    return this.sessions.get(id) ?? null;
+  }
+
+  /** Forgets the frames that are gone (`ids` are the window's viewer frames now). */
+  retain(ids: ReadonlySet<number>): void {
+    for (const id of this.sessions.keys()) if (!ids.has(id)) this.sessions.delete(id);
+  }
+}
+
 /** One of the window's viewer frames (the app page's child frames) as the matcher reads it. */
 export interface ViewerFrameLike {
   /** The URL the frame shows now. */
   url: string;
-  /** The frame's name (the window sets `viewerFrameName(session)`; a page's script may change it). */
-  name: string;
+  /** The session the frame belongs to (`ViewerFrameSessions`), or null when unknown. */
+  session: string | null;
 }
 
 /** An open viewer as `viewerFramesOf` reads it: a file viewer's token is its URL's host. */
@@ -184,30 +277,21 @@ export interface FramedViewer extends OpenSessionViewer {
 
 /**
  * The frames among `frames` that show a session's viewer: a file viewer's by the token in their
- * URL (any page of its scope); a URL viewer's by their name (`viewerFrameName`), else, when no frame
- * carries that name (a page's script renamed it), the frames on its target's origin that carry no
- * viewer frame's name (another session's frame is never this one's).
+ * URL (any page of its scope); a URL viewer's by the session the frame belongs to.
  */
 export function viewerFramesOf<F extends ViewerFrameLike>(viewer: FramedViewer, frames: readonly F[]): F[] {
   if (viewer.kind !== 'url') return viewer.token === null ? [] : frames.filter((frame) => viewerUrlToken(frame.url) === viewer.token);
-  const name = viewerFrameName(viewer.session);
-  const named = frames.filter((frame) => frame.name === name);
-  if (named.length > 0) return named;
-  const origin = webOrigin(viewer.target);
-  return origin === null ? [] : frames.filter((frame) => !isViewerFrameName(frame.name) && webOrigin(frame.url) === origin);
+  return frames.filter((frame) => frame.session === viewer.session);
 }
 
 /**
  * The sessions whose viewer a failed load of a viewer frame (`did-fail-load`) belongs to: a file
- * viewer's by the token in the URL (`viewerSession`); a URL viewer's when its target has the URL's
- * origin and the failing frame is one of its frames (`viewerFramesOf`, the failing frame taken as
- * showing `url`). `frames` are the window's viewer frames, `failing` among them (by identity) or
- * not: a viewer whose own named frame is another, healthy one never gets the failure.
+ * viewer's by the token in the URL (`viewerSession`); a URL viewer's when the failing frame belongs
+ * to its session (`failingSession`) and its target has the URL's origin.
  */
-export function failedViewerSessions<F extends ViewerFrameLike>(
+export function failedViewerSessions(
   url: string,
-  failing: F,
-  frames: readonly F[],
+  failingSession: string | null,
   viewers: readonly OpenSessionViewer[],
   viewerSession: (url: string) => string | null,
 ): string[] {
@@ -217,12 +301,8 @@ export function failedViewerSessions<F extends ViewerFrameLike>(
     const session = viewerSession(url);
     return session === null ? [] : [session];
   }
-  if (!isWeb(parsed)) return [];
-  // The failing frame as showing the failed URL (it may still show `about:blank` or an error page).
-  const shown: ViewerFrameLike = { url, name: failing.name };
-  const all: ViewerFrameLike[] = [...frames.filter((frame) => frame !== failing), shown];
+  if (!isWeb(parsed) || failingSession === null) return [];
   return viewers
-    .filter((viewer) => viewer.kind === 'url' && webOrigin(viewer.target) === parsed.origin)
-    .filter((viewer) => viewerFramesOf({ ...viewer, token: null }, all).includes(shown))
+    .filter((viewer) => viewer.session === failingSession && viewer.kind === 'url' && webOrigin(viewer.target) === parsed.origin)
     .map((viewer) => viewer.session);
 }

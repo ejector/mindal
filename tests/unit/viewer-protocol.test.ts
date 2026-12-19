@@ -1,17 +1,22 @@
 // The window's rules for viewer frames (`src/main/viewer-protocol.ts`): the scheme's privileges,
 // which navigations a viewer frame may make, when a refused web link opens in the default browser,
 // which keys the app takes while a viewer frame has the keyboard focus, and which session a viewer
-// frame's failed load belongs to; the window's `VIEWER_CHANNEL` messages checked.
-import { describe, expect, it } from 'vitest';
+// frame belongs to (`ViewerFrameSessions`) and whose viewer its failed load belongs to; the window's
+// `VIEWER_CHANNEL` messages checked.
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { viewerFrameName, viewerMessage } from '../../src/preload/messages';
 import {
   EXTERNAL_OPEN_WINDOW_MS,
   ExternalOpens,
   failedViewerSessions,
+  FOCUS_POLL_MS,
+  FOCUS_WATCH_MS,
+  FrameFocusWatch,
   opensExternally,
   shortcutForInput,
   VIEWER_SCHEME,
   VIEWER_SCHEME_PRIVILEGES,
+  ViewerFrameSessions,
   viewerFramesOf,
   viewerNavigationAllowed,
   type InputLike,
@@ -143,31 +148,96 @@ describe('opensExternally', () => {
 
 describe('ExternalOpens', () => {
   const now = 50_000;
+  /** A navigation of viewer frame 7, which has the focus. */
+  const inFrame = { focused: 7, opener: 7 };
 
   it('opens nothing without input, and one web URL per input', () => {
     const opens = new ExternalOpens();
-    expect(opens.take('https://example.com/', now)).toBe(false);
+    expect(opens.take('https://example.com/', now, inFrame)).toBe(false);
     opens.input(now - 100);
     // A page looping `window.open` after one click: the first opens, the rest are dropped.
-    expect(opens.take('https://example.com/1', now)).toBe(true);
-    expect(opens.take('https://example.com/2', now)).toBe(false);
-    expect(opens.take('https://example.com/3', now + 10)).toBe(false);
+    expect(opens.take('https://example.com/1', now, { focused: 7 })).toBe(true);
+    expect(opens.take('https://example.com/2', now, { focused: 7 })).toBe(false);
+    expect(opens.take('https://example.com/3', now + 10, inFrame)).toBe(false);
     // The next click opens one again.
     opens.input(now + 20);
-    expect(opens.take('https://example.com/4', now + 30)).toBe(true);
+    expect(opens.take('https://example.com/4', now + 30, inFrame)).toBe(true);
   });
 
   it('keeps the input for a later web URL when a URL it is asked about does not open', () => {
     const opens = new ExternalOpens();
     opens.input(now);
-    expect(opens.take('file:///etc/passwd', now)).toBe(false);
-    expect(opens.take('https://example.com/', now + 10)).toBe(true);
+    expect(opens.take('file:///etc/passwd', now, inFrame)).toBe(false);
+    expect(opens.take('https://example.com/', now + 10, inFrame)).toBe(true);
   });
 
   it('lets an input expire', () => {
     const opens = new ExternalOpens();
     opens.input(now);
-    expect(opens.take('https://example.com/', now + EXTERNAL_OPEN_WINDOW_MS + 1)).toBe(false);
+    expect(opens.take('https://example.com/', now + EXTERNAL_OPEN_WINDOW_MS + 1, inFrame)).toBe(false);
+  });
+
+  it('opens only for the viewer frame the input went to', () => {
+    const opens = new ExternalOpens();
+    opens.input(now);
+    // The app's page has the focus (a press in the sidebar, a terminal, the title bar).
+    expect(opens.take('https://example.com/', now, { focused: null, opener: 7 })).toBe(false);
+    expect(opens.take('https://example.com/', now, { focused: null })).toBe(false);
+    // Another viewer frame has it: viewer frame 7's own redirect stays refused.
+    expect(opens.take('https://example.com/', now, { focused: 8, opener: 7 })).toBe(false);
+    expect(opens.take('https://example.com/', now, { focused: 7, opener: null })).toBe(false);
+    // The refusals kept the input for the frame it went to.
+    expect(opens.take('https://example.com/', now + 10, { focused: 8, opener: 8 })).toBe(true);
+  });
+});
+
+describe('FrameFocusWatch', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** A watch over a focus the test moves; the viewer frames it reported. */
+  function watch(initial: number | null) {
+    vi.useFakeTimers();
+    let focus = initial;
+    const moves: number[] = [];
+    const focusWatch = new FrameFocusWatch(() => focus, (frame) => void moves.push(frame), () => Date.now());
+    return { focusWatch, moves, move: (to: number | null) => (focus = to) };
+  }
+
+  it('reports the viewer frame a press moved the focus into, once, a little after the press', () => {
+    const { focusWatch, moves, move } = watch(7);
+    focusWatch.pressed();
+    vi.advanceTimersByTime(FOCUS_POLL_MS * 3);
+    expect(moves).toEqual([]);
+    move(8); // from one viewer frame straight into another
+    vi.advanceTimersByTime(FOCUS_POLL_MS);
+    expect(moves).toEqual([8]);
+    vi.advanceTimersByTime(FOCUS_WATCH_MS);
+    expect(moves).toEqual([8]);
+  });
+
+  it('reports nothing when the focus goes to the app page, stays, or moves too late', () => {
+    const { focusWatch, moves, move } = watch(7);
+    focusWatch.pressed();
+    move(null); // the sidebar, a terminal
+    vi.advanceTimersByTime(FOCUS_WATCH_MS);
+    focusWatch.pressed();
+    vi.advanceTimersByTime(FOCUS_WATCH_MS + FOCUS_POLL_MS);
+    move(9);
+    vi.advanceTimersByTime(FOCUS_WATCH_MS);
+    expect(moves).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts again on the next press, from where the focus is then', () => {
+    const { focusWatch, moves, move } = watch(null);
+    focusWatch.pressed();
+    move(7);
+    focusWatch.pressed(); // the focus is already in 7: no move yet
+    vi.advanceTimersByTime(FOCUS_POLL_MS * 2);
+    expect(moves).toEqual([]);
+    move(8);
+    vi.advanceTimersByTime(FOCUS_POLL_MS);
+    expect(moves).toEqual([8]);
   });
 });
 
@@ -210,12 +280,29 @@ describe('shortcutForInput', () => {
   });
 });
 
+describe('ViewerFrameSessions', () => {
+  it("keeps the session a frame's name gave at its first navigation, whatever the page renames it to", () => {
+    const sessions = new ViewerFrameSessions();
+    sessions.note(1, viewerFrameName('s_a'));
+    sessions.note(2, 'any name');
+    sessions.note(1, viewerFrameName('s_b')); // the page renamed its frame
+    expect(sessions.session(1)).toBe('s_a');
+    expect(sessions.session(2)).toBeNull();
+    expect(sessions.session(3)).toBeNull();
+    sessions.retain(new Set([2]));
+    expect(sessions.session(1)).toBeNull();
+    // A new frame of that ID (none is reused, but the rule holds) is noted afresh.
+    sessions.note(1, viewerFrameName('s_c'));
+    expect(sessions.session(1)).toBe('s_c');
+  });
+});
+
 describe('viewerFramesOf', () => {
   const frames = [
-    { url: `mindal-view://${TOKEN}/docs/plan.md`, name: viewerFrameName('s_d') },
-    { url: 'http://127.0.0.1:3000/a', name: viewerFrameName('s_a') },
-    { url: 'http://127.0.0.1:3000/renamed', name: 'renamed' },
-    { url: 'http://127.0.0.1:3000/b', name: viewerFrameName('s_other') },
+    { url: `mindal-view://${TOKEN}/docs/plan.md`, session: 's_d' },
+    { url: 'http://127.0.0.1:3000/a', session: 's_a' },
+    { url: 'http://127.0.0.1:3000/b', session: 's_b' },
+    { url: 'http://127.0.0.1:3000/c', session: null },
   ];
 
   it("finds a file viewer's frames by its token", () => {
@@ -224,11 +311,10 @@ describe('viewerFramesOf', () => {
     expect(viewerFramesOf({ session: 's_d', kind: 'html', target: '/docs/r.html', token: null }, frames)).toEqual([]);
   });
 
-  it("finds a URL viewer's frame by its name, else the frames of its origin no viewer's name marks", () => {
+  it("finds a URL viewer's frames by the session they belong to, never by their origin", () => {
     expect(viewerFramesOf({ session: 's_a', kind: 'url', target: 'http://127.0.0.1:3000/', token: null }, frames)).toEqual([frames[1]]);
-    // Its frame renamed by its page: the unmarked frame of the origin, never another viewer's.
     expect(viewerFramesOf({ session: 's_b', kind: 'url', target: 'http://127.0.0.1:3000/', token: null }, frames)).toEqual([frames[2]]);
-    expect(viewerFramesOf({ session: 's_c', kind: 'url', target: 'http://127.0.0.1:4000/', token: null }, frames)).toEqual([]);
+    expect(viewerFramesOf({ session: 's_c', kind: 'url', target: 'http://127.0.0.1:3000/', token: null }, frames)).toEqual([]);
   });
 });
 
@@ -240,34 +326,21 @@ describe('failedViewerSessions', () => {
     { session: 's_d', kind: 'markdown' as const, target: '/home/me/plan.md' },
   ];
   const byToken = (url: string): string | null => (url.startsWith('mindal-view://abc/') ? 's_d' : null);
-  const frame = (name: string, url = 'about:blank') => ({ url, name });
 
   it("finds a file viewer's session by the token in the URL", () => {
-    const failing = frame('');
-    expect(failedViewerSessions('mindal-view://abc/home/me/plan.md', failing, [failing], viewers, byToken)).toEqual(['s_d']);
-    expect(failedViewerSessions('mindal-view://other/home/me/plan.md', failing, [failing], viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('mindal-view://abc/home/me/plan.md', null, viewers, byToken)).toEqual(['s_d']);
+    expect(failedViewerSessions('mindal-view://other/home/me/plan.md', 's_d', viewers, byToken)).toEqual([]);
   });
 
-  it("finds a URL viewer's session by its frame's name", () => {
-    const failing = frame(viewerFrameName('s_b'));
-    const a = frame(viewerFrameName('s_a'), 'http://127.0.0.1:3000/');
-    expect(failedViewerSessions('http://127.0.0.1:3000/', failing, [a, failing], viewers, byToken)).toEqual(['s_b']);
-    // A name of a session whose viewer shows another origin does not count.
-    expect(failedViewerSessions('http://127.0.0.1:5000/', frame(viewerFrameName('s_a')), [], viewers, byToken)).toEqual([]);
-    expect(failedViewerSessions('ftp://127.0.0.1/', failing, [failing], viewers, byToken)).toEqual([]);
-    expect(failedViewerSessions('not a url', failing, [failing], viewers, byToken)).toEqual([]);
-  });
-
-  it('gives a renamed frame\'s failure only to the viewers of its origin whose own named frame is not shown', () => {
-    // s_a's healthy page has its own named frame: only s_b, whose frame was renamed, gets the failure.
-    const failing = frame('renamed', 'http://127.0.0.1:3000/x');
-    const a = frame(viewerFrameName('s_a'), 'http://127.0.0.1:3000/');
-    expect(failedViewerSessions('http://127.0.0.1:3000/x', failing, [a, failing], viewers, byToken)).toEqual(['s_b']);
-    // A frame carrying the name of a viewer of another origin is no frame of this origin's viewers.
-    const c = frame(viewerFrameName('s_c'), 'about:blank');
-    expect(failedViewerSessions('http://127.0.0.1:3000/', c, [a, c], viewers, byToken)).toEqual([]);
-    // Neither has a frame of its own name: both (the failing frame cannot be told apart).
-    expect(failedViewerSessions('http://127.0.0.1:3000/x', failing, [failing], viewers, byToken)).toEqual(['s_a', 's_b']);
+  it("finds a URL viewer's session by the session its frame belongs to, on that viewer's origin", () => {
+    expect(failedViewerSessions('http://127.0.0.1:3000/', 's_b', viewers, byToken)).toEqual(['s_b']);
+    expect(failedViewerSessions('http://127.0.0.1:3000/x', 's_a', viewers, byToken)).toEqual(['s_a']);
+    // A frame of a session whose viewer shows another origin, or of no known session.
+    expect(failedViewerSessions('http://127.0.0.1:5000/', 's_a', viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('http://127.0.0.1:3000/', null, viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('http://127.0.0.1:3000/', 's_d', viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('ftp://127.0.0.1/', 's_a', viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('not a url', 's_a', viewers, byToken)).toEqual([]);
   });
 });
 
@@ -278,7 +351,17 @@ describe('viewerMessage', () => {
       session: 's_a',
       failed: { url: 'http://x/', error: 'ERR_CONNECTION_REFUSED' },
     });
-    for (const bad of [null, 'x', {}, { session: 1, url: 'u' }, { session: 's_a' }, { session: 's_a', failed: { url: 'u' } }]) {
+    expect(viewerMessage({ session: 's_a', focused: true })).toEqual({ session: 's_a', focused: true });
+    for (const bad of [
+      null,
+      'x',
+      {},
+      { session: 1, url: 'u' },
+      { session: 's_a' },
+      { session: 's_a', failed: { url: 'u' } },
+      { session: 's_a', focused: 'yes' },
+      { focused: true },
+    ]) {
       expect(viewerMessage(bad)).toBeNull();
     }
   });

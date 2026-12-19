@@ -1559,9 +1559,9 @@ export class Model {
   }
 
   /**
-   * The page a session's viewer shows should be loaded again (its file changed, the theme of a
-   * rendered markdown file changed): `revision + 1` and `session.viewer`. Nothing happens when the
-   * session is gone or its viewer no longer shows `target` (it changed meanwhile).
+   * The page a session's viewer shows should be loaded again (its file changed): `revision + 1`
+   * and `session.viewer`. Nothing happens when the session is gone or its viewer no longer shows
+   * `target` (it changed meanwhile).
    */
   bumpViewer(id: SessionId, target: string): void {
     const s = this.sessions.get(id);

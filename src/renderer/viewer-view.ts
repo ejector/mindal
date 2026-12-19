@@ -217,7 +217,7 @@ export class ViewerView {
     frame.className = 'viewer-frame';
     frame.setAttribute('sandbox', frameSandbox(this.viewer));
     frame.setAttribute('referrerpolicy', 'no-referrer');
-    // Main tells a URL viewer's frame by it (its failed load); never a secret.
+    // Main reads it once, at the frame's first navigation, to tell the frame's session; never a secret.
     frame.name = viewerFrameName(this.session);
     // A new page may come in a new frame process, which drops the keyboard focus the frame had:
     // a frame focused in the app's page takes it again once its page has loaded.

@@ -13,7 +13,23 @@ import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
 import { titleBarOptions } from './title-bar';
-import { ExternalOpens, failedViewerSessions, shortcutForInput, viewerNavigationAllowed, type OpenSessionViewer, type ViewerFrameLike } from './viewer-protocol';
+import {
+  ExternalOpens,
+  failedViewerSessions,
+  FrameFocusWatch,
+  shortcutForInput,
+  ViewerFrameSessions,
+  viewerNavigationAllowed,
+  type OpenSessionViewer,
+} from './viewer-protocol';
+
+/** The session of each window's viewer frames (`ViewerFrameSessions`): `ipc.ts` reads them for the bridge. */
+const frameSessions = new WeakMap<WebContents, ViewerFrameSessions>();
+
+/** The session a window's viewer frame belongs to (by its frame tree ID), or null when unknown. */
+export function viewerFrameSession(contents: WebContents, frameTreeNodeId: number): string | null {
+  return frameSessions.get(contents)?.session(frameTreeNodeId) ?? null;
+}
 
 export interface MainWindowOptions {
   /** The page to show (see `app-page.ts`). */
@@ -77,22 +93,47 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // in the main frame unless it goes to the app's page itself (which reloads it). Sub-frames are
   // the viewers' frames (`mindal view open`) and the frames nested in their pages: they navigate,
   // and follow a server's redirects, by `viewerNavigationAllowed` and never to the app's page. A
-  // refused web link opens in the default browser instead, only right after the user's input and
-  // once per input (`ExternalOpens`), so a page's own redirect never opens one. Loads from main and
-  // reloads do not emit `will-frame-navigate` (a reload's redirect does emit `will-redirect`).
+  // refused web link opens in the default browser instead, only right after the user's input to
+  // that very viewer frame and once per input (`ExternalOpens`), so a page's own redirect never
+  // opens one. Loads from main and reloads do not emit `will-frame-navigate` (a reload's redirect
+  // does emit `will-redirect`).
   const page = options.page;
   const contents = win.webContents;
   const externalOpens = new ExternalOpens();
+  const sessions = new ViewerFrameSessions();
+  frameSessions.set(contents, sessions);
+  const sendViewer = (message: ViewerMessage): void => {
+    if (!contents.isDestroyed()) contents.send(VIEWER_CHANNEL, message);
+  };
   // Any frame's mouse press: the first click on a link in a viewer without the focus counts.
   // `before-mouse-event` sees a press before it is routed into a viewer's frame (out of process,
-  // whose input `input-event` never sees). Keys count only while a viewer frame has the focus
+  // whose input `input-event` never sees); the press counts only for the viewer frame it gave the
+  // focus to (`openOutside`). Keys count only while a viewer frame has the focus
   // (`before-input-event` below): typing in a terminal never lets a page's redirect through.
+  // After a press main also watches where the keyboard focus goes (`FrameFocusWatch`) and tells
+  // the page which session's viewer frame took it: a press in a viewer's frame sends the page no
+  // `mousedown` (a press there gives `before-mouse-event` the frame's own coordinates, so the point
+  // cannot tell the frame either).
+  const focusWatch = new FrameFocusWatch(
+    () => (contents.isDestroyed() ? null : viewerFrameOf(contents.focusedFrame)),
+    (frame) => {
+      const session = sessions.session(frame);
+      if (session !== null) sendViewer({ session, focused: true });
+    },
+  );
+  contents.once('destroyed', () => focusWatch.stop());
   contents.on('before-mouse-event', (_event, mouse) => {
     if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') externalOpens.input(Date.now());
+    if (mouse.type === 'mouseDown') focusWatch.pressed();
   });
-  /** Opens `url` in the default browser when the user's input allows it; whether it did. */
-  const openOutside = (url: string): boolean => {
-    if (!externalOpens.take(url, Date.now())) return false;
+  /**
+   * Opens `url` in the default browser when the user's input allows it (`ExternalOpens`); whether
+   * it did. `from` is the frame the navigation comes from, undefined for a popup (Electron does
+   * not name its opener).
+   */
+  const openOutside = (url: string, from?: WebFrameMain | null): boolean => {
+    const source = { focused: viewerFrameOf(contents.focusedFrame), ...(from === undefined ? {} : { opener: viewerFrameOf(from) }) };
+    if (!externalOpens.take(url, Date.now(), source)) return false;
     shell.openExternal(url).catch((error: unknown) => console.error(`Mindal: could not open ${url}:`, error));
     return true;
   };
@@ -110,18 +151,16 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   const checkSubFrame = (event: { url: string; frame: WebFrameMain | null; preventDefault: () => void }): { allowed: boolean; openedOutside: boolean } => {
     if (subFrameAllowed(event.url, event.frame)) return { allowed: true, openedOutside: false };
     event.preventDefault();
-    return { allowed: false, openedOutside: openOutside(event.url) };
+    return { allowed: false, openedOutside: openOutside(event.url, event.frame) };
   };
   // The URL each viewer frame's navigation is at now (where it started, then each redirect it
   // followed), by frame tree ID: a refused redirect names the URL that redirected.
   const navigating = new Map<number, string>();
-  const viewerFrameId = (frame: WebFrameMain | null): number | null => {
-    try {
-      // Only the viewer frames themselves (the app page's children), not a page's own iframes.
-      return frame && frame.parent !== null && frame.parent.parent === null ? frame.frameTreeNodeId : null;
-    } catch {
-      return null; // disposed meanwhile
-    }
+  /** Forgets what was kept for viewer frames that are gone (closed or replaced, even mid-load). */
+  const forgetGoneFrames = (): void => {
+    const ids = viewerFrameIds(contents);
+    for (const id of navigating.keys()) if (!ids.has(id)) navigating.delete(id);
+    sessions.retain(ids);
   };
   contents.on('will-navigate', (event) => {
     if (!isAppPage(page, event.url)) event.preventDefault();
@@ -136,7 +175,15 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   contents.on('did-start-navigation', (event) => {
     if (event.isMainFrame || event.isSameDocument) return;
     const id = viewerFrameId(event.frame);
-    if (id !== null) navigating.set(id, event.url);
+    if (id === null) return;
+    forgetGoneFrames();
+    navigating.set(id, event.url);
+    // Its first navigation: no page has run in the frame yet, so its name is the window's.
+    try {
+      sessions.note(id, event.frame?.name ?? '');
+    } catch {
+      // disposed meanwhile
+    }
   });
   // A committed navigation redirects no more.
   contents.on('did-frame-navigate', (_event, _url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
@@ -148,15 +195,9 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       // disposed meanwhile
     }
   });
-  const sendViewer = (message: ViewerMessage): void => {
-    if (!contents.isDestroyed()) contents.send(VIEWER_CHANNEL, message);
-  };
   /** The sessions whose viewer the viewer frame `id`'s failed load of `url` belongs to. */
-  const viewerFailures = (url: string, id: number): string[] => {
-    const frames = viewerFrameList(contents);
-    const failing = frames.find((entry) => entry.id === id);
-    return failing ? failedViewerSessions(url, failing, frames, options.openViewers(), options.viewerSession) : [];
-  };
+  const viewerFailures = (url: string, id: number): string[] =>
+    failedViewerSessions(url, sessions.session(id), options.openViewers(), options.viewerSession);
   // A server's redirect emits no `will-frame-navigate`: the same rules, from the page the frame
   // shows (a URL page's redirect to another origin is refused). Chromium reports no failed load
   // for a refused redirect, and a viewer's first page would stay blank: a viewer frame's redirect
@@ -189,7 +230,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // be framed): Electron leaves a sub-frame blank, so the window shows Mindal's error panel in
   // the viewer. A cancelled navigation (ERR_ABORTED, -3: a refused link) is no failure.
   contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame, frameProcessId, frameRoutingId) => {
-    if (isMainFrame || errorCode === -3) return;
+    if (isMainFrame) return;
     let id: number | null;
     try {
       id = viewerFrameId(webFrameMain.fromId(frameProcessId, frameRoutingId) ?? null);
@@ -197,6 +238,9 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       return; // disposed meanwhile
     }
     if (id === null) return;
+    // A failed (or cancelled) navigation redirects no more.
+    navigating.delete(id);
+    if (errorCode === -3) return;
     for (const session of viewerFailures(validatedURL, id)) sendViewer({ session, failed: { url: validatedURL, error: errorDescription } });
   });
   // The app's shortcuts while a viewer frame has the keyboard focus: its keys never reach the
@@ -247,17 +291,41 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   return win;
 }
 
-/** The window's viewer frames (the app page's child frames) with their frame tree IDs; a disposed one is left out. */
-function viewerFrameList(contents: WebContents): Array<ViewerFrameLike & { id: number }> {
-  const list: Array<ViewerFrameLike & { id: number }> = [];
+/** The frame tree IDs of the window's viewer frames (the app page's child frames); a disposed one is left out. */
+function viewerFrameIds(contents: WebContents): Set<number> {
+  const ids = new Set<number>();
+  if (contents.isDestroyed()) return ids;
   for (const frame of contents.mainFrame.frames) {
     try {
-      list.push({ url: frame.url, name: frame.name, id: frame.frameTreeNodeId });
+      ids.add(frame.frameTreeNodeId);
     } catch {
       // disposed
     }
   }
-  return list;
+  return ids;
+}
+
+/** A viewer frame itself (the app page's child, not a page's own iframe): its frame tree ID, else null. */
+function viewerFrameId(frame: WebFrameMain | null | undefined): number | null {
+  try {
+    return frame && frame.parent !== null && frame.parent.parent === null ? frame.frameTreeNodeId : null;
+  } catch {
+    return null; // disposed meanwhile
+  }
+}
+
+/**
+ * The viewer frame a frame is in (itself, or the app page's child that holds it): its frame tree
+ * ID, null for the app's page itself or a disposed frame.
+ */
+function viewerFrameOf(frame: WebFrameMain | null | undefined): number | null {
+  try {
+    let current = frame ?? null;
+    while (current?.parent?.parent) current = current.parent;
+    return current && current.parent !== null ? current.frameTreeNodeId : null;
+  } catch {
+    return null; // disposed meanwhile
+  }
 }
 
 /** Whether a viewer frame (any frame but the main one) has the keyboard focus. */

@@ -804,6 +804,17 @@ export class TerminalArea {
     });
   }
 
+  /**
+   * A mouse press gave a session's viewer frame the keyboard focus (`VIEWER_CHANNEL`, seen by
+   * main). When the focus goes from one viewer's frame straight into another's, the page sees no
+   * `blur` (`watchFrameFocus`): the shown pane of that viewer is selected, as a press in its
+   * terminal selects it.
+   */
+  viewerFocused(session: SessionId): void {
+    const pane = this.shownPanes().find((shown) => shown.view.session === session);
+    if (pane?.viewer) this.options.activate(session);
+  }
+
   /** Shows one of a viewer's own pages in it (`VIEWER_CHANNEL`: a local `target="_blank"` link). */
   navigateViewer(session: SessionId, url: string): void {
     this.panes.get(session)?.viewer?.navigate(url);

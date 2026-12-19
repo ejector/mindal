@@ -14,7 +14,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
-import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type Viewer, type ViewerKind } from './protocol';
+import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
@@ -219,9 +219,8 @@ export interface Core {
   shutdown(): Promise<void>;
 }
 
-/** An open file viewer in the core: its kind, what the scheme serves it with, and its watcher's stop. */
+/** An open file viewer in the core: what the scheme serves it with, and its watcher's stop. */
 interface ViewerRecord {
-  kind: Viewer['kind'];
   entry: ViewerEntry;
   stop: () => void;
 }
@@ -784,7 +783,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (!viewer || viewer.kind === 'url') return;
     const token = randomBytes(16).toString('hex');
     const entry: ViewerEntry = { token, file: viewer.target, scope: viewerScope(viewer.target, home), js: viewer.js };
-    viewerRecords.set(session.id, { kind: viewer.kind, entry, stop: watchViewerFile(session.id, viewer.target) });
+    viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.target) });
     viewerTokens.set(token, session.id);
   };
   /** The open file viewer whose token is a viewer URL's host. */
@@ -886,13 +885,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     shellCache.clear();
     const state = read.state;
     restoreOff = read.restoreOff;
-    const themeBefore = terminalTheme;
+    // Rendered markdown and the helper pages are drawn in it: the window reloads the viewer
+    // frames that show them on the `settings.changed` event (`bridge.ts`).
     terminalTheme = state.terminalTheme;
     model.setSettings(state, { restoreOff });
-    // Rendered markdown is drawn in the theme's colours: its viewers load it again.
-    if (JSON.stringify(themeBefore) !== JSON.stringify(terminalTheme)) {
-      for (const [id, record] of viewerRecords) if (record.kind === 'markdown') model.bumpViewer(id, record.entry.file);
-    }
     // Restore turned off while Mindal runs: the closed sessions' lines lose their `VAR=value` words
     // as at a startup with restore off (see `closedWithoutAssignments`), so state.json holds no
     // line as typed.

@@ -1,5 +1,5 @@
 // Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
-// URL, the scheme's answers through the core, the file watcher and the theme bump. Over a core with
+// URL, the scheme's answers through the core, the file watcher and a theme change. Over a core with
 // a fake PTY backend.
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -343,16 +343,17 @@ describe('following the file', () => {
     expect(revision(core, session)).toBe(1);
   });
 
-  it('bumps markdown viewers, not HTML ones, when the terminal theme changes', async () => {
+  it('renders markdown in a new terminal theme without bumping any viewer (the window reloads its frames)', async () => {
     const { core, dataDir, docs, session } = await setup();
     const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
     await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
     await core.dispatch('view.open', { session: other, target: join(docs, 'report.html') });
     const page = await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!));
     writeFileSync(join(dataDir, 'settings.yaml'), 'terminal:\n  theme: light\n');
-    await vi.waitFor(() => expect(revision(core, session)).toBe(2), { timeout: 5000 });
-    expect(revision(core, other)).toBe(1);
     // The page is rendered in the new theme's colours.
-    expect(await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!))).not.toBe(page);
+    await vi.waitFor(async () => expect(await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!))).not.toBe(page), { timeout: 5000 });
+    // A bump would send a frame that shows a linked page back to the opened file.
+    expect(revision(core, session)).toBe(1);
+    expect(revision(core, other)).toBe(1);
   });
 });

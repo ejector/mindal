@@ -19,6 +19,7 @@ import type { ViewState } from './attention';
 import { WindowBridge, type AppNotice, type ViewerFrameHandle } from './bridge';
 import type { CloseQuestion } from './lifecycle';
 import { FrameScroll, reloadKeepingScroll, type LoadWait } from './viewer-scroll';
+import { viewerFrameSession } from './window';
 
 export interface IpcOptions {
   core: Core;
@@ -145,7 +146,7 @@ function viewerFrames(contents: WebContents, scroll: FrameScroll): ViewerFrameHa
       const id = frame.frameTreeNodeId;
       handles.push({
         url,
-        name: frame.name,
+        session: viewerFrameSession(contents, id),
         reload: () => reloadKeepingScroll({ scroll, url, reload: () => frame.reload(), waitForLoad: () => frameLoadWait(contents, id) }),
       });
     } catch {

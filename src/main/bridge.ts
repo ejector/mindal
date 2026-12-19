@@ -27,7 +27,8 @@
 //   reloads a file viewer's frame that shows its opened file (its file changed), `app.openViewer`
 //   opens the page a viewer shows in the default browser (Open in Browser) and `app.splitShown`
 //   tells main whether a split is shown (the pane keys of a viewer frame's `before-input-event`).
-// - Events: every Model event is forwarded as it happens (`settings.changed` too).
+// - Events: every Model event is forwarded as it happens (`settings.changed` too; a new terminal
+//   theme first reloads the file viewers' frames in place, `reloadForTheme`).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
 //   renderer drops what the snapshot already shows and never misses a chunk after it. Output is
@@ -55,6 +56,7 @@ import {
   type WorkspaceId,
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import type { TerminalTheme } from '../core/terminal-theme';
 import { sameViewerPage, viewerUrlToken } from '../core/viewer';
 import { viewerKind } from '../core/viewer-target';
 import type { ViewState } from './attention';
@@ -74,7 +76,7 @@ import {
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
-import { isWebUrl, viewerFramesOf, type ViewerFrameLike } from './viewer-protocol';
+import { isWebUrl, viewerFramesOf, type OpenSessionViewer, type ViewerFrameLike } from './viewer-protocol';
 
 /** Output is flushed to the window at most this often. */
 export const OUTPUT_FLUSH_MS = 16;
@@ -219,7 +221,7 @@ export function workspaceNameFor(folder: string): string {
 /** The link schemes Open in Browser (`app.openViewer`) opens: a file by its own address, or a web page. */
 const VIEWER_BROWSER_SCHEMES = new Set(['file:', 'http:', 'https:']);
 
-/** One of the window's viewer frames as main sees it (`WebFrameMain`): its URL and name. */
+/** One of the window's viewer frames as main sees it (`WebFrameMain`): its URL and session. */
 export interface ViewerFrameHandle extends ViewerFrameLike {
   /**
    * Loads the frame's page again, its scroll position kept (`viewer-scroll.ts`); false when it
@@ -281,6 +283,8 @@ export class WindowBridge {
   private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
   private readonly maxUnackedChars: number;
+  /** The terminal theme the window's viewer pages were last drawn in (`reloadForTheme`), as JSON. */
+  private theme: string;
 
   constructor(options: BridgeOptions) {
     this.options = options;
@@ -289,6 +293,7 @@ export class WindowBridge {
     this.quietFlushMs = options.quietFlushMs ?? OUTPUT_QUIET_FLUSH_MS;
     this.maxPendingChars = options.maxPendingChars ?? MAX_PENDING_CHARS;
     this.maxUnackedChars = options.maxUnackedChars ?? MAX_UNACKED_CHARS;
+    this.theme = JSON.stringify(this.core.model.getSettings().terminalTheme);
     this.unsubscribeModel = this.core.model.subscribe((message) => this.onModelEvent(message));
   }
 
@@ -457,10 +462,29 @@ export class WindowBridge {
 
   /** The window's frames that show a session's viewer (`viewerFramesOf`). */
   private framesOf(session: Session): ViewerFrameHandle[] {
-    const viewer = session.viewer;
-    if (!viewer) return [];
-    const token = viewer.kind === 'url' ? null : viewerUrlToken(this.core.viewerFrameUrl(session.id) ?? '');
-    return viewerFramesOf({ session: session.id, kind: viewer.kind, target: viewer.target, token }, this.options.viewerFrames?.() ?? []);
+    return session.viewer ? this.viewerFramesOf({ session: session.id, kind: session.viewer.kind, target: session.viewer.target }) : [];
+  }
+
+  private viewerFramesOf(viewer: OpenSessionViewer, frames = this.options.viewerFrames?.() ?? []): ViewerFrameHandle[] {
+    const token = viewer.kind === 'url' ? null : viewerUrlToken(this.core.viewerFrameUrl(viewer.session) ?? '');
+    return viewerFramesOf({ ...viewer, token }, frames);
+  }
+
+  /**
+   * Rendered markdown and the viewer's helper pages are drawn in the terminal theme's colours: a new
+   * theme reloads every file viewer's frame in place, whatever page of the viewer it shows, its
+   * scroll position kept. No revision bump: that would send a frame showing a linked page back to
+   * the opened file.
+   */
+  private reloadForTheme(theme: TerminalTheme): void {
+    const key = JSON.stringify(theme);
+    if (key === this.theme) return;
+    this.theme = key;
+    const frames = this.options.viewerFrames?.() ?? [];
+    for (const viewer of this.core.model.openViewers()) {
+      if (viewer.kind === 'url') continue;
+      for (const frame of this.viewerFramesOf(viewer, frames)) void frame.reload().catch(() => false);
+    }
   }
 
   /**
@@ -901,6 +925,7 @@ export class WindowBridge {
         this.attached.delete(message.data.id);
       }
     }
+    if (message.event === 'settings.changed') this.reloadForTheme(message.data.terminalTheme);
     this.options.sendEvent(message);
   }
 

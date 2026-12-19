@@ -165,23 +165,29 @@ export const VIEWER_CHANNEL = 'mindal:viewer';
  *   of its own `mindal-view:` URLs: the viewer shows that page.
  * - `{session, failed: {url, error}}`: the viewer's page could not be loaded (nothing listens at
  *   a URL, a server refuses to be framed): the viewer shows Mindal's error panel until its next load.
+ * - `{session, focused: true}`: a mouse press gave the viewer's frame the keyboard focus. A press
+ *   in a viewer's frame sends the page no `mousedown`, and when the focus goes from one viewer's
+ *   frame straight into another's no `blur` either: the page selects the viewer's pane.
  */
-export type ViewerMessage = { session: SessionId; url: string } | { session: SessionId; failed: { url: string; error: string } };
+export type ViewerMessage =
+  | { session: SessionId; url: string }
+  | { session: SessionId; failed: { url: string; error: string } }
+  | { session: SessionId; focused: true };
 
 const VIEWER_FRAME_PREFIX = 'mindal-viewer:';
 
 /**
  * A viewer frame's `name`: its session's ID (no secret: `session list` shows it). Main reads it
- * back (`WebFrameMain.name`) to tell which session a URL viewer's frame belongs to; a page's own
- * script may rename its frame, and main then goes by the frame's origin.
+ * once, at the frame's first navigation, before any page runs in it (`ViewerFrameSessions`); a
+ * page's own script may rename its frame later, which main ignores.
  */
 export function viewerFrameName(session: SessionId): string {
   return `${VIEWER_FRAME_PREFIX}${session}`;
 }
 
-/** Whether a frame's name is a viewer frame's (`viewerFrameName` of some session). */
-export function isViewerFrameName(name: string): boolean {
-  return name.startsWith(VIEWER_FRAME_PREFIX);
+/** The session a viewer frame's name names (`viewerFrameName`), or null for any other name. */
+export function viewerFrameSession(name: string): SessionId | null {
+  return name.startsWith(VIEWER_FRAME_PREFIX) && name.length > VIEWER_FRAME_PREFIX.length ? name.slice(VIEWER_FRAME_PREFIX.length) : null;
 }
 
 /** A `ViewerMessage` from untrusted data (IPC), or null when it is not one. */
@@ -189,6 +195,7 @@ export function viewerMessage(value: unknown): ViewerMessage | null {
   if (!value || typeof value !== 'object') return null;
   const message = value as Record<string, unknown>;
   if (typeof message.session !== 'string') return null;
+  if (message.focused === true) return { session: message.session, focused: true };
   if (typeof message.url === 'string') return { session: message.session, url: message.url };
   const failed = message.failed as Record<string, unknown> | null | undefined;
   if (failed && typeof failed === 'object' && typeof failed.url === 'string' && typeof failed.error === 'string') {

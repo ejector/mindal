@@ -11,11 +11,12 @@
 // terminal would (a click on its row, Next Session), the app's shortcuts sent from main
 // (`webContents.sendInputEvent`) while its frame has the focus act as from the terminal (Close
 // Session closes the viewer), Tab through a page never reaches the covered terminal, the sidebar's
-// arrow keys move past it, and closing it gives the terminal the keyboard. Links: web links and
-// Open in Browser go to `shell.openExternal` (replaced in main), a page's own navigation without a
-// click opens nothing, a local `target="_blank"` link opens in the viewer. A rewrite or a rename
-// over the file updates it; a URL nothing listens on shows Mindal's error panel; copy copies the
-// viewer's selection.
+// arrow keys move past it, closing it gives the terminal the keyboard, and a click from one
+// viewer's page straight into another's selects that pane. Links: web links and Open in Browser go
+// to `shell.openExternal` (replaced in main), a page's own navigation or popup opens nothing, also
+// right after a click elsewhere, a local `target="_blank"` link opens in the viewer. A rewrite or a
+// rename over the file updates it; a new terminal theme redraws a linked page where it is; a URL
+// nothing listens on shows Mindal's error panel; copy copies the viewer's selection.
 import { copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -633,7 +634,7 @@ test('web links and Open in Browser go to the default browser; a local target="_
   await screenshot(window, 'viewer-html-strip');
 });
 
-test('a page’s own navigation opens nothing; one click on a web link right after the other pane’s terminal does', async () => {
+test('a page’s own navigation or popup opens nothing, even right after a click elsewhere; one click on a web link right after the other pane’s terminal does', async () => {
   launched = await launchApp();
   const { app, window, dataDir } = launched;
   const first = await readySelectedSession(launched);
@@ -643,12 +644,19 @@ test('a page’s own navigation opens nothing; one click on a web link right aft
   await recordExternalOpens(app);
   const dir = folder();
   writeFiles(dir, {
-    // Tries to leave for the web on its own, over and over.
+    // Tries to leave for the web on its own, over and over, and to open a popup.
     'restless.html': [
       '<!doctype html><title>Restless</title><h1>Restless</h1>',
-      '<script>setInterval(() => { location.href = "https://example.com/by-script"; }, 100);</script>',
+      '<script>setInterval(() => { location.href = "https://example.com/by-script"; }, 100);',
+      'setInterval(() => window.open("https://example.com/popup-by-script"), 100);</script>',
     ].join('\n'),
     'calm.html': '<!doctype html><title>Calm</title><h1>Calm</h1><p><a id="web" href="https://example.com/clicked">A web link</a></p>',
+    // Only navigates: a popup's opener is not known in main (see the plan's decisions).
+    'wandering.html': [
+      '<!doctype html><title>Wandering</title><h1>Wandering</h1>',
+      '<script>setInterval(() => { location.href = "https://example.com/by-script"; }, 100);</script>',
+    ].join('\n'),
+    'quiet.md': '# Quiet\n\nNothing to click here.\n',
   });
 
   // The right pane's terminal has the keyboard (clicked long enough ago).
@@ -670,6 +678,30 @@ test('a page’s own navigation opens nothing; one click on a web link right aft
   expect(await externalOpens(app)).toEqual([]);
   await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
   expect(await selectedSession(window)).toBe(second.id);
+  // Clicks elsewhere count only for where they went: the other pane's terminal, the sidebar, and
+  // another viewer's page. The page tries several more times right after each (its navigations
+  // counted; its popups are refused too, only not counted).
+  const clicks = [
+    () => window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click(),
+    () => sessionRow(window, 'right').click(),
+  ];
+  for (const click of clicks) {
+    const before = await navigations(app);
+    await click();
+    await expect.poll(() => navigations(app)).toBeGreaterThanOrEqual(before + 3);
+  }
+  expect(await externalOpens(app)).toEqual([]);
+  await viewOpen(dataDir, first, join(dir, 'wandering.html'), ['--js']);
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Wandering');
+  await viewOpen(dataDir, second.id, join(dir, 'quiet.md'));
+  await expect(viewerFrame(window, second.id).locator('h1')).toHaveText('Quiet');
+  const beforeViewerClick = await navigations(app);
+  await viewerFrame(window, second.id).locator('p').click();
+  await expect.poll(() => navigations(app)).toBeGreaterThanOrEqual(beforeViewerClick + 3);
+  expect(await externalOpens(app)).toEqual([]);
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Wandering');
+  expect((await mindal(dataDir, ['view', 'close', second.id])).code).toBe(0);
+  await expect.poll(() => viewerState(window, second.id)).toBeNull();
 
   // A calm page: the user clicks the other pane's terminal, then once on a web link in the viewer.
   await viewOpen(dataDir, first, join(dir, 'calm.html'));
@@ -680,6 +712,64 @@ test('a page’s own navigation opens nothing; one click on a web link right aft
   await expect.poll(() => externalOpens(app)).toEqual(['https://example.com/clicked']);
   // The click in the viewer selected its session, as a click in its terminal does.
   await expect.poll(() => selectedSession(window)).toBe(first);
+});
+
+test('a click from one viewer’s page into another’s in a split selects that pane; Close Session closes that viewer', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const first = await readySelectedSession(launched);
+  const second = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'right', '--split-of', first]);
+  await expect.poll(() => shownPanes(window)).toEqual([first, second.id]);
+  await expectTerminalText(window, second.id, PROMPT_AT_END_WRAPPED);
+  const dir = folder();
+  writeFiles(dir, { 'left.md': '# Left\n\nThe left page.\n', 'right.md': '# Right\n\nThe right page.\n' });
+  await viewOpen(dataDir, first, join(dir, 'left.md'));
+  await viewOpen(dataDir, second.id, join(dir, 'right.md'));
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Left');
+  await expect(viewerFrame(window, second.id).locator('h1')).toHaveText('Right');
+
+  // Into the left page: its session is selected and its frame has the keyboard.
+  await viewerFrame(window, first).locator('p').click();
+  await expect.poll(() => frameFocused(app)).toBe(true);
+  await expect.poll(() => selectedSession(window)).toBe(first);
+  // Straight into the right page: the app's page sees no blur, yet the right pane is selected.
+  await viewerFrame(window, second.id).locator('p').click();
+  await expect.poll(() => selectedSession(window)).toBe(second.id);
+  await expect.poll(async () => (await viewerState(window, second.id))?.focused).toBe(true);
+  // Close Session from the right page closes the right viewer, not the left one.
+  await sendKey(app, CLOSE_SESSION);
+  await expect.poll(() => viewerState(window, second.id)).toBeNull();
+  expect(await viewerState(window, first)).toMatchObject({ shown: true, label: 'left.md' });
+  await expect.poll(() => terminalFocused(window, second.id)).toBe(true);
+  // And back into the left page from the right pane's terminal.
+  await viewerFrame(window, first).locator('p').click();
+  await expect.poll(() => selectedSession(window)).toBe(first);
+});
+
+test('a new terminal theme redraws a markdown page where it is: a linked page stays, the viewer is not reloaded', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  writeFiles(dir, { 'start.md': '# Start\n\nSee [the other page](other.md).\n', 'other.md': '# Other\n' });
+  await viewOpen(dataDir, id, join(dir, 'start.md'));
+  await expectViewerShown(window, id, 'start.md');
+  const page = viewerFrame(window, id);
+  await page.locator('a', { hasText: 'the other page' }).click();
+  await expect(page.locator('h1')).toHaveText('Other');
+  const revision = (await knownViewer(window, id))!.revision;
+  const background = () => page.locator('html').evaluate((html) => getComputedStyle(html).backgroundColor);
+  const dark = await background();
+  expect(dark).toBe(rgb((await terminalLook(window, id))!.background));
+
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).code).toBe(0);
+  // Drawn in the new theme's colours.
+  await expect.poll(background, { timeout: 5000 }).not.toBe(dark);
+  const light = await background();
+  await expect.poll(async () => rgb((await terminalLook(window, id))!.background)).toBe(light);
+  // Still the linked page, and the viewer kept its revision.
+  await expect(page.locator('h1')).toHaveText('Other');
+  expect((await knownViewer(window, id))!.revision).toBe(revision);
 });
 
 test('follows its file: a rewrite and a rename over it update it; after a link, a change brings the opened file back', async () => {
