@@ -675,6 +675,42 @@ export const COMMANDS: Command[] = [
   },
   {
     noun: 'session',
+    verb: 'join',
+    summary: "Show an open session side by side with another, in that session's split",
+    usage: 'mindal session join <s> --split-of <s> [--workspace <W>] [--json]',
+    details: [
+      'The session joins the split of the --split-of session, right after it (a new split of the',
+      'two when that session is in none), and the widths of that split become equal. A session in',
+      'another split leaves it first (that split ends when one session is left in it); nothing',
+      'changes when it is already in the split of the --split-of session. Both sessions must be in',
+      "the same workspace. The session's place in the sidebar, its parent, owner and input lock",
+      'stay as they are. The window shows the change only when the split of the selected session',
+      'changes; the selected session and the focus stay. `mindal session unsplit` takes it out again.',
+      'Sessions are given explicitly: by ID (s_…), or by name with --workspace <W>. A --split-of',
+      "name is looked up in the session's own workspace.",
+    ],
+    args: [SESSION_ARG],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'split-of', value: 's', help: "join the split of this session, right after it (ID or name, in the session's workspace)", required: true },
+    ],
+    run: async (ctx) => {
+      const help = 'mindal session join';
+      const splitOf = stringOption(ctx, 'split-of');
+      if (!splitOf) throw new UsageError('--split-of needs a session', help);
+      try {
+        return silent(await ctx.call('session.join', { ...sessionRef(ctx), splitOf }));
+      } catch (error) {
+        // The Model names its parameter: the same message with the option's name instead.
+        if (error instanceof RemoteError && error.payload.code === 'invalid_params' && error.message === foreignSessionMessage('splitOf', splitOf)) {
+          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
+        }
+        throw error;
+      }
+    },
+  },
+  {
+    noun: 'session',
     verb: 'select',
     summary: "Select a session in Mindal's window (shows a hidden window)",
     details: [

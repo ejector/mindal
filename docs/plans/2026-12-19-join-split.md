@@ -83,9 +83,9 @@ Each task: run `npm run typecheck` and `npm test` (and the E2E specs it adds or 
 - [x] Unit tests: new split, join into a split right after the target with equal widths, leaving an old split (shrinks in proportion / ends, the left member's `split` null, its split ID never reused), already in the split (no events), self / foreign / unknown errors, names resolved in the workspace, rows, parents, owners and locks unchanged, events, saved and loaded back; a core-level test of `session.join` over `startCore`
 
 ### Task 2: `mindal session join` in the CLI (user-facing)
-- [ ] `COMMANDS` entry `session join <session> --split-of <s> [--workspace W] [--json]` after `session unsplit`: arguments checked before connecting, `--split-of` foreign-workspace error in the CLI's wording, silent by default, the joined session with `--json`; help text as the architecture says
-- [ ] CLI integration tests (`tests/integration/cli.test.ts`): text and `--json` output, a missing or empty `--split-of`, self, foreign workspace, unknown name, a no-op join
-- [ ] `ARCHITECTURE.md` CLI table and protocol list; README CLI table and Splits paragraph; `src/cli/skill.md` Splits section (when to join, the place, leaving an old split, `--json` fields)
+- [x] `COMMANDS` entry `session join <session> --split-of <s> [--workspace W] [--json]` after `session unsplit`: arguments checked before connecting, `--split-of` foreign-workspace error in the CLI's wording, silent by default, the joined session with `--json`; help text as the architecture says
+- [x] CLI integration tests (`tests/integration/cli.test.ts`): text and `--json` output, a missing or empty `--split-of`, self, foreign workspace, unknown name, a no-op join
+- [x] `ARCHITECTURE.md` CLI table and protocol list; README CLI table and Splits paragraph; `src/cli/skill.md` Splits section (when to join, the place, leaving an old split, `--json` fields)
 
 ### Task 3: Split With in the sidebar's context menu (user-facing)
 - [ ] `split-layout.ts`: `joinCandidates(sessions, splits, id)` (the workspace's other sessions in sidebar order, minus the members of the session's split) and `menuJoin(splits, a, b)` (A joins B's split when A is in none and B is in one, else B joins A's)
@@ -101,7 +101,7 @@ Each task: run `npm run typecheck` and `npm test` (and the E2E specs it adds or 
 ## Decisions
 
 - Not done: a keyboard path to the join in the window (a shortcut or a View menu item); only the sidebar's context menu reaches it. Why: beyond the task; the specification leaves both out.
-- Not done: `session join` resolving a `--split-of` name in the joined session's own workspace when `<session>` is an ID and no `--workspace` is given. Why: beyond the task; names need `--workspace` in every other command too.
+- A `session join` `--split-of` name is looked up in the joined session's own workspace, also when `<session>` is an ID and no `--workspace` is given. Why: the target must be in that workspace anyway, and `session new --split-of` looks its name up in the new session's workspace the same way.
 - From the window, Split With on a session A in no split, picking B that is in a split, joins A into B's split right after B; in every other case the picked session B joins A's split right after A, and the window then selects and focuses A. Why: a pick from a lone session's menu must not pull B out of a split the user arranged, and the task says joining into a session already in a split adds to that split.
 - `session join` puts the joined session right after the target and makes the widths of that split equal, as `--split-of` does; a session in another split leaves it, and two splits are never merged. Why: VS Code's Join Terminals moves the other terminals into the anchor's group and leaves their old groups; one rule for the CLI and the window.
 - The window joins through a "Split With" submenu of the sidebar's session context menu; selecting several rows at once is not added. Why: the sidebar has no multi-select today, and adding it would change click, keyboard and drag behaviour that works; the submenu reuses the page-drawn popup's submenus.

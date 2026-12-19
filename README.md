@@ -114,7 +114,10 @@ Agents open sessions in a split with `mindal session new --split-of <s>`. Withou
 children, at the same level) and belongs to the session it is shown under, or to you when it is
 at the top level (then it is not locked); the agent that opened it is its owner only when `<s>` is
 that agent's child. The window shows the new pane at once only when that session is the one you
-look at, and your selection and focus stay where they are.
+look at, and your selection and focus stay where they are. `mindal session join <s> --split-of
+<t>` puts a session that is already open into `<t>`'s split, right after `<t>` (or makes a new
+split of the two), with equal widths; a session in another split leaves it (a split left with one
+session ends). Only the split changes: the session keeps its sidebar place, parent and lock.
 
 The same menus list the recent Claude Code conversations of that folder (a workspace's folder, or
 the session's own) in a `Claude Sessions` submenu, newest first by activity (as `claude --resume` orders them), up to 200
@@ -167,6 +170,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session close <s> [--with-helpers]` | close a session (its processes are stopped); its children move up a level, or, with `--with-helpers`, close with it at any depth. Never asks |
 | `mindal session reopen [<s>]` | bring back a closed session under its ID (`<s>`: the closed session's ID; without it the newest close): at its place, with its output, a `── reopened ·` line, a new shell and Claude Code resumed when it ran there; helpers closed with it come back too. Prints the ID of `<s>` (or of the close's top session); the window's selection stays |
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
+| `mindal session join <s> --split-of <t>` | show an open session side by side with `<t>`: it goes right after `<t>` in its split (or into a new split of the two) and the widths become equal; a session in another split leaves it. Its sidebar place, parent and lock stay |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |

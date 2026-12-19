@@ -32,6 +32,7 @@ mindal session close <s>            # kills its processes; its children move up 
 mindal session close <s> --with-helpers   # closes it with its helpers (its children, any depth)
 mindal session reopen <s>           # brings back a session you closed by mistake, under its ID
 mindal session unsplit <s>          # takes it out of its split (see Splits below)
+mindal session join <s> --split-of <t>   # shows an open session beside <t> (see Splits below)
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
@@ -177,12 +178,22 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
 - It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
   a name in `--workspace`, and a session of another workspace is an error. `--parent` or `--top`
   places it as without `--split-of` and makes it yours (locked), like any session you create.
-- `--json` of `session list` and `session new` gives each session `split` (`sp_…`, or null when
-  it is in none) and `splitPlace` (its 1-based place from the left, or null).
+- To show a session that is already open beside another (e.g. helpers that already run), join
+  it: `mindal session join "$S" --split-of "$MINDAL_SESSION_ID"`. As with `--split-of` of
+  `session new`, do it only when the user wants to see them side by side, and never rearrange
+  the user's own splits unasked. It goes right after the `--split-of` session in its split (or
+  into a new split of the two) and the widths become equal; a session in another split leaves it
+  (a split left with one session ends; two splits are never merged), and nothing changes when it
+  is already in that split. Both must be in the same workspace; a `--split-of` name is looked up
+  in the session's workspace. Only the split changes: its sidebar place, parent, owner and input
+  lock stay. `--json` prints the joined session with its `split` and `splitPlace`.
+- `--json` of `session list`, `session new` and `session join` gives each session `split`
+  (`sp_…`, or null when it is in none) and `splitPlace` (its 1-based place from the left, or
+  null).
 - Agent commands never change which session the window shows or where the user's keyboard goes:
-  only `session select` does. A `--split-of` the user is looking at (your own session while it is
-  shown) adds the pane next to it at once; any other split shows when the user selects one of its
-  sessions.
+  only `session select` does. A `--split-of` (of `session new` or `session join`) the user is
+  looking at (your own session while it is shown) adds the pane next to it at once; any other
+  split shows when the user selects one of its sessions.
 
 ## After a restart of Mindal
 
