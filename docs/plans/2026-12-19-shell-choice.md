@@ -145,9 +145,9 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
 - [x] Windows E2E in the same file (skipped off Windows, CI only): `terminal.shell: cmd` session starts and runs a command; `git-bash` session (skipped when Git Bash is not found) follows `cd` (the session's cwd is a Windows path) and `mindal session list` typed there prints the sessions
 
 ### Task 6: Documentation
-- [ ] README: the `terminal.shell` setting in the settings block (values per OS, `default`, which arguments keep the integration, names looked up on the login PATH, applies to new sessions, a session keeps its shell, restart/reopen rules), shells without integration and what they lose, WSL limits, `--shell` in the CLI table
-- [ ] `ARCHITECTURE.md`: shell resolution, `Session.shell`, `SessionHost.shellFor`, the per-session kind, the CLI table row
-- [ ] `AGENTS.md`: the plan's link in the list of plans; test notes (how tests set `terminal.shell` with clean shells, the test override stands for `default` only, fish skipped when missing, Windows shell E2E CI only)
+- [x] README: the `terminal.shell` setting in the settings block (values per OS, `default`, which arguments keep the integration, names looked up on the login PATH, applies to new sessions, a session keeps its shell, restart/reopen rules), shells without integration and what they lose, WSL limits, `--shell` in the CLI table
+- [x] `ARCHITECTURE.md`: shell resolution, `Session.shell`, `SessionHost.shellFor`, the per-session kind, the CLI table row
+- [x] `AGENTS.md`: the plan's link in the list of plans; test notes (how tests set `terminal.shell` with clean shells, the test override stands for `default` only, fish skipped when missing, Windows shell E2E CI only)
 
 ## Decisions
 
