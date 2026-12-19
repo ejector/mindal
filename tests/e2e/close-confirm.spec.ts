@@ -1,9 +1,10 @@
-// Closing a workspace from the window always asks; closing a session asks while a program runs in
-// it, an idle shell closes at once (the × buttons, the Close Session shortcut, the sidebar's
-// context menu). The CLI never asks. The native question is replaced in main through
-// `app.evaluate`, as in `lifecycle.spec.ts`. The page draws the sidebar's context menu on every
-// OS: its tests run with `MINDAL_TEST_PAGE_MENU=1` (the page menu, which they use too, then shows
-// on macOS as well), and one test checks it on macOS without that switch (the app menu native).
+// Closing a workspace from the window always asks; closing a session with helpers (child sessions)
+// always asks whether to close them too; another session asks while a program runs in it, an idle
+// shell closes at once (the × buttons, the Close Session shortcut, the sidebar's context menu).
+// The CLI never asks. The native question is replaced in main through `app.evaluate`, as in
+// `lifecycle.spec.ts`. The page draws the sidebar's context menu on every OS: its tests run with
+// `MINDAL_TEST_PAGE_MENU=1` (the page menu, which they use too, then shows on macOS as well), and
+// one test checks it on macOS without that switch (the app menu native).
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
@@ -56,10 +57,10 @@ interface Asked {
 }
 
 /**
- * Replaces the native message box in main: it records each question and answers `response`
- * (0 Close, 1 Cancel), or leaves it open (`null`) until it is aborted, which answers Cancel, as
- * Electron's message box does. `blur` takes the focus from the page before answering, as a real
- * question does. Each answer is counted (`answered()`), and whether the window was shown when asked
+ * Replaces the native message box in main: it records each question and answers `response` (the
+ * button's index: 0 Close or Close All, the last one Cancel), or leaves it open (`null`) until it
+ * is aborted, which answers Cancel, as Electron's message box does. `blur` takes the focus from the
+ * page before answering, as a real question does. Each answer is counted (`answered()`), and whether the window was shown when asked
  * (`shownWhenAsked()`).
  */
 function stubQuestion(app: ElectronApplication, response: number | null, { blur = false } = {}): Promise<void> {
@@ -545,4 +546,100 @@ test('on macOS the context menu is drawn by the page', async () => {
   await expect(contextMenu(window)).toHaveCount(0);
   expect(await sessionNames(dataDir)).toEqual(['shell']);
   expect(await asked(app)).toEqual([]);
+});
+
+test.describe('closing a session with helpers', () => {
+  /** The question for closing `name`, which has two helpers and nothing running. */
+  const helpersQuestion = (name: string): Asked => ({
+    message: `Close session "${name}"?`,
+    detail: 'This session has 2 helper sessions. Close them too?',
+    buttons: 'Close All/Close Only This Session/Cancel',
+    sheet: true,
+  });
+
+  /** `session new` in the default workspace, run as an agent in `caller` when given. */
+  function newSession(dataDir: string, name: string, caller?: string): Promise<Session> {
+    return mindalJson<Session>(
+      dataDir,
+      ['session', 'new', '--workspace', 'default', '--name', name],
+      caller ? { MINDAL_SESSION_ID: caller } : {},
+    );
+  }
+
+  /** `lead` with a helper and the helper's own helper, made as agents make them. */
+  async function makeTree(window: Page, dataDir: string, lead: string): Promise<Session[]> {
+    const parent = await newSession(dataDir, lead);
+    const child = await newSession(dataDir, `${lead}-helper`, parent.id);
+    const grand = await newSession(dataDir, `${lead}-subhelper`, child.id);
+    expect(child.parent).toBe(parent.id);
+    expect(grand.parent).toBe(child.id);
+    await expect(sessionRow(window, grand.name)).toBeVisible();
+    return [parent, child, grand];
+  }
+
+  const parents = async (dataDir: string): Promise<Record<string, string | null>> =>
+    Object.fromEntries(
+      (await mindalJson<Session[]>(dataDir, ['session', 'list'])).map((s) => [s.name, s.parent]),
+    );
+
+  test('asks by ×, context menu and shortcut; Cancel, Close Only This Session and Close All', async () => {
+    const launch = await launchAsking({ pageMenu: true });
+    const { app, window, dataDir } = launch;
+    const shell = await readySelectedSession(launch);
+    const [, helper, subhelper] = await makeTree(window, dataDir, 'lead');
+    await sessionRow(window, 'shell').click();
+    await screenshot(window, 'close-helpers-before');
+
+    // The ×: asks with the count and the three buttons, also though nothing runs; Cancel keeps all.
+    await stubQuestion(app, 2);
+    await clickSessionClose(window, 'lead');
+    await expect.poll(() => asked(app)).toEqual([helpersQuestion('lead')]);
+    await windowRoundTrip(window);
+    expect(await sessionNames(dataDir)).toEqual(['shell', 'lead', 'lead-helper', 'lead-subhelper']);
+    await expect(window.locator('.error-bar')).toBeHidden();
+
+    // The context menu: Close Only This Session closes it alone; its helper moves up a level with
+    // the helper's own helper still under it.
+    await stubQuestion(app, 1);
+    await rightClickSession(window, 'lead');
+    await contextItem(window, 'Close Session').click();
+    await expect(sessionRow(window, 'lead')).toHaveCount(0);
+    expect(await asked(app)).toEqual([helpersQuestion('lead'), helpersQuestion('lead')]);
+    expect(await sessionNames(dataDir)).toEqual(['shell', 'lead-helper', 'lead-subhelper']);
+    expect(await parents(dataDir)).toEqual({ shell: null, 'lead-helper': null, 'lead-subhelper': helper!.id });
+    expect(await selectedSession(window)).toBe(shell);
+    await screenshot(window, 'close-helpers-only-this');
+
+    // The shortcut on a new tree's selected parent: Close All (the default) closes all three; the
+    // selection lands on a session outside it.
+    const tree = await makeTree(window, dataDir, 'boss');
+    await sessionRow(window, 'boss').click();
+    await expect(terminalFocused(window)).toHaveCount(1);
+    await stubQuestion(app, 0);
+    await pressCloseShortcut(window);
+    await expect(sessionRow(window, 'boss')).toHaveCount(0);
+    for (const s of tree) await expect(sessionRow(window, s.name)).toHaveCount(0);
+    expect((await asked(app)).at(-1)).toEqual(helpersQuestion('boss'));
+    expect(await asked(app)).toHaveLength(3);
+    expect(await sessionNames(dataDir)).toEqual(['shell', 'lead-helper', 'lead-subhelper']);
+    const selected = await selectedSession(window);
+    expect([shell, helper!.id, subhelper!.id]).toContain(selected);
+    await expect(window.locator('.error-bar')).toBeHidden();
+    await screenshot(window, 'close-helpers-all');
+  });
+
+  test('Close All by the × closes a parent, its helper and the helper of its helper', async () => {
+    const launch = await launchAsking();
+    const { app, window, dataDir } = launch;
+    const shell = await readySelectedSession(launch);
+    const tree = await makeTree(window, dataDir, 'lead');
+    // The selection is in the tree (its deepest helper): it lands outside it.
+    await sessionRow(window, 'lead-subhelper').click();
+    await stubQuestion(app, 0);
+    await clickSessionClose(window, 'lead');
+    for (const s of tree) await expect(sessionRow(window, s.name)).toHaveCount(0);
+    expect(await asked(app)).toEqual([helpersQuestion('lead')]);
+    expect(await sessionNames(dataDir)).toEqual(['shell']);
+    expect(await selectedSession(window)).toBe(shell);
+  });
 });

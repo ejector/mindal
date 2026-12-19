@@ -18,7 +18,8 @@
 //   `app.badgeImage` (the badge the page drew for the Windows overlay icon). The sidebar's
 //   context menu is drawn by the page on every OS (no request). The window closes sessions and
 //   workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user first
-//   (`confirmClose`): a session when a program runs in it, a workspace always; the agent API's
+//   (`confirmClose`): a session with helpers (child sessions) always, whether to close them too;
+//   another session when a program runs in it; a workspace always. The agent API's
 //   `session.close` / `workspace.close` never ask.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
@@ -47,7 +48,13 @@ import {
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
 import type { ViewState } from './attention';
-import { closeSessionQuestion, closeWorkspaceQuestion, type CloseQuestion } from './lifecycle';
+import {
+  closeHelpersQuestion,
+  closeSessionQuestion,
+  closeWorkspaceQuestion,
+  type CloseQuestion,
+  type RunningProgram,
+} from './lifecycle';
 import {
   FOCUS_REPORTS,
   UNLOCK_KEY,
@@ -94,10 +101,11 @@ export interface BridgeOptions {
    */
   claudeSessionsGate?: () => Promise<void>;
   /**
-   * Asks the user whether to close a session or workspace a program runs in: true closes it.
-   * `signal` aborts the question (an agent closed the target meanwhile). Absent: closes without asking.
+   * Asks the user whether to close a session or workspace: resolves with the index of the chosen
+   * button of `question.buttons` (0 is the default, the last one is Cancel). `signal` aborts the
+   * question (an agent closed the target meanwhile). Absent: the default button, without asking.
    */
-  confirmClose?: (question: CloseQuestion, signal: AbortSignal) => Promise<boolean>;
+  confirmClose?: (question: CloseQuestion, signal: AbortSignal) => Promise<number>;
   /** What the window shows and whether it has the focus (`app.viewState`), for the notifications. */
   onViewState?: (view: ViewState) => void;
   /** The badge for `count` the page drew (`app.badgeImage`: a PNG data URL), for the Windows overlay icon. */
@@ -594,13 +602,42 @@ export class WindowBridge {
     return { workspace: this.core.model.getWorkspace(workspace.id) ?? workspace, session };
   }
 
-  /** A session closed from the window: asks first when a program runs in it. */
+  /**
+   * A session closed from the window. With helpers (descendants in the sidebar tree) it always
+   * asks: Close All closes its whole subtree, Close Only This Session closes it alone (the helpers
+   * move up a level). Without helpers it asks only when a program runs in it.
+   */
   private async closeSession(params: Params): Promise<CloseResult> {
     const session = this.core.model.resolveSession(params);
+    if (this.core.model.descendants(session.id).length > 0) return this.closeWithHelpers(session);
     const running = await this.core.runningPrograms([session.id]);
     const program = running.get(session.id);
     const question = program === undefined ? null : closeSessionQuestion(session.name, program);
     return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
+  }
+
+  /**
+   * Asks whether to close session `session`'s helpers too, naming the programs that run in it and
+   * in them, then closes what the answer says. The subtree closed is the one at answer time.
+   */
+  private async closeWithHelpers(session: Session): Promise<CloseResult> {
+    const ids = [session.id, ...this.core.model.descendants(session.id)];
+    const running = await this.core.runningPrograms(ids);
+    const programs: RunningProgram[] = ids.flatMap((id) => {
+      const program = running.get(id);
+      const name = this.core.model.getSession(id)?.name;
+      return program === undefined || name === undefined ? [] : [{ session: name, program }];
+    });
+    // Closed while its programs were being checked: nothing to ask about.
+    if (!this.exists(session.id)) return { closed: true };
+    const helpers = this.core.model.descendants(session.id).length;
+    const name = this.core.model.getSession(session.id)?.name ?? session.name;
+    const answer = await this.ask(session.id, closeHelpersQuestion(name, helpers, programs));
+    if (typeof answer !== 'number') return { closed: answer === 'gone' };
+    const withHelpers = answer === 0; // Close All; 1 is Close Only This Session
+    return this.close(() =>
+      this.core.dispatch('session.close', withHelpers ? { session: session.id, withHelpers: true } : { session: session.id }),
+    );
   }
 
   /**
@@ -625,7 +662,7 @@ export class WindowBridge {
       if (asked && keys.every((key) => named.has(key))) return close();
       const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
       const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs, sessions.length));
-      if (answer !== 'close') return { closed: answer === 'gone' };
+      if (typeof answer !== 'number') return { closed: answer === 'gone' };
       if (!this.options.confirmClose) return close();
       asked = true;
       named = new Set(keys);
@@ -645,7 +682,7 @@ export class WindowBridge {
     if (!this.exists(target)) return { closed: true };
     if (question) {
       const answer = await this.ask(target, question);
-      if (answer !== 'close') return { closed: answer === 'gone' };
+      if (typeof answer !== 'number') return { closed: answer === 'gone' };
     }
     return this.close(close);
   }
@@ -656,26 +693,28 @@ export class WindowBridge {
   }
 
   /**
-   * Asks the user `question` about closing `target`: `close` when confirmed (or there is no
-   * `confirmClose`), `keep` when cancelled, when another question from this window is open (no
-   * stacked dialogs) or when the window went away, `gone` when the target no longer exists or
-   * closed meanwhile (an agent closed it: the question is taken away).
+   * Asks the user `question` about closing `target`: the index of the chosen button other than
+   * Cancel (the default, 0, when there is no `confirmClose`), `keep` when cancelled, when another
+   * question from this window is open (no stacked dialogs) or when the window went away, `gone`
+   * when the target no longer exists or closed meanwhile (an agent closed it: the question is
+   * taken away).
    */
-  private async ask(target: SessionId | WorkspaceId, question: CloseQuestion): Promise<'close' | 'keep' | 'gone'> {
+  private async ask(target: SessionId | WorkspaceId, question: CloseQuestion): Promise<number | 'keep' | 'gone'> {
     if (!this.exists(target)) return 'gone';
-    if (!this.options.confirmClose) return 'close';
+    if (!this.options.confirmClose) return 0;
     if (this.question) return 'keep';
     const open: OpenQuestion = { target, abort: new AbortController() };
     this.question = open;
-    let confirmed: boolean;
+    let response: number;
     try {
-      confirmed = await this.options.confirmClose(question, open.abort.signal);
+      response = await this.options.confirmClose(question, open.abort.signal);
     } finally {
       this.question = null;
     }
     if (this.disposed) return 'keep';
     if (open.abort.signal.aborted) return 'gone';
-    return confirmed ? 'close' : 'keep';
+    // The last button is Cancel; anything outside the buttons counts as Cancel too.
+    return Number.isInteger(response) && response >= 0 && response < question.buttons.length - 1 ? response : 'keep';
   }
 
   /** Runs `close`; a `not_found` (closed meanwhile) counts as closed. */

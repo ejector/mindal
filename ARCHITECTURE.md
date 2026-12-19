@@ -99,7 +99,7 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Attention | `src/main/attention.ts`, `src/main/index.ts`, `src/renderer/badge-image.ts` | system notifications when a session not looked at becomes a status `notifications.statuses` lists, their click (show, focus, select), the badge with the number of blocked and done sessions; the rules and `AttentionWatch` without Electron values | **implemented** |
-| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close question's texts, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
+| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close questions' texts and buttons, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
 | Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the sidebar's activity line (`activity.ts`), the session tree's rows (`tree.ts`), dragging rows to reorder (`drag-order.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`), the panes a selection shows and the widths a divider drag gives (`split-layout.ts`), the dividers between panes (`split-sash.ts`) |
 | CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`); where a hook or status line report goes (`report-target.ts`: background routing, stale run ids); `bar report`'s plan detection (`claude-plan.ts`) and bar template (`src/core/bar-template.ts`, no Node APIs; `bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there) |
 
@@ -777,17 +777,27 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   - Closing a session or workspace from the window (its `×`, the Close Session shortcut and app
     menu item, the sidebar's context menu, which all end in the renderer's `actions.closeSession` / `closeWorkspace`) goes
     through the bridge's `app.closeSession` / `app.closeWorkspace`. The bridge asks the core's
-    `runningPrograms()` about the session, or every session of the workspace. A session in which
-    nothing runs (idle shell, exited session) closes at once; a session with a running program,
-    and any workspace (also an empty or idle one), asks `confirmClose` (like the
-    quit question: `index.ts` shows a message box with Close / Cancel, Close the default as in
-    VS Code's question before killing a terminal's process, Esc cancels; a sheet on the window
-    on macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
+    `runningPrograms()` about the session, or every session of the workspace. A session with
+    helpers (the Model's `descendants(id)` is not empty) always asks, also when nothing runs (see
+    below). Another session in which nothing runs (idle shell, exited session) closes at once; a
+    session with a running program, and any workspace (also an empty or idle one), asks
+    `confirmClose` (like the quit question: `index.ts` shows a message box with the question's
+    `buttons`, here Close / Cancel, the first one the default as in VS Code's question before
+    killing a terminal's process, the last one Cancel for Esc, `noLink` so Windows shows custom
+    labels as buttons; it resolves with the chosen button's index; a sheet on the window on
+    macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
     window is closed to the tray) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
     running.` (`A program is still running.` when the name is unknown), or `Close workspace
     "main"?` / `"claude" is still running in session "agent".` (nothing running: `The workspace has no
     sessions.`, `Its session will be closed.` or `Its 3 sessions will be closed.`; several programs: `Programs are still
-    running in 2 sessions: "agent" (claude), "build" (npm).`). Cancel → `{closed: false}`, and
+    running in 2 sessions: "agent" (claude), "build" (npm).`). A session with helpers
+    (`closeHelpersQuestion`): `Close session "lead"?` / `This session has 3 helper sessions. Close
+    them too?` (`1 helper session` / `Close it too?`), then, when programs run in the session or
+    its helpers (`runningPrograms()` over all of them), a blank line and the running programs
+    worded as the workspace question words them; buttons `Close All` (the default),
+    `Close Only This Session`, `Cancel`. `Close All` → `session.close {session, withHelpers:
+    true}` (the subtree as it is at answer time), `Close Only This Session` → a plain
+    `session.close` (the helpers move up). Cancel → `{closed: false}`, and
     the renderer gives the focus back to the element that had it (the terminal after the
     shortcut). For a workspace, a confirmed Close checks its programs again: a program the
     question did not name (a session added or a program started meanwhile) asks again with the
@@ -797,7 +807,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     session still closes). The model's `session.closed` / `workspace.closed` for the question's
     target (an agent closed it) aborts the message box (`showMessageBox`'s `signal`) and the
     request returns `{closed: true}` without closing anything; a target already gone after the
-    check closes without a question. `MINDAL_TEST_AUTO_CONFIRM=1` answers Close. The agent
+    check closes without a question. `MINDAL_TEST_AUTO_CONFIRM=1`, and a bridge without
+    `confirmClose` (unit tests), answer the default button (Close, Close All). The agent
     API's `session.close` / `workspace.close` (the CLI, agents) never ask.
   - A crashed renderer (`render-process-gone`) reloads the window: the IPC bridge forgets what
     it had attached, and the new renderer reads `app.state` and re-attaches the sessions it

@@ -38,7 +38,7 @@ export interface IpcOptions {
   /** Holds `app.claudeSessions` back until it settles (tests only, `BridgeOptions.claudeSessionsGate`). */
   claudeSessionsGate?: () => Promise<void>;
   /** The close confirmation over a request's window (`windowOf`): true closes; `signal` takes it away. */
-  confirmClose?: (question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null) => Promise<boolean>;
+  confirmClose?: (question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null) => Promise<number>;
   /** What a request's window (`windowOf`) shows and whether its page has the focus (`app.viewState`). */
   onViewState?: (view: ViewState, window: BrowserWindow | null) => void;
   /** The badge image a request's window (`windowOf`) drew for `count` (`app.badgeImage`). */

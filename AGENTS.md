@@ -29,6 +29,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Session bar graphic meters (a meter's `style`, the template's `meter style: graphic`, meters drawn as rounded bars) plan and decisions: [`docs/plans/2026-12-11-graphic-meters.md`](docs/plans/2026-12-11-graphic-meters.md)
 - Claude sessions menu loading (`Loading…` in the submenu, grown session files read from where the last read stopped) plan and decisions: [`docs/plans/2026-12-17-claude-menu-loading.md`](docs/plans/2026-12-17-claude-menu-loading.md)
 - Activity line (a session's status message as a dim line under its name in the sidebar; hooks keep the message) plan and decisions: [`docs/plans/2026-12-19-activity-line.md`](docs/plans/2026-12-19-activity-line.md)
+- Close with helpers (closing a session with its child sessions: the window's three-button question, `session close --with-helpers`) plan and decisions: [`docs/plans/2026-12-19-close-with-helpers.md`](docs/plans/2026-12-19-close-with-helpers.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -386,7 +387,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   session seen there; use an unselected session where a status must stay.
 - Close confirmation and context menu E2E (`tests/e2e/close-confirm.spec.ts`): launched with
   `MINDAL_TEST_AUTO_CONFIRM: ''` and `dialog.showMessageBox` replaced through `app.evaluate`
-  (it records the questions). The page draws the sidebar's context menu on every OS;
+  (it records the questions with their buttons and answers with a button's index: 0 Close or
+  Close All, the last one Cancel). A session's helpers are made as an agent makes them (`mindal
+  session new` with `MINDAL_SESSION_ID` of the parent). The page draws the sidebar's context menu on every OS;
   `MINDAL_TEST_PAGE_MENU=1` matters only for the app menu (some menu tests use its list). One test
   runs on macOS without that switch and checks the page-drawn menu there (right-click, and
   Ctrl+click as macOS's secondary click).

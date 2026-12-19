@@ -55,7 +55,12 @@ Quit?`. On the next start every workspace and session comes back with its previo
 Closing a workspace from the window (its `×` or the right-click menu) always asks first, so a
 mis-click cannot remove it: `Close workspace "main"?` with the programs still running in it, or
 a note that its sessions will be closed. Closing a session (its `×`, the right-click menu, or
-⌘W / Ctrl+Shift+W) asks only when a program other than the shell runs in it, e.g.
+⌘W / Ctrl+Shift+W) that has helpers (sessions under it in the tree, see below) always asks
+whether to close them too: `Close session "lead"? This session has 3 helper sessions. Close them
+too?`, followed by the programs still running in the session or its helpers. `Close All` (the
+default, Enter) closes the session and all its helpers at any depth; `Close Only This Session`
+closes it alone, and its helpers move up a level; `Cancel` (Esc) keeps everything. A session
+without helpers asks only when a program other than the shell runs in it, e.g.
 `Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
 at once. `mindal session close` and `mindal workspace close` never ask.
 
@@ -67,10 +72,11 @@ session is shown under that session, indented, and its own helpers under it (a s
 with `--split-of` alone is placed as Split Session places it, below). A session with
 children has a fold arrow (▸/▾; Left and Right on the focused sidebar fold and unfold); the fold
 is kept across a restart, and a folded session shows the blocked or done status of a hidden
-session below it. Closing a session keeps its children: they move up one level, in place;
-`mindal session close --with-helpers` closes them with it (all its helpers, at any depth). A split
-helper opened off a session (Split Session, or `--split-of` alone) sits beside it, so it is not
-one of its helpers and does not close with it. A dragged session moves with its children among
+session below it. Closing a session with `Close Only This Session` or a plain `mindal session
+close` keeps its children: they move up one level, in place; `Close All` and `mindal session close
+--with-helpers` close them with it (all its helpers, at any depth). A split helper opened off a
+session (Split Session, or `--split-of` alone) sits beside it, so it is not one of its helpers and
+does not close with it. A dragged session moves with its children among
 its siblings.
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
