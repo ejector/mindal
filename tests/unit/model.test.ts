@@ -189,6 +189,7 @@ describe('sessions', () => {
       cwd: '/p/w',
       mode: 'shell',
       exec: null,
+      shell: null,
       owner: 'user',
       parent: null,
       folded: false,
@@ -259,6 +260,48 @@ describe('sessions', () => {
     expect(s.exec).toBe('claude --help');
     expect(s.cwd).toBe('/tmp/x');
     expect(model.createSession({ workspace: 'w', exec: '  ' }).mode).toBe('shell');
+  });
+
+  it('keeps a given shell as the session\'s own, trimmed; refuses an empty one and one with exec', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    events.length = 0;
+    const s = model.createSession({ workspace: 'w', shell: '  /bin/zsh -l ' });
+    expect(s).toMatchObject({ mode: 'shell', exec: null, shell: '/bin/zsh -l' });
+    expect(events[0]).toEqual({ event: 'session.created', data: s });
+    expect(model.getSession(s.id)!.shell).toBe('/bin/zsh -l');
+    expect(model.createSession({ workspace: 'w', shell: 'default' }).shell).toBe('default');
+    expect(model.createSession({ workspace: 'w', shell: null }).shell).toBeNull();
+    // An exec session never has a shell of its own; an empty exec is no exec.
+    expect(model.createSession({ workspace: 'w', exec: 'top' }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', exec: ' ', shell: 'cmd' }).shell).toBe('cmd');
+    const count = model.listSessions().length;
+    for (const shell of ['', '  ']) {
+      expect(() => model.createSession({ workspace: 'w', shell })).toThrow('shell must not be empty');
+    }
+    expectError(() => model.createSession({ workspace: 'w', shell: 3 }), 'invalid_params');
+    expect(() => model.createSession({ workspace: 'w', exec: 'top', shell: '/bin/sh' })).toThrow('Give either exec or shell, not both');
+    expectError(() => model.createSession({ workspace: 'w', exec: 'top', shell: '/bin/sh' }), 'invalid_params');
+    expect(model.listSessions()).toHaveLength(count);
+  });
+
+  it('gives a split the own shell of the session it splits, unless a shell is given', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    const own = model.createSession({ workspace: 'w', shell: '/bin/zsh' });
+    const follows = model.createSession({ workspace: 'w' });
+    const exec = model.createSession({ workspace: 'w', exec: 'top' });
+    // The window's Split Session (after + splitOf) and an agent's --split-of (splitOf alone).
+    expect(model.createSession({ workspace: 'w', after: own.id, splitOf: own.id }).shell).toBe('/bin/zsh');
+    expect(model.createSession({ workspace: 'w', splitOf: own.id }).shell).toBe('/bin/zsh');
+    expect(model.createSession({ workspace: 'w', splitOf: follows.id }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', splitOf: exec.id }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', splitOf: own.id, shell: 'default' }).shell).toBe('default');
+    // A split that runs a program has no shell.
+    expect(model.createSession({ workspace: 'w', splitOf: own.id, exec: 'top' }).shell).toBeNull();
+    // Only a split inherits: a child or a session placed after one does not.
+    expect(model.createSession({ workspace: 'w', after: own.id }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', parent: own.id }).shell).toBeNull();
   });
 
   it('sets the owner from an existing caller session and locks input', () => {
@@ -728,6 +771,27 @@ describe('Model state export and load', () => {
     expect(model.resolveSession({ session: 'shell', workspace: 'w' }).id).toBe(a.id);
     // New sessions continue normally after a load.
     expect(model.createSession({ workspace: 'w' }).name).toBe('shell-3');
+  });
+
+  it('saves and loads a session\'s own shell; a state without it follows the setting', () => {
+    const { model: source } = setup();
+    const ws = source.createWorkspace({ name: 'w', cwd: '/w' });
+    const own = source.createSession({ workspace: ws.id, shell: 'git-bash' });
+    const follows = source.createSession({ workspace: ws.id });
+    const state = source.exportState();
+    expect(state.sessions.map((s) => s.shell)).toEqual(['git-bash', null]);
+
+    const { model } = setup();
+    model.load(state);
+    expect(model.getSession(own.id)!.shell).toBe('git-bash');
+    expect(model.getSession(follows.id)!.shell).toBeNull();
+
+    // A state of an older Mindal: sessions without the field.
+    const old = structuredClone(state);
+    for (const s of old.sessions) delete (s as { shell?: unknown }).shell;
+    const { model: fromOld } = setup();
+    fromOld.load(old);
+    expect(fromOld.listSessions().map((s) => s.shell)).toEqual([null, null]);
   });
 
   it('refuses to load into a model that has state', () => {

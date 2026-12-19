@@ -59,6 +59,7 @@ describe('recording closes', () => {
           cwd: '/w/t',
           mode: 'shell',
           exec: null,
+          shell: null,
           owner: 'user',
           parent: p,
           folded: false,
@@ -228,6 +229,7 @@ describe('reopening', () => {
       parent: p,
       mode: 'shell',
       exec: null,
+      shell: null,
       owner: p,
       userInput: 'locked',
       state: 'running',
@@ -250,6 +252,30 @@ describe('reopening', () => {
     model.closeSession({ session: t });
     expect(model.retiredIds()).toContain(t);
     expect(model.reopenSession({ session: t }).id).toBe(t);
+  });
+
+  it('brings a session back with its own shell; one that followed the setting still follows it', () => {
+    const { model, events, add } = setup();
+    const own = add('own', { shell: '/bin/zsh -l' });
+    const own1 = add('own1', { parent: own, shell: 'cmd' });
+    const follows = add('follows');
+    model.closeSession({ session: own, withHelpers: true });
+    model.closeSession({ session: follows });
+    expect(model.closedEntry({ session: own }).sessions.map((s) => s.shell)).toEqual(['/bin/zsh -l', 'cmd']);
+    events.length = 0;
+    expect(model.reopenSession({ session: follows }).shell).toBeNull();
+    expect(model.reopenSession({ session: own }).shell).toBe('/bin/zsh -l');
+    expect(model.getSession(own1)!.shell).toBe('cmd');
+    expect(events.filter((e) => e.event === 'session.created').map((e) => (e.data as { shell: unknown }).shell)).toEqual([null, '/bin/zsh -l', 'cmd']);
+
+    // A closed session saved by an older Mindal (no field) comes back following the setting.
+    const gone = add('gone');
+    model.closeSession({ session: gone });
+    const state = model.exportState();
+    for (const entry of state.closed!) for (const s of entry.sessions) delete (s as { shell?: unknown }).shell;
+    const loaded = new Model({ defaultCwd: '/home/u' });
+    loaded.load(state);
+    expect(loaded.reopenSession({ session: gone }).shell).toBeNull();
   });
 
   it('goes to the top level when its parent is closed', () => {

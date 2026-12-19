@@ -44,12 +44,15 @@ npm start      # builds, then opens the window
 ```
 
 The first launch creates a workspace `default` in your home folder with one shell session (your
-login shell). Closing the window does not quit: the sessions keep running and the window comes
-back from the tray icon or the dock (on Linux the window is minimized). Quit from the tray menu
-or the app menu (⌘Q / Ctrl+Shift+Q); with running sessions Mindal asks `N sessions are running.
-Quit?`. On the next start every workspace and session comes back with its previous output, a
-`── restarted · <date> ──` line and a new shell in the last folder; programs started with
-`--exec` are not restarted. With `restore.enabled` on, Claude Code sessions come back too (see
+login shell; PowerShell on Windows; another shell with the `terminal.shell` setting, see
+[Choosing the shell](#choosing-the-shell)). Closing the window does not quit: the sessions keep
+running and the window comes back from the tray icon or the dock (on Linux the window is
+minimized). Quit from the tray menu or the app menu (⌘Q / Ctrl+Shift+Q); with running sessions
+Mindal asks `N sessions are running. Quit?`. On the next start every workspace and session comes
+back with its previous output, a `── restarted · <date> ──` line and a new shell in the last
+folder (the shell `terminal.shell` names then, or the session's own shell, see
+[Choosing the shell](#choosing-the-shell)); programs started with `--exec` are not restarted.
+With `restore.enabled` on, Claude Code sessions come back too (see
 [Restarting programs](#restarting-programs)).
 
 Closing a workspace from the window (its `×` or the right-click menu) always asks first, so a
@@ -72,8 +75,8 @@ selects it; with nothing to reopen it does nothing. An agent brings back a sessi
 through the CLI. A reopened session comes back under the same ID, in its workspace at its old place
 in the tree (under its parent when that one is still open, else at the top level; never back into a
 split), with its name, folder, owner and the output it had, then a `── reopened · <date> <time> ──`
-line and a new shell in its folder. When Claude Code ran in it (also as its `--exec` program),
-`claude … --resume <id>` is typed at the new shell's first prompt, whatever `restore.enabled`
+line and a new shell in its folder (chosen as after a restart). When Claude Code ran in it (also
+as its `--exec` program), `claude … --resume <id>` is typed at the new shell's first prompt, whatever `restore.enabled`
 says; no other program is run again.
 Helpers closed with it (`Close All`, `--with-helpers`) come back with it in their tree, and helpers
 that moved up a level when it closed alone move back under it. Mindal remembers the newest 20
@@ -97,7 +100,8 @@ its siblings.
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
 View menu or a session's right-click menu) opens a new shell in the session's current folder
-(the selected one, or the one right-clicked) to the right of it and focuses it; in the sidebar
+(the selected one, or the one right-clicked; its own shell when it has one, given by `--shell` or
+by splitting such a session) to the right of it and focuses it; in the sidebar
 it comes after that session and its children, at the same level. A
 split takes any number of panes, each an ordinary session with its own sidebar row, status, bar
 and lock. Selecting any of them (a click, the keyboard, ⌘J, `mindal session select`) shows the
@@ -127,8 +131,8 @@ The same menus list the recent Claude Code conversations of that folder (a works
 the session's own) in a `Claude Sessions` submenu, newest first by activity (as `claude --resume` orders them), up to 200
 (the list scrolls), each with its title and age. `New` at the top starts a plain `claude` the same
 way (a new session, or the idle shell). Click a row to run `claude --resume <id>`: from a workspace's menu in a new session;
-from a session's menu in that session when its shell is idle (in bash, zsh, fish and PowerShell the
-line you had typed there is cleared first), else in a new session beside it. If that conversation already runs in another
+from a session's menu in that session when its shell is idle (in bash, zsh, fish and PowerShell with
+Mindal's shell integration the line you had typed there is cleared first), else in a new session beside it. If that conversation already runs in another
 Mindal session, the click switches to that session instead. This works for the conversation id
 Claude is running under now, and only where the status line reports of `mindal setup claude` are
 installed, since Mindal learns the id from them; a conversation resumed this way may get a new id.
@@ -162,8 +166,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace rename <W> <name>` | rename a workspace |
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
-| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, and `splitPlace`, its 1-based place from the left) |
-| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd"] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
+| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, `splitPlace`, its 1-based place from the left, and `shell`, its own shell or null when it follows `terminal.shell`) |
+| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd" \| --shell sh] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. The shell is `terminal.shell`'s, or with `--shell` one of the same values (`default`, `pwsh`, `cmd`, `git-bash`, a path or command line, …) kept as the session's own; a `--shell` that cannot be found is an error and no session is made, and `--shell` with `--exec` is a usage error. A `--split-of` session without `--shell` gets the own shell of the session it splits, if it has one. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
 | `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
@@ -337,6 +341,7 @@ terminal:
   font-family: 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace'  # terminal font list (CSS font-family)
   font-size: 13   # terminal text, 6–48 px
   theme: "dark"   # dark, light or <name> of themes/<name>.json
+  shell: "default"  # shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line
 ```
 
 A `settings.yaml` of an older Mindal without the newer keys keeps working: they take their
@@ -361,6 +366,66 @@ background takes the rest from `light`, any other from `dark`. For example
 `{"base": "light", "background": "#fdf6e3", "foreground": "#586e75"}`. A theme file's edits
 apply at once; a missing or broken one shows a message and the terminal uses `dark`. Programs
 that ask the terminal for its colours get the theme's.
+
+### Choosing the shell
+
+`terminal.shell` chooses the shell of new shell sessions
+(`mindal settings set terminal.shell /opt/homebrew/bin/fish`). Its values:
+
+- `default`: your login shell (`$SHELL`) started as a login shell (`-l`) on macOS and Linux;
+  PowerShell 7 (`pwsh`) when it is installed, else Windows PowerShell, on Windows.
+- `pwsh` (PowerShell 7, also on macOS and Linux where it is installed), and on Windows only
+  `powershell` (Windows PowerShell), `cmd` (`cmd.exe`), `git-bash` (Git for Windows' `bash.exe`,
+  found under Program Files or `%LocalAppData%\Programs`, or next to `git.exe` on the `PATH`; never
+  a plain `bash`, which may be WSL's) and `wsl` (`wsl.exe`, the default distribution's shell).
+  PowerShell starts with `-NoLogo` (`pwsh` on macOS and Linux with `-l -NoLogo`, a login shell
+  like the default), Git Bash with `--login -i`.
+- Any other value is a shell's path or command line: `/bin/zsh`, `fish`, `"/opt/my shells/zsh"`,
+  `/bin/bash --noprofile`. The program is an absolute path, or a name looked up on the `PATH` of
+  your login shell's environment (so Homebrew's folder counts even when Mindal was started from
+  the Dock), then on Mindal's own (Windows: Mindal's own); a relative path is not found. A path
+  with spaces is quoted, or given alone as the whole value. A program given without arguments
+  starts as a login shell on macOS and Linux (`-l`; on Windows a PowerShell gets `-NoLogo`); given
+  arguments are used exactly as given.
+
+The setting applies to shell sessions started after it changes: new sessions from the window or
+the CLI, Split Session, the first session of a new workspace. Running sessions keep the shell
+they started with. Programs started with `--exec` do not use it (`/bin/sh -c` on macOS and Linux,
+`cmd.exe` on Windows). There is no shell per workspace. `mindal session new --shell <value>`
+gives one session its own shell, with the same values; Split Session and `--split-of` of such a
+session give the new session that shell too. After a restart or a reopen a session with its own
+shell (given by `--shell`, or by splitting such a session) runs that shell again, and any other
+session runs the shell `terminal.shell` names at that moment (`default` is looked up again, so a
+changed login shell or a newly installed PowerShell 7 is used).
+
+`mindal settings set` checks only that the value is not empty: whether the shell exists is known
+when a session starts (a `settings.yaml` may be shared between systems). A shell from the setting
+or from a restored session that cannot be found (a missing path, a choice not installed or not
+on this system) starts the default shell instead, below the line
+`mindal: shell not found: <value>; started the default shell`. A `--shell` that cannot be found
+is an error, and no session is made.
+
+Mindal's shell integration (prompt and command marks, the folder followed after `cd`, command
+lines kept for [Restarting programs](#restarting-programs) and the Claude resume, `mindal` first on
+the `PATH` after your startup files) works in zsh, bash (Git Bash too), fish and PowerShell (7 and
+Windows), whatever path they are chosen by, when they are started without arguments or only with
+these: zsh and fish `-l`, `--login`, `-i`, `--interactive`; bash `-l`, `--login`, `-i`,
+`--noprofile`, `--norc`; PowerShell `-NoLogo`, `-NoProfile`, `-Login`, `-l`. Any other argument
+starts the shell as given, without the integration. Such a shell, and any shell Mindal does not
+integrate (`cmd.exe`, WSL, `sh`, `dash`, `ksh`, `tcsh`, nushell, …), works as a plain terminal, as
+in VS Code: `mindal session write` waits for its output to go quiet instead of for a prompt; its
+command lines are not kept, so a restart or a reopen types nothing into it (no `restore.enabled`
+lines, no Claude resume); the sidebar's Claude resume does not clear the line typed there; its
+folder follows `cd` only if the shell itself reports it (OSC 7), else Split Session opens in the
+folder it started in. The `MINDAL_*` variables, the `mindal` command and the status hooks work
+in it.
+
+In Git Bash, `mindal` is Mindal's POSIX shim (first on its `PATH`), and the folder Git Bash
+reports (`/c/Users/me`) is kept as `C:/Users/me`. Inside WSL, `mindal` and the hooks do not reach
+Mindal: the `MINDAL_*` variables do not cross into WSL, and Linux cannot reach Mindal's named
+pipe. A folder WSL reports under `/mnt/<drive>/` is kept as that Windows folder (`/mnt/c/x` →
+`C:/x`); other Linux folders (`/home/me`) are ignored, and the session keeps its last Windows
+folder.
 
 ### Restarting programs
 
@@ -392,12 +457,12 @@ session all the same.
 Limits:
 
 - It needs Mindal's shell integration, which reports the command lines (zsh, bash, fish,
-  PowerShell). A shell Mindal does not inject, PowerShell without PSReadLine, or a bash with a
-  DEBUG trap of its own, reports none; for a line bash keeps out of its history (`ignorespace`
+  PowerShell). A shell Mindal does not inject (see [Choosing the shell](#choosing-the-shell)),
+  PowerShell without PSReadLine, or a bash with a DEBUG trap of its own, reports none; for a line bash keeps out of its history (`ignorespace`
   or `ignoredups` in `HISTCONTROL`, history off) only the running simple command is reported.
 - A line is split into words the way the session's shell quotes (PowerShell's backtick escapes
-  and quotes in PowerShell, POSIX quoting in the other shells), with the shell the session has
-  now.
+  and quotes in PowerShell, POSIX quoting in the other shells), with the shell the session starts
+  after the restart (another one than ran the line when `terminal.shell` changed in between).
 - Restoring `claude` needs the status line `mindal setup claude` installs, which tells Mindal the
   conversation's id (with a status line of your own, use the command `setup claude` prints). A
   Claude Code that got no message yet has no conversation to resume and is not typed again.
@@ -500,6 +565,8 @@ have not been run:
 
 - Linux and Windows by hand (CI runs the tests there; Windows Server 2025 with PowerShell 7);
 - fish shell integration, and PowerShell's outside CI's Windows E2E;
+- `cmd`, Git Bash and WSL sessions (`terminal.shell`, `--shell`) outside CI's Windows E2E (WSL
+  not at all);
 - restarting programs (`restore.enabled`) on Windows;
 - the Windows named pipe's access rules.
 

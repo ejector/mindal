@@ -11,6 +11,7 @@ const session = (id: string, parent: string | null, extra: Partial<Session> = {}
   cwd: '/tmp',
   mode: 'shell',
   exec: null,
+  shell: null,
   owner: 'user',
   parent,
   folded: false,

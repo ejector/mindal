@@ -422,6 +422,57 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await jsonError(['session', 'write', missing, 'x'])).toMatchObject({ exit: 1, code: 'exited' });
   });
 
+  it('runs the shell of --shell, keeps it in --json and gives it to a --split-of session', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'shell-ws', '--cwd', home]);
+    try {
+      // A session without --shell follows the setting: shell null.
+      const plain = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'plain']);
+      expect(plain.shell).toBeNull();
+      // /bin/sh has no integration: write delivers after the quiet period.
+      const own = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'own', '--shell', ' /bin/sh ']);
+      expect(own.shell).toBe('/bin/sh');
+      await ok(['session', 'write', own.id, 'echo "zero=$0"']);
+      await ok(['session', 'press', own.id, 'enter']);
+      await waitForRead([own.id], /^zero=\/bin\/sh$/m);
+      const listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+      expect(Object.fromEntries(listed.map((s) => [s.name, s.shell]))).toEqual({ plain: null, own: '/bin/sh' });
+
+      // A --split-of session without --shell runs the shell of the session it splits, as its own.
+      const split = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'split', '--split-of', own.id]);
+      expect(split).toMatchObject({ shell: '/bin/sh', split: expect.stringMatching(/^sp_/) });
+      await ok(['session', 'write', split.id, 'echo "zero=$0"']);
+      await ok(['session', 'press', split.id, 'enter']);
+      await waitForRead([split.id], /^zero=\/bin\/sh$/m);
+      // A split of a following session follows the setting too; --shell wins over the split's shell.
+      expect((await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', plain.id])).shell).toBeNull();
+      const bash = await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', own.id, '--shell', '/bin/bash --noprofile --norc']);
+      expect(bash.shell).toBe('/bin/bash --noprofile --norc');
+      await ok(['session', 'write', bash.id, 'echo "zero=$0 $BASH_VERSION"']);
+      await ok(['session', 'press', bash.id, 'enter']);
+      await waitForRead([bash.id], /^zero=\/bin\/bash \d/m);
+
+      // A shell that cannot be found fails (exit 2) and makes no session; --shell with --exec is a
+      // usage error before connecting.
+      const before = (await json<Session[]>(['session', 'list', '--workspace', ws.id])).length;
+      expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', join(root, 'missing-shell')])).toEqual({
+        exit: 2,
+        code: 'invalid_params',
+        message: `Shell not found: ${join(root, 'missing-shell')}`,
+      });
+      const missing = await cli(['session', 'new', '--workspace', ws.id, '--shell', 'no-such-shell-mindal']);
+      expect(missing).toMatchObject({ code: 2, stdout: '' });
+      expect(missing.stderr).toContain('Shell not found: no-such-shell-mindal');
+      expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', '/bin/sh', '--exec', 'true'])).toMatchObject({
+        exit: 2,
+        code: 'invalid_params',
+        message: 'Give either --exec or --shell, not both',
+      });
+      expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).length).toBe(before);
+    } finally {
+      await ok(['workspace', 'close', ws.id]);
+    }
+  });
+
   it('sets statuses and waits for them', async () => {
     await ok(['workspace', 'new', 'status-ws', '--cwd', home]);
     const id = await ok(['session', 'new', '--workspace', 'status-ws', '--name', 'agent']);
@@ -951,6 +1002,7 @@ describe('mindal CLI without a running Mindal', () => {
         `  terminal.font-family:   ${DEFAULT_TERMINAL_FONT_FAMILY}  (default ${DEFAULT_TERMINAL_FONT_FAMILY}, a font list)`,
         '  terminal.font-size:     13  (default 13, 6–48 px)',
         '  terminal.theme:         dark  (default dark, dark, light or a theme file)',
+        '  terminal.shell:         default  (default default, a choice (pwsh, cmd, …) or a path or command line)',
       ].join('\n'),
     );
     // `set` writes the default file with the one change.
@@ -975,10 +1027,14 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await ok(['settings', 'set', 'restore.commands', ''], { env: senv })).toBe(`restore.commands set in ${path}`);
     expect(await ok(['settings', 'set', 'terminal.theme', 'light'], { env: senv })).toBe(`terminal.theme set in ${path}`);
     expect(await ok(['settings', 'set', 'terminal.font-family', 'JetBrains Mono, monospace'], { env: senv })).toBe(`terminal.font-family set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.shell', '/bin/sh'], { env: senv })).toBe(`terminal.shell set in ${path}`);
+    expect(readFileSync(path, 'utf8')).toMatch(/^ {2}shell: "\/bin\/sh" +# shell of new sessions/m);
+    // An empty shell is refused; any other value is taken (whether it exists shows when a session starts).
+    expect(await cli(['settings', 'set', 'terminal.shell', ' '], { env: senv })).toMatchObject({ code: 2 });
     const lists = await json<{ values: AppSettings }>(['settings'], { env: senv });
     expect(lists.values.restore).toEqual({ enabled: true, commands: [] });
     expect(lists.values.notifications).toEqual({ statuses: ['blocked', 'done'], sound: false });
-    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light' });
+    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light', shell: '/bin/sh' });
     const shownLists = await ok(['settings'], { env: senv });
     expect(shownLists).toContain('  notifications.statuses: [blocked, done]  (default [], list of blocked, done)');
     expect(shownLists).toContain('  restore.commands:       []  (default [claude], list of program names)');
@@ -1062,6 +1118,8 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await cli(['session', 'new', '--workspace', 'x', '--parent', 's_abcd', '--top'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--parent or --top') });
     expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
     expect(await cli(['session', 'new', '--workspace', 'x', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect(await cli(['session', 'new', '--workspace', 'x', '--shell', '/bin/sh', '--exec', 'true'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Give either --exec or --shell, not both') });
+    expect(await cli(['session', 'new', '--workspace', 'x', '--shell', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--shell needs a shell') });
     expect((await cli(['session', 'unsplit'], { env })).code).toBe(2);
     expect(await cli(['session', 'join', 's_abcd'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Missing option --split-of <s>') });
     expect(await cli(['session', 'join', 's_abcd', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });

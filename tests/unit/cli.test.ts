@@ -27,6 +27,7 @@ import {
   type Parsed,
 } from '../../src/cli/main';
 import { barText, parseBarItems } from '../../src/core/bar';
+import { SHELL_CHOICES } from '../../src/core/shell';
 import type { Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
 
@@ -97,6 +98,60 @@ describe('move commands', () => {
     for (const argv of [['workspace', 'move', 'a', '--to', 'last'], ['session', 'move', 's_ab12', '--after', 'b']]) {
       await expect(runMove(argv)).rejects.toThrow('connected');
     }
+  });
+});
+
+describe('session new --shell', () => {
+  /** Runs `session new` with a fake connection; returns the params of `session.create`. */
+  async function created(argv: string[]): Promise<Record<string, unknown>> {
+    const parsed = command(['session', 'new', '--workspace', 'w', ...argv]);
+    let params: Record<string, unknown> | undefined;
+    await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: '/',
+      print: () => undefined,
+      readStdin: async () => '',
+      call: async (method: string, given?: unknown) => {
+        if (method !== 'session.create') throw new Error(`unexpected ${method}`);
+        params = given as Record<string, unknown>;
+        return { id: 's_new' };
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+    if (!params) throw new Error('session.create not called');
+    return params;
+  }
+
+  it('sends the value as given as shell, and nothing without it', async () => {
+    expect(await created(['--shell', 'git-bash'])).toMatchObject({ workspace: 'w', shell: 'git-bash' });
+    expect(await created(['--shell', '"/opt/my shell/bin/zsh" -l'])).toMatchObject({ shell: '"/opt/my shell/bin/zsh" -l' });
+    expect(await created(['--shell', 'default', '--split-of', 's_ab12'])).toMatchObject({ shell: 'default', splitOf: 's_ab12' });
+    expect(await created([])).not.toHaveProperty('shell');
+  });
+
+  it('refuses --shell with --exec and an empty --shell before connecting', async () => {
+    await expect(created(['--shell', 'cmd', '--exec', 'npm test'])).rejects.toThrow(new UsageError('Give either --exec or --shell, not both', 'mindal session new'));
+    await expect(created(['--shell', ''])).rejects.toThrow('--shell needs a shell');
+    await expect(created(['--shell', '  '])).rejects.toBeInstanceOf(UsageError);
+  });
+
+  it('lists the shell values in the help and says the setting is used without it', () => {
+    const help = commandHelp(command(['session', 'new', '--workspace', 'w']).command);
+    expect(help).toContain('[--exec <command> | --shell <shell>]');
+    expect(help).toMatch(/--shell <shell>\s+run this shell instead of the terminal.shell setting/);
+    // Every choice, in order, in the option's line and in the details.
+    const choices = SHELL_CHOICES.join(', ');
+    expect(help).toMatch(new RegExp(`--shell <shell>\\s+run this shell[^\\n]*setting: ${choices}, or a shell's path`));
+    expect(help).toContain('The shell is the terminal.shell setting');
+    const flat = help.replace(/\s+/g, ' ');
+    expect(flat).toContain(`or the shell of --shell: ${choices.replace('default', 'default (the login shell; PowerShell on Windows)')} (the last four only on Windows)`);
+    expect(flat).toContain('A --shell that cannot be found is an error and no session is made');
+    expect(flat).toContain('A --split-of session without --shell gets the --shell of the session it splits, if it had one; if that shell is no longer found, it starts the default shell with a notice');
   });
 });
 
@@ -338,6 +393,7 @@ describe('formatting', () => {
       cwd: '/p',
       mode: 'exec',
       exec: 'false',
+      shell: null,
       owner: 'user',
       parent: null,
       folded: false,

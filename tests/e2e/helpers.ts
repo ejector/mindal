@@ -11,6 +11,16 @@ import { sanitizedEnv } from '../test-env';
 export const repoRoot = join(__dirname, '..', '..');
 export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
 export const windows = process.platform === 'win32';
+export const mac = process.platform === 'darwin';
+
+/** New Session and Split Session as Playwright presses them. */
+export const NEW_SESSION_KEY = mac ? 'Meta+T' : 'Control+Shift+T';
+export const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
+
+/** Presses an app shortcut: `macKeys` on macOS, `otherKeys` on Windows and Linux. */
+export async function pressShortcut(window: Page, macKeys: string, otherKeys: string): Promise<void> {
+  await window.keyboard.press(mac ? macKeys : otherKeys);
+}
 
 /** PowerShell 7's `pwsh.exe` on PATH (Windows). */
 function findPwsh(): string {

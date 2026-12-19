@@ -32,7 +32,7 @@ function makeHost(): SessionHost {
   const leaked = { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', MINDAL_SOCKET: '/parent.sock', ELECTRON_RUN_AS_NODE: '1' };
   host = new SessionHost({
     backend: new NodePtyBackend(),
-    shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] },
+    shellFor: () => ({ shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] }, notice: null }),
     shellEnv: { ...sanitizedEnv(), ...leaked, PS1: '$ ' },
     loginEnv: { ...sanitizedEnv(), ...leaked, LOGIN_PROBE: 'login' },
     socket: join(root, 'mindal.sock'),
@@ -52,8 +52,8 @@ afterEach(async () => {
 });
 
 let counter = 0;
-const shell = (cwd = root): SessionSpec => ({ id: `s_sh${++counter}`, workspace: 'ws_test', cwd, mode: 'shell', exec: null });
-const exec = (command: string, cwd = root): SessionSpec => ({ id: `s_ex${++counter}`, workspace: 'ws_test', cwd, mode: 'exec', exec: command });
+const shell = (cwd = root): SessionSpec => ({ id: `s_sh${++counter}`, workspace: 'ws_test', cwd, mode: 'shell', exec: null, shell: null });
+const exec = (command: string, cwd = root): SessionSpec => ({ id: `s_ex${++counter}`, workspace: 'ws_test', cwd, mode: 'exec', exec: command, shell: null });
 
 async function waitForLine(s: HostedSession, predicate: (line: string) => boolean, timeout = 10_000): Promise<string> {
   return vi.waitFor(
