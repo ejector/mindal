@@ -104,7 +104,7 @@ draw viewers yet.
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
-| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
+| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table and its key matcher (`commandFor`) shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Attention | `src/main/attention.ts`, `src/main/index.ts`, `src/renderer/badge-image.ts` | system notifications when a session not looked at becomes a status `notifications.statuses` lists, their click (show, focus, select), the badge with the number of blocked and done sessions; the rules and `AttentionWatch` without Electron values | **implemented** |
 | Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close questions' texts and buttons, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
@@ -1054,17 +1054,21 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   affected. The page's CSP allows frames of `mindal-view:`, `http:` and `https:` only.
 - **Viewer frames** (`src/main/viewer-protocol.ts`, no Electron values; `window.ts`, `index.ts`):
   the sub-frames of the window are the viewers' frames and the frames nested in their pages; a
-  navigation of one never goes to the app's page and is allowed by `viewerNavigationAllowed`: a
+  navigation of one (`will-frame-navigate`) and a server's redirect of one (`will-redirect`) never
+  go to the app's page and are allowed by `viewerNavigationAllowed(target, {nested, current})`: a
   `mindal-view:` URL, `about:blank` / `about:srcdoc`, an `http(s)` URL whose origin is an open URL
-  viewer's target origin (`core.openViewers()`; whatever the frame shows now, since a frame's first
-  load starts from `about:blank`), and in a nested frame (its parent is not the main frame) any
-  `http(s)`, `data:` or `blob:` URL. A refused navigation and every popup (`setWindowOpenHandler`
-  denies all) to an `http(s)` URL open in the default browser (`shell.openExternal`) only when
-  `opensExternally`: within `EXTERNAL_OPEN_WINDOW_MS` (1 s) of the user's last input, which is the
-  last `mouseDown`/`mouseUp` `input-event` of the window, whichever frame has the focus, and the
-  last `keyDown`/`rawKeyDown` while `contents.focusedFrame` is a sub-frame; a page's own redirect
-  opens nothing. `shortcutForInput(input, platform, splitShown)` maps Electron's `Input` to the
-  shortcut table's command (`commandFor` of `src/renderer/shortcuts.ts`; key downs only; copy,
+  viewer's target origin (`core.openViewers()`) when the frame shows nothing yet (`about:blank`,
+  its first load) or already shows that origin (`current`, the frame's `WebFrameMain.url`; for a
+  redirect still the page before it), so a file page's frame never goes onto the web and a URL
+  page's link or redirect to another origin is refused; and in a nested frame (its parent is not
+  the main frame) any `http(s)`, `data:` or `blob:` URL. A refused navigation or redirect and every
+  popup (`setWindowOpenHandler` denies all) to an `http(s)` URL open in the default browser
+  (`shell.openExternal`) only when `ExternalOpens.take` allows it: within `EXTERNAL_OPEN_WINDOW_MS`
+  (1 s, `opensExternally`) of the user's last input, which is the last `mouseDown`/`mouseUp`
+  `input-event` of the window, whichever frame has the focus, and the last `keyDown`/`rawKeyDown`
+  while `contents.focusedFrame` is a sub-frame; an external open uses the input up, so one input
+  opens at most one browser tab, and a page's own redirect opens nothing. `shortcutForInput(input, platform, splitShown)` maps Electron's `Input` to the
+  shortcut table's command (`commandFor` of `src/preload/commands.ts`; key downs only; copy,
   paste, reload, developer tools and quit are none). The scheme `mindal-view` is registered as
   privileged before `ready` (`VIEWER_SCHEME_PRIVILEGES`: standard, secure, fetch, CORS, streams)
   and answered by `protocol.handle` from `core.viewerResponse(request.url, Range header)`; a

@@ -5,8 +5,7 @@
 // `window.ts` applies the rules. No Electron values here (unit-tested).
 import { VIEWER_SCHEME } from '../core/viewer';
 import type { ViewerKind } from '../core/types';
-import type { AppCommand } from '../preload/commands';
-import { commandFor, type KeyLike } from '../renderer/shortcuts';
+import { commandFor, type AppCommand, type KeyLike } from '../preload/commands';
 
 export { VIEWER_SCHEME };
 
@@ -42,32 +41,45 @@ function isWeb(url: URL): boolean {
   return url.protocol === 'http:' || url.protocol === 'https:';
 }
 
-/** Whether `url` is a URL of the viewer's scheme (`mindal-view://<token>/…`). */
-export function isViewerFrameUrl(url: string): boolean {
-  const parsed = parse(url);
-  return parsed !== null && parsed.protocol === `${VIEWER_SCHEME}:` && parsed.hostname !== '';
+/** How a sub-frame of the window that is about to navigate stands (`viewerNavigationAllowed`). */
+export interface ViewerFrameInfo {
+  /** A frame nested inside a viewer's page (its parent is not the app's page). */
+  nested: boolean;
+  /**
+   * The URL the frame shows now (`WebFrameMain.url`): `about:blank` (or empty) before its first
+   * load. For a server's redirect it is still the page the frame showed before the navigation.
+   */
+  current: string;
+}
+
+/** Whether a frame showing `url` has shown nothing yet (a new frame's first load starts there). */
+function isBlank(url: string): boolean {
+  return url === '' || url === 'about:blank';
 }
 
 /**
  * Whether a sub-frame of the window (a viewer frame, or a frame `nested` inside one) may navigate
- * to `target`:
+ * (or be redirected) to `target`:
  * - a `mindal-view:` URL (the scheme's handler answers only an open viewer's token, in its scope);
  * - `about:blank` / `about:srcdoc` (no content from anywhere);
- * - an `http(s)` URL whose origin is an open URL viewer's target origin, whatever the frame shows
- *   now (a viewer frame's first load starts from `about:blank`, and the page may reuse a frame);
+ * - an `http(s)` URL whose origin is an open URL viewer's target origin, when the frame shows
+ *   nothing yet (its first load) or already shows that origin (the page's own links and
+ *   redirects). A frame showing a `mindal-view:` page or another origin never goes there, so a
+ *   file page's web link opens in the browser even while another session shows that origin;
  * - in a nested frame (a page's own iframe), any `http(s)`, `data:` or `blob:` URL, as in a
  *   browser tab.
- * Anything else is refused (a file page's web link, a URL page's link to another origin: they
- * open in the default browser instead, see `opensExternally`). The window's own page is refused
- * by the caller (`isAppPage`).
+ * Anything else is refused (a file page's web link, a URL page's link or redirect to another
+ * origin: a refused link opens in the default browser instead, see `ExternalOpens`). The
+ * window's own page is refused by the caller (`isAppPage`).
  */
-export function viewerNavigationAllowed(target: string, frame: { nested: boolean }, viewers: readonly OpenViewerInfo[]): boolean {
+export function viewerNavigationAllowed(target: string, frame: ViewerFrameInfo, viewers: readonly OpenViewerInfo[]): boolean {
   const url = parse(target);
   if (!url) return false;
   if (url.protocol === `${VIEWER_SCHEME}:`) return url.hostname !== '';
   if (url.href === 'about:blank' || url.href === 'about:srcdoc') return true;
   if (frame.nested) return isWeb(url) || url.protocol === 'data:' || url.protocol === 'blob:';
   if (!isWeb(url)) return false;
+  if (!isBlank(frame.current) && parse(frame.current)?.origin !== url.origin) return false;
   return viewers.some((viewer) => viewer.kind === 'url' && parse(viewer.target)?.origin === url.origin);
 }
 
@@ -81,6 +93,27 @@ export function opensExternally(url: string, lastInputAt: number, now: number): 
   const parsed = parse(url);
   if (!parsed || !isWeb(parsed)) return false;
   return now - lastInputAt >= 0 && now - lastInputAt <= EXTERNAL_OPEN_WINDOW_MS;
+}
+
+/**
+ * The user's last input and the one external open it allows: `input()` records a mouse press in
+ * the window or a key press in a viewer frame; `take(url, now)` tells whether a refused
+ * navigation or popup opens in the default browser (`opensExternally`) and, when it does, uses
+ * the input up. One input opens at most one browser tab, as a browser allows one popup per user
+ * activation: a page looping `window.open` after a click opens one tab, not dozens.
+ */
+export class ExternalOpens {
+  private lastInputAt = -Infinity;
+
+  input(now: number): void {
+    this.lastInputAt = now;
+  }
+
+  take(url: string, now: number): boolean {
+    if (!opensExternally(url, this.lastInputAt, now)) return false;
+    this.lastInputAt = -Infinity;
+    return true;
+  }
 }
 
 /** The parts of Electron's `Input` (`before-input-event`) the matcher reads. */

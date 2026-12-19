@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   EXTERNAL_OPEN_WINDOW_MS,
-  isViewerFrameUrl,
+  ExternalOpens,
   opensExternally,
   shortcutForInput,
   VIEWER_SCHEME,
@@ -19,8 +19,12 @@ const viewers: OpenViewerInfo[] = [
   { kind: 'markdown', target: '/docs/plan.md' },
   { kind: 'url', target: 'http://127.0.0.1:3000/' },
 ];
-const top = { nested: false };
-const nested = { nested: true };
+const DEV = 'http://127.0.0.1:3000/';
+const FILE_PAGE = `mindal-view://${TOKEN}/report.html`;
+/** A viewer frame before its first load, and one showing a page of the URL viewer's origin. */
+const top = { nested: false, current: 'about:blank' };
+const onDev = { nested: false, current: `${DEV}about` };
+const nested = { nested: true, current: 'about:blank' };
 
 /** A key down as Electron's `before-input-event` gives it; `key` defaults to the code's letter. */
 function input(code: string, mods: Partial<Pick<InputLike, 'shift' | 'control' | 'alt' | 'meta'>> = {}, extra: Partial<InputLike> = {}): InputLike {
@@ -36,25 +40,44 @@ describe('the viewer scheme', () => {
       privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
     });
   });
-
-  it('tells viewer frame URLs from others', () => {
-    expect(isViewerFrameUrl(`mindal-view://${TOKEN}/plan.md`)).toBe(true);
-    expect(isViewerFrameUrl('mindal-view:plan.md')).toBe(false);
-    expect(isViewerFrameUrl('http://127.0.0.1:3000/')).toBe(false);
-    expect(isViewerFrameUrl('not a url')).toBe(false);
-  });
 });
 
 describe('viewerNavigationAllowed', () => {
-  it("lets a viewer frame load the viewer scheme and an open URL viewer's origin, from about:blank too", () => {
-    expect(viewerNavigationAllowed(`mindal-view://${TOKEN}/plan.md`, top, viewers)).toBe(true);
-    // A link to another page in scope, or a stale token: the scheme's handler refuses unknown tokens.
-    expect(viewerNavigationAllowed(`mindal-view://${TOKEN}/sub/details.html?r=2`, top, [])).toBe(true);
-    expect(viewerNavigationAllowed('http://127.0.0.1:3000/', top, viewers)).toBe(true);
-    // Another page of the same origin (a dev server's own link).
-    expect(viewerNavigationAllowed('http://127.0.0.1:3000/about#team', top, viewers)).toBe(true);
-    expect(viewerNavigationAllowed('about:blank', top, [])).toBe(true);
-    expect(viewerNavigationAllowed('about:srcdoc', top, [])).toBe(true);
+  it('lets a viewer frame load the viewer scheme, about:blank and about:srcdoc from anywhere', () => {
+    for (const frame of [top, onDev, { nested: false, current: FILE_PAGE }]) {
+      expect(viewerNavigationAllowed(`mindal-view://${TOKEN}/plan.md`, frame, viewers)).toBe(true);
+      // A link to another page in scope, or a stale token: the scheme's handler refuses unknown tokens.
+      expect(viewerNavigationAllowed(`mindal-view://${TOKEN}/sub/details.html?r=2`, frame, [])).toBe(true);
+      expect(viewerNavigationAllowed('about:blank', frame, [])).toBe(true);
+      expect(viewerNavigationAllowed('about:srcdoc', frame, [])).toBe(true);
+    }
+  });
+
+  it("lets a frame that shows nothing yet load an open URL viewer's origin", () => {
+    expect(viewerNavigationAllowed(DEV, top, viewers)).toBe(true);
+    expect(viewerNavigationAllowed(DEV, { nested: false, current: '' }, viewers)).toBe(true);
+    expect(viewerNavigationAllowed(`${DEV}about#team`, top, viewers)).toBe(true);
+  });
+
+  it('lets a frame on a URL viewer\'s origin stay on it: its links, its reloads and its redirects', () => {
+    expect(viewerNavigationAllowed(`${DEV}login`, onDev, viewers)).toBe(true);
+    expect(viewerNavigationAllowed(DEV, onDev, viewers)).toBe(true);
+    // A redirect: the frame still shows the page it navigates away from.
+    expect(viewerNavigationAllowed(`${DEV}home?after=login`, onDev, viewers)).toBe(true);
+  });
+
+  it("refuses a link or a redirect that leaves the frame's origin, even to another open URL viewer's", () => {
+    const other: OpenViewerInfo[] = [...viewers, { kind: 'url', target: 'http://127.0.0.1:4000/' }];
+    expect(viewerNavigationAllowed('http://127.0.0.1:4000/', onDev, other)).toBe(false);
+    expect(viewerNavigationAllowed('https://login.example.com/?next=x', onDev, other)).toBe(false);
+    expect(viewerNavigationAllowed('http://localhost:3000/', onDev, viewers)).toBe(false);
+  });
+
+  it("never lets a file page's frame onto the web, even while another session shows that origin", () => {
+    const filePage = { nested: false, current: FILE_PAGE };
+    expect(viewerNavigationAllowed(DEV, filePage, viewers)).toBe(false);
+    expect(viewerNavigationAllowed(`${DEV}about`, filePage, viewers)).toBe(false);
+    expect(viewerNavigationAllowed('https://example.com/', filePage, viewers)).toBe(false);
   });
 
   it('refuses other origins, schemes and URLs without an open URL viewer', () => {
@@ -62,14 +85,16 @@ describe('viewerNavigationAllowed', () => {
     expect(viewerNavigationAllowed('http://127.0.0.1:3001/', top, viewers)).toBe(false);
     expect(viewerNavigationAllowed('http://localhost:3000/', top, viewers)).toBe(false);
     expect(viewerNavigationAllowed('https://127.0.0.1:3000/', top, viewers)).toBe(false);
-    // A file page's web link: no URL viewer shows that origin.
+    // A web link no URL viewer shows.
     expect(viewerNavigationAllowed('https://example.com/', top, viewers)).toBe(false);
-    // Once the URL viewer closed, its origin is refused too.
-    expect(viewerNavigationAllowed('http://127.0.0.1:3000/', top, [viewers[0]!])).toBe(false);
+    // Once the URL viewer closed, its origin is refused too, also to a frame still on it.
+    expect(viewerNavigationAllowed(DEV, top, [viewers[0]!])).toBe(false);
+    expect(viewerNavigationAllowed(`${DEV}next`, onDev, [viewers[0]!])).toBe(false);
     // A file viewer's target is a path, never an origin.
     expect(viewerNavigationAllowed('file:///docs/plan.md', top, viewers)).toBe(false);
     for (const url of ['file:///etc/passwd', 'data:text/html,<p>x', 'blob:http://127.0.0.1:3000/x', 'javascript:alert(1)', 'ftp://x/', 'mindal-view:plan.md', 'nonsense']) {
       expect(viewerNavigationAllowed(url, top, viewers), url).toBe(false);
+      expect(viewerNavigationAllowed(url, onDev, viewers), url).toBe(false);
     }
   });
 
@@ -106,9 +131,39 @@ describe('opensExternally', () => {
 
   it("opens a file page's web link refused by the frame rules only with recent input", () => {
     const link = 'https://example.com/docs';
-    expect(viewerNavigationAllowed(link, top, viewers)).toBe(false);
+    expect(viewerNavigationAllowed(link, { nested: false, current: FILE_PAGE }, viewers)).toBe(false);
     expect(opensExternally(link, now - 200, now)).toBe(true);
     expect(opensExternally(link, now - 5000, now)).toBe(false);
+  });
+});
+
+describe('ExternalOpens', () => {
+  const now = 50_000;
+
+  it('opens nothing without input, and one web URL per input', () => {
+    const opens = new ExternalOpens();
+    expect(opens.take('https://example.com/', now)).toBe(false);
+    opens.input(now - 100);
+    // A page looping `window.open` after one click: the first opens, the rest are dropped.
+    expect(opens.take('https://example.com/1', now)).toBe(true);
+    expect(opens.take('https://example.com/2', now)).toBe(false);
+    expect(opens.take('https://example.com/3', now + 10)).toBe(false);
+    // The next click opens one again.
+    opens.input(now + 20);
+    expect(opens.take('https://example.com/4', now + 30)).toBe(true);
+  });
+
+  it('keeps the input for a later web URL when a URL it is asked about does not open', () => {
+    const opens = new ExternalOpens();
+    opens.input(now);
+    expect(opens.take('file:///etc/passwd', now)).toBe(false);
+    expect(opens.take('https://example.com/', now + 10)).toBe(true);
+  });
+
+  it('lets an input expire', () => {
+    const opens = new ExternalOpens();
+    opens.input(now);
+    expect(opens.take('https://example.com/', now + EXTERNAL_OPEN_WINDOW_MS + 1)).toBe(false);
   });
 });
 

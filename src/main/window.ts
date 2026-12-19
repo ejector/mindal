@@ -6,13 +6,13 @@
 // The page draws the title bar (`title-bar.ts`): the system title bar is hidden, and off macOS the
 // native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
-import { BrowserWindow, shell, type WebContents } from 'electron';
+import { BrowserWindow, shell, type WebContents, type WebFrameMain } from 'electron';
 import { TERMINAL_BG_SWITCH, WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
 import { titleBarOptions } from './title-bar';
-import { opensExternally, viewerNavigationAllowed, type OpenViewerInfo } from './viewer-protocol';
+import { ExternalOpens, viewerNavigationAllowed, type OpenViewerInfo } from './viewer-protocol';
 
 export interface MainWindowOptions {
   /** The page to show (see `app-page.ts`). */
@@ -66,23 +66,38 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
 
   // Navigation the page starts (a dropped file the renderer did not cancel, a link) is cancelled
   // in the main frame unless it goes to the app's page itself (which reloads it). Sub-frames are
-  // the viewers' frames (`mindal view open`) and the frames nested in their pages: they navigate
-  // by `viewerNavigationAllowed` and never to the app's page. A refused web link opens in the
-  // default browser instead, only right after the user's input (`opensExternally`), so a page's
-  // own redirect never opens one. Loads from main and reloads do not emit these events.
+  // the viewers' frames (`mindal view open`) and the frames nested in their pages: they navigate,
+  // and follow a server's redirects, by `viewerNavigationAllowed` and never to the app's page. A
+  // refused web link opens in the default browser instead, only right after the user's input and
+  // once per input (`ExternalOpens`), so a page's own redirect never opens one. Loads from main and
+  // reloads do not emit `will-frame-navigate` (a reload's redirect does emit `will-redirect`).
   const page = options.page;
   const contents = win.webContents;
-  /** When the user last pressed a mouse button in the window, or a key in a viewer frame. */
-  let lastInputAt = -Infinity;
+  const externalOpens = new ExternalOpens();
   contents.on('input-event', (_event, input) => {
     // Any frame's mouse press: the first click on a link in a viewer without the focus counts.
     // Keys only in a viewer frame: typing in a terminal never lets a page's redirect through.
-    if (input.type === 'mouseDown' || input.type === 'mouseUp') lastInputAt = Date.now();
-    else if ((input.type === 'keyDown' || input.type === 'rawKeyDown') && viewerFocused(contents)) lastInputAt = Date.now();
+    if (input.type === 'mouseDown' || input.type === 'mouseUp') externalOpens.input(Date.now());
+    else if ((input.type === 'keyDown' || input.type === 'rawKeyDown') && viewerFocused(contents)) externalOpens.input(Date.now());
   });
   const openOutside = (url: string): void => {
-    if (!opensExternally(url, lastInputAt, Date.now())) return;
+    if (!externalOpens.take(url, Date.now())) return;
     shell.openExternal(url).catch((error: unknown) => console.error(`Mindal: could not open ${url}:`, error));
+  };
+  const subFrameAllowed = (url: string, frame: WebFrameMain | null): boolean => {
+    if (frame === null || isAppPage(page, url)) return false;
+    try {
+      // A frame whose parent is not the main frame is nested inside a viewer's page.
+      const nested = (frame.parent?.parent ?? null) !== null;
+      return viewerNavigationAllowed(url, { nested, current: frame.url }, options.openViewers());
+    } catch {
+      return false; // the frame was disposed meanwhile
+    }
+  };
+  const checkSubFrame = (event: { url: string; frame: WebFrameMain | null; preventDefault: () => void }): void => {
+    if (subFrameAllowed(event.url, event.frame)) return;
+    event.preventDefault();
+    openOutside(event.url);
   };
   contents.on('will-navigate', (event) => {
     if (!isAppPage(page, event.url)) event.preventDefault();
@@ -92,11 +107,12 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       if (!isAppPage(page, event.url)) event.preventDefault();
       return;
     }
-    // A frame whose parent is not the main frame is nested inside a viewer's page.
-    const nested = (event.frame?.parent?.parent ?? null) !== null;
-    if (!isAppPage(page, event.url) && viewerNavigationAllowed(event.url, { nested }, options.openViewers())) return;
-    event.preventDefault();
-    openOutside(event.url);
+    checkSubFrame(event);
+  });
+  // A server's redirect emits no `will-frame-navigate`: the same rules, from the page the frame
+  // shows (a URL page's redirect to another origin is refused).
+  contents.on('will-redirect', (event) => {
+    if (!event.isMainFrame) checkSubFrame(event);
   });
   // The app's page opens no windows. A viewer's popup (a `target="_blank"` link, `window.open`)
   // to the web opens in the default browser right after the user's input; any other is dropped.

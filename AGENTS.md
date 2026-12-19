@@ -193,11 +193,15 @@ src/
                         item lookup, role actions, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
-                        resources.ts (paths of the icons in `resources/`)
+                        resources.ts (paths of the icons in `resources/`),
+                        viewer-protocol.ts (the viewer scheme's privileges, the viewer
+                        frames' navigation/redirect/popup rules, `ExternalOpens`,
+                        shortcutForInput; no Electron values)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
                         messages.ts the IPC channels and payloads, the title bar's constants
-                        and the `PageMenu` types, commands.ts the menu commands and the
-                        per-OS shortcut table (shared with main and renderer)
+                        and the `PageMenu` types, commands.ts the menu commands, the
+                        per-OS shortcut table and the key matcher `commandFor` (shared
+                        with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
