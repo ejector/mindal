@@ -98,10 +98,10 @@ Window opens a `blocked` session (`session.markSeen`) or an agent writes into it
 - [x] `ARCHITECTURE.md` (the sidebar row, `activity.ts`) and `AGENTS.md` (`activity.ts` in the source layout and in the list of DOM-free renderer modules tested without Electron, a note on the activity-line E2E)
 
 ### Task 4: The skill and the plan link (user-facing)
-- [ ] `src/cli/skill.md` §Statuses: set a short message (a few words, e.g. `--msg "running the tests"`) with `working` while working and change it at each step; the line under the session's name shows it; the hooks keep it while you work and across a permission prompt answered by the user or an orchestrator, so it need not be re-sent; it goes at the end of the turn (`done`), on `idle`, on a `status set` without `--msg`, when the user opens a `done` session; `session list` (STATUS) and `session list --json` (`status.msg`) read it back
-- [ ] A test that `mindal skill show` prints the new text (e.g. in `tests/unit/` next to `skill-bar.test.ts`)
-- [ ] `AGENTS.md`: link to `docs/plans/2026-12-19-activity-line.md` in the plan list
-- [ ] Run `npm run typecheck`, `npm test` and `npm run test:e2e`; look at the screenshots
+- [x] `src/cli/skill.md` §Statuses: set a short message (a few words, e.g. `--msg "running the tests"`) with `working` while working and change it at each step; the line under the session's name shows it; the hooks keep it while you work and across a permission prompt answered by the user or an orchestrator, so it need not be re-sent; it goes at the end of the turn (`done`), on `idle`, on a `status set` without `--msg`, when the user opens a `done` session; `session list` (STATUS) and `session list --json` (`status.msg`) read it back
+- [x] A test that `mindal skill show` prints the new text (e.g. in `tests/unit/` next to `skill-bar.test.ts`)
+- [x] `AGENTS.md`: link to `docs/plans/2026-12-19-activity-line.md` in the plan list
+- [x] Run `npm run typecheck`, `npm test` and `npm run test:e2e`; look at the screenshots
 
 ## Decisions
 

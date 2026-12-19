@@ -28,6 +28,7 @@ read them and wait for their statuses, which the sidebar shows.
   [`docs/plans/2026-12-12-splits.md`](docs/plans/2026-12-12-splits.md)
 - Session bar graphic meters (a meter's `style`, the template's `meter style: graphic`, meters drawn as rounded bars) plan and decisions: [`docs/plans/2026-12-11-graphic-meters.md`](docs/plans/2026-12-11-graphic-meters.md)
 - Claude sessions menu loading (`Loading…` in the submenu, grown session files read from where the last read stopped) plan and decisions: [`docs/plans/2026-12-17-claude-menu-loading.md`](docs/plans/2026-12-17-claude-menu-loading.md)
+- Activity line (a session's status message as a dim line under its name in the sidebar; hooks keep the message) plan and decisions: [`docs/plans/2026-12-19-activity-line.md`](docs/plans/2026-12-19-activity-line.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions

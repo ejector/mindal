@@ -201,6 +201,24 @@ mindal status set "$MINDAL_SESSION_ID" working --msg "running the tests"
 mindal status set <s> error --msg "build failed"
 ```
 
+While you work, tell the user what you are doing: set a short message (a few words) with
+`working`, and change it at each step of your task:
+
+```sh
+mindal status set "$MINDAL_SESSION_ID" working --msg "reading the parser"
+mindal status set "$MINDAL_SESSION_ID" working --msg "fixing the date bug"
+```
+
+- The sidebar shows the message as a dim line under your session's name (one line, cut to the
+  row's width), so the user sees it without hovering. Keep it short; `idle` shows no line.
+- Claude Code's hooks keep it while you go on working, and across a permission prompt or
+  question answered by the user or an orchestrator: you need not send it again after each tool
+  call.
+- It goes at the end of your turn (`done`), on `idle`, on a `status set` of yours without `--msg`,
+  and when the user opens your `done` session (or an agent writes into it). It is never saved.
+- `mindal session list` reads it back (STATUS `working: reading the parser`; `status.msg` with
+  `--json`).
+
 ## Session bar
 
 Under the terminal of the selected session the window draws one line, the session bar: for a
