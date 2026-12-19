@@ -187,7 +187,7 @@ their own helpers; a split helper opened off a session sits beside it and does n
 - [x] Docs: `README.md` (closing a session with helpers asks, the three buttons, `Close All` the default, Esc cancels; "asks only when a program … runs" reworded), `ARCHITECTURE.md` (the close flow), `AGENTS.md` (this plan's link in the plan list)
 
 ### Task 3: Verify everything
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots in `test-results/screenshots/` (the sidebar before and after the closes)
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots in `test-results/screenshots/` (the sidebar before and after the closes)
 
 ## Decisions
 
