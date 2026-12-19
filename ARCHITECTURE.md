@@ -169,7 +169,8 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   whole block. `by` is a second argument, never a param: the agent API's `session.close` always
   records `agent`; only the bridge passes `'window'` (it calls the Model directly). The line
   recorded is `ModelOptions.reopenLine(id)` when given (the core's: the running `claude` line as
-  its resume line, a `claude attach` line as it is, else none), otherwise the restore line; a
+  its resume line, a `claude attach` line as it is, else none; with the Claude id the line
+  resumes, which the entry keeps as its Claude id), otherwise the restore line; a
   restore line or Claude id still the one `load` read stays out. Each kind keeps its newest
   `MAX_CLOSED_PER_KIND` = 20 entries; `closeWorkspace` records nothing and drops that workspace's
   entries; dropped entries go to `ModelOptions.onClosedDropped(ids)`. Closed IDs stay in

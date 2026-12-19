@@ -12,7 +12,7 @@ import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from '
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type RestoreLine } from './model';
+import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
@@ -455,9 +455,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * running `claude` line of an exec session is its program (`execClaudeLine`); the reopened
    * shell types its resume line.
    * While `restore.enabled` is false the line also loses its `VAR=value` words (`withoutAssignments`):
-   * the entry reaches state.json, which then holds no line as typed.
+   * the entry reaches state.json, which then holds no line as typed. Returned with the Claude id the
+   * resume line names, which the entry keeps as its Claude id.
    */
-  const reopenLine = (id: SessionId): RestoreLine | null => {
+  const reopenLine = (id: SessionId): ReopenLine | null => {
     const exec = execClaudeLine(id);
     // Without a running `claude` line, the one of a Claude the job control stopped (`stoppedClaude`).
     const stopped = exec || claudeLines.has(id) ? undefined : stoppedClaude.get(id);
@@ -468,9 +469,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       line: model.getSettings().values.restore.enabled ? text : withoutAssignments(text, syntax),
       cwd: line.cwd,
     });
-    if (isClaudeAttachLine(line.line, syntax)) return saved(line.line);
+    if (isClaudeAttachLine(line.line, syntax)) return { line: saved(line.line), claudeId: null };
+    // A stopped Claude's own id: the Model's may be that of a later `claude` that ended since.
     const claudeId = stopped ? stopped.claudeId : model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id);
-    return claudeId === null ? null : saved(claudeResumeLine(line.line, claudeId.toLowerCase(), syntax));
+    return claudeId === null ? null : { line: saved(claudeResumeLine(line.line, claudeId.toLowerCase(), syntax)), claudeId };
   };
 
   /**

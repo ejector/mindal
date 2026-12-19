@@ -14,6 +14,7 @@ import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core
 import type { Session, SessionId } from '../../src/core/protocol';
 
 const CLAUDE_ID = '11111111-2222-4333-8444-555555555555';
+const OTHER_CLAUDE_ID = '66666666-7777-4888-9999-aaaaaaaaaaaa';
 const NOW = new Date(2026, 11, 19, 9, 5);
 
 class FakePty implements PtyProcess {
@@ -462,6 +463,38 @@ describe('closed sessions in the core', () => {
     expect(core.model.closedEntry({ session: resumed.id }).sessions[0]!.restoreLine).toEqual(line);
     expect(core.model.closedEntry({ session: stopped.id }).sessions[0]!.restoreLine).toEqual(line);
     expect(core.model.closedEntry({ session: ended.id }).sessions[0]!.restoreLine).toBeUndefined();
+  });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)("resumes a stopped claude's conversation, not that of a later claude that ended", async () => {
+    const s = dataFolder();
+    conversation(s, CLAUDE_ID);
+    conversation(s, OTHER_CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const x = await newSession(core, s, 'agent');
+    const pty = ptyOf(x.id);
+    const end = async (code: number): Promise<void> => {
+      pty.output(`\x1b]133;D;${code};${pty.nonce}\x07\x1b]133;A\x07$ `);
+      await core.host.get(x.id)!.flush();
+    };
+    // Claude A stopped by Ctrl+Z, then Claude B runs, reports its id and exits.
+    pty.run('claude --model opus', s.proj);
+    await core.host.get(x.id)!.flush();
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    await end([...JOB_STOP_EXIT_CODES][0]!);
+    pty.run('claude', s.proj);
+    await core.host.get(x.id)!.flush();
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: OTHER_CLAUDE_ID });
+    await end(0);
+    expect(core.model.claudeSessionOf(x.id)).toBe(OTHER_CLAUDE_ID);
+    await core.dispatch('session.close', { session: x.id });
+    const saved = core.model.closedEntry({ session: x.id }).sessions[0]!;
+    expect(saved.restoreLine).toEqual({ line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj });
+    expect(saved.claudeSession).toBe(CLAUDE_ID);
+
+    await core.dispatch('session.reopen', { session: x.id });
+    await core.whenReopened();
+    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(core.model.claudeSessionOf(x.id)).toBe(CLAUDE_ID);
   });
 
   it('forgets the previous Claude id at a new claude line that restore.commands does not keep', async () => {

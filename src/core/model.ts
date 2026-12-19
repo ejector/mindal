@@ -43,6 +43,13 @@ export interface RestoreLine {
   cwd: string;
 }
 
+/** The line a close records for a reopen (`ModelOptions.reopenLine`) and the Claude id it resumes. */
+export interface ReopenLine {
+  line: RestoreLine;
+  /** The Claude id the line's `--resume` names; null for a `claude attach` line. */
+  claudeId: string | null;
+}
+
 /**
  * A session as it is saved: everything but its status, its bar (neither is persisted) and its
  * split fields (derived from its workspace's `splits`), with what a restart needs that is not in
@@ -128,9 +135,11 @@ export interface ModelOptions {
   /**
    * The line a close records for a reopen to type again (the core's: the `claude` line running in
    * the session, as its resume line, whatever `restore.enabled` and `restore.commands` say), or
-   * null for none. Without it a close records the session's restore line.
+   * null for none, with the Claude id that line resumes (null for a `claude attach` line). The
+   * entry keeps that id as its Claude id, so the reopen resumes the conversation the line was
+   * recorded for. Without it a close records the session's restore line.
    */
-  reopenLine?: (id: SessionId) => RestoreLine | null;
+  reopenLine?: (id: SessionId) => ReopenLine | null;
   /**
    * Called when an event listener throws. The error never reaches the operation's caller nor
    * stops the other listeners; defaults to `console.error`.
@@ -404,7 +413,7 @@ export class Model {
    */
   private closed: ClosedEntry[] = [];
   private readonly onClosedDropped: (ids: SessionId[]) => void;
-  private readonly reopenLine: ((id: SessionId) => RestoreLine | null) | undefined;
+  private readonly reopenLine: ((id: SessionId) => ReopenLine | null) | undefined;
   private readonly defaultCwd: string;
   private readonly now: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
@@ -967,10 +976,13 @@ export class Model {
     const movedChildren = withHelpers ? [] : ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.id);
     const sessions = ids.map((id, i): ClosedSession => {
       const saved = this.savedSession(clone(this.sessions.get(id)!));
-      const line = this.reopenLine ? this.reopenLine(id) : this.isLoaded(id, 'line') ? null : (saved.restoreLine ?? null);
+      const reopen = this.reopenLine?.(id);
+      const line = this.reopenLine ? (reopen?.line ?? null) : this.isLoaded(id, 'line') ? null : (saved.restoreLine ?? null);
       if (line) saved.restoreLine = { line: line.line, cwd: line.cwd };
       else delete saved.restoreLine;
       if (this.isLoaded(id, 'claudeId')) delete saved.claudeSession;
+      // The id the recorded `claude` line resumes (a stopped Claude's may differ from the current one).
+      if (reopen?.claudeId) saved.claudeSession = reopen.claudeId;
       return {
         ...saved,
         prev: i === 0 ? (siblings[place - 1] ?? null) : null,
