@@ -1,12 +1,13 @@
 // The skill's "Showing a page to the user" section says what the CLI does: every `mindal view …`
 // command it quotes parses, its targets are kinds the viewer shows (`--js` only with an HTML
-// file), it names the kinds, the viewer's fields, the exit codes, the scope, the following of
-// changes, the Close Session keys of the shortcut table and that `view close` succeeds without a
-// viewer. Pure: no files but the skill.
+// file), the viewer's fields are the `Viewer` type's, the exit codes are the CLI's for a refused
+// target and an unknown session, and the Close Session keys are the shortcut table's. The kinds,
+// the scope, the following of changes and that `view close` succeeds without a viewer are checked
+// as text. Pure: no files but the skill (a refused target is never read).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseArgs } from '../../src/cli/main';
+import { EXIT, exitCodeFor, parseArgs, runCli } from '../../src/cli/main';
 import { viewerKind } from '../../src/core/viewer-target';
 import type { Viewer } from '../../src/core/types';
 import { SHORTCUTS } from '../../src/preload/commands';
@@ -49,19 +50,32 @@ describe("the skill's viewer section", () => {
     }
     // Each kind is shown once.
     const kinds = quoted.filter((command) => command.startsWith('view open')).map((command) => viewerKind(words(command)[3] ?? ''));
+    expect(kinds).toHaveLength(3);
     expect(new Set(kinds)).toEqual(new Set(['markdown', 'html', 'url']));
   });
 
-  it('names the kinds, the refusals and their exit codes', () => {
+  it('names the kinds, the refusals and their exit codes', async () => {
     for (const kind of ['`.md`', '`.markdown`', '`.html`', '`.htm`', '`http://`', '`https://`']) expect(flat).toContain(kind);
-    expect(flat).toContain('refused with exit code 2');
-    expect(flat).toContain('an unknown session gives 3');
+    // The CLI refuses these before it connects; the core answers an unknown session `not_found`.
+    const refused = [['notes.txt'], ['missing.md'], ['page.md', '--js'], ['ftp://example.com/']];
+    for (const target of refused) {
+      const code = await runCli(['view', 'open', ...target], {
+        stdout: () => undefined,
+        stderr: () => undefined,
+        env: {},
+        cwd: join(import.meta.dirname, 'no-such-folder'),
+      });
+      expect(code, target.join(' ')).toBe(EXIT.usage);
+    }
+    expect(flat).toContain(`refused with exit code ${EXIT.usage}`);
+    expect(flat).toContain(`an unknown session gives ${exitCodeFor('not_found')}`);
     expect(flat).toContain('a ```` ```diff ```` block colours its added and removed lines');
   });
 
   it("names the viewer's fields as --json prints them", () => {
-    const fields: (keyof Viewer)[] = ['kind', 'target', 'js', 'revision'];
-    expect(flat).toContain(`\`{${fields.join(', ')}}\``);
+    // Every field of `Viewer`, in the type's order: a new field fails to compile here.
+    const fields = { kind: true, target: true, js: true, revision: true } satisfies Record<keyof Viewer, true>;
+    expect(flat).toContain(`\`{${Object.keys(fields).join(', ')}}\``);
     expect(flat).toContain("`session list --json` gives each session's `viewer`");
   });
 

@@ -37,8 +37,8 @@ the CLI (`session new --split-of`, `session unsplit`, `session join`), the windo
 `split-sash.ts`), the user's split commands (`app.splitSession`, Split Session, the pane
 focus keys, Move Out of Split, Split With: `session.join` from the context menu; plan and decisions
 in `docs/plans/2026-12-19-join-split.md`), the sidebar's split marks, and the README and the skill's
-"Splits" section. The HTML and markdown viewer (`mindal view open` / `view close`: a markdown file, an HTML file
-or a web page over a session's terminal in a sandboxed frame; plan and decisions in
+"Splits" section. The HTML and markdown viewer (`mindal view open` / `view close`: a markdown file,
+an HTML file or a web page over a session's terminal in a sandboxed frame; plan and decisions in
 `docs/plans/2026-12-19-viewer.md`): the content modules (`viewer-target.ts`, `viewer.ts`,
 `markdown.ts`), the Model's `Session.viewer`, the core's `view.open` / `view.close` with their
 tokens and file watchers, the CLI, main's `mindal-view:` scheme and frame rules

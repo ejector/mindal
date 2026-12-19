@@ -271,10 +271,9 @@ mindal view close "$MINDAL_SESSION_ID"
   refuses to be shown in a frame, shows an error in the viewer.
 - Web links the user clicks open in their default browser; the strip at the top has the page's
   name, Open in Browser (HTML files and URLs) and Close.
-- It never changes which session the window shows: when your session is the one the user looks
-  at, the page shows at once (taking the keyboard focus your terminal had), otherwise when they
-  select it. Select a
-  session with `mindal session select` only when the user should look at it now.
+- It never changes which session the window shows: when your session is the one the user looks at,
+  the page shows at once (taking the keyboard focus your terminal had), otherwise when they select
+  it. Select a session with `mindal session select` only when the user should look at it now.
 - While it is open the user does not see that terminal. Tell them the page is open and that they
   close it with its Close button or Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and
   Linux), which closes the page, not the session. Close it yourself with `mindal view close`
