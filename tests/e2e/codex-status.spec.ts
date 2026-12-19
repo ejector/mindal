@@ -1,12 +1,13 @@
 // Codex statuses in the window: `mindal setup codex` (through the app's shim) writes Mindal's hooks
 // into a temp CODEX_HOME (`launchApp()` sets it under the data folder: never the real ~/.codex),
-// and a fake `codex` (a POSIX script first on PATH, started by its full path so no real Codex can
-// run) in a session that is not selected runs the written PermissionRequest and Stop commands as
-// Codex does: `/bin/sh -c <command>` as its child, Codex's hook JSON on stdin. The sidebar shows
+// and a fake `codex` (a symlink to /bin/bash named `codex`, so `ps` shows that name and the hook
+// guard counts one Codex run; started by its full path, so no real Codex can run) in a session that
+// is not selected runs the written PermissionRequest and Stop commands as Codex does:
+// `/bin/sh -c <command>` as its child, Codex's hook JSON on stdin. The sidebar shows
 // `blocked`, then `done`, and main records a notification for each (`settings.yaml` lists both
 // statuses before the launch; the default `[]` raises none).
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { launchApp, mindal, mindalJson, readySelectedSession, removeTempDir, screenshot, selectedSession, sessionRow, tempDir, windows, type LaunchedApp } from './helpers';
@@ -57,14 +58,14 @@ function hookJson(event: string, cwd: string): string {
 const EVENTS = ['PermissionRequest', 'Stop'] as const;
 
 test('a Codex session shows blocked, then done, and notifies both', async () => {
-  test.skip(windows, 'the fake codex is a POSIX script');
+  test.skip(windows, 'the fake codex is bash running a POSIX script');
   dataDir = tempDir('mindal-e2e-codex-');
   const bin = join(dataDir, 'fake-bin');
   const hooks = join(dataDir, 'fake-codex');
   mkdirSync(bin, { recursive: true });
   mkdirSync(hooks, { recursive: true });
   writeFileSync(join(dataDir, 'settings.yaml'), 'notifications:\n  statuses: [blocked, done]\n');
-  launched = await launchApp({ dataDir, env: { PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` } });
+  launched = await launchApp({ dataDir });
   const { app, window } = launched;
   const shell = await readySelectedSession(launched);
 
@@ -84,27 +85,31 @@ test('a Codex session shows blocked, then done, and notifies both', async () => 
     writeFileSync(join(hooks, `${event}.json`), hookJson(event, join(dataDir, 'home')));
   }
 
-  // The fake codex: for each event, waits for the test's signal, then runs the hook command as its
-  // child (no exec) with the hook JSON on stdin, as Codex does; then runs until told to quit.
+  // The fake codex: `<bin>/codex` is /bin/bash under that name, running a script that, for each
+  // event, waits for the test's signal, then runs the hook command with the hook JSON on stdin, as
+  // Codex does; then runs until told to quit. The hook's `/bin/sh` is started by the fake's own
+  // bash (a plain command, not in `$(…)`, a pipeline or a subshell: a forked copy of the fake still
+  // shows as `codex`, and a hook under it would count as a second Codex run and stay silent).
   const fake = join(bin, 'codex');
+  symlinkSync('/bin/bash', fake);
+  const script = join(hooks, 'fake-codex.sh');
   writeFileSync(
-    fake,
+    script,
     [
-      '#!/bin/sh',
       `dir='${hooks}'`,
       'echo FAKE-CODEX started',
       `for event in ${EVENTS.join(' ')}; do`,
       '  while [ ! -e "$dir/$event.go" ]; do sleep 0.1; done',
-      '  /bin/sh -c "$(cat "$dir/$event.command")" < "$dir/$event.json"',
+      '  command=$(cat "$dir/$event.command")',
+      '  /bin/sh -c "$command" < "$dir/$event.json"',
       '  echo "FAKE-CODEX $event exit $?"',
       'done',
       'while [ ! -e "$dir/quit" ]; do sleep 0.1; done',
       '',
     ].join('\n'),
   );
-  chmodSync(fake, 0o755);
 
-  const codex = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'codex', '--exec', fake]);
+  const codex = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'codex', '--exec', `${fake} ${script}`]);
   await expect(sessionRow(window, 'codex')).toBeVisible();
   await sessionRow(window, 'shell').click();
   await expect.poll(() => selectedSession(window)).toBe(shell);

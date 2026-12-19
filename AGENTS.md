@@ -387,9 +387,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `launchApp({ dataDir })`; `mindal setup codex` through the app's shim writes
   `<dataDir>/codex/hooks.json` (the temp `CODEX_HOME` of `launchApp()` and `mindal()`). The test
   reads the PermissionRequest and Stop commands back from that file into a folder of its own, and
-  a fake `codex` (a POSIX script in a folder first on `PATH`, started by its full path through
-  `session new --exec`, so no real Codex can run) runs each as Codex does (`/bin/sh -c` as its
-  child, the hook JSON on stdin) once the test creates that event's `<event>.go` file. The session
+  a fake `codex` (a symlink to `/bin/bash` named `codex`, so `ps` shows that name and the hook
+  guard counts one Codex run, started by its full path through `session new --exec "<codex>
+  <script>"`, so no real Codex can run) runs each as Codex does (`/bin/sh -c` as a child of the
+  fake's own bash, not of a `$(…)` or pipeline copy of it, which would count as a second run; the
+  hook JSON on stdin) once the test creates that event's `<event>.go` file. The session
   is not selected, so its `blocked` and `done` raise notifications.
 - Activity line E2E (`tests/e2e/activity-line.spec.ts`): messages set with `mindal status set …
   --msg` on sessions that are not selected (the window marks its selected session seen); the hook
