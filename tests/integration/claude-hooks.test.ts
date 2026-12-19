@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { MindalClient } from '../../src/cli/client';
 import { hookCommand, type HookState } from '../../src/cli/setup-claude';
 import { writeCliShim } from '../../src/core/cli-shim';
 import type { Session } from '../../src/core/protocol';
@@ -28,13 +29,18 @@ afterAll(async () => {
  * Runs a hook command like Claude Code does, with `claudeEnv()` (a temp Claude config and home;
  * `MINDAL_APP_PID` stops the parent walk at this test).
  */
-function runHook(shim: string, state: HookState, env: Record<string, string>) {
-  return runProcess('/bin/sh', ['-c', hookCommand(shim, state)], claudeEnv(join(root, 'claude-env'), env));
+function runHook(shim: string, state: HookState, env: Record<string, string>, input?: string) {
+  return runProcess('/bin/sh', ['-c', hookCommand(shim, state)], claudeEnv(join(root, 'claude-env'), env), undefined, input);
 }
 
 async function sessionStatus(id: string): Promise<string> {
   const result = await core.cli(['session', 'list', '--json']);
   return ((JSON.parse(result.stdout) as Session[]).find((s) => s.id === id)?.status.state) ?? 'missing';
+}
+
+async function sessionMsg(id: string): Promise<string | null | undefined> {
+  const result = await core.cli(['session', 'list', '--json']);
+  return (JSON.parse(result.stdout) as Session[]).find((s) => s.id === id)?.status.msg;
 }
 
 async function newSession(args: string[]): Promise<string> {
@@ -76,6 +82,84 @@ describe.runIf(posix)('Claude Code hook commands', () => {
     expect(await sessionStatus(id)).toBe('blocked');
     expect((await core.cli(['session', 'close', id])).code).toBe(0);
     expect(await runHook(core.shim, 'done', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
+  it("keep the agent's message while working or blocked and clear it on done and idle", async () => {
+    const id = await newSession(['--name', 'busy']);
+    const env = { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id };
+    const setMsg = async (): Promise<void> => {
+      expect((await core.cli(['status', 'set', id, 'working', '--msg', 'running the tests'])).code).toBe(0);
+    };
+    await setMsg();
+    // The PostToolUse hook of the very Bash call that set the message.
+    expect(await runHook(core.shim, 'working', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBe('running the tests');
+    expect(await runHook(core.shim, 'blocked', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionStatus(id)).toBe('blocked');
+    expect(await sessionMsg(id)).toBe('running the tests');
+    // The Stop hook: the turn ended.
+    expect(await runHook(core.shim, 'done', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionStatus(id)).toBe('done');
+    expect(await sessionMsg(id)).toBeNull();
+
+    // The SessionEnd hook.
+    await setMsg();
+    expect(await runHook(core.shim, 'idle', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionStatus(id)).toBe('idle');
+    expect(await sessionMsg(id)).toBeNull();
+
+    // A plain status set without --msg clears it, as before.
+    await setMsg();
+    expect((await core.cli(['status', 'set', id, 'working'])).code).toBe(0);
+    expect(await sessionMsg(id)).toBeNull();
+    expect((await core.cli(['session', 'close', id])).code).toBe(0);
+  });
+
+  it('bring the message back after the user opened a blocked session', async () => {
+    const id = await newSession(['--name', 'asking']);
+    const env = { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id };
+    expect((await core.cli(['status', 'set', id, 'working', '--msg', 'editing the parser'])).code).toBe(0);
+    expect(await runHook(core.shim, 'blocked', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+    const client = await MindalClient.connect(core.socket);
+    try {
+      await client.call('session.markSeen', { session: id }); // the user answers the prompt
+    } finally {
+      client.close();
+    }
+    expect(await sessionStatus(id)).toBe('idle');
+    expect(await sessionMsg(id)).toBeNull();
+    expect(await runHook(core.shim, 'working', env)).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionStatus(id)).toBe('working');
+    expect(await sessionMsg(id)).toBe('editing the parser');
+    expect((await core.cli(['session', 'close', id])).code).toBe(0);
+  });
+
+  it('clear the message on a new prompt (UserPromptSubmit) and keep it after a tool (PostToolUse)', async () => {
+    const id = await newSession(['--name', 'turns']);
+    const env = { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id };
+    const hookJson = (event: string) => JSON.stringify({ session_id: '9cb27d19-0cfd-4a2b-8c3d-1234567890ab', hook_event_name: event });
+    expect((await core.cli(['status', 'set', id, 'working', '--msg', 'running the tests'])).code).toBe(0);
+    expect(await runHook(core.shim, 'working', env, hookJson('PostToolUse'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBe('running the tests');
+    // The turn was stopped with Esc (no Stop hook): the next prompt starts without the old message.
+    expect(await runHook(core.shim, 'working', env, hookJson('UserPromptSubmit'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionStatus(id)).toBe('working');
+    expect(await sessionMsg(id)).toBeNull();
+
+    // A message kept aside by the user opening a blocked session (then denying the prompt) is dropped too.
+    expect((await core.cli(['status', 'set', id, 'working', '--msg', 'editing the parser'])).code).toBe(0);
+    expect(await runHook(core.shim, 'blocked', env, hookJson('PermissionRequest'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    const client = await MindalClient.connect(core.socket);
+    try {
+      await client.call('session.markSeen', { session: id });
+    } finally {
+      client.close();
+    }
+    expect(await runHook(core.shim, 'working', env, hookJson('UserPromptSubmit'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBeNull();
+    expect(await runHook(core.shim, 'working', env, hookJson('PostToolUse'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBeNull();
+    expect((await core.cli(['session', 'close', id])).code).toBe(0);
   });
 
   it("ignore a claude started by another claude in the session", async () => {

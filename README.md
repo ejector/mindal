@@ -142,7 +142,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session close <s>` | close a session (its processes are stopped) |
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
-| `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar) |
+| `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
 | `mindal bar clear <s>` | clear a session's bar |
@@ -180,7 +180,8 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
   put in its place that keeps your status line's output and feeds the bar too.
 
 Run it from inside a Mindal session (or with the shim's full path) so the hooks point at the
-right shim. Then `claude` in any Mindal session shows its status in the sidebar.
+right shim. Then `claude` in any Mindal session shows its status in the sidebar. Run it again after
+upgrading Mindal to get the skill file's current pre-approvals (e.g. `mindal status set`).
 
 ### Background sessions
 

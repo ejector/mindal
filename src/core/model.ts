@@ -22,6 +22,7 @@ import {
   type EventName,
   type Session,
   type SessionId,
+  type SessionStatus,
   type SettingsState,
   type Split,
   type SplitId,
@@ -95,6 +96,39 @@ export interface ModelOptions {
 export type EventListener = (message: EventMessage) => void;
 
 const SEEN_RESETS: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
+
+/**
+ * The message a status report leaves (`session.setStatus`). A given `msg` wins (`''` included).
+ * Without one, a plain report (`keepMsg` false) clears it. A hook-style report (`keepMsg` true,
+ * `status set --hook`) keeps the activity going: `idle` clears it (the Claude session ended);
+ * `done` keeps it only from `done` (a move to `done` ends the turn); `working`, `blocked` and
+ * `error` keep the current message, none from `done` (its message is the result of what ended,
+ * e.g. an agent's `done --msg "tests pass"` before one more tool call), or from `idle` bring back
+ * `kept` (the message put aside when the user or an agent answered a `blocked` session, which
+ * leaves it `idle`; a message stored with `idle` is not kept).
+ */
+export function nextStatusMsg(
+  prev: SessionStatus,
+  kept: string | null,
+  state: StatusState,
+  msg: string | undefined,
+  keepMsg: boolean,
+): string | null {
+  if (msg !== undefined) return msg;
+  if (!keepMsg) return null;
+  switch (state) {
+    case 'idle':
+      return null;
+    case 'done':
+      return prev.state === 'done' ? prev.msg : null;
+    default:
+      // A message stored with `idle` (a plain `status set idle --msg`) is no activity to go on;
+      // `kept` exists only while the session is `idle` (`resetSeen`). A `done` message tells what
+      // ended, not what goes on.
+      if (prev.state === 'idle') return kept;
+      return prev.state === 'done' ? null : prev.msg;
+  }
+}
 
 function clone<T>(value: T): T {
   return structuredClone(value);
@@ -266,6 +300,12 @@ export class Model {
   private readonly sessions = new Map<SessionId, Session>();
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
   private readonly reported = new Map<SessionId, StatusState | null>();
+  /**
+   * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
+   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
+   * command line (`dropKeptMsg`) and its close drop it. Never on the wire.
+   */
+  private readonly keptMsg = new Map<SessionId, string>();
   /**
    * The `memo` of each session's last `setBar` (what its drawer keeps between reports, e.g. the
    * last limit windows of `bar report`). Not in the `Session` wire shape, events or `state.json`.
@@ -831,6 +871,7 @@ export class Model {
     for (const child of children) child.parent = s.parent;
     this.sessions.delete(id);
     this.reported.delete(id);
+    this.keptMsg.delete(id);
     this.barMemos.delete(id);
     this.claudeSessions.delete(id);
     this.restoreLines.delete(id);
@@ -880,14 +921,22 @@ export class Model {
   // -------------------------------------------------------------------------------------------
   // Statuses and input lock
 
-  /** `{session, workspace?, state, msg?}`: sets the status and the `reported` value. */
+  /**
+   * `{session, workspace?, state, msg?, keepMsg?}`: sets the status and the `reported` value.
+   * The message follows `nextStatusMsg` (`keepMsg`: a hook's report, which keeps the current or
+   * the kept-aside message); the kept-aside message is dropped.
+   */
   setStatus(params: Params): Session {
     const s = this.findSession(params);
     const state = params?.state;
     if (typeof state !== 'string' || !(STATUS_STATES as readonly string[]).includes(state)) {
       throw new MindalError('invalid_params', `state must be one of: ${STATUS_STATES.join(', ')}`);
     }
-    const msg = optionalString(params, 'msg') ?? null;
+    const keepMsg = params?.keepMsg;
+    if (keepMsg !== undefined && typeof keepMsg !== 'boolean') throw new MindalError('invalid_params', 'keepMsg must be a boolean');
+    const given = optionalString(params, 'msg');
+    const msg = nextStatusMsg(s.status, this.keptMsg.get(s.id) ?? null, state as StatusState, given, keepMsg === true);
+    this.keptMsg.delete(s.id);
     s.status = { state: state as StatusState, msg, at: this.now() };
     this.reported.set(s.id, state as StatusState);
     this.emitEvent('session.status', s);
@@ -912,8 +961,27 @@ export class Model {
     return clone(s);
   }
 
+  /**
+   * The session's command line ended (the shell's own end of the line): its kept-aside message
+   * goes, so a later program (a `claude` started again after one that was killed without its
+   * `idle` hook) never brings it back. The UserPromptSubmit hook clears it too, but only when
+   * `status set --hook` read the hook's JSON in time; without it the CLI sends `keepMsg`, and this
+   * is the fallback.
+   */
+  dropKeptMsg(id: SessionId): void {
+    this.keptMsg.delete(id);
+  }
+
+  /**
+   * `blocked`/`done` → `idle`. A `blocked` session's message is put aside for the next `keepMsg`
+   * report (its turn goes on after the answer); a `done` session's message goes. An entry exists
+   * only while the session is `idle` after such a reset (every `setStatus` drops it), so a
+   * `done` session never has one here. The hooks report one permission prompt twice: the second
+   * `blocked` report brings the kept message back, and its reset puts it aside again.
+   */
   private resetSeen(s: Session): void {
     if (!SEEN_RESETS.has(s.status.state)) return;
+    if (s.status.state === 'blocked' && s.status.msg) this.keptMsg.set(s.id, s.status.msg);
     s.status = { state: 'idle', msg: null, at: this.now() };
     this.emitEvent('session.status', s);
   }
