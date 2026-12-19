@@ -329,7 +329,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // stopped job is still alive, so its line stays.
     const noSuchJob = job === 'foreground' && exitCode === FG_NO_SUCH_JOB_EXIT_CODE;
     // The program that set a kept-aside status message is gone (also when it ended without its
-    // hooks), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
+    // hooks; the fallback for a later `claude` whose UserPromptSubmit hook could not read its JSON
+    // and so sent `keepMsg`), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
     // resumes it, message and all), or the line was `jobs`/`bg` or `fg` for no such job.
     if (!jobStop && job !== 'other' && !noSuchJob) model.dropKeptMsg(id);
     if (!stopping && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);

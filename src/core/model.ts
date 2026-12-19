@@ -102,9 +102,10 @@ const SEEN_RESETS: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
  * Without one, a plain report (`keepMsg` false) clears it. A hook-style report (`keepMsg` true,
  * `status set --hook`) keeps the activity going: `idle` clears it (the Claude session ended);
  * `done` keeps it only from `done` (a move to `done` ends the turn); `working`, `blocked` and
- * `error` keep the current message, or from `idle` bring back `kept` (the message put aside when
- * the user or an agent answered a `blocked` session, which leaves it `idle`; a message stored
- * with `idle` is not kept).
+ * `error` keep the current message, none from `done` (its message is the result of what ended,
+ * e.g. an agent's `done --msg "tests pass"` before one more tool call), or from `idle` bring back
+ * `kept` (the message put aside when the user or an agent answered a `blocked` session, which
+ * leaves it `idle`; a message stored with `idle` is not kept).
  */
 export function nextStatusMsg(
   prev: SessionStatus,
@@ -122,8 +123,10 @@ export function nextStatusMsg(
       return prev.state === 'done' ? prev.msg : null;
     default:
       // A message stored with `idle` (a plain `status set idle --msg`) is no activity to go on;
-      // `kept` exists only while the session is `idle` (`resetSeen`).
-      return prev.state === 'idle' ? kept : prev.msg;
+      // `kept` exists only while the session is `idle` (`resetSeen`). A `done` message tells what
+      // ended, not what goes on.
+      if (prev.state === 'idle') return kept;
+      return prev.state === 'done' ? null : prev.msg;
   }
 }
 
@@ -961,7 +964,9 @@ export class Model {
   /**
    * The session's command line ended (the shell's own end of the line): its kept-aside message
    * goes, so a later program (a `claude` started again after one that was killed without its
-   * `idle` hook) never brings it back.
+   * `idle` hook) never brings it back. The UserPromptSubmit hook clears it too, but only when
+   * `status set --hook` read the hook's JSON in time; without it the CLI sends `keepMsg`, and this
+   * is the fallback.
    */
   dropKeptMsg(id: SessionId): void {
     this.keptMsg.delete(id);

@@ -160,14 +160,17 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   keepMsg?}` follows `nextStatusMsg` in `model.ts`. A given `msg` wins (`''` included). Without
   one, a plain report clears it; a report with the internal boolean `keepMsg` (anything else is
   `invalid_params`; `status set --hook` sends it) gives `null` for `idle`, keeps the message on
-  `done` only from `done`, and for `working`/`blocked`/`error` keeps the current message, or from
-  `idle` brings back the kept-aside one (a message stored with `idle` is not kept). `status set
+  `done` only from `done`, and for `working`/`blocked`/`error` keeps the current message, none
+  from `done` (a `done` message tells what ended), or from `idle` brings back the kept-aside one
+  (a message stored with `idle` is not kept). `status set
   --hook` sends no `keepMsg` for the UserPromptSubmit hook's `working` (its JSON's
   `hook_event_name`): a new prompt starts a new turn, so the message and the kept-aside one go
   (also after a turn stopped with Esc or a denied prompt, which send no Stop hook). Kept aside: the reset of a `blocked` session (by
   `markSeen` or an agent's write/press) moves its message into a private `keptMsg` map; every
   `setStatus`, the shell's own end of the session's command line (`Model.dropKeptMsg`, from the
-  core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one; not
+  core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one, also
+  when the later one's UserPromptSubmit hook could not read its JSON on stdin and so sent
+  `keepMsg`; not
   when the restore line is kept for a live job: a job-control stop, Ctrl+Z, after which `fg`
   resumes the same program, the end of a `jobs`/`bg` line, or `fg %9` for no such job) and
   the session's close drop the entry, so one exists only while the session is `idle` after a

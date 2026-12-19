@@ -471,6 +471,10 @@ describe('status messages', () => {
     expect(nextStatusMsg(working, null, 'done', undefined, true)).toBeNull();
     expect(nextStatusMsg(empty, 'k', 'done', undefined, true)).toBeNull();
     expect(nextStatusMsg(done, null, 'done', undefined, true)).toBe('m');
+    // A done message tells what ended: a working, blocked or error hook report after it shows none.
+    for (const state of ['working', 'blocked', 'error'] as const) {
+      expect(nextStatusMsg(done, null, state, undefined, true)).toBeNull();
+    }
     // A message stored with idle is not kept: idle shows no line, so a hook report does not revive it.
     const idleMsg = { state: 'idle' as const, msg: 'x', at: 0 };
     for (const state of ['working', 'blocked', 'error'] as const) {
@@ -495,12 +499,16 @@ describe('status messages', () => {
     expect(set('working', { msg: 'next step', keepMsg: true })).toBe('next step');
   });
 
-  it('a keepMsg report clears it on done or idle from another state, keeps it on done from done', () => {
+  it('a keepMsg report clears it on done or idle from another state, keeps it on done from done, keeps no done message', () => {
     const { set, hook } = withSession();
     set('working', { msg: 'm' });
     expect(hook('done')).toBeNull();
     set('done', { msg: 'finished' });
     expect(hook('done')).toBe('finished');
+    // An agent's `done --msg` mid-turn, then one more tool call (PostToolUse): no "working: finished".
+    expect(hook('working')).toBeNull();
+    set('done', { msg: 'finished' });
+    expect(hook('blocked')).toBeNull();
     set('working', { msg: 'm' });
     expect(hook('idle')).toBeNull();
     set('idle', { msg: 'x' });

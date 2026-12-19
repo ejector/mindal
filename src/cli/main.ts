@@ -256,30 +256,38 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**
- * Whether the SessionEnd hook's JSON says `/clear` ended the Claude session (`reason: "clear"`):
- * the same Claude goes on, so its bar stays. Empty or invalid input does not.
+ * A hook's JSON object: `input` parsed when it is a string (the hook's stdin), else taken as
+ * already parsed; undefined when it is not a JSON object. `status set --hook` parses its stdin
+ * once (PostToolUse's JSON holds the tool's whole response) and hands the result to every check.
  */
-export function sessionEndKeepsBar(input: string): boolean {
-  try {
-    const value: unknown = JSON.parse(input);
-    return isObject(value) && value.reason === 'clear';
-  } catch {
-    return false;
+export function hookObject(input: string | unknown): Record<string, unknown> | undefined {
+  let value: unknown = input;
+  if (typeof input === 'string') {
+    try {
+      value = JSON.parse(input);
+    } catch {
+      return undefined;
+    }
   }
+  return isObject(value) ? value : undefined;
 }
 
 /**
- * Whether the hook's JSON is the UserPromptSubmit hook's (`hook_event_name`): a new prompt starts
- * a new turn, so its `working` report keeps no message from the last one. Empty or invalid input
- * is not.
+ * Whether the SessionEnd hook's JSON (its text, or the object `hookObject` gave) says `/clear`
+ * ended the Claude session (`reason: "clear"`): the same Claude goes on, so its bar stays. Empty
+ * or invalid input does not.
  */
-export function isPromptSubmit(input: string): boolean {
-  try {
-    const value: unknown = JSON.parse(input);
-    return isObject(value) && value.hook_event_name === 'UserPromptSubmit';
-  } catch {
-    return false;
-  }
+export function sessionEndKeepsBar(input: string | unknown): boolean {
+  return hookObject(input)?.reason === 'clear';
+}
+
+/**
+ * Whether the hook's JSON (its text, or the object `hookObject` gave) is the UserPromptSubmit
+ * hook's (`hook_event_name`): a new prompt starts a new turn, so its `working` report keeps no
+ * message from the last one. Empty or invalid input is not.
+ */
+export function isPromptSubmit(input: string | unknown): boolean {
+  return hookObject(input)?.hook_event_name === 'UserPromptSubmit';
 }
 
 /**
@@ -641,7 +649,8 @@ export const COMMANDS: Command[] = [
     summary: "Set a session's status (shown in the sidebar)",
     details: [
       `States: ${STATUS_STATES.join(', ')}.`,
-      '--hook is for Claude Code hooks (`mindal setup claude` installs them). The hook\'s JSON is',
+      '--hook is meant only for hook commands (`mindal setup claude` installs them): it reads',
+      'stdin, so elsewhere it may consume input meant for the next command. The hook\'s JSON is',
       `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s`,
       'background supervisor (CLAUDE_JOB_DIR set), for `idle` or for `working` without --msg; the',
       'Claude session id in it decides where the status goes:',
@@ -657,8 +666,9 @@ export const COMMANDS: Command[] = [
       'The message (--msg) shows as a dim line under the session\'s name in the sidebar (none for',
       'idle) and in `session list`. A status set without --msg (or with --msg \'\') clears it, and',
       'so does the user opening a done session or an agent writing into it. A --hook report',
-      'without --msg keeps it while the session goes on working, gets blocked or reports an error,',
-      'and clears it on done from another state (the turn ended) and on idle. The user opening a',
+      'without --msg keeps it while the session goes on working, gets blocked or reports an error',
+      '(not a done session\'s message, which tells what ended), and clears it on done from another',
+      'state (the turn ended) and on idle. The user opening a',
       'blocked session (or an agent writing into it) hides it and keeps it aside: the next working,',
       'blocked or error --hook report without --msg shows it again. The UserPromptSubmit hook\'s',
       '`working --hook` (its JSON\'s "hook_event_name") starts a new turn: it clears the message and',
@@ -686,7 +696,8 @@ export const COMMANDS: Command[] = [
       // without --msg (UserPromptSubmit starts a new turn). Any other hook waits for nothing.
       const needsInput =
         !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle' || (ctx.args.state === 'working' && msg === undefined);
-      const input = needsInput ? await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS) : '';
+      // Parsed once: PostToolUse's JSON holds the tool's whole response.
+      const input = needsInput ? hookObject(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS)) : undefined;
       const routed = await routeReport(
         { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
         { env: ctx.env, call: ctx.call },
