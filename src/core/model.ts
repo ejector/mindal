@@ -925,11 +925,11 @@ export class Model {
 
   /**
    * `{session, splitOf, workspace?}`: joins an open session into the split of `splitOf` (a
-   * session of the same workspace, by ID or name; names resolved in `workspace`), right after it,
-   * or into a new split of the two when `splitOf` is in none; the widths of that split become
-   * equal. A session in another split leaves it first (the others share its width in
-   * proportion, a split left with one session ends): only the session moves, two splits are
-   * never merged. Nothing changes, and nothing is sent, when it is already in that split. The
+   * session of the same workspace, by ID or name; names resolved in the joined session's
+   * workspace), right after it, or into a new split of the two when `splitOf` is in none; the
+   * widths of that split become equal. A session in another split leaves it first (the others
+   * share its width in proportion, a split left with one session ends): only the session moves,
+   * two splits are never merged. Nothing changes, and nothing is sent, when it is already in that split. The
    * same session for both, or a session of another workspace, is `invalid_params`. Only splits
    * change: the sidebar's order, the tree, owners and locks stay. Emits `session.updated` for
    * every session whose split fields changed, then `workspace.updated`. Returns the session.

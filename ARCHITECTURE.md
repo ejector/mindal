@@ -219,7 +219,7 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   brings the kept message back and its reset puts it aside again. The kept message is never on the
   wire (`session.status`, `session.list`, `--json`) nor saved.
 - Operations: `workspace.list|create|rename|move|close`,
-  `session.list|get|create|rename|move|close|fold|unsplit|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
+  `session.list|get|create|rename|move|close|fold|unsplit|join|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
   `split.resize`, `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
   `session.status`, `session.bar`, `workspaces.reordered` (`{order: WorkspaceId[]}`, the full

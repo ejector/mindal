@@ -263,12 +263,12 @@ describe('joinSession', () => {
     const b = session('b');
     session('d', { splitOf: b.id });
     session('e', { splitOf: 'd', workspace: 'w' });
-    model.resizeSplit({ split: model.getSession(b.id)!.split!, sizes: [2, 1, 1] });
+    model.resizeSplit({ split: model.getSession(b.id)!.split!, sizes: [1, 2, 1] });
     sent();
     model.joinSession({ session: b.id, splitOf: c.id });
     expect(splits()).toEqual([
       { sessions: ['a', 'c', 'b'], sizes: [0.333, 0.333, 0.333] },
-      { sessions: ['d', 'e'], sizes: [0.5, 0.5] },
+      { sessions: ['d', 'e'], sizes: [0.667, 0.333] },
     ]);
     expect(places()).toBe('a:1 c:2 b:3 d:1 e:2');
     expect(sent()).toEqual(['session.updated b', 'session.updated d', 'session.updated e', 'workspace.updated']);
