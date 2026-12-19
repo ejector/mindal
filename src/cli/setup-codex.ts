@@ -14,12 +14,13 @@
 //   `setup claude`'s (`hookCommand`), silent and always exit 0, a no-op outside a Mindal session.
 // - Codex runs a new or changed hook only after the user trusts it (`/hooks` in Codex: "N hooks
 //   need review before they can run"). It keeps the trust in `config.toml` keyed by the hook's
-//   file, event, group index and handler index, with a hash of the hook. So Mindal's handlers are
-//   rewritten in place (another shim path or state), a missing one is appended at the end of its
-//   event, and nothing else moves; Mindal never writes the trust itself.
+//   file, event, group index and handler index, with a hash of the hook. So Mindal's handlers
+//   (duplicates too) are rewritten in place (another shim path or state), a missing one is
+//   appended at the end of its event, and nothing moves; Mindal never writes the trust itself.
 // - `notify` (one program for the whole config, only at the end of a turn) is not used, and
 //   `config.toml` is never written (Codex rewrites it itself): it is read only to note inline
-//   `[[hooks.<Event>]]` tables, which make Codex warn that it loads hooks from both files.
+//   hooks (`[[hooks.<Event>]]`, a `[hooks]` table's event keys, `hooks.<Event> = …`), which make
+//   Codex warn that it loads hooks from both files.
 // - Hooks that Codex runs in its shared background app-server run outside Mindal's process tree,
 //   where `status set --hook` reports nothing.
 // Everything else in `hooks.json` is kept; the file is written atomically (through a symlink to
@@ -51,8 +52,34 @@ export const CODEX_HOOKS: readonly CodexHookSpec[] = [
 
 const BACKUP_SUFFIX = '.mindal-backup';
 
-/** An inline hook table in `config.toml`, such as `[[hooks.Stop]]` (not `[hooks.state]`). */
-const INLINE_HOOKS = /^\s*\[\[\s*hooks\.[A-Za-z]+\s*\]\]/m;
+/** An event name, bare or quoted; group 1 or 2 holds it. */
+const EVENT = String.raw`(?:"([A-Za-z]+)"|([A-Za-z]+))`;
+const ARRAY_TABLE = new RegExp(String.raw`^\[\[\s*hooks\s*\.\s*${EVENT}`);
+const HOOKS_TABLE = /^\[\s*hooks\s*\]/;
+const TABLE_KEY = new RegExp(String.raw`^${EVENT}\s*[.=]`);
+const DOTTED_KEY = new RegExp(String.raw`^hooks\s*\.\s*${EVENT}\s*[.=]`);
+
+/**
+ * Whether `config.toml` has hooks of its own: `[[hooks.Stop]]`, an event key in a `[hooks]`
+ * table, or a top-level `hooks.Stop = …`, with bare or quoted event names. Codex's trust
+ * (`[hooks.state]`, `[hooks.state."…"]`, `state` in `[hooks]`) does not count. A line scan, not a
+ * TOML parser.
+ */
+export function hasInlineHooks(toml: string): boolean {
+  let table: 'top' | 'hooks' | 'other' = 'top';
+  const event = (match: RegExpExecArray | null): boolean => match !== null && (match[1] ?? match[2]) !== 'state';
+  for (const raw of toml.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      if (event(ARRAY_TABLE.exec(line))) return true;
+      table = HOOKS_TABLE.test(line) ? 'hooks' : 'other';
+    } else if (table === 'hooks' ? event(TABLE_KEY.exec(line)) : table === 'top' && event(DOTTED_KEY.exec(line))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Codex's home folder: `CODEX_HOME` (resolved against `cwd`, default the process's folder, read
@@ -66,16 +93,16 @@ export function codexHome(env: EnvVars = process.env, cwd?: string, platform: No
 /** What `mergeCodexHooks` did. */
 export interface CodexMerge {
   file: Record<string, unknown>;
-  /** Events whose Mindal handler was added or rewritten: Codex asks to trust these again. */
+  /** Mindal handlers added or rewritten: Codex asks to trust these again. */
   review: number;
 }
 
 /**
- * `file` (the parsed `hooks.json`) with Mindal's hooks merged in. Per event: the first Mindal
- * handler is rewritten in place when it differs (same group, same index), later ones are removed
- * (with a group they leave empty), and a missing one is appended as a group without a matcher at
- * the end of the event's list. Everything else stays where it was. Returns a new object; throws
- * `SettingsError` for a shape it cannot merge.
+ * `file` (the parsed `hooks.json`) with Mindal's hooks merged in. Per event: every Mindal handler
+ * (the first and any duplicates alike) is rewritten in place when it differs (same group, same
+ * index), so no group or handler moves; when the event has none, one is appended as a group
+ * without a matcher at the end of the event's list. Everything else stays where it was. Returns
+ * a new object; throws `SettingsError` for a shape it cannot merge.
  */
 export function mergeCodexHooks(file: Record<string, unknown>, shim: string): CodexMerge {
   const hooks = file.hooks ?? {};
@@ -88,34 +115,20 @@ export function mergeCodexHooks(file: Record<string, unknown>, shim: string): Co
     if (!Array.isArray(groups)) throw new SettingsError(`"hooks.${spec.event}" in hooks.json is not a list`);
     const command = hookCommand(shim, spec.state);
     let found = false;
-    const kept: unknown[] = [];
-    for (const group of groups) {
-      if (!isObject(group) || !Array.isArray(group.hooks)) {
-        kept.push(group);
-        continue;
-      }
+    const kept = groups.map((group: unknown) => {
+      if (!isObject(group) || !Array.isArray(group.hooks)) return group;
       let touched = false;
-      const handlers: unknown[] = [];
-      for (const handler of group.hooks) {
-        if (!isMindalHandler(handler)) {
-          handlers.push(handler);
-        } else if (found) {
-          touched = true; // a duplicate
-        } else {
-          found = true;
-          const current = handler as Record<string, unknown>;
-          if (current.type === 'command' && current.command === command && current.timeout === spec.timeout) {
-            handlers.push(handler);
-          } else {
-            handlers.push({ ...current, type: 'command', command, timeout: spec.timeout });
-            touched = true;
-            review++;
-          }
-        }
-      }
-      if (!touched) kept.push(group);
-      else if (handlers.length > 0) kept.push({ ...group, hooks: handlers });
-    }
+      const handlers = group.hooks.map((handler: unknown) => {
+        if (!isMindalHandler(handler)) return handler;
+        found = true;
+        const current = handler as Record<string, unknown>;
+        if (current.type === 'command' && current.command === command && current.timeout === spec.timeout) return handler;
+        touched = true;
+        review++;
+        return { ...current, type: 'command', command, timeout: spec.timeout };
+      });
+      return touched ? { ...group, hooks: handlers } : group;
+    });
     if (!found) {
       kept.push({ hooks: [{ type: 'command', command, timeout: spec.timeout }] });
       review++;
@@ -200,7 +213,7 @@ export async function setupCodex(options: SetupCodexOptions = {}): Promise<Setup
 
   // config.toml is only read, for the note; Codex owns it.
   const configPath = join(home, 'config.toml');
-  const inlineHooks = INLINE_HOOKS.test(readIfExists(configPath) ?? '');
+  const inlineHooks = hasInlineHooks(readIfExists(configPath) ?? '');
 
   const count = merge.review;
   const lines = changed

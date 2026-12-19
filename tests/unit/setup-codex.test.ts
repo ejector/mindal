@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { hookCommand, SettingsError } from '../../src/cli/setup-claude';
-import { CODEX_HOOKS, codexHome, mergeCodexHooks, setupCodex } from '../../src/cli/setup-codex';
+import { CODEX_HOOKS, codexHome, hasInlineHooks, mergeCodexHooks, setupCodex } from '../../src/cli/setup-codex';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-setup-codex-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -93,14 +93,14 @@ describe('mergeCodexHooks', () => {
     expect(Object.keys(merged.hooks).slice(0, 4)).toEqual(['Stop', 'PreToolUse', 'SessionStart', 'Custom']);
   });
 
-  it("rewrites another shim's or a wrong state's handler in place and removes duplicates", () => {
+  it("rewrites another shim's or a wrong state's handler and its duplicates in place, moving nothing", () => {
     const own = { type: 'command', command: 'say done' };
     const input = {
       hooks: {
         Stop: [
           { hooks: [own, { type: 'command', command: hookCommand('/old/bin/mindal', 'done'), timeout: 10, statusMessage: 'Mindal' }] },
           { hooks: [{ type: 'command', command: hookCommand(SHIM, 'done'), timeout: 10 }] },
-          { hooks: [own, { type: 'command', command: hookCommand(SHIM, 'done') }] },
+          { hooks: [own, { type: 'command', command: hookCommand(SHIM, 'done') }, own] },
           { matcher: 'm', hooks: [own] },
         ],
         PermissionRequest: [{ matcher: 'Bash', hooks: [own, { type: 'command', command: hookCommand(SHIM, 'working'), timeout: 10 }] }],
@@ -109,26 +109,30 @@ describe('mergeCodexHooks', () => {
     };
     const { file, review } = mergeCodexHooks(input, SHIM);
     const merged = file as HooksFile;
-    // The first Mindal handler keeps its group and index (and its other fields); the duplicate
-    // groups go, a group with the user's handler keeps that one.
+    // Every Mindal handler keeps its group and index (and its other fields), duplicates too, so
+    // every group and the user's handlers stay at their indexes.
     expect(merged.hooks.Stop).toEqual([
       { hooks: [own, { ...mindal('done'), statusMessage: 'Mindal' }] },
-      { hooks: [own] },
+      { hooks: [mindal('done')] },
+      { hooks: [own, mindal('done'), own] },
       { matcher: 'm', hooks: [own] },
     ]);
     expect(merged.hooks.PermissionRequest).toEqual([{ matcher: 'Bash', hooks: [own, mindal('blocked')] }]);
     expect(merged.hooks.Interrupt).toEqual([{ hooks: [mindal('idle', 3)] }]);
-    // Stop, PermissionRequest and Interrupt rewritten; four events added.
-    expect(review).toBe(7);
-    expect(mergeCodexHooks(merged, SHIM).file).toEqual(merged);
+    // Rewritten: two Stop handlers, PermissionRequest and Interrupt; four events added.
+    expect(review).toBe(8);
+    expect(mergeCodexHooks(merged, SHIM)).toEqual({ file: merged, review: 0 });
   });
 
-  it('counts only the handlers Codex has to trust again', () => {
+  it('counts every Mindal handler Codex has to trust again', () => {
     const merged = mergeCodexHooks({}, SHIM).file as HooksFile;
     const moved = mergeCodexHooks(merged, '/new/bin/mindal');
     expect(moved.review).toBe(7);
     const partial = { hooks: { ...merged.hooks, Stop: [{ hooks: [mindal('done'), mindal('done')] }] } };
-    expect(mergeCodexHooks(partial, SHIM)).toEqual({ file: merged, review: 0 });
+    expect(mergeCodexHooks(partial, SHIM)).toEqual({ file: partial, review: 0 });
+    const both = mergeCodexHooks(partial, '/new/bin/mindal');
+    expect(both.review).toBe(8);
+    expect((both.file as HooksFile).hooks.Stop).toEqual([{ hooks: [mindal('done', 10, '/new/bin/mindal'), mindal('done', 10, '/new/bin/mindal')] }]);
   });
 
   it('leaves Mindal handlers in events it does not install alone', () => {
@@ -142,6 +146,32 @@ describe('mergeCodexHooks', () => {
     expect(() => mergeCodexHooks({ hooks: [] }, SHIM)).toThrow(SettingsError);
     expect(() => mergeCodexHooks({ hooks: 'x' }, SHIM)).toThrow(SettingsError);
     expect(() => mergeCodexHooks({ hooks: { Stop: {} } }, SHIM)).toThrow(/"hooks\.Stop" in hooks\.json is not a list/);
+  });
+});
+
+describe('hasInlineHooks', () => {
+  const trust = '[hooks.state."/h/hooks.json:stop:0:0"]\ntrusted_hash = "sha256:1"\n';
+  it.each([
+    ['an array of tables', '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = "x"\n'],
+    ['an array of tables, quoted and spaced', '  [[ hooks . "Stop" ]]\n'],
+    ['an event key of a [hooks] table', 'model = "m"\n[hooks]\nStop = [{ hooks = [{ type = "command", command = "x" }] }]\n'],
+    ['a quoted event key of a [hooks] table', '[hooks]\nstate = {}\n"PreToolUse" = []\n'],
+    ['a top-level dotted key', 'model = "m"\nhooks.Stop = [{ hooks = [] }]\n'],
+    ['a quoted top-level dotted key', 'hooks."Stop" = []\n'],
+    ['after the trust tables', `${trust}[[hooks.Stop]]\n`],
+  ])('finds %s', (_name, toml) => {
+    expect(hasInlineHooks(toml)).toBe(true);
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['the trust tables alone', `notify = ["x"]\n${trust}[hooks.state]\n`],
+    ['state in a [hooks] table', '[hooks]\nstate = {}\nstate."/h:stop:0:0" = { trusted_hash = "x" }\n'],
+    ['a top-level dotted state key', 'hooks.state."/h:stop:0:0".trusted_hash = "x"\n'],
+    ['an event key in another table', '[hooks]\n[profiles.a]\nStop = 1\n[tui]\nhooks.Stop = 1\n'],
+    ['comments', '# [[hooks.Stop]]\n# hooks.Stop = []\n'],
+  ])('ignores %s', (_name, toml) => {
+    expect(hasInlineHooks(toml)).toBe(false);
   });
 });
 
