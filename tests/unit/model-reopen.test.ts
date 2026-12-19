@@ -1,6 +1,6 @@
 // The Model's list of recently closed sessions and the reopen (`closeSession`, `closedEntry`,
 // `reopenSession`).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_CLOSED_PER_KIND, Model } from '../../src/core/model';
 import { MindalError, type ErrorCode, type EventMessage, type SessionId } from '../../src/core/protocol';
 
@@ -106,6 +106,29 @@ describe('recording closes', () => {
     model.closeSession({ session: ids[1], by: 'window' });
     model.closeSession({ session: ids[2] });
     expect(model.exportState().closed!.map((e) => e.by)).toEqual(['agent', 'agent', 'window']);
+  });
+
+  it('a reopenLine that throws still closes the session and records the entry with no line', () => {
+    const errors: unknown[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => void errors.push(args));
+    try {
+      const model = new Model({
+        defaultCwd: '/home/u',
+        reopenLine: () => {
+          throw new Error('bad line');
+        },
+      });
+      const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+      const a = model.createSession({ workspace: ws.id, name: 'a' }).id;
+      model.setRestoreLine(a, { line: 'claude', cwd: '/w' });
+      model.closeSession({ session: a });
+      expect(model.getSession(a)).toBeUndefined();
+      expect(model.isListedClosed(a)).toBe(true);
+      expect(model.closedEntry({ session: a }).sessions[0]).not.toHaveProperty('restoreLine');
+      expect(errors).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('leaves out a restore line and Claude id still the ones load read', () => {

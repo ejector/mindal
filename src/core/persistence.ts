@@ -183,9 +183,9 @@ function parseSession(value: unknown, index: number): SavedSession {
  * is not `window` / `agent`, its `at` is not a number, its `sessions` is empty or holds a session
  * that `parseSession` refuses, a `prev` / `next` / `movedChildren` that is not a session ID (list),
  * sessions of different workspaces or of a workspace the state does not have, an ID that is live or
- * already listed, a top session whose parent is in the entry, or an inner session whose parent is
- * not a session of the entry. Inner sessions are put in tree order after the top; each kind keeps
- * its first (newest) `MAX_CLOSED_PER_KIND` entries.
+ * already listed, a top session whose parent is in the entry, or an inner session listed before its
+ * parent or whose parent is not in the entry. Inner sessions are put in tree order after the top;
+ * each kind keeps its first (newest) `MAX_CLOSED_PER_KIND` entries.
  */
 function parseClosed(value: unknown, workspaceIds: ReadonlySet<string>, liveIds: ReadonlySet<string>): ClosedEntry[] {
   if (!Array.isArray(value)) return [];

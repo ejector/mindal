@@ -964,7 +964,7 @@ export class Model {
    * The entry a close of the live session `s` records: with helpers, its block (it and its
    * descendants in tree order), else the session alone with its children's IDs (they move up a
    * level) as `movedChildren`; the top's `prev` / `next` are its siblings before and after it.
-   * The line is `reopenLine`'s when given, else the restore line. A restore line or Claude id
+   * The line is `reopenLine`'s when given (none when it throws), else the restore line. A restore line or Claude id
    * still the one `load` read (`isLoaded`: nothing ran since the restart) stays out: no program of
    * this run is behind it.
    */
@@ -976,7 +976,7 @@ export class Model {
     const movedChildren = withHelpers ? [] : ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.id);
     const sessions = ids.map((id, i): ClosedSession => {
       const saved = this.savedSession(clone(this.sessions.get(id)!));
-      const reopen = this.reopenLine?.(id);
+      const reopen = this.reopenLineOf(id);
       const line = this.reopenLine ? (reopen?.line ?? null) : this.isLoaded(id, 'line') ? null : (saved.restoreLine ?? null);
       if (line) saved.restoreLine = { line: line.line, cwd: line.cwd };
       else delete saved.restoreLine;
@@ -991,6 +991,19 @@ export class Model {
       };
     });
     return { by, at: this.now(), sessions };
+  }
+
+  /**
+   * `reopenLine`'s answer for `id`; an error it throws is reported and counts as no line, so a
+   * close never fails on the line a reopen would type.
+   */
+  private reopenLineOf(id: SessionId): ReopenLine | null | undefined {
+    try {
+      return this.reopenLine?.(id);
+    } catch (error) {
+      console.error(`Model: the reopen line of ${id} failed:`, error);
+      return null;
+    }
   }
 
   /** Keeps the newest `MAX_CLOSED_PER_KIND` entries of each kind; returns the dropped ones. */
