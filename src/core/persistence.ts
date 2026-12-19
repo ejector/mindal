@@ -7,7 +7,17 @@ import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isClaudeSessionId } from './claude-id';
 import { isId } from './ids';
 import { localTimeParts } from './local-time';
-import { nameProblem, treeOrder, type ModelState, type RestoreLine, type SavedSession } from './model';
+import {
+  MAX_CLOSED_PER_KIND,
+  nameProblem,
+  treeOrder,
+  type ClosedBy,
+  type ClosedEntry,
+  type ClosedSession,
+  type ModelState,
+  type RestoreLine,
+  type SavedSession,
+} from './model';
 import { equalSizes, isObject, normalizeSizes, type Split, type Workspace } from './protocol';
 
 export const STATE_FILE = 'state.json';
@@ -168,6 +178,67 @@ function parseSession(value: unknown, index: number): SavedSession {
 }
 
 /**
+ * The saved list of recently closed sessions (it came after 0.2.0: empty when absent or not an
+ * array). Lenient: an entry that is not valid is dropped, never making the file corrupt: its `by`
+ * is not `window` / `agent`, its `at` is not a number, its `sessions` is empty or holds a session
+ * that `parseSession` refuses, a `prev` / `next` / `movedChildren` that is not a session ID (list),
+ * sessions of different workspaces or of a workspace the state does not have, an ID that is live or
+ * already listed, a top session whose parent is in the entry, or an inner session whose parent is
+ * not a session of the entry. Inner sessions are put in tree order after the top; each kind keeps
+ * its first (newest) `MAX_CLOSED_PER_KIND` entries.
+ */
+function parseClosed(value: unknown, workspaceIds: ReadonlySet<string>, liveIds: ReadonlySet<string>): ClosedEntry[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const counts: Record<ClosedBy, number> = { window: 0, agent: 0 };
+  const entries: ClosedEntry[] = [];
+  for (const v of value) {
+    let entry: ClosedEntry;
+    try {
+      entry = parseClosedEntry(v, workspaceIds);
+    } catch (error) {
+      if (error instanceof InvalidState) continue;
+      throw error;
+    }
+    const ids = entry.sessions.map((s) => s.id);
+    if (ids.some((id) => liveIds.has(id) || seen.has(id))) continue;
+    if (++counts[entry.by] > MAX_CLOSED_PER_KIND) continue;
+    for (const id of ids) seen.add(id);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function parseClosedEntry(value: unknown, workspaceIds: ReadonlySet<string>): ClosedEntry {
+  check(isObject(value), 'closed entry is not an object');
+  const { by, at, sessions } = value;
+  check(by === 'window' || by === 'agent', 'closed entry: by is invalid');
+  check(typeof at === 'number' && Number.isFinite(at), 'closed entry: at is invalid');
+  check(Array.isArray(sessions) && sessions.length > 0, 'closed entry: sessions is invalid');
+  const parsed = sessions.map((s, i): ClosedSession => {
+    const saved = parseSession(s, i);
+    const v = s as Record<string, unknown>;
+    const ref = (x: unknown): x is string | null | undefined => x === undefined || x === null || isSessionId(x);
+    check(ref(v.prev) && ref(v.next), `closed session ${saved.id}: prev or next is invalid`);
+    check(v.movedChildren === undefined || (Array.isArray(v.movedChildren) && v.movedChildren.every(isSessionId)), `closed session ${saved.id}: movedChildren is invalid`);
+    return { ...saved, prev: v.prev ?? null, next: v.next ?? null, movedChildren: [...((v.movedChildren as string[] | undefined) ?? [])] };
+  });
+  const top = parsed[0]!;
+  check(workspaceIds.has(top.workspace), `closed session ${top.id}: unknown workspace`);
+  const ids = new Set<string>();
+  for (const [i, s] of parsed.entries()) {
+    check(s.workspace === top.workspace, `closed session ${s.id}: another workspace`);
+    check(!ids.has(s.id), `closed session ${s.id} is listed twice`);
+    if (i === 0) check(s.parent === null || !parsed.some((x) => x.id === s.parent), `closed session ${s.id}: parent in its entry`);
+    else check(s.parent !== null && ids.has(s.parent), `closed session ${s.id}: parent outside its entry`);
+    ids.add(s.id);
+  }
+  const byId = new Map(parsed.map((s) => [s.id, s]));
+  const order = treeOrder([...ids], (id) => (id === top.id ? null : byId.get(id)!.parent));
+  return { by, at, sessions: order.map((id) => byId.get(id)!) };
+}
+
+/**
  * Checks a parsed `state.json` and returns the model state; throws (with the reason) when its
  * shape is wrong, it breaks a rule the Model keeps (ID shapes, names, absolute cwds, session
  * names unique per workspace) or it is inconsistent (sessions and workspaces must reference
@@ -176,6 +247,7 @@ function parseSession(value: unknown, index: number): SavedSession {
  * workspace's list is then put in pre-order (each session followed by its descendants). Splits
  * naming missing, foreign or repeated sessions lose them, and are dropped when fewer than 2 are
  * left (see `checkSplits`); ended split IDs (`retiredSplitIds`) that are not `sp_` IDs are dropped.
+ * The list of closed sessions is read leniently (`parseClosed`).
  */
 export function parseSavedState(value: unknown): ModelState {
   check(isObject(value), 'the state is not an object');
@@ -228,6 +300,13 @@ export function parseSavedState(value: unknown): ModelState {
   const state: ModelState = { workspaces, sessions: ordered, retiredIds: [...((retiredIds as string[] | undefined) ?? [])] };
   const retiredSplitIds = Array.isArray(value.retiredSplitIds) ? value.retiredSplitIds.filter((id) => isString(id) && isId('sp', id)) : [];
   if (retiredSplitIds.length > 0) state.retiredSplitIds = retiredSplitIds as string[];
+  const closed = parseClosed(value.closed, new Set(wsById.keys()), new Set(sessionById.keys()));
+  if (closed.length > 0) {
+    state.closed = closed;
+    // A closed ID stays retired; a file written by hand may miss it there.
+    const retired = new Set(state.retiredIds);
+    for (const entry of closed) for (const s of entry.sessions) if (!retired.has(s.id)) state.retiredIds.push(s.id);
+  }
   return state;
 }
 

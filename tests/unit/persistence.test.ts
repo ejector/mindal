@@ -370,6 +370,93 @@ describe('Persistence restore lines', () => {
   });
 });
 
+describe('Persistence closed sessions', () => {
+  /** A state with two entries: `a` closed with its helper `a1` from the window, then `b` by an agent. */
+  function closedState() {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 7 });
+    const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
+    const a = model.createSession({ workspace: ws.id, name: 'a' }).id;
+    const a1 = model.createSession({ workspace: ws.id, name: 'a1', parent: a }).id;
+    const b = model.createSession({ workspace: ws.id, name: 'b' }).id;
+    const live = model.createSession({ workspace: ws.id, name: 'live' }).id;
+    model.setRestoreLine(b, { line: 'claude', cwd: '/w' });
+    model.setClaudeSession(b, '11111111-2222-4333-8444-555555555555');
+    model.closeSession({ session: a, withHelpers: true, by: 'window' });
+    model.closeSession({ session: b });
+    return { state: model.exportState(), ws: ws.id, a, a1, b, live };
+  }
+
+  it('saves the list and reads it back; a file without it loads with an empty list', () => {
+    const { state, a, a1, b, live } = closedState();
+    const { persistence } = makePersistence(() => state);
+    persistence.saveNow();
+    const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
+    expect(raw.closed.map((e: { by: string; sessions: { id: string }[] }) => [e.by, e.sessions.map((s) => s.id)])).toEqual([
+      ['agent', [b]],
+      ['window', [a, a1]],
+    ]);
+    expect(raw.closed[0].sessions[0]).toMatchObject({ restoreLine: { line: 'claude', cwd: '/w' }, prev: null, next: live, movedChildren: [] });
+    expect(persistence.load()).toEqual({ kind: 'loaded', state });
+    const { closed: _closed, ...without } = raw;
+    const parsed = parseSavedState(without);
+    expect(parsed).not.toHaveProperty('closed');
+    expect(parsed.retiredIds).toEqual(state.retiredIds);
+  });
+
+  it('drops an invalid entry without making the file corrupt', () => {
+    const { state, ws, a, b, live } = closedState();
+    const [agent, window] = state.closed!;
+    const top = window!.sessions[0]!;
+    const inner = window!.sessions[1]!;
+    const bad: unknown[] = [
+      'x',
+      { ...agent, by: 'someone' },
+      { ...agent, at: 'now' },
+      { ...agent, sessions: [] },
+      { ...agent, sessions: 'x' },
+      { ...agent, sessions: [{ ...agent!.sessions[0], mode: 'weird' }] },
+      { ...agent, sessions: [{ ...agent!.sessions[0], prev: '../x' }] },
+      { ...agent, sessions: [{ ...agent!.sessions[0], movedChildren: ['../x'] }] },
+      { ...agent, sessions: [{ ...agent!.sessions[0], workspace: 'ws_zzzz' }] },
+      // A live ID, or one listed twice.
+      { ...agent, sessions: [{ ...agent!.sessions[0], id: live }] },
+      { ...agent, sessions: [{ ...agent!.sessions[0], id: a }] },
+      // An inner session whose parent is not in its entry, a top whose parent is.
+      { ...window, sessions: [top, { ...inner, parent: b }] },
+      { ...window, sessions: [{ ...top, parent: inner.id }, inner] },
+      { ...window, sessions: [top, { ...inner, workspace: 'ws_zzzz' }] },
+    ];
+    const raw = { version: 1, ...state, closed: [window, ...bad] };
+    const parsed = parseSavedState(raw);
+    expect(parsed.closed).toEqual([window]);
+    expect(parsed.workspaces.map((w) => w.id)).toEqual([ws]);
+    // Not an array: an empty list.
+    expect(parseSavedState({ version: 1, ...state, closed: { x: 1 } })).not.toHaveProperty('closed');
+  });
+
+  it('puts inner sessions in tree order, keeps the newest entries of each kind and retires listed IDs', () => {
+    const { state, a, a1 } = closedState();
+    const window = state.closed![1]!;
+    const entries = [];
+    for (let i = 0; i < 22; i++) {
+      const id = `s_x${String(i).padStart(3, '0')}`;
+      entries.push({ by: 'agent', at: i, sessions: [{ ...state.closed![0]!.sessions[0]!, id }] });
+    }
+    const raw = {
+      version: 1,
+      ...state,
+      retiredIds: [],
+      closed: [{ ...window, sessions: [window.sessions[0], { ...window.sessions[1], prev: undefined, movedChildren: undefined }] }, ...entries],
+    };
+    const parsed = parseSavedState(raw);
+    expect(parsed.closed!.map((e) => e.by)).toEqual(['window', ...Array(20).fill('agent')]);
+    expect(parsed.closed![0]!.sessions.map((s) => s.id)).toEqual([a, a1]);
+    expect(parsed.closed![0]!.sessions[1]).toMatchObject({ prev: null, next: null, movedChildren: [] });
+    expect(parsed.retiredIds).toEqual(expect.arrayContaining([a, a1, 's_x000', 's_x019']));
+    expect(parsed.retiredIds).not.toContain('s_x020');
+  });
+});
+
 describe('Persistence history snapshots', () => {
   it('saves, loads, deletes and prunes snapshots', async () => {
     const { persistence } = makePersistence();

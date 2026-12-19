@@ -517,7 +517,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (loaded.kind === 'loaded') {
       const restored = restoreState(loaded.state);
       model.load(restored.state);
-      persistence.pruneSnapshots(restored.state.sessions.map((s) => s.id));
+      // The listed closed sessions keep their history for a reopen.
+      const closedIds = (restored.state.closed ?? []).flatMap((entry) => entry.sessions.map((s) => s.id));
+      persistence.pruneSnapshots([...restored.state.sessions.map((s) => s.id), ...closedIds]);
       const separator = `\x1b[0m\r\n${restartSeparator(now())}\r\n`;
       for (const s of restored.state.sessions) {
         const prelude = (persistence.loadSnapshot(s.id) ?? '') + separator;

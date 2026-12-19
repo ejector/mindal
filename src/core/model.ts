@@ -54,6 +54,35 @@ export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlac
   claudeSession?: string;
 };
 
+/**
+ * A session as a close left it (one of a `ClosedEntry`'s sessions): the session as it is saved
+ * (with its restore line and Claude id), plus, for the entry's top session, where it stood among
+ * its siblings when it closed (`prev` / `next`: the sibling before and after it, with the same
+ * parent) and the children that moved up a level when it closed alone (`movedChildren`, in their
+ * order). An entry's inner sessions (the helpers of a with-helpers close) have null, null and [].
+ */
+export type ClosedSession = SavedSession & {
+  prev: SessionId | null;
+  next: SessionId | null;
+  movedChildren: SessionId[];
+};
+
+/** Where a close came from: the window, or the agent API / CLI. */
+export type ClosedBy = 'window' | 'agent';
+
+/**
+ * One close in the list of recently closed sessions: the session, with the helpers closed with it
+ * (`withHelpers`), in tree order (pre-order), the top session first. `at` in seconds.
+ */
+export interface ClosedEntry {
+  by: ClosedBy;
+  at: number;
+  sessions: ClosedSession[];
+}
+
+/** How many entries of each kind (`window`, `agent`) the list of closed sessions keeps. */
+export const MAX_CLOSED_PER_KIND = 20;
+
 /** The model's persistent state: what `state.json` holds. */
 export interface ModelState {
   /** Workspaces in sidebar order, each listing its sessions in order. */
@@ -67,6 +96,11 @@ export interface ModelState {
    * `retiredIds` so that an older Mindal still reads the file (it refuses IDs it does not know there).
    */
   retiredSplitIds?: string[];
+  /**
+   * The recently closed sessions that `reopenSession` can bring back, newest first; only when
+   * there are some. Their IDs are in `retiredIds` too, so an older Mindal never hands them out.
+   */
+  closed?: ClosedEntry[];
 }
 
 export interface ModelOptions {
@@ -81,6 +115,12 @@ export interface ModelOptions {
    * session id): the core schedules a state save.
    */
   onSavedChange?: (id: SessionId) => void;
+  /**
+   * Called when entries leave the list of closed sessions without being reopened (past the cap
+   * of their kind, or their workspace closed), with their sessions' IDs: the core deletes their
+   * history snapshots.
+   */
+  onClosedDropped?: (ids: SessionId[]) => void;
   /**
    * Called when an event listener throws. The error never reaches the operation's caller nor
    * stops the other listeners; defaults to `console.error`.
@@ -292,6 +332,15 @@ export function programName(command: string, platform: NodeJS.Platform = process
   return base.replace(/\.(exe|cmd|bat|com)$/i, '') || 'exec';
 }
 
+/** `base`, or `base-2`, `base-3` … : the first one not in `taken`. */
+function uniqueAmong(taken: ReadonlySet<string>, base: string): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const name = `${base}-${n}`;
+    if (!taken.has(name)) return name;
+  }
+}
+
 // ---------------------------------------------------------------------------------------------
 
 export class Model {
@@ -337,6 +386,13 @@ export class Model {
    * `state.json`, some 0.5 MB after 36,000 of them), which the debounced state save writes in full.
    */
   private readonly retired = new Set<string>();
+  /**
+   * The recently closed sessions, newest first (see `ClosedEntry`): at most `MAX_CLOSED_PER_KIND`
+   * entries of each kind. Their IDs stay in `retired` while listed (and after they leave the list
+   * without a reopen); a reopen takes them out of both.
+   */
+  private closed: ClosedEntry[] = [];
+  private readonly onClosedDropped: (ids: SessionId[]) => void;
   private readonly defaultCwd: string;
   private readonly now: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
@@ -352,6 +408,7 @@ export class Model {
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
     this.onSavedChange = options.onSavedChange ?? (() => undefined);
+    this.onClosedDropped = options.onClosedDropped ?? (() => undefined);
     this.onListenerError =
       options.onListenerError ?? ((error, message) => console.error(`Model: a ${message.event} listener failed:`, error));
   }
@@ -392,27 +449,34 @@ export class Model {
       this.loadedFields.set(saved.id, { line: true, claudeId: true });
     }
     for (const ws of this.workspaces.values()) this.syncSplitFields(ws);
+    this.closed = clone(state.closed ?? []);
+    for (const entry of this.closed) for (const s of entry.sessions) this.retired.add(s.id);
   }
 
   /**
    * The persistent state: workspaces (with their splits) and sessions (without statuses, bars and
    * split fields, with their restore lines and Claude session ids when they have them) in order,
-   * and the retired IDs.
+   * the retired IDs and the list of recently closed sessions (when it holds any).
    */
   exportState(): ModelState {
-    const sessions = this.listSessions().map(({ status: _status, bar: _bar, split: _split, splitPlace: _place, ...rest }) => {
-      const saved: SavedSession = rest;
-      const restoreLine = this.restoreLines.get(saved.id);
-      const claudeSession = this.claudeSessions.get(saved.id);
-      if (restoreLine) saved.restoreLine = { ...restoreLine };
-      if (claudeSession) saved.claudeSession = claudeSession;
-      return saved;
-    });
+    const sessions = this.listSessions().map((s) => this.savedSession(s));
     const retired = this.retiredIds();
     const state: ModelState = { workspaces: this.listWorkspaces(), sessions, retiredIds: retired.filter((id) => !isId('sp', id)) };
     const splitIds = retired.filter((id) => isId('sp', id));
     if (splitIds.length > 0) state.retiredSplitIds = splitIds;
+    if (this.closed.length > 0) state.closed = clone(this.closed);
     return state;
+  }
+
+  /** A copy of a session (`s`, not shared) as it is saved, with its restore line and Claude id. */
+  private savedSession(s: Session): SavedSession {
+    const { status: _status, bar: _bar, split: _split, splitPlace: _place, ...rest } = s;
+    const saved: SavedSession = rest;
+    const restoreLine = this.restoreLines.get(saved.id);
+    const claudeSession = this.claudeSessions.get(saved.id);
+    if (restoreLine) saved.restoreLine = { ...restoreLine };
+    if (claudeSession) saved.claudeSession = claudeSession;
+    return saved;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -538,15 +602,22 @@ export class Model {
     return { ...clone(ws), position: target.position };
   }
 
-  /** `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. */
+  /**
+   * `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. Nothing is
+   * recorded in the list of closed sessions, and that workspace's entries leave it
+   * (`onClosedDropped`): a session cannot come back into a workspace that is gone.
+   */
   closeWorkspace(params: Params): Workspace {
     const ws = this.findWorkspace(params?.workspace);
     const closed = clone(ws); // `workspace.closed` carries the workspace as it was
+    const dropped = this.closed.filter((entry) => entry.sessions[0]!.workspace === ws.id);
+    this.closed = this.closed.filter((entry) => !dropped.includes(entry));
     for (const id of [...ws.sessions]) this.removeSession(id, false);
     for (const split of ws.splits) this.retired.add(split.id);
     this.workspaces.delete(ws.id);
     this.retired.add(ws.id);
     this.emitEvent('workspace.closed', closed);
+    this.reportDropped(dropped);
     return closed;
   }
 
@@ -701,12 +772,7 @@ export class Model {
   }
 
   private uniqueName(ws: Workspace, base: string, except?: SessionId): string {
-    const taken = new Set(ws.sessions.filter((id) => id !== except).map((id) => this.sessions.get(id)!.name));
-    if (!taken.has(base)) return base;
-    for (let n = 2; ; n++) {
-      const name = `${base}-${n}`;
-      if (!taken.has(name)) return name;
-    }
+    return uniqueAmong(new Set(ws.sessions.filter((id) => id !== except).map((id) => this.sessions.get(id)!.name)), base);
   }
 
   /** `{session, workspace?, name}`; a name already used in the workspace is rejected. */
@@ -852,6 +918,11 @@ export class Model {
    * `{session, workspace?, withHelpers?}`: removes the session (`session.closed`, then
    * `workspace.updated`). Its children move up a level (`removeSession`), or, with `withHelpers`
    * true, close with it at any depth (`removeSubtree`). Returns the closed session.
+   * Before anything is removed, the close goes first into the list of closed sessions as one entry
+   * (`closedEntryOf`), marked `window` when the internal `by` param is `'window'` (the window's
+   * closes; not documented for the API) and `agent` otherwise; each kind then keeps its newest
+   * `MAX_CLOSED_PER_KIND` entries, the others are reported through `onClosedDropped` once the
+   * close is done.
    */
   closeSession(params: Params): Session {
     const withHelpers = params?.withHelpers;
@@ -859,7 +930,162 @@ export class Model {
       throw new MindalError('invalid_params', 'withHelpers must be true or false');
     }
     const s = this.findSession(params);
-    return withHelpers === true ? this.removeSubtree(s.id) : this.removeSession(s.id, true);
+    const by: ClosedBy = params?.by === 'window' ? 'window' : 'agent';
+    this.closed.unshift(this.closedEntryOf(s, withHelpers === true, by));
+    const dropped = this.trimClosed();
+    const closed = withHelpers === true ? this.removeSubtree(s.id) : this.removeSession(s.id, true);
+    this.reportDropped(dropped);
+    return closed;
+  }
+
+  /**
+   * The entry a close of the live session `s` records: with helpers, its block (it and its
+   * descendants in tree order), else the session alone with its children's IDs (they move up a
+   * level) as `movedChildren`; the top's `prev` / `next` are its siblings before and after it.
+   */
+  private closedEntryOf(s: Session, withHelpers: boolean, by: ClosedBy): ClosedEntry {
+    const ws = this.workspaces.get(s.workspace)!;
+    const siblings = ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.parent);
+    const place = siblings.indexOf(s.id);
+    const ids = withHelpers ? ws.sessions.slice(ws.sessions.indexOf(s.id), this.blockEnd(ws, s.id)) : [s.id];
+    const movedChildren = withHelpers ? [] : ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.id);
+    const sessions = ids.map(
+      (id, i): ClosedSession => ({
+        ...this.savedSession(clone(this.sessions.get(id)!)),
+        prev: i === 0 ? (siblings[place - 1] ?? null) : null,
+        next: i === 0 ? (siblings[place + 1] ?? null) : null,
+        movedChildren: i === 0 ? movedChildren : [],
+      }),
+    );
+    return { by, at: this.now(), sessions };
+  }
+
+  /** Keeps the newest `MAX_CLOSED_PER_KIND` entries of each kind; returns the dropped ones. */
+  private trimClosed(): ClosedEntry[] {
+    const counts: Record<ClosedBy, number> = { window: 0, agent: 0 };
+    const kept: ClosedEntry[] = [];
+    const dropped: ClosedEntry[] = [];
+    for (const entry of this.closed) (++counts[entry.by] <= MAX_CLOSED_PER_KIND ? kept : dropped).push(entry);
+    this.closed = kept;
+    return dropped;
+  }
+
+  private reportDropped(dropped: readonly ClosedEntry[]): void {
+    if (dropped.length > 0) this.onClosedDropped(dropped.flatMap((entry) => entry.sessions.map((s) => s.id)));
+  }
+
+  /** Whether a session ID is in the list of closed sessions (a reopen can bring it back). */
+  isListedClosed(id: SessionId): boolean {
+    return this.closed.some((entry) => entry.sessions.some((s) => s.id === id));
+  }
+
+  /**
+   * `{session?, by?}`: a copy of the entry of the list of closed sessions that holds the closed
+   * session `session` (`not_found`: `Closed session not found: <id>`), or without it the newest
+   * entry, of kind `by` (`'window'` / `'agent'`) when given (`not_found`: `No closed session to
+   * reopen`).
+   */
+  closedEntry(params: Params): ClosedEntry {
+    return clone(this.findClosedEntry(params));
+  }
+
+  private findClosedEntry(params: Params): ClosedEntry {
+    const id = optionalString(params, 'session');
+    const by = params?.by;
+    if (by !== undefined && by !== null && by !== 'window' && by !== 'agent') {
+      throw new MindalError('invalid_params', 'by must be "window" or "agent"');
+    }
+    if (id !== undefined && id !== '') {
+      const entry = this.closed.find((e) => e.sessions.some((s) => s.id === id));
+      if (!entry) throw new MindalError('not_found', `Closed session not found: ${id}`);
+      return entry;
+    }
+    const entry = by === 'window' || by === 'agent' ? this.closed.find((e) => e.by === by) : this.closed[0];
+    if (!entry) throw new MindalError('not_found', 'No closed session to reopen');
+    return entry;
+  }
+
+  /**
+   * `{session?, by?}`: brings back the entry `closedEntry` finds, under its sessions' own IDs (they
+   * leave the list and the retired IDs; their next close retires them again).
+   * The top session goes under its saved parent when that one is live in the workspace, else to the
+   * top level; among its siblings right after `prev`'s block when `prev` is still a sibling, else
+   * right before `next` when it is, else last (after the parent's last descendant). Its inner
+   * sessions follow it in their saved tree. Children that moved up a level when it closed alone
+   * and still have the parent they moved to come back under it, as whole blocks in their saved
+   * order right after it; the top then goes where the first of them was.
+   * Each session comes back as a new shell: `mode: 'shell'`, no `exec`, running, no title, status
+   * `idle`, an empty bar, in no split, its name made unique in the workspace (`-2` …), owner and
+   * input lock kept, folded only when it has children now. Its restore line and Claude id stay
+   * out (the core types the Claude resume line from the entry).
+   * Emits `session.created` for each session in tree order, `session.updated` for each child moved
+   * back under it, then `workspace.updated`. Returns the session named by `session`, or the top.
+   */
+  reopenSession(params: Params): Session {
+    const entry = this.findClosedEntry(params);
+    const top = entry.sessions[0]!;
+    const ws = this.workspaces.get(top.workspace);
+    if (!ws) throw new MindalError('not_found', `Workspace not found: ${top.workspace}`);
+    this.closed = this.closed.filter((e) => e !== entry);
+    for (const saved of entry.sessions) this.retired.delete(saved.id);
+    const taken = new Set(ws.sessions.map((id) => this.sessions.get(id)!.name));
+
+    const liveParent = top.parent === null ? undefined : this.sessions.get(top.parent);
+    const parent = liveParent && liveParent.workspace === ws.id ? liveParent.id : null;
+    const isSibling = (id: SessionId | null): id is SessionId => {
+      const s = id === null ? undefined : this.sessions.get(id);
+      return s !== undefined && s.workspace === ws.id && s.parent === parent;
+    };
+    // Moved-up children still under the parent they moved to (then `parent` is that parent).
+    const adopted = top.movedChildren.filter((id) => isSibling(id) && this.sessions.get(id)!.parent === top.parent);
+    const blocks: SessionId[] = [];
+    let index: number;
+    if (adopted.length > 0) {
+      index = Math.min(...adopted.map((id) => ws.sessions.indexOf(id)));
+      for (const id of adopted) blocks.push(...ws.sessions.slice(ws.sessions.indexOf(id), this.blockEnd(ws, id)));
+      // Every block starts at `index` or later: removing them leaves `index` in place.
+      const moving = new Set(blocks);
+      ws.sessions = ws.sessions.filter((id) => !moving.has(id));
+    } else if (isSibling(top.prev)) index = this.blockEnd(ws, top.prev);
+    else if (isSibling(top.next)) index = ws.sessions.indexOf(top.next);
+    else index = parent === null ? ws.sessions.length : this.blockEnd(ws, parent);
+
+    const at = this.now();
+    const reopened = entry.sessions.map((saved, i): Session => {
+      const { restoreLine: _line, claudeSession: _claude, prev: _prev, next: _next, movedChildren: _moved, ...rest } = saved;
+      const name = uniqueAmong(taken, saved.name);
+      taken.add(name);
+      return {
+        ...rest,
+        workspace: ws.id,
+        name,
+        parent: i === 0 ? parent : saved.parent,
+        mode: 'shell',
+        exec: null,
+        folded: false,
+        state: 'running',
+        exitCode: null,
+        title: '',
+        status: { state: 'idle', msg: null, at },
+        bar: [],
+        split: null,
+        splitPlace: null,
+      };
+    });
+    for (const s of reopened) {
+      this.sessions.set(s.id, s);
+      this.reported.set(s.id, null);
+    }
+    ws.sessions.splice(index, 0, ...reopened.map((s) => s.id), ...blocks);
+    const moved = adopted.map((id) => this.sessions.get(id)!);
+    for (const child of moved) child.parent = top.id;
+    reopened.forEach((s, i) => (s.folded = entry.sessions[i]!.folded && this.hasChildren(s)));
+
+    for (const s of reopened) this.emitEvent('session.created', s);
+    for (const child of moved) this.emitEvent('session.updated', child);
+    this.emitEvent('workspace.updated', ws);
+    const asked = optionalString(params, 'session');
+    return clone(reopened.find((s) => s.id === asked) ?? reopened[0]!);
   }
 
   /** The session's descendants (its helpers in the sidebar tree, at any depth) in tree order. */
