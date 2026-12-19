@@ -30,6 +30,7 @@ mindal workspace move demo --before other   # reorder; also --after X or --to N|
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
 mindal session close <s>            # kills its processes; its children move up a level
 mindal session close <s> --with-helpers   # closes it with its helpers (its children, any depth)
+mindal session reopen <s>           # brings back a session you closed by mistake, under its ID
 mindal session unsplit <s>          # takes it out of its split (see Splits below)
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
@@ -52,6 +53,17 @@ depth). Without `--with-helpers` its helpers stay open and move up a level. A sp
 one of your children opens on itself is shown under you, beside that child, and its `owner` is
 your ID: it is not one of the child's helpers and stays open when you close the child, even with
 `--with-helpers`. Have the child close it first, or close it yourself after the child.
+
+Closed one by mistake? `mindal session reopen <s>` with the ID of the session you closed brings it
+back under that same ID: in its workspace at its old place in the tree, with its name, folder,
+owner, input lock and the output it had, then a `── reopened ·` line and a new shell (a session
+that ran a program comes back as a shell); when Claude Code ran in it, also as that program,
+Claude is resumed there
+(`claude … --resume <id>`). A close with `--with-helpers` comes back whole, also from a helper's
+ID. It prints the ID (`--json`: the session) and does not change what the window shows. Always
+pass the ID you closed: without `<s>` it reopens the newest close of anyone, possibly a session
+the user closed on purpose. Mindal remembers the newest 20 closes made through the CLI, also
+across a restart; a closed workspace's sessions cannot be reopened.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,

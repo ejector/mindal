@@ -10,6 +10,7 @@
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
+import { isId } from '../core/ids';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
@@ -64,6 +65,8 @@ export class UsageError extends Error {
 interface ArgSpec {
   name: string;
   help: string;
+  /** The argument may be left out (only the last ones of a command). */
+  optional?: boolean;
 }
 
 interface OptionSpec {
@@ -624,6 +627,39 @@ export const COMMANDS: Command[] = [
   },
   {
     noun: 'session',
+    verb: 'reopen',
+    summary: 'Reopen a closed session and print its ID',
+    details: [
+      'Brings back a session closed by mistake (by `session close` or in the window), under its own',
+      'ID: in its workspace, under its parent when that is open (else at the top level), at its old',
+      'place among its siblings, with its name (-2 … when taken now), folder, owner and input lock.',
+      'Its terminal shows the output it had when it closed, then a `── reopened · <date> <time> ──`',
+      'line, then a new shell in its folder (a session that ran a program instead of a shell comes',
+      'back as a shell too). When Claude Code ran in it and Claude still has that conversation,',
+      '`claude … --resume <id>` is typed at the first prompt (whatever restore.enabled says); no',
+      'other program is run again. Helpers closed with it (`session close --with-helpers`, Close All',
+      'in the window) come back with it in their old tree; helpers that moved up a level when it',
+      'closed alone move back under it while they are still where they moved to.',
+      "<s> is the closed session's ID (a closed session has no name to look it up by); a helper",
+      "closed with its parent brings back the whole close and prints the helper's ID. Without <s>",
+      'the newest close of either kind comes back and its top session is printed. The window',
+      "selection does not change. The window's shortcut reopens only the window's own closes.",
+      'Mindal remembers the newest 20 closes made in the window and the newest 20 made through the',
+      'CLI, also across a restart; closing a workspace forgets the closes in it.',
+    ],
+    args: [{ name: 's', help: "the closed session's ID (s_…; default: the newest close)", optional: true }],
+    options: [],
+    run: async (ctx) => {
+      const id = ctx.args.s;
+      if (id !== undefined && !isId('s', id)) {
+        throw new UsageError("session reopen takes a closed session's ID (s_…), not a name", 'mindal session reopen');
+      }
+      const session = (await ctx.call('session.reopen', id === undefined ? {} : { session: id })) as Session;
+      return { json: session, text: session.id };
+    },
+  },
+  {
+    noun: 'session',
     verb: 'unsplit',
     summary: 'Take a session out of its split (it keeps running)',
     details: [
@@ -1026,7 +1062,7 @@ function optionLabel(option: OptionSpec): string {
 
 function usageLine(command: Command): string {
   if (command.usage) return command.usage;
-  const parts = [commandName(command), ...command.args.map((a) => `<${a.name}>`)];
+  const parts = [commandName(command), ...command.args.map((a) => (a.optional ? `[<${a.name}>]` : `<${a.name}>`))];
   for (const option of command.options) parts.push(option.required ? optionLabel(option) : `[${optionLabel(option)}]`);
   parts.push('[--json]');
   return parts.join(' ');
@@ -1173,7 +1209,7 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
   }
 
   const target = commandName(command);
-  if (words.length < command.args.length) {
+  if (words.length < command.args.filter((a) => !a.optional).length) {
     throw new UsageError(`Missing argument <${command.args[words.length]!.name}>`, target);
   }
   if (words.length > command.args.length) throw new UsageError(`Unexpected argument: ${words[command.args.length]}`, target);
@@ -1181,7 +1217,9 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
     if (option.required && !Object.hasOwn(options, option.name)) throw new UsageError(`Missing option --${option.name} <${option.value}>`, target);
   }
   const args: Record<string, string> = {};
-  command.args.forEach((spec, i) => (args[spec.name] = words[i]!));
+  command.args.forEach((spec, i) => {
+    if (i < words.length) args[spec.name] = words[i]!;
+  });
   return { kind: 'command', command, args, options, json: seen.json };
 }
 

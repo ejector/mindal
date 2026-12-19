@@ -79,6 +79,7 @@ export function menuTemplate({ platform, send }: MenuOptions): MenuItemConstruct
         item('workspace.new'),
         { type: 'separator' },
         item('session.close'),
+        item('session.reopen'),
         ...(mac
           ? []
           : [

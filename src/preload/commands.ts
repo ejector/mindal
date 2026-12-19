@@ -11,6 +11,7 @@ export const COMMAND_CHANNEL = 'mindal:command';
 export type CommandName =
   | 'session.new'
   | 'session.close'
+  | 'session.reopen'
   | 'workspace.new'
   | 'session.next'
   | 'session.previous'
@@ -50,6 +51,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { command: 'session.new', label: 'New Session', mac: 'Cmd+T', other: 'Ctrl+Shift+T' },
   { command: 'workspace.new', label: 'New Workspace…', mac: 'Cmd+Shift+N', other: 'Ctrl+Shift+N' },
   { command: 'session.close', label: 'Close Session', mac: 'Cmd+W', other: 'Ctrl+Shift+W' },
+  // The browsers' and VS Code's reopen key; off macOS Ctrl+Shift+T is New Session, so Alt is added.
+  { command: 'session.reopen', label: 'Reopen Closed Session', mac: 'Cmd+Shift+T', other: 'Ctrl+Alt+Shift+T' },
   { command: 'session.next', label: 'Next Session', mac: 'Cmd+Shift+]', other: 'Ctrl+Tab' },
   { command: 'session.previous', label: 'Previous Session', mac: 'Cmd+Shift+[', other: 'Ctrl+Shift+Tab' },
   { command: 'session.nextAttention', label: 'Next Blocked or Done Session', mac: 'Cmd+J', other: 'Ctrl+Shift+J' },
