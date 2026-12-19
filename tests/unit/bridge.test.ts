@@ -743,10 +743,14 @@ describe('WindowBridge', () => {
 
       // The close itself finds nothing: closed.
       const other = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
-      vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('not_found', 'gone'));
+      vi.spyOn(core.model, 'closeSession').mockImplementationOnce(() => {
+        throw new MindalError('not_found', 'gone');
+      });
       expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: true });
       // Other errors still fail the request; an unknown session is not found, as before.
-      vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('internal', 'broken'));
+      vi.spyOn(core.model, 'closeSession').mockImplementationOnce(() => {
+        throw new MindalError('internal', 'broken');
+      });
       await expect(bridge.invoke('app.closeSession', { session: other.id })).rejects.toMatchObject({ code: 'internal' });
       await expect(bridge.invoke('app.closeSession', { session: 's_none' })).rejects.toMatchObject({ code: 'not_found' });
       await expect(bridge.invoke('app.closeWorkspace', { workspace: 'nope' })).rejects.toMatchObject({ code: 'not_found' });
@@ -823,10 +827,10 @@ describe('WindowBridge', () => {
       it('Close All closes the whole subtree, nothing outside it', async () => {
         const { asked, confirmClose } = asker(CLOSE_ALL);
         const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
-        const dispatch = vi.spyOn(core, 'dispatch');
+        const close = vi.spyOn(core.model, 'closeSession');
         expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
         expect(asked).toHaveLength(1);
-        expect(dispatch).toHaveBeenCalledWith('session.close', { session: lead.id, withHelpers: true });
+        expect(close).toHaveBeenCalledWith({ session: lead.id, withHelpers: true }, 'window');
         expect(ids(core)).toEqual([other.id]);
         for (const id of [lead.id, child.id, grand.id]) expect(core.model.getSession(id)).toBeUndefined();
       });
@@ -959,6 +963,84 @@ describe('WindowBridge', () => {
       plain.pty.foregroundName = 'claude';
       expect(await plain.bridge.invoke('app.closeSession', { session: plain.session.id })).toEqual({ closed: true });
       expect(ids(plain.core)).toEqual([]);
+    });
+
+    describe('reopening', () => {
+      const byOf = (core: Core, id: string) => core.model.closedEntry({ session: id }).by;
+
+      it('records every close of the window as a window close, the agent methods as agent closes', async () => {
+        // Close (no question), Close Only This Session, Close All.
+        const plain = await setup({ confirmClose: asker(CLOSE).confirmClose });
+        await plain.bridge.invoke('app.closeSession', { session: plain.session.id });
+        expect(byOf(plain.core, plain.session.id)).toBe('window');
+
+        for (const [answer, closed] of [
+          [1, ['lead']],
+          [0, ['lead', 'child', 'grand']],
+        ] as const) {
+          const { core, bridge, lead, child, grand } = await setupTree(answer);
+          await bridge.invoke('app.closeSession', { session: lead.id });
+          const entry = core.model.closedEntry({ session: lead.id });
+          expect(entry.by).toBe('window');
+          const names = new Map([lead, child, grand].map((s) => [s.id, s.name]));
+          expect(entry.sessions.map((s) => names.get(s.id))).toEqual(closed);
+        }
+
+        // The agent API's method, also when it is sent through the window's bridge and says `window`.
+        const agent = await setup();
+        const other = (await agent.core.dispatch('session.create', { workspace: 'default' })) as Session;
+        await agent.bridge.invoke('session.close', { session: agent.session.id });
+        await agent.bridge.invoke('session.close', { session: other.id, by: 'window' });
+        expect(byOf(agent.core, agent.session.id)).toBe('agent');
+        expect(byOf(agent.core, other.id)).toBe('agent');
+      });
+
+      /** `lead` with a child and a grandchild, closed from the window with the helpers question answered `answer`. */
+      async function setupTree(answer: number) {
+        const done = await setup({ confirmClose: asker(answer).confirmClose });
+        const { core, session } = done;
+        const lead = core.model.renameSession({ session: session.id, name: 'lead' });
+        const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
+        const grand = core.model.createSession({ workspace: session.workspace, parent: child.id, name: 'grand' });
+        return { ...done, lead, child, grand };
+      }
+
+      it('app.reopenSession brings back the newest window close, never an agent close; null without one', async () => {
+        const { core, bridge, session, events } = await setup();
+        expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();
+
+        const agentClosed = (await core.dispatch('session.create', { workspace: 'default', name: 'agent-closed' })) as Session;
+        await core.dispatch('session.close', { session: agentClosed.id });
+        // Only an agent's close: nothing for the window.
+        expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();
+
+        await bridge.invoke('app.closeSession', { session: session.id });
+        const later = (await core.dispatch('session.create', { workspace: 'default', name: 'later' })) as Session;
+        await core.dispatch('session.close', { session: later.id }); // an agent's close after the window's
+        events.length = 0;
+        const reopened = (await bridge.invoke('app.reopenSession', undefined)) as Session;
+        expect(reopened).toMatchObject({ id: session.id, name: session.name, workspace: session.workspace });
+        expect(core.model.getSession(session.id)).toBeDefined();
+        expect(core.model.getSession(agentClosed.id)).toBeUndefined();
+        expect(core.model.getSession(later.id)).toBeUndefined();
+        // The window hears of it as of any new session.
+        expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+
+        // Nothing of the window's left: null again; the agent's closes stay listed.
+        expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();
+        expect(byOf(core, later.id)).toBe('agent');
+
+        // Closed and reopened again under the same ID.
+        await bridge.invoke('app.closeSession', { session: session.id });
+        expect(((await bridge.invoke('app.reopenSession', undefined)) as Session).id).toBe(session.id);
+      });
+
+      it('app.reopenSession fails with other errors', async () => {
+        const { core, bridge, session } = await setup();
+        await bridge.invoke('app.closeSession', { session: session.id });
+        vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('internal', 'broken'));
+        await expect(bridge.invoke('app.reopenSession', undefined)).rejects.toMatchObject({ code: 'internal' });
+      });
     });
   });
 

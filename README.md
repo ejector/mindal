@@ -64,14 +64,20 @@ without helpers asks only when a program other than the shell runs in it, e.g.
 `Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
 at once. `mindal session close` and `mindal workspace close` never ask.
 
-An agent brings back a session it closed by mistake with `mindal session reopen <s>` (the closed
-session's ID): it comes back under the same ID, in its workspace at its old place in the tree,
-with its name, folder, owner and the output it had, then a `── reopened · <date> <time> ──` line and
-a new shell in its folder. When Claude Code ran in it, `claude … --resume <id>` is typed at the
-new shell's first prompt, whatever `restore.enabled` says; no other program is run again. Helpers
-closed with it (`--with-helpers`, `Close All`) come back with it. Mindal remembers the newest 20
-closes made through the CLI and the newest 20 made in the window, also across a restart; closing a
-workspace forgets the closes in it.
+A session closed by mistake comes back like a closed browser tab: `Reopen Closed Session` in the
+File menu, ⌘⇧T on macOS or Ctrl+Alt+Shift+T on Windows and Linux (Ctrl+Shift+T stays New Session
+there), brings back the newest session closed in the window (its `×`, the shortcut, the menus) and
+selects it; with nothing to reopen it does nothing. An agent brings back a session it closed with
+`mindal session reopen <s>` (the closed session's ID); the shortcut never brings back a close made
+through the CLI. A reopened session comes back under the same ID, in its workspace at its old place
+in the tree (under its parent when that one is still open, else at the top level; never back into a
+split), with its name, folder, owner and the output it had, then a `── reopened · <date> <time> ──`
+line and a new shell in its folder. When Claude Code ran in it, `claude … --resume <id>` is typed
+at the new shell's first prompt, whatever `restore.enabled` says; no other program is run again.
+Helpers closed with it (`Close All`, `--with-helpers`) come back with it in their tree, and helpers
+that moved up a level when it closed alone move back under it. Mindal remembers the newest 20
+closes made in the window and, apart from them, the newest 20 made through the CLI, also across a
+restart; closing a workspace forgets the closes in it (a workspace cannot be reopened).
 
 Right-click a session in the sidebar to rename, split or close it (or move it out of its split),
 or a workspace to add a session to it, rename or close it.
@@ -372,6 +378,7 @@ The OS decides whether the notifications show. Allow them in:
 | --- | --- | --- |
 | New session | ⌘T | Ctrl+Shift+T |
 | Close session | ⌘W | Ctrl+Shift+W |
+| Reopen closed session | ⌘⇧T | Ctrl+Alt+Shift+T |
 | New workspace | ⌘⇧N | Ctrl+Shift+N |
 | Next / previous session | ⌘⇧] / ⌘⇧[ | Ctrl+Tab / Ctrl+Shift+Tab |
 | Session 1–9 of the workspace | ⌘1…⌘9 | Alt+1…Alt+9 |

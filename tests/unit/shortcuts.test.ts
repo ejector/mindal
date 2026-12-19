@@ -75,6 +75,9 @@ describe('commandFor', () => {
     const mac = (k: KeyLike) => commandFor(k, 'darwin');
     expect(mac(key('KeyT', { metaKey: true }))).toEqual({ command: 'session.new' });
     expect(mac(key('KeyW', { metaKey: true }))).toEqual({ command: 'session.close' });
+    // Reopen Closed Session: the browsers' ⌘⇧T (Shift makes the key a capital).
+    expect(mac(key('KeyT', { metaKey: true, shiftKey: true }, 'T'))).toEqual({ command: 'session.reopen' });
+    expect(mac(key('KeyT', { metaKey: true, shiftKey: true, altKey: true }, 'T'))).toBeNull();
     expect(mac(key('KeyN', { metaKey: true, shiftKey: true }))).toEqual({ command: 'workspace.new' });
     expect(mac(key('BracketRight', { metaKey: true, shiftKey: true }))).toEqual({ command: 'session.next' });
     expect(mac(key('BracketLeft', { metaKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
@@ -111,6 +114,9 @@ describe('commandFor', () => {
       const other = (k: KeyLike) => commandFor(k, platform);
       expect(other(key('KeyT', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.new' });
       expect(other(key('KeyW', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.close' });
+      // Ctrl+Shift+T stays New Session; Reopen Closed Session adds Alt.
+      expect(other(key('KeyT', { ctrlKey: true, altKey: true, shiftKey: true }, 'T'))).toEqual({ command: 'session.reopen' });
+      expect(other(key('KeyT', { ctrlKey: true, shiftKey: true }, 'T'))).toEqual({ command: 'session.new' });
       expect(other(key('KeyN', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'workspace.new' });
       expect(other(key('Tab', { ctrlKey: true }))).toEqual({ command: 'session.next' });
       expect(other(key('Tab', { ctrlKey: true, shiftKey: true }))).toEqual({ command: 'session.previous' });
@@ -206,6 +212,8 @@ describe('isAppShortcut', () => {
     expect(appAccelerators('darwin', false)).toEqual(expect.arrayContaining(['Alt+Cmd+Right', 'Alt+Cmd+Left']));
     expect(appAccelerators('linux', true)).toEqual(expect.arrayContaining(['Ctrl+Shift+5', 'Alt+Right', 'Alt+Left']));
     expect(appAccelerators('linux', false)).toContain('Ctrl+Shift+5');
+    expect(appAccelerators('darwin', false)).toContain('Cmd+Shift+T');
+    expect(appAccelerators('win32', false)).toContain('Ctrl+Alt+Shift+T');
     expect(appAccelerators('linux', false)).not.toContain('Alt+Right');
     expect(appAccelerators('win32', false)).not.toContain('Alt+Left');
   });
@@ -227,6 +235,7 @@ describe('isAppCommand', () => {
     expect(isAppCommand({ command: 'session.number', number: 3 })).toBe(true);
     expect(isAppCommand({ command: 'session.number' })).toBe(false);
     expect(isAppCommand({ command: 'view.zoomIn' })).toBe(true);
+    expect(isAppCommand({ command: 'session.reopen' })).toBe(true);
     expect(isAppCommand({ command: 'view.zoomReset', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);
     expect(isAppCommand({ command: 'session.new', number: 1 })).toBe(false);
