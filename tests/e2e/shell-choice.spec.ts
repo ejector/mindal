@@ -6,21 +6,24 @@
 // `mindal session list` typed in it.
 import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
-import { basename, join, win32 } from 'node:path';
+import { basename, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
+import { gitBashPath } from '../../src/core/shell';
 import {
   expectTerminalText,
   launchApp,
   literal,
   mindal,
   mindalJson,
+  NEW_SESSION_KEY,
   readySelectedSession,
   removeTempDir,
   screenshot,
   selectedSession,
   sessionRow,
   shownPanes,
+  SPLIT_KEY,
   tempDir,
   terminalText,
   typeCommand,
@@ -28,10 +31,6 @@ import {
   windows,
 } from './helpers';
 
-const mac = process.platform === 'darwin';
-/** New Session and Split Session as Playwright presses them. */
-const NEW_SESSION_KEY = mac ? 'Meta+T' : 'Control+Shift+T';
-const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
 /** The prompt the temp home's `.zshrc` sets, at the end of the terminal text (`zsh% `). */
 const ZSH_PROMPT_AT_END = /zsh% ?$/;
 /** Prints `shell=zsh` in zsh, `shell=bash` in bash. */
@@ -47,13 +46,19 @@ function findZsh(): string | null {
   }
 }
 
-/** Git for Windows' `bash.exe` in the folders Mindal looks in first, or null (Windows only). */
+/** `git.exe` on this process's PATH, or null (Windows). */
+function findGit(): string | null {
+  try {
+    return execFileSync('where.exe', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0]?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Git for Windows' `bash.exe` found by Mindal's own lookup, or null (Windows only). */
 function findGitBash(): string | null {
   if (!windows) return null;
-  const roots = [process.env.ProgramW6432, process.env.ProgramFiles, process.env['ProgramFiles(x86)']];
-  const candidates = roots.filter((root): root is string => !!root).map((root) => win32.join(root, 'Git', 'bin', 'bash.exe'));
-  if (process.env.LOCALAPPDATA) candidates.push(win32.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe'));
-  return candidates.find((file) => existsSync(file)) ?? null;
+  return gitBashPath(process.env, findGit, existsSync);
 }
 
 const zsh = findZsh();
@@ -89,11 +94,18 @@ async function sessionOf(dataDir: string, id: string): Promise<Session | undefin
   return (await mindalJson<Session[]>(dataDir, ['session', 'list'])).find((s) => s.id === id);
 }
 
-/** Presses New Session and returns the new session (selected) once it differs from `before`. */
+/** Presses New Session and returns the new session (selected) once it is a session other than `before`. */
 async function newSessionFromWindow(launch: LaunchedApp, before: string): Promise<string> {
   await launch.window.keyboard.press(NEW_SESSION_KEY);
-  await expect.poll(() => selectedSession(launch.window)).not.toBe(before);
-  return (await selectedSession(launch.window))!;
+  let created: string | null = null;
+  await expect
+    .poll(async () => {
+      created = await selectedSession(launch.window);
+      return created !== null && created !== before;
+    })
+    .toBe(true);
+  expect(created).toMatch(/^s_/);
+  return created!;
 }
 
 test('terminal.shell set through the shim: a new session from the window runs zsh with its prompt and folder, Split Session opens there in zsh, the older session keeps bash', async () => {
@@ -152,8 +164,8 @@ test('Windows: terminal.shell cmd gives a new session from the window running cm
 
   await setShell(launched, 'cmd');
   const c = await newSessionFromWindow(launched, first);
-  // cmd.exe's prompt: the folder and `>`.
-  await expectTerminalText(window, c, /[A-Za-z]:\\[^\n]*> ?$/, 20_000);
+  // cmd.exe's prompt: a line that starts with the folder and ends with `>` (PowerShell's starts with `PS `).
+  await expectTerminalText(window, c, /^[A-Za-z]:\\[^\n]*> ?$/m, 20_000);
   // `%OS%` is expanded by cmd.exe only (PowerShell would print it as typed).
   await typeCommand(launched, 'echo cmd-%OS%');
   await expectTerminalText(window, c, /^cmd-Windows_NT *$/m, 20_000);
