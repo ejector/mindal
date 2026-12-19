@@ -2,8 +2,9 @@
 
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
-keys, read their output, and start other Claude Code (or Codex) agents in them and wait for their
-status. The user sees every session and its status in the sidebar.
+keys, read their output, start other Claude Code (or Codex) agents in them and wait for their
+status, and show the user a page (a markdown or HTML file, a dev server's page) over a session's
+terminal. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
 
@@ -229,6 +230,56 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
   split shows when the user selects one of its sessions. A `session join` of the shown session
   shows the `--split-of` session's split at once, and one that takes a pane out of the shown split
   removes that pane at once; the selected session and the focus still stay.
+
+## Showing a page to the user
+
+The window can show a page over a session's terminal: a markdown file (rendered), an HTML file or
+a web page (e.g. your dev server). Use it when the user should read or look at something you
+made for them: a report, a plan, a summary of findings, a diff to review, the page of a dev server
+you started. Not for every file you touch: the page covers the terminal until it is closed.
+
+```sh
+mindal view open "$MINDAL_SESSION_ID" report.md      # a relative path is taken from your folder
+mindal view open "$MINDAL_SESSION_ID" out/index.html --js
+mindal view open "$MINDAL_SESSION_ID" http://localhost:5173/
+mindal view close "$MINDAL_SESSION_ID"
+```
+
+- Kinds: `.md` and `.markdown` files (CommonMark with tables, strikethrough and fenced code, in
+  the terminal theme's colours; raw HTML in the file shows as text), `.html` and `.htm` files,
+  and `http://` / `https://` URLs. Anything else (a `.txt`, a log, a source file, an `ftp://`
+  URL), a missing file and `--js` with anything but an HTML file are refused with exit code 2;
+  an unknown session gives 3. To show a log, source code or a diff, write it into a markdown
+  file in a fenced block; a ```` ```diff ```` block colours its added and removed lines.
+- It covers only that session's terminal (only its pane in a split); the session bar under it
+  stays. The terminal underneath keeps running and keeps its size. A session has one viewer:
+  another `view open` replaces it, and the same target again reloads it. `--json` prints the
+  viewer `{kind, target, js, revision}`; `session list --json` gives each session's `viewer`
+  (null without one).
+- A file page loads and links the files in its own folder and below (pictures, CSS, other
+  pages; a linked text file shows as plain text), never a local file outside that folder. When
+  the folder is the file system's root, a drive's root or the home folder, only the file itself
+  is served: put a page with pictures or styles in a folder of its own (e.g. `mktemp -d`). Web
+  resources (a CDN stylesheet, a font, a picture, with `--js` a script library) load.
+- An HTML file's own scripts run only with `--js` (HTML files only). Even then the page has an
+  origin of its own: no `localStorage` and no cookies, so do not rely on them. A URL page runs
+  its scripts and keeps its server's origin, as in a browser tab.
+- A file viewer follows its file: rewrite the same file (a write or a rename over it) and the
+  page reloads within about a second, keeping its scroll position. You need not run
+  `view open` again. A URL page is not reloaded on its own (a dev server reloads its page
+  itself); `view open` with the same URL reloads it. A URL nothing listens on, or a site that
+  refuses to be shown in a frame, shows an error in the viewer.
+- Web links the user clicks open in their default browser; the strip at the top has the page's
+  name, Open in Browser (HTML files and URLs) and Close.
+- It never changes which session the window shows: when your session is the one the user looks
+  at, the page shows at once (taking the keyboard focus your terminal had), otherwise when they
+  select it. Select a
+  session with `mindal session select` only when the user should look at it now.
+- While it is open the user does not see that terminal. Tell them the page is open and that they
+  close it with its Close button or Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and
+  Linux), which closes the page, not the session. Close it yourself with `mindal view close`
+  when it is no longer needed; it succeeds also when the user already closed it.
+- Viewers are not kept across a restart of Mindal and go away when their session closes.
 
 ## After a restart of Mindal
 

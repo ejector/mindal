@@ -8,7 +8,8 @@ Mindal is an open, cross-platform terminal (macOS, Linux, Windows) for working w
 built on Electron + node-pty + xterm.js. A sidebar on the left lists workspaces and their
 sessions; the terminal of the selected session is on the right. Agents running in sessions
 (primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
-read them and wait for their statuses, which the sidebar shows.
+read them and wait for their statuses, which the sidebar shows, and to show the user a page
+(a markdown or HTML file, a web page) over a session's terminal.
 
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
@@ -40,6 +41,10 @@ read them and wait for their statuses, which the sidebar shows.
   choices `pwsh`/`powershell`/`cmd`/`git-bash`/`wsl`, the not-found fallback, shells without the
   integration, Git Bash and WSL paths) plan and decisions:
   [`docs/plans/2026-12-19-shell-choice.md`](docs/plans/2026-12-19-shell-choice.md)
+- HTML and markdown viewer (`mindal view open|close`: a markdown file, an HTML file or a web page
+  over a session's terminal in a sandboxed frame, the `mindal-view:` scheme with its tokens and
+  scopes, the frame rules in main, the keys and focus, following the file's changes) plan and
+  decisions: [`docs/plans/2026-12-19-viewer.md`](docs/plans/2026-12-19-viewer.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
