@@ -746,16 +746,7 @@ export class Model {
     if (after) ws.sessions.splice(this.blockEnd(ws, after.id), 0, id);
     else if (parent === null) ws.sessions.push(id);
     else ws.sessions.splice(this.blockEnd(ws, parent), 0, id);
-    if (splitOf) {
-      const split = this.splitIn(ws, splitOf.id);
-      if (split) {
-        split.sessions.splice(split.sessions.indexOf(splitOf.id) + 1, 0, id);
-        split.sizes = equalSizes(split.sessions.length);
-      } else {
-        const splitId = newId('sp', (candidate) => this.isIdTaken(candidate));
-        ws.splits.push({ id: splitId, sessions: [splitOf.id, id], sizes: equalSizes(2) });
-      }
-    }
+    if (splitOf) this.insertIntoSplit(ws, splitOf.id, id);
     const changed = this.syncSplitFields(ws);
     this.emitEvent('session.created', session);
     for (const other of changed) if (other !== session) this.emitEvent('session.updated', other);
@@ -881,6 +872,21 @@ export class Model {
   }
 
   /**
+   * Puts `id` right after `target` in the target's split, or makes a new split `[target, id]`
+   * when the target is in none; the widths of that split become equal. No events.
+   */
+  private insertIntoSplit(ws: Workspace, target: SessionId, id: SessionId): void {
+    const split = this.splitIn(ws, target);
+    if (split) {
+      split.sessions.splice(split.sessions.indexOf(target) + 1, 0, id);
+      split.sizes = equalSizes(split.sessions.length);
+    } else {
+      const splitId = newId('sp', (candidate) => this.isIdTaken(candidate));
+      ws.splits.push({ id: splitId, sessions: [target, id], sizes: equalSizes(2) });
+    }
+  }
+
+  /**
    * Sets the derived `split` / `splitPlace` of every session of `ws` from its splits; returns the
    * sessions whose fields changed, in display order.
    */
@@ -912,6 +918,31 @@ export class Model {
     if (s.split === null) return clone(s);
     const ws = this.workspaces.get(s.workspace)!;
     this.dropFromSplit(ws, s.id);
+    for (const changed of this.syncSplitFields(ws)) this.emitEvent('session.updated', changed);
+    this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  /**
+   * `{session, splitOf, workspace?}`: joins an open session into the split of `splitOf` (a
+   * session of the same workspace, by ID or name; names resolved in `workspace`), right after it,
+   * or into a new split of the two when `splitOf` is in none; the widths of that split become
+   * equal. A session in another split leaves it first (the others share its width in
+   * proportion, a split left with one session ends): only the session moves, two splits are
+   * never merged. Nothing changes, and nothing is sent, when it is already in that split. The
+   * same session for both, or a session of another workspace, is `invalid_params`. Only splits
+   * change: the sidebar's order, the tree, owners and locks stay. Emits `session.updated` for
+   * every session whose split fields changed, then `workspace.updated`. Returns the session.
+   */
+  joinSession(params: Params): Session {
+    const s = this.findSession(params);
+    const ws = this.workspaces.get(s.workspace)!;
+    const ref = requiredString(params, 'splitOf');
+    const target = this.sessionInWorkspace(ws, ref, 'splitOf');
+    if (target.id === s.id) throw new MindalError('invalid_params', 'A session cannot join its own split');
+    if (s.split !== null && s.split === target.split) return clone(s);
+    this.dropFromSplit(ws, s.id);
+    this.insertIntoSplit(ws, target.id, s.id);
     for (const changed of this.syncSplitFields(ws)) this.emitEvent('session.updated', changed);
     this.emitEvent('workspace.updated', ws);
     return clone(s);

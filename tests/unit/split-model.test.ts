@@ -1,4 +1,4 @@
-// Splits in the Model: `createSession` with `splitOf` / `after`, `unsplitSession`, `resizeSplit`,
+// Splits in the Model: `createSession` with `splitOf` / `after`, `unsplitSession`, `joinSession`, `resizeSplit`,
 // sessions leaving their split when they close, the derived `split` / `splitPlace` fields and the
 // events every change sends; export and load; the dispatch over `startCore` and a restart.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -222,6 +222,155 @@ describe('unsplitSession', () => {
     expect(model.unsplitSession({ session: a.id })).toMatchObject({ id: a.id, split: null });
     expect(sent()).toEqual([]);
     expectError(() => model.unsplitSession({ session: 's_zzzz' }), 'not_found');
+  });
+});
+
+describe('joinSession', () => {
+  it('makes a new split of two lone sessions with equal widths; rows stay in their order', () => {
+    const { model, session, splits, places, sent } = setup();
+    const a = session('a');
+    session('x');
+    const b = session('b');
+    sent();
+    const out = model.joinSession({ session: b.id, splitOf: a.id });
+    expect(out).toMatchObject({ id: b.id, split: expect.stringMatching(/^sp_[0-9a-z]+$/), splitPlace: 2 });
+    expect(splits()).toEqual([{ sessions: ['a', 'b'], sizes: [0.5, 0.5] }]);
+    expect(model.getSession(a.id)).toMatchObject({ split: out.split, splitPlace: 1 });
+    // The sidebar's order does not change: x stays between them.
+    expect(places()).toBe('a:1 x:- b:2');
+    expect(sent()).toEqual(['session.updated a', 'session.updated b', 'workspace.updated']);
+  });
+
+  it("goes right after the target in the target's split, with equal widths", () => {
+    const { model, session, splits, places, sent } = setup();
+    const a = session('a');
+    const c = session('c', { splitOf: a.id });
+    const b = session('b');
+    model.resizeSplit({ split: c.split!, sizes: [3, 1] });
+    sent();
+    const out = model.joinSession({ session: b.id, splitOf: a.id });
+    expect(out).toMatchObject({ split: c.split, splitPlace: 2 });
+    expect(splits()).toEqual([{ sessions: ['a', 'b', 'c'], sizes: [0.333, 0.333, 0.333] }]);
+    expect(places()).toBe('a:1 c:3 b:2');
+    // a keeps its place: only b and c changed.
+    expect(sent()).toEqual(['session.updated c', 'session.updated b', 'workspace.updated']);
+  });
+
+  it('leaves its old split first: the others share its width in proportion; two splits are never merged', () => {
+    const { model, session, splits, places, sent } = setup();
+    const a = session('a');
+    const c = session('c', { splitOf: a.id });
+    const b = session('b');
+    session('d', { splitOf: b.id });
+    session('e', { splitOf: 'd', workspace: 'w' });
+    model.resizeSplit({ split: model.getSession(b.id)!.split!, sizes: [2, 1, 1] });
+    sent();
+    model.joinSession({ session: b.id, splitOf: c.id });
+    expect(splits()).toEqual([
+      { sessions: ['a', 'c', 'b'], sizes: [0.333, 0.333, 0.333] },
+      { sessions: ['d', 'e'], sizes: [0.5, 0.5] },
+    ]);
+    expect(places()).toBe('a:1 c:2 b:3 d:1 e:2');
+    expect(sent()).toEqual(['session.updated b', 'session.updated d', 'session.updated e', 'workspace.updated']);
+  });
+
+  it('ends an old split left with one session: its member is in none, its ID retired and never reused', () => {
+    const { model, session, splits, places, sent } = setup();
+    const a = session('a');
+    const b = session('b');
+    const d = session('d', { splitOf: b.id });
+    const old = d.split!;
+    sent();
+    const out = model.joinSession({ session: 'b', splitOf: 'a', workspace: 'w' });
+    expect(out.split).not.toBe(old);
+    expect(splits()).toEqual([{ sessions: ['a', 'b'], sizes: [0.5, 0.5] }]);
+    expect(places()).toBe('a:1 b:2 d:-');
+    expect(model.getSession(d.id)).toMatchObject({ split: null, splitPlace: null });
+    expect(sent()).toEqual(['session.updated a', 'session.updated b', 'session.updated d', 'workspace.updated']);
+    expect(model.isIdTaken(old)).toBe(true);
+    expect(model.retiredIds()).toContain(old);
+    // Later splits get new IDs.
+    expect(session('f', { splitOf: d.id }).split).not.toBe(old);
+  });
+
+  it('a session moves from its split into the lone target: a new split of the two', () => {
+    const { model, session, splits, places } = setup();
+    const a = session('a');
+    session('b', { splitOf: a.id });
+    session('c', { splitOf: 'b', workspace: 'w' });
+    const x = session('x');
+    model.joinSession({ session: 'b', splitOf: x.id, workspace: 'w' });
+    expect(splits()).toEqual([
+      { sessions: ['a', 'c'], sizes: [0.5, 0.5] },
+      { sessions: ['x', 'b'], sizes: [0.5, 0.5] },
+    ]);
+    expect(places()).toBe('a:1 b:2 c:2 x:1');
+  });
+
+  it("changes nothing and sends nothing when the session is already in the target's split", () => {
+    const { model, session, splits, sent } = setup();
+    const a = session('a');
+    const b = session('b', { splitOf: a.id });
+    session('c', { splitOf: b.id });
+    model.resizeSplit({ split: b.split!, sizes: [2, 1, 1] });
+    sent();
+    expect(model.joinSession({ session: 'c', splitOf: a.id, workspace: 'w' })).toMatchObject({ split: b.split, splitPlace: 3 });
+    expect(splits()).toEqual([{ sessions: ['a', 'b', 'c'], sizes: [0.5, 0.25, 0.25] }]);
+    expect(sent()).toEqual([]);
+  });
+
+  it('refuses the same session, a session of another workspace, unknown sessions and a missing splitOf', () => {
+    const { model, session, splits, sent } = setup();
+    const a = session('a');
+    const b = session('b');
+    const other = model.createWorkspace({ name: 'o', cwd: '/o' });
+    const o = model.createSession({ workspace: other.id, name: 'o1' });
+    sent();
+    expectError(() => model.joinSession({ session: a.id, splitOf: a.id }), 'invalid_params', /own split/);
+    expectError(() => model.joinSession({ session: 'a', splitOf: 'a', workspace: 'w' }), 'invalid_params', /own split/);
+    expectError(() => model.joinSession({ session: b.id, splitOf: o.id }), 'invalid_params', new RegExp(o.id));
+    expectError(() => model.joinSession({ session: o.id, splitOf: a.id }), 'invalid_params');
+    // A name is looked up in the joined session's workspace only.
+    expectError(() => model.joinSession({ session: b.id, splitOf: 'o1' }), 'not_found');
+    expectError(() => model.joinSession({ session: b.id, splitOf: 'nope' }), 'not_found');
+    expectError(() => model.joinSession({ session: 's_zzzz', splitOf: a.id }), 'not_found');
+    expectError(() => model.joinSession({ session: b.id }), 'invalid_params', /splitOf/);
+    expectError(() => model.joinSession({ session: b.id, splitOf: '' }), 'invalid_params', /splitOf/);
+    expect(splits()).toEqual([]);
+    expect(sent()).toEqual([]);
+  });
+
+  it('keeps rows, parents, owners, locks, names, statuses and folds as they are', () => {
+    const { model, session, splits } = setup();
+    const lead = session('lead');
+    const w = session('w', { parent: lead.id, owner: lead.id });
+    const lone = session('lone');
+    model.foldSession({ session: lead.id, folded: true });
+    model.setStatus({ session: lone.id, state: 'working', msg: 'busy' });
+    const before = model.listSessions().map(({ split: _s, splitPlace: _p, ...rest }) => rest);
+    // A child of a folded session and a top-level one join each other.
+    model.joinSession({ session: lone.id, splitOf: w.id });
+    expect(splits()).toEqual([{ sessions: ['w', 'lone'], sizes: [0.5, 0.5] }]);
+    expect(model.listSessions().map(({ split: _s, splitPlace: _p, ...rest }) => rest)).toEqual(before);
+    expect(model.getSession(w.id)).toMatchObject({ parent: lead.id, owner: lead.id, userInput: 'locked' });
+  });
+
+  it('is saved and loaded back', () => {
+    const { model, ws, session } = setup();
+    const a = session('a');
+    const b = session('b');
+    session('c');
+    const joined = model.joinSession({ session: b.id, splitOf: a.id });
+    const state = model.exportState();
+    expect(state.workspaces[0]!.splits).toEqual([{ id: joined.split, sessions: [a.id, b.id], sizes: [0.5, 0.5] }]);
+    const loaded = new Model({ defaultCwd: '/home/u' });
+    loaded.load(parseSavedState(JSON.parse(JSON.stringify({ version: 1, ...state }))));
+    expect(loaded.getWorkspace(ws.id)!.splits).toEqual(state.workspaces[0]!.splits);
+    expect(loaded.listSessions().map((s) => [s.name, s.splitPlace])).toEqual([
+      ['a', 1],
+      ['b', 2],
+      ['c', null],
+    ]);
   });
 });
 
@@ -484,5 +633,28 @@ describe('splits over the core', () => {
     const restored = (await again.dispatch('workspace.list', {})) as Workspace[];
     expect(restored.find((w) => w.id === ws.id)!.splits).toEqual([{ id: split, sessions: [a.id, b.id], sizes: [2 / 3, 1 / 3] }]);
     expect(((await again.dispatch('session.get', { session: b.id })) as Session).splitPlace).toBe(2);
+  });
+
+  it('session.join joins open sessions; the joined split survives a restart', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mindal-join-'));
+    roots.push(root);
+    mkdirSync(join(root, 'home'));
+    const core = await startIn(root);
+    const ws = (await core.dispatch('workspace.create', { name: 'jn', cwd: tmpdir() })) as Workspace;
+    const a = (await core.dispatch('session.create', { workspace: ws.id, name: 'a' })) as Session;
+    const b = (await core.dispatch('session.create', { workspace: ws.id, name: 'b' })) as Session;
+    const c = (await core.dispatch('session.create', { workspace: ws.id, name: 'c' })) as Session;
+    const ab = (await core.dispatch('session.join', { session: b.id, splitOf: a.id })) as Session;
+    expect(ab).toMatchObject({ id: b.id, splitPlace: 2 });
+    expect(await core.dispatch('session.join', { session: 'c', splitOf: 'a', workspace: 'jn' })).toMatchObject({ id: c.id, split: ab.split, splitPlace: 2 });
+    await expect(core.dispatch('session.join', { session: a.id, splitOf: a.id })).rejects.toMatchObject({ code: 'invalid_params' });
+    const expected = [{ id: ab.split, sessions: [a.id, c.id, b.id], sizes: [1 / 3, 1 / 3, 1 / 3] }];
+    expect(((await core.dispatch('workspace.list', {})) as Workspace[]).find((w) => w.id === ws.id)!.splits).toEqual(expected);
+
+    await core.shutdown();
+    cores.splice(cores.indexOf(core), 1);
+    const again = await startIn(root);
+    expect(((await again.dispatch('workspace.list', {})) as Workspace[]).find((w) => w.id === ws.id)!.splits).toEqual(expected);
+    expect(((await again.dispatch('session.get', { session: b.id })) as Session).splitPlace).toBe(3);
   });
 });

@@ -128,7 +128,14 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   is the user's. A session of another workspace given to either is `invalid_params`.
   `unsplitSession` (`session.unsplit {session, workspace?}`) takes a session out of its split
   (nothing when it is in none); closing a session does the same: the other panes share its width
-  in proportion, and a split left with one session ends (its ID retired). `resizeSplit`
+  in proportion, and a split left with one session ends (its ID retired). `joinSession`
+  (`session.join {session, splitOf, workspace?}`) joins an open session into the split of
+  `splitOf` (a session of the same workspace, by ID or name; another workspace's or the session
+  itself is `invalid_params`), right after it, or into a new split `[splitOf, session]`; the
+  widths of that split become equal. A session in another split leaves it first (as
+  `unsplitSession`: only the session moves, two splits are never merged); one already in that
+  split changes nothing and sends nothing. Only splits change: order, tree, owners and locks
+  stay. `resizeSplit`
   (`split.resize {split, sizes}`) sets the widths (one number above 0 per pane, normalised; else
   `invalid_params`) and returns the split. Every split change emits `session.updated` for each
   session whose `split`/`splitPlace` changed (a member that left, one whose place shifted, the
