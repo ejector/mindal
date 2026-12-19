@@ -1,7 +1,7 @@
 // Markdown rendering for the viewer: CommonMark with tables and strikethrough, raw HTML as text,
 // `diff` fences coloured, the page in the terminal theme's colours.
 import { describe, expect, it } from 'vitest';
-import { diffLineClass, markdownColors, renderMarkdown } from '../../src/core/markdown';
+import { diffLineClass, diffLineClasses, markdownColors, renderMarkdown } from '../../src/core/markdown';
 import { DARK_THEME, LIGHT_THEME, type TerminalTheme } from '../../src/core/terminal-theme';
 
 describe('renderMarkdown', () => {
@@ -53,6 +53,10 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<span class="diff-add">+new</span>\n</code></pre>');
   });
 
+  it('drops a byte order mark at the start', () => {
+    expect(renderMarkdown('\uFEFF# Title\n', DARK_THEME, 'x.md')).toContain('<h1>Title</h1>');
+  });
+
   it('leaves fences of other languages uncoloured', () => {
     expect(renderMarkdown('```\n+x\n```\n', DARK_THEME, 'x.md')).not.toContain('diff-add"');
   });
@@ -91,5 +95,22 @@ describe('diffLineClass', () => {
     expect(diffLineClass('---')).toBe('diff-del');
     expect(diffLineClass(' x')).toBeNull();
     expect(diffLineClass('')).toBeNull();
+  });
+});
+
+describe('diffLineClasses', () => {
+  it('classes the lines inside a hunk by their first character only', () => {
+    const lines = ['diff --git a/q.sql b/q.sql', '--- a/q.sql', '+++ b/q.sql', '@@ -1,3 +1,3 @@', ' select 1;', '--- old comment', '+++ new counter', ' end;'];
+    expect(diffLineClasses(lines)).toEqual(['diff-file', 'diff-file', 'diff-file', 'diff-hunk', null, 'diff-del', 'diff-add', null]);
+  });
+
+  it('ends a hunk when its counts are used up, so the next file has headers again', () => {
+    const lines = ['--- a/x', '+++ b/x', '@@ -1 +1 @@', '-old', '+new', '--- a/y', '+++ b/y', '@@ -1,2 +1 @@', ' same', '', '\\ No newline at end of file', '--- a/z'];
+    expect(diffLineClasses(lines)).toEqual(['diff-file', 'diff-file', 'diff-hunk', 'diff-del', 'diff-add', 'diff-file', 'diff-file', 'diff-hunk', null, null, null, 'diff-file']);
+  });
+
+  it('keeps a hunk without counts open until the next diff line', () => {
+    const lines = ['@@ … @@', '--- x', '+y', 'diff --git a/z b/z', '--- a/z'];
+    expect(diffLineClasses(lines)).toEqual(['diff-hunk', 'diff-del', 'diff-add', 'diff-file', 'diff-file']);
   });
 });

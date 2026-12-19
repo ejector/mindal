@@ -16,7 +16,10 @@ function isDiffLanguage(lang: string): boolean {
   return name === 'diff' || name === 'patch';
 }
 
-/** The class of a diff line: a file header, a hunk header, an added or a removed line, or none. */
+/**
+ * The class of a diff line outside a hunk: a file header (`diff …`, `--- …`, `+++ …`), a hunk
+ * header, an added or a removed line, or none.
+ */
 export function diffLineClass(line: string): string | null {
   if (line.startsWith('+++ ') || line.startsWith('--- ') || line.startsWith('diff ')) return 'diff-file';
   if (line.startsWith('@@')) return 'diff-hunk';
@@ -25,15 +28,62 @@ export function diffLineClass(line: string): string | null {
   return null;
 }
 
+/** A hunk header's line counts (`@@ -1,3 +1,4 @@`; a count left out is 1), or null when it has none. */
+function hunkCounts(line: string): { old: number; new: number } | null {
+  const m = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+  return m ? { old: m[1] === undefined ? 1 : Number(m[1]), new: m[2] === undefined ? 1 : Number(m[2]) } : null;
+}
+
+/**
+ * The classes of a diff's lines. Inside a hunk a line is classed by its first character only, so
+ * a removed `-- comment` (`--- comment`) or an added `++ x` is no file header; a hunk ends when
+ * its header's line counts are used up, or at a `diff …` line when the header has no counts.
+ */
+export function diffLineClasses(lines: readonly string[]): (string | null)[] {
+  let inHunk = false;
+  let oldLeft = 0;
+  let newLeft = 0;
+  let counted = false;
+  return lines.map((line) => {
+    if (line.startsWith('@@')) {
+      const counts = hunkCounts(line);
+      counted = counts !== null;
+      oldLeft = counts?.old ?? 0;
+      newLeft = counts?.new ?? 0;
+      inHunk = !counted || oldLeft + newLeft > 0;
+      return 'diff-hunk';
+    }
+    if (!inHunk || line.startsWith('diff ')) {
+      inHunk = false;
+      return diffLineClass(line);
+    }
+    let cls: string | null = null;
+    if (line.startsWith('+')) {
+      cls = 'diff-add';
+      newLeft--;
+    } else if (line.startsWith('-')) {
+      cls = 'diff-del';
+      oldLeft--;
+    } else if (!line.startsWith('\\')) {
+      // Context (a blank line too: some tools drop its leading space); `\ No newline …` counts nothing.
+      oldLeft--;
+      newLeft--;
+    }
+    if (counted && oldLeft <= 0 && newLeft <= 0) inHunk = false;
+    return cls;
+  });
+}
+
 /** A `diff` fence's lines, escaped, each coloured line in a span of its class. */
 function highlightDiff(code: string): string {
   const lines = code.split('\n');
   // The fence's text ends with a newline: keep it, without an empty span after it.
   const last = lines.pop();
   if (last !== undefined && last !== '') lines.push(last);
-  const out = lines.map((line) => {
+  const classes = diffLineClasses(lines);
+  const out = lines.map((line, i) => {
     const text = md.utils.escapeHtml(line);
-    const cls = diffLineClass(line);
+    const cls = classes[i];
     return cls ? `<span class="${cls}">${text}</span>` : text;
   });
   return out.join('\n') + (last === '' ? '\n' : '');
@@ -125,7 +175,7 @@ th { background: ${c.codeBackground}; }
 /**
  * A markdown file as a full HTML document in the theme's colours (`color-scheme` dark or light by
  * the background's luminance), with `title` (the file's name) as its title. Raw HTML in `text`
- * is shown as text.
+ * is shown as text; a byte order mark at its start is dropped.
  */
 export function renderMarkdown(text: string, theme: TerminalTheme, title: string): string {
   return `<!DOCTYPE html>
@@ -138,7 +188,7 @@ export function renderMarkdown(text: string, theme: TerminalTheme, title: string
 </head>
 <body>
 <main>
-${md.render(text)}</main>
+${md.render(text.startsWith('\uFEFF') ? text.slice(1) : text)}</main>
 </body>
 </html>
 `;

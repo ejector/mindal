@@ -1,58 +1,17 @@
-// The viewer's content (`mindal view open <s> <file|url>`): which targets it shows, which local
-// files a file page may load (its scope), and the response to each request of the viewer's scheme
-// `mindal-view://<token>/<path>`, which main answers with `viewerResponse`. Plain Node (`fs`,
-// `path`); never imports `electron`.
+// The viewer's content (`mindal view open <s> <file|url>`): which local files a file page may
+// load (its scope), and the response to each request of the viewer's scheme
+// `mindal-view://<token>/<path>`, which main answers with `viewerResponse`. The kind of a target
+// is `viewer-target.ts`'s. Plain Node (`fs`, `path`); never imports `electron`.
 import { promises as fsp } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { escapeHtml, markdownColors, renderMarkdown } from './markdown';
 import type { TerminalTheme } from './terminal-theme';
-import type { ViewerKind } from './types';
+import { fileExtension, isMarkdownExtension } from './viewer-target';
 
 /** The scheme of the viewer's file URLs: `mindal-view://<token>/<path relative to the scope>`. */
 export const VIEWER_SCHEME = 'mindal-view';
-
-/** What the viewer shows, for messages. */
-export const VIEWER_KINDS_TEXT = 'markdown files (.md, .markdown), HTML files (.html, .htm) and http:// or https:// URLs';
-
-/** A target that starts with a scheme and `//`: a URL, never a path (`C:\…` has no `//`). */
-const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
-
-/** Whether `target` is written as a URL (`<scheme>://…`), whatever its scheme. */
-export function isUrlTarget(target: string): boolean {
-  return URL_LIKE.test(target);
-}
-
-/** The extension of a path's last part, lower-case and without the dot (`''` when it has none). */
-export function fileExtension(file: string): string {
-  const name = file.split(/[/\\]/).pop() ?? '';
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-}
-
-/**
- * What a target shows: `markdown` for `.md` / `.markdown` files, `html` for `.html` / `.htm` files
- * (extensions in any case), `url` for an absolute `http:` / `https:` URL; null for anything else
- * (`viewerKindError` says why).
- */
-export function viewerKind(target: string): ViewerKind | null {
-  if (isUrlTarget(target)) {
-    try {
-      const url = new URL(target);
-      return (url.protocol === 'http:' || url.protocol === 'https:') && url.host !== '' ? 'url' : null;
-    } catch {
-      return null;
-    }
-  }
-  const ext = fileExtension(target);
-  if (ext === 'md' || ext === 'markdown') return 'markdown';
-  if (ext === 'html' || ext === 'htm') return 'html';
-  return null;
-}
-
-/** Why `target` cannot be shown, naming the kinds that can. */
-export function viewerKindError(target: string): string {
-  return `cannot show ${target}: the viewer shows ${VIEWER_KINDS_TEXT}`;
-}
 
 export type ViewerPlatform = NodeJS.Platform;
 
@@ -79,15 +38,22 @@ function isInside(p: path.PlatformPath, base: string, target: string): boolean {
   return rel.split(p.sep)[0] !== '..' && !p.isAbsolute(rel);
 }
 
+/** Whether `dir` is the file system's root or a drive's root. */
+function isRootFolder(p: path.PlatformPath, dir: string, platform: ViewerPlatform): boolean {
+  const n = comparable(p, dir, platform);
+  return p.parse(n).root === n;
+}
+
 /**
  * The folder whose files a file page may load: the file's own folder (`file` is absolute), or
  * null (only the file itself) when that folder is the file system's root, a drive's root or
- * `home`. On Windows paths compare case-insensitively.
+ * `home`. On Windows paths compare case-insensitively. The paths are compared as given:
+ * `scopedPath` applies the same rule again to the folder's resolved path at every request.
  */
 export function viewerScope(file: string, home: string | null, platform: ViewerPlatform = process.platform): string | null {
   const p = pathOf(platform);
   const dir = p.dirname(p.normalize(file));
-  if (p.parse(dir).root === dir) return null;
+  if (isRootFolder(p, dir, platform)) return null;
   if (home && samePath(p, dir, home, platform)) return null;
   return dir;
 }
@@ -98,13 +64,31 @@ export interface ScopeOptions {
   platform?: ViewerPlatform;
   /** Resolves symbolic links (`fs.promises.realpath` by default; tests of Windows paths pass their own). */
   realpath?: (file: string) => Promise<string>;
+  /** The home folder: a scope that resolves to it serves only the opened file (as a root does). */
+  home?: string | null;
+}
+
+/**
+ * Whether a scope's resolved folder is one a page may never load from as a whole: the file
+ * system's root, a drive's root, or the home folder (as given or resolved).
+ */
+async function isWholeFolder(realScope: string, options: ScopeOptions, platform: ViewerPlatform, realpath: (file: string) => Promise<string>): Promise<boolean> {
+  const p = pathOf(platform);
+  if (isRootFolder(p, realScope, platform)) return true;
+  const home = options.home;
+  if (!home) return false;
+  if (samePath(p, realScope, home, platform)) return true;
+  const realHome = await realpath(home).catch(() => home);
+  return samePath(p, realScope, realHome, platform);
 }
 
 /**
  * The file a request path (`/sub/a%20b.png`, URL-encoded, relative to the scope) names, if the
  * viewer may serve it: joined under the scope, symbolic links resolved, and still the scope or
- * below it (the scope's own links resolved too). With a null scope only the opened `file` itself.
- * `{outside}` for anything out of scope, `{missing}` for a file that does not exist.
+ * below it (the scope's own links resolved too). With a null scope only the opened `file` itself;
+ * the same when the scope resolves to the file system's root, a drive's root or the home folder
+ * (`options.home`), as a scope written through a symbolic link may. `{outside}` for anything out
+ * of scope, `{missing}` for a file that does not exist.
  */
 export async function scopedPath(scope: string | null, file: string, requestPath: string, options: ScopeOptions = {}): Promise<ScopedPath> {
   const platform = options.platform ?? process.platform;
@@ -123,20 +107,23 @@ export async function scopedPath(scope: string | null, file: string, requestPath
   if (segments.some((s) => s.includes('\0'))) return { missing: true };
   const joined = p.join(base, ...segments);
   if (!isInside(p, base, joined)) return { outside: true };
-  if (scope === null && !samePath(p, joined, file, platform)) return { outside: true };
+  let realScope: string | null = null;
+  if (scope !== null) {
+    try {
+      realScope = await realpath(scope);
+    } catch {
+      return { missing: true };
+    }
+    if (await isWholeFolder(realScope, options, platform, realpath)) realScope = null;
+  }
+  if (realScope === null && !samePath(p, joined, file, platform)) return { outside: true };
   let real: string;
   try {
     real = await realpath(joined);
   } catch {
     return { missing: true };
   }
-  if (scope === null) return { path: real };
-  let realScope: string;
-  try {
-    realScope = await realpath(scope);
-  } catch {
-    return { missing: true };
-  }
+  if (realScope === null) return { path: real };
   return isInside(p, realScope, real) ? { path: real } : { outside: true };
 }
 
@@ -171,13 +158,31 @@ export interface ViewerEntry {
 export interface ViewerResponse {
   status: number;
   headers: Record<string, string>;
-  body: Buffer;
+  /**
+   * The bytes of a page Mindal makes (a helper page, rendered markdown, an empty file), or a
+   * stream of the served file's bytes (main hands it on as the response's body).
+   */
+  body: Buffer | Readable;
 }
 
-/** Content types of the files a page loads or links, by extension. */
+/** A request's options: the scope's, and its `Range` header. */
+export interface ViewerRequestOptions extends ScopeOptions {
+  range?: string | null;
+}
+
+/** The largest markdown file the viewer renders (rendering reads it whole into main's memory). */
+export const MAX_MARKDOWN_BYTES = 8 * 1024 * 1024;
+
+/** How many bytes from a file's start decide its type when its extension does not. */
+const SNIFF_BYTES = 4096;
+
+/** How many bytes from an HTML file's start may declare its encoding (the HTML spec's prescan). */
+const CHARSET_PRESCAN_BYTES = 1024;
+
+/** Content types of the files a page loads or links, by extension (HTML and CSS: `withCharset`). */
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
-  html: 'text/html; charset=utf-8',
-  htm: 'text/html; charset=utf-8',
+  html: 'text/html',
+  htm: 'text/html',
   svg: 'image/svg+xml',
   png: 'image/png',
   apng: 'image/apng',
@@ -188,7 +193,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   avif: 'image/avif',
   bmp: 'image/bmp',
   ico: 'image/x-icon',
-  css: 'text/css; charset=utf-8',
+  css: 'text/css',
   js: 'text/javascript; charset=utf-8',
   mjs: 'text/javascript; charset=utf-8',
   cjs: 'text/javascript; charset=utf-8',
@@ -218,24 +223,72 @@ const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'lua', 'r', 'scala', 'vue', 'svelte', 'rst', 'adoc', 'tex',
 ]);
 
-/** The content type of a served file, by extension or content; null when it cannot be shown. */
-export function viewerContentType(file: string, bytes: Uint8Array): string | null {
+/** Whether bytes start with a byte order mark (UTF-8, UTF-16), which decides their encoding. */
+function hasBom(bytes: Uint8Array): boolean {
+  return (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) || (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
+}
+
+/** Whether a file names its own encoding: a BOM, an HTML `<meta … charset…>`, a CSS `@charset`. */
+function declaresCharset(ext: string, head: Uint8Array): boolean {
+  if (hasBom(head)) return true;
+  const text = Buffer.from(head.subarray(0, CHARSET_PRESCAN_BYTES)).toString('latin1');
+  return ext === 'css' ? text.startsWith('@charset "') : /<meta\b[^>]*charset/i.test(text);
+}
+
+/**
+ * HTML and CSS are served as UTF-8 unless the file names its own encoding (`head`: its first
+ * bytes), which then decides, as when a browser opens the file.
+ */
+function withCharset(type: string, ext: string, head: Uint8Array): string {
+  if (type !== 'text/html' && type !== 'text/css') return type;
+  return declaresCharset(ext, head) ? type : `${type}; charset=utf-8`;
+}
+
+/**
+ * The content type of a served file, by the extension of `file` (the name the page asked for) or
+ * by its content (`head`: its first bytes; `complete`: whether they are all of it); null when it
+ * cannot be shown.
+ */
+export function viewerContentType(file: string, head: Uint8Array, complete = true): string | null {
   const ext = fileExtension(file);
   const known = CONTENT_TYPES[ext];
-  if (known) return known;
-  if (TEXT_EXTENSIONS.has(ext) || looksLikeText(bytes)) return 'text/plain; charset=utf-8';
+  if (known) return withCharset(known, ext, head);
+  if (TEXT_EXTENSIONS.has(ext) || looksLikeText(head, complete)) return 'text/plain; charset=utf-8';
   return null;
 }
 
-/** Whether bytes are UTF-8 text: valid UTF-8 without NUL characters. */
-export function looksLikeText(bytes: Uint8Array): boolean {
+/**
+ * Whether bytes are UTF-8 text: valid UTF-8 without NUL characters. With `complete` false they
+ * are a file's first bytes, and a character cut at their end still counts.
+ */
+export function looksLikeText(bytes: Uint8Array, complete = true): boolean {
   if (bytes.includes(0)) return false;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: !complete });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * The bytes a `Range` header asks for (`bytes=<start>-<end>`, `bytes=<start>-`, `bytes=-<suffix>`)
+ * of a file of `size` bytes; `'unsatisfiable'` when they lie past its end; null for no header, a
+ * malformed one, another unit or several ranges (the whole file is served).
+ */
+export function byteRange(header: string | null | undefined, size: number): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  if (m[1] === '') {
+    const suffix = Number(m[2]);
+    if (suffix === 0 || size === 0) return 'unsatisfiable';
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  if (m[2] !== '' && Number(m[2]) < start) return null;
+  if (start >= size) return 'unsatisfiable';
+  return { start, end: m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1) };
 }
 
 /**
@@ -258,7 +311,7 @@ export function viewerCsp(js: boolean): string {
 /** The CSP of Mindal's own helper pages: their inline style only. */
 const HELPER_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-function response(status: number, contentType: string, csp: string, body: Buffer): ViewerResponse {
+function response(status: number, contentType: string, csp: string, body: Buffer | Readable, extra: Record<string, string> = {}): ViewerResponse {
   return {
     status,
     headers: {
@@ -268,6 +321,7 @@ function response(status: number, contentType: string, csp: string, body: Buffer
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': csp,
+      ...extra,
     },
     body,
   };
@@ -310,16 +364,46 @@ function shownPath(pathname: string): string {
   }
 }
 
+/** The last part of a request's decoded path: the name the page asked for. */
+function requestedName(where: string, platform: ViewerPlatform): string {
+  return (
+    where
+      .split(platform === 'win32' ? /[\\/]/ : '/')
+      .filter((s) => s !== '')
+      .pop() ?? ''
+  );
+}
+
+/** Up to `length` bytes from the start of an open file. */
+async function readStart(handle: FileHandle, length: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(length);
+  let read = 0;
+  while (read < length) {
+    const { bytesRead } = await handle.read(buffer, read, length - read, read);
+    if (bytesRead === 0) break;
+    read += bytesRead;
+  }
+  return buffer.subarray(0, read);
+}
+
+/** A size in MB for messages, one decimal. */
+function megabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /**
  * The response to one request of the viewer's scheme. `entry` is the open viewer whose token is
  * the URL's host, or undefined (an unknown or closed viewer: 404). A path outside the viewer's
  * scope answers 403 with an "outside the viewer's folder" page, a missing file 404 with a "file
- * not found" page; a markdown file is rendered in the theme's colours, other files are served by
- * their type (text without a known type as plain text), anything else answers 415 with a "cannot
- * be shown here" page. Every response has `Cache-Control: no-store`, `Access-Control-Allow-Origin:
- * *`, `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`).
+ * not found" page. The type comes from the name the page asked for (not from where a symbolic
+ * link leads): a markdown file is rendered in the theme's colours (up to `MAX_MARKDOWN_BYTES`),
+ * other files are streamed by their type (text without a known type as plain text, sniffed from
+ * the first bytes), with `Accept-Ranges` and a 206 for a `Range` request (`options.range`); a file
+ * that cannot be shown or a markdown file too large to render answers 415 with a "cannot be shown
+ * here" page. Every response has `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`,
+ * `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`).
  */
-export async function viewerResponse(entry: ViewerEntry | undefined, url: string, theme: TerminalTheme, options: ScopeOptions = {}): Promise<ViewerResponse> {
+export async function viewerResponse(entry: ViewerEntry | undefined, url: string, theme: TerminalTheme, options: ViewerRequestOptions = {}): Promise<ViewerResponse> {
   let parsed: URL | null = null;
   try {
     parsed = new URL(url);
@@ -335,21 +419,46 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
     return helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);
   }
   if ('missing' in found) return helper(404, theme, 'File not found', `${where} does not exist.`);
-  let bytes: Buffer;
+  const notAFile = (): ViewerResponse => helper(415, theme, 'Cannot be shown here', `${where} is not a file.`);
+  let handle: FileHandle;
   try {
-    const stat = await fsp.stat(found.path);
-    if (!stat.isFile()) return helper(415, theme, 'Cannot be shown here', `${where} is not a file.`);
-    bytes = await fsp.readFile(found.path);
+    // A folder or a pipe is never opened (opening a FIFO waits for a writer).
+    if (!(await fsp.stat(found.path)).isFile()) return notAFile();
+    handle = await fsp.open(found.path, 'r');
   } catch {
     return helper(404, theme, 'File not found', `${where} does not exist.`);
   }
-  const csp = viewerCsp(entry.js);
-  const ext = fileExtension(found.path);
-  if (ext === 'md' || ext === 'markdown') {
-    const title = pathOf(options.platform ?? process.platform).basename(found.path);
-    return response(200, 'text/html; charset=utf-8', csp, Buffer.from(renderMarkdown(bytes.toString('utf8'), theme, title)));
+  let streaming = false;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) return notAFile();
+    const csp = viewerCsp(entry.js);
+    const name = requestedName(where, options.platform ?? process.platform);
+    if (isMarkdownExtension(fileExtension(name))) {
+      if (stat.size > MAX_MARKDOWN_BYTES) {
+        return helper(415, theme, 'Cannot be shown here', `${where} is too large to render: ${megabytes(stat.size)}, the viewer renders markdown files up to ${megabytes(MAX_MARKDOWN_BYTES)}.`);
+      }
+      const text = (await readStart(handle, stat.size)).toString('utf8');
+      return response(200, 'text/html; charset=utf-8', csp, Buffer.from(renderMarkdown(text, theme, name)));
+    }
+    const head = await readStart(handle, Math.min(stat.size, SNIFF_BYTES));
+    const type = viewerContentType(name, head, head.length >= stat.size);
+    if (type === null) return helper(415, theme, 'Cannot be shown here', `${where} is neither a page, a picture nor text.`);
+    const range = byteRange(options.range, stat.size);
+    if (range === 'unsatisfiable') {
+      return response(416, type, csp, Buffer.alloc(0), { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${stat.size}`, 'Content-Length': '0' });
+    }
+    const start = range?.start ?? 0;
+    const end = range?.end ?? stat.size - 1;
+    const length = end - start + 1;
+    const extra: Record<string, string> = { 'Accept-Ranges': 'bytes', 'Content-Length': String(length) };
+    if (range) extra['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+    if (length === 0) return response(200, type, csp, Buffer.alloc(0), extra);
+    // The stream closes the file when it ends, fails or is destroyed.
+    const body = handle.createReadStream({ start, end });
+    streaming = true;
+    return response(range ? 206 : 200, type, csp, body, extra);
+  } finally {
+    if (!streaming) await handle.close().catch(() => undefined);
   }
-  const type = viewerContentType(found.path, bytes);
-  if (type === null) return helper(415, theme, 'Cannot be shown here', `${where} is neither a page, a picture nor text.`);
-  return response(200, type, csp, bytes);
 }

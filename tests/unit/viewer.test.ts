@@ -4,22 +4,37 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
+  byteRange,
   looksLikeText,
+  MAX_MARKDOWN_BYTES,
   scopedPath,
   viewerCsp,
   viewerFileUrl,
-  viewerKind,
-  viewerKindError,
   viewerResponse,
   viewerScope,
   viewerUrlToken,
   type ViewerEntry,
+  type ViewerResponse,
 } from '../../src/core/viewer';
+import { viewerKind, viewerKindError } from '../../src/core/viewer-target';
 
 const windows = process.platform === 'win32';
+
+/** A response's body, read whole (a served file comes as a stream). */
+async function bytesOf(r: ViewerResponse): Promise<Buffer> {
+  if (!(r.body instanceof Readable)) return r.body;
+  const chunks: Buffer[] = [];
+  for await (const chunk of r.body) chunks.push(Buffer.from(chunk as Uint8Array));
+  return Buffer.concat(chunks);
+}
+
+async function textOf(r: ViewerResponse): Promise<string> {
+  return (await bytesOf(r)).toString('utf8');
+}
 
 describe('viewerKind', () => {
   it('knows markdown and HTML files by extension, in any case', () => {
@@ -94,6 +109,15 @@ describe('scopedPath on Windows paths', () => {
     expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/link.png', { platform: 'win32', realpath: linked })).toEqual({ outside: true });
   });
 
+  it('serves only the file when the scope resolves to the home folder or a drive root', async () => {
+    const toHome = (f: string): Promise<string> => Promise.resolve(f.replace(/^C:\\Users\\u\\link/, 'C:\\Users\\u'));
+    const home = { platform: 'win32' as const, realpath: toHome, home: 'c:\\users\\U' };
+    expect(await scopedPath('C:\\Users\\u\\link', 'C:\\Users\\u\\link\\r.html', '/r.html', home)).toEqual({ path: 'C:\\Users\\u\\r.html' });
+    expect(await scopedPath('C:\\Users\\u\\link', 'C:\\Users\\u\\link\\r.html', '/x.png', home)).toEqual({ outside: true });
+    const toRoot = (f: string): Promise<string> => Promise.resolve(f.replace(/^C:\\p/, 'D:\\'));
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/x.png', { platform: 'win32', realpath: toRoot })).toEqual({ outside: true });
+  });
+
   it('with a null scope serves only the file, in any case', async () => {
     expect(await scopedPath(null, 'C:\\Users\\u\\r.html', '/R.HTML', opts)).toEqual({ path: 'C:\\Users\\u\\R.HTML' });
     expect(await scopedPath(null, 'C:\\Users\\u\\r.html', '/x.png', opts)).toEqual({ outside: true });
@@ -136,7 +160,7 @@ describe('on the file system', () => {
   const url = (p: string, token = 'tok123'): string => `mindal-view://${token}${p}`;
   const text = async (p: string, e: ViewerEntry | null = entry): Promise<{ status: number; type: string | undefined; body: string }> => {
     const r = await viewerResponse(e ?? undefined, url(p), DARK_THEME);
-    return { status: r.status, type: r.headers['Content-Type'], body: r.body.toString('utf8') };
+    return { status: r.status, type: r.headers['Content-Type'], body: await textOf(r) };
   };
 
   describe('scopedPath', () => {
@@ -168,6 +192,27 @@ describe('on the file system', () => {
       expect(await scopedPath(aliased, join(aliased, 'report.html'), '/../secret.png')).toEqual({ outside: true });
     });
 
+    it.skipIf(windows)('serves only the opened file when the scope is a link to the home folder or the root', async () => {
+      const home = join(root, 'home');
+      mkdirSync(home);
+      writeFileSync(join(home, 'plan.md'), '# Plan');
+      writeFileSync(join(home, 'id_ed25519'), 'key');
+      symlinkSync(home, join(scope, 'link'));
+      const linked = join(scope, 'link');
+      const opts = { home };
+      expect(await scopedPath(linked, join(linked, 'plan.md'), '/plan.md', opts)).toEqual({ path: join(home, 'plan.md') });
+      expect(await scopedPath(linked, join(linked, 'plan.md'), '/id_ed25519', opts)).toEqual({ outside: true });
+      // The home folder written through a link, the scope by its physical path.
+      symlinkSync(home, join(root, 'home-alias'));
+      expect(await scopedPath(home, join(home, 'plan.md'), '/id_ed25519', { home: join(root, 'home-alias') })).toEqual({ outside: true });
+      // A link to the root.
+      symlinkSync('/', join(scope, 'top'));
+      expect(await scopedPath(join(scope, 'top'), join(scope, 'top', 'plan.md'), '/etc/hosts')).toEqual({ outside: true });
+      // The response refuses it too.
+      const r = await viewerResponse({ token: 'tok123', file: join(linked, 'plan.md'), scope: linked, js: true }, url('/id_ed25519'), DARK_THEME, opts);
+      expect(r.status).toBe(403);
+    });
+
     it('with a null scope serves only the opened file', async () => {
       expect(await scopedPath(null, file, '/report.html')).toEqual({ path: file });
       writeFileSync(join(scope, 'other.png'), 'png');
@@ -179,7 +224,7 @@ describe('on the file system', () => {
     it('serves the opened HTML file with its type and the headers', async () => {
       const r = await viewerResponse(entry, url('/report.html'), DARK_THEME);
       expect(r.status).toBe(200);
-      expect(r.body.toString()).toContain('<h1>Report</h1>');
+      expect(await textOf(r)).toContain('<h1>Report</h1>');
       expect(r.headers).toMatchObject({
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -194,7 +239,7 @@ describe('on the file system', () => {
       expect((await text('/report.html', null)).status).toBe(404);
       const r = await viewerResponse(entry, url('/report.html', 'other'), DARK_THEME);
       expect(r.status).toBe(404);
-      expect(r.body.toString()).not.toContain('Report');
+      expect(await textOf(r)).not.toContain('Report');
       expect((await viewerResponse(entry, 'https://tok123/report.html', DARK_THEME)).status).toBe(404);
     });
 
@@ -219,7 +264,7 @@ describe('on the file system', () => {
     it('renders markdown in the theme colours', async () => {
       writeFileSync(join(scope, 'plan.md'), '# Plan\n\n<b>raw</b>\n');
       const r = await viewerResponse(entry, url('/plan.md'), LIGHT_THEME);
-      const body = r.body.toString();
+      const body = await textOf(r);
       expect(r.headers['Content-Type']).toBe('text/html; charset=utf-8');
       expect(body).toContain('<h1>Plan</h1>');
       expect(body).toContain('&lt;b&gt;raw&lt;/b&gt;');
@@ -242,7 +287,7 @@ describe('on the file system', () => {
         writeFileSync(join(scope, name), content);
         const r = await viewerResponse(entry, url(`/${name}`), DARK_THEME);
         expect([name, r.status, r.headers['Content-Type']]).toEqual([name, 200, type]);
-        expect(Buffer.compare(r.body, Buffer.from(content))).toBe(0);
+        expect(Buffer.compare(await bytesOf(r), Buffer.from(content))).toBe(0);
       }
     });
 
@@ -267,9 +312,77 @@ describe('on the file system', () => {
       expect(dir.body).toContain('Cannot be shown here');
     });
 
+    it.skipIf(windows)('types and titles a file by the name asked for, not by where its link leads', async () => {
+      writeFileSync(join(scope, 'AGENTS.md'), '# Agents');
+      symlinkSync(join(scope, 'AGENTS.md'), join(scope, 'CLAUDE.md'));
+      const md = await viewerResponse(entry, url('/CLAUDE.md'), DARK_THEME);
+      expect(await textOf(md)).toContain('<title>CLAUDE.md</title>');
+      writeFileSync(join(scope, 'notes'), '# Notes');
+      symlinkSync(join(scope, 'notes'), join(scope, 'notes.md'));
+      const notes = await viewerResponse(entry, url('/notes.md'), DARK_THEME);
+      expect(notes.headers['Content-Type']).toBe('text/html; charset=utf-8');
+      expect(await textOf(notes)).toContain('<h1>Notes</h1>');
+      writeFileSync(join(scope, 'x.txt'), '<p>x</p>');
+      symlinkSync(join(scope, 'x.txt'), join(scope, 'x.html'));
+      expect((await viewerResponse(entry, url('/x.html'), DARK_THEME)).headers['Content-Type']).toBe('text/html; charset=utf-8');
+    });
+
+    it('leaves the encoding to an HTML or CSS file that names its own', async () => {
+      const cases: [string, string | Buffer, string][] = [
+        ['cp.html', '<!DOCTYPE html><meta charset="windows-1251"><p>\xe0</p>', 'text/html'],
+        ['equiv.html', '<meta http-equiv="Content-Type" content="text/html; charset=koi8-r">', 'text/html'],
+        ['bom.html', Buffer.from([0xef, 0xbb, 0xbf, 0x3c, 0x70, 0x3e]), 'text/html'],
+        ['plain.html', '<p>no meta</p>', 'text/html; charset=utf-8'],
+        ['cp.css', '@charset "windows-1251"; h1{}', 'text/css'],
+        ['plain.css', 'h1{}', 'text/css; charset=utf-8'],
+      ];
+      for (const [name, content, type] of cases) {
+        writeFileSync(join(scope, name), content);
+        expect([name, (await viewerResponse(entry, url(`/${name}`), DARK_THEME)).headers['Content-Type']]).toEqual([name, type]);
+      }
+    });
+
+    it('streams files and answers a Range request with the bytes asked for', async () => {
+      writeFileSync(join(scope, 'clip.mp4'), Buffer.from('0123456789'));
+      const whole = await viewerResponse(entry, url('/clip.mp4'), DARK_THEME);
+      expect(whole.body).toBeInstanceOf(Readable);
+      expect(whole.status).toBe(200);
+      expect(whole.headers).toMatchObject({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': '10' });
+      expect(await textOf(whole)).toBe('0123456789');
+      const part = await viewerResponse(entry, url('/clip.mp4'), DARK_THEME, { range: 'bytes=2-5' });
+      expect(part.status).toBe(206);
+      expect(part.headers).toMatchObject({ 'Content-Range': 'bytes 2-5/10', 'Content-Length': '4' });
+      expect(await textOf(part)).toBe('2345');
+      const tail = await viewerResponse(entry, url('/clip.mp4'), DARK_THEME, { range: 'bytes=7-' });
+      expect([tail.status, await textOf(tail)]).toEqual([206, '789']);
+      const past = await viewerResponse(entry, url('/clip.mp4'), DARK_THEME, { range: 'bytes=10-' });
+      expect(past.status).toBe(416);
+      expect(past.headers['Content-Range']).toBe('bytes */10');
+      writeFileSync(join(scope, 'empty.txt'), '');
+      const empty = await viewerResponse(entry, url('/empty.txt'), DARK_THEME);
+      expect([empty.status, empty.headers['Content-Length'], await textOf(empty)]).toEqual([200, '0', '']);
+    });
+
+    it('sniffs only the start of a file without a known type', async () => {
+      // UTF-8 text whose sniffed start ends inside a character, then binary bytes past it.
+      const start = Buffer.from('a'.repeat(4095) + '✓');
+      writeFileSync(join(scope, 'LICENSE'), Buffer.concat([start, Buffer.from([0, 0xff])]));
+      const r = await viewerResponse(entry, url('/LICENSE'), DARK_THEME);
+      expect([r.status, r.headers['Content-Type']]).toEqual([200, 'text/plain; charset=utf-8']);
+      await bytesOf(r);
+    });
+
+    it('refuses to render a markdown file over the size limit', async () => {
+      writeFileSync(join(scope, 'huge.md'), Buffer.alloc(MAX_MARKDOWN_BYTES + 1, 0x61));
+      const r = await text('/huge.md');
+      expect(r.status).toBe(415);
+      expect(r.body).toContain('Cannot be shown here');
+      expect(r.body).toContain('too large');
+    });
+
     it('draws the helper pages in the theme colours, with a strict CSP', async () => {
       const r = await viewerResponse(entry, url('/gone.html'), LIGHT_THEME);
-      expect(r.body.toString()).toContain(`background: ${LIGHT_THEME.background}`);
+      expect(await textOf(r)).toContain(`background: ${LIGHT_THEME.background}`);
       expect(r.headers['Content-Security-Policy']).toContain("default-src 'none'");
       expect(r.headers['Cache-Control']).toBe('no-store');
     });
@@ -304,5 +417,35 @@ describe('looksLikeText', () => {
     expect(looksLikeText(Buffer.from([]))).toBe(true);
     expect(looksLikeText(Buffer.from([0x61, 0]))).toBe(false);
     expect(looksLikeText(Buffer.from([0xff, 0xfe, 0x61]))).toBe(false);
+  });
+
+  it('takes a character cut at the end of a file start, not of a whole file', () => {
+    const cut = Buffer.from('ok ✓').subarray(0, 4);
+    expect(looksLikeText(cut, false)).toBe(true);
+    expect(looksLikeText(cut)).toBe(false);
+  });
+});
+
+describe('byteRange', () => {
+  it('reads one range of bytes', () => {
+    expect(byteRange('bytes=0-3', 10)).toEqual({ start: 0, end: 3 });
+    expect(byteRange('bytes=4-', 10)).toEqual({ start: 4, end: 9 });
+    expect(byteRange('bytes=5-99', 10)).toEqual({ start: 5, end: 9 });
+    expect(byteRange('bytes=-3', 10)).toEqual({ start: 7, end: 9 });
+    expect(byteRange('bytes=-30', 10)).toEqual({ start: 0, end: 9 });
+  });
+
+  it('serves the whole file for no header, a malformed one or several ranges', () => {
+    expect(byteRange(null, 10)).toBeNull();
+    expect(byteRange('bytes=5-2', 10)).toBeNull();
+    expect(byteRange('bytes=0-1,4-5', 10)).toBeNull();
+    expect(byteRange('items=0-1', 10)).toBeNull();
+    expect(byteRange('bytes=-', 10)).toBeNull();
+  });
+
+  it('is unsatisfiable past the end', () => {
+    expect(byteRange('bytes=10-', 10)).toBe('unsatisfiable');
+    expect(byteRange('bytes=-0', 10)).toBe('unsatisfiable');
+    expect(byteRange('bytes=0-', 0)).toBe('unsatisfiable');
   });
 });
