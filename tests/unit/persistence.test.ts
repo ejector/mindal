@@ -173,6 +173,8 @@ describe('Persistence state', () => {
       // The session's own shell: a non-empty string or null.
       { ...good, sessions: [{ ...good.sessions[0], shell: '' }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], shell: ['/bin/zsh'] }, good.sessions[1]] },
+      // Only a shell session has its own shell.
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], shell: 'cmd' }] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -428,6 +430,7 @@ describe('Persistence closed sessions', () => {
       { ...window, sessions: [top, { ...inner, parent: b }] },
       { ...window, sessions: [{ ...top, parent: inner.id }, inner] },
       { ...window, sessions: [top, { ...inner, workspace: 'ws_zzzz' }] },
+      { ...agent, sessions: [{ ...agent!.sessions[0], shell: '' }] },
     ];
     const raw = { version: 1, ...state, closed: [window, ...bad] };
     const parsed = parseSavedState(raw);
@@ -435,6 +438,20 @@ describe('Persistence closed sessions', () => {
     expect(parsed.workspaces.map((w) => w.id)).toEqual([ws]);
     // Not an array: an empty list.
     expect(parseSavedState({ version: 1, ...state, closed: { x: 1 } })).not.toHaveProperty('closed');
+  });
+
+  it('reads a closed session without a shell as following the setting, and trims an own shell', () => {
+    const { state, b } = closedState();
+    const [agent, window] = state.closed!;
+    const { shell: _shell, ...withoutShell } = agent!.sessions[0]!;
+    const own = { ...window!.sessions[0]!, shell: ' cmd ' };
+    const parsed = parseSavedState({
+      version: 1,
+      ...state,
+      closed: [{ ...agent, sessions: [withoutShell] }, { ...window, sessions: [own, window!.sessions[1]] }],
+    });
+    expect(parsed.closed!.map((e) => e.sessions.map((s) => s.shell))).toEqual([[null], ['cmd', null]]);
+    expect(parsed.closed![0]!.sessions[0]!.id).toBe(b);
   });
 
   it('puts inner sessions in tree order and removes repeated movedChildren', () => {

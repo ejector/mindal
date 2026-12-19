@@ -83,7 +83,7 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
 - `createSession({…, shell?})`: a non-empty string; `shell` with an `exec` is `invalid_params` (`Give either exec or shell, not both`). Without `shell`, a `splitOf` session's own `shell` is copied (Split Session from the window goes through the same `splitOf`). Reopen brings the field back with the session.
 - No workspace field.
 
-**`src/core/settings-table.ts` / `settings.ts`**: `terminal.shell`, a `stringSetting` with default `default`, allowed `default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line`, range `default, a choice, or a path or command line`, comment `shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line`. The check is syntax only (non-empty): whether it exists is known when a session starts.
+**`src/core/settings-table.ts` / `settings.ts`**: `terminal.shell`, a `stringSetting` with default `default`, allowed `default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line`, range `a choice (pwsh, cmd, …) or a path or command line`, comment `shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line`. The check is syntax only (non-empty): whether it exists is known when a session starts.
 
 **`src/core/core.ts`**
 - Keeps `loginEnvValue` once `loginEnv` resolves; `shellLookup()` = `{ env: options.shellEnv ?? process.env, loginEnv: loginEnvValue, override }` (override = `parseShellOverride(options.shellOverride)` when given).

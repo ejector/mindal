@@ -951,7 +951,7 @@ describe('mindal CLI without a running Mindal', () => {
         `  terminal.font-family:   ${DEFAULT_TERMINAL_FONT_FAMILY}  (default ${DEFAULT_TERMINAL_FONT_FAMILY}, a font list)`,
         '  terminal.font-size:     13  (default 13, 6–48 px)',
         '  terminal.theme:         dark  (default dark, dark, light or a theme file)',
-        '  terminal.shell:         default  (default default, default, a choice, or a path or command line)',
+        '  terminal.shell:         default  (default default, a choice (pwsh, cmd, …) or a path or command line)',
       ].join('\n'),
     );
     // `set` writes the default file with the one change.

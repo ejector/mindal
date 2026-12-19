@@ -199,7 +199,7 @@ export const SETTINGS: readonly SettingSpec[] = [
     'terminal.shell',
     'default',
     "default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line",
-    'default, a choice, or a path or command line',
+    'a choice (pwsh, cmd, …) or a path or command line',
     "shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line",
   ),
 ];

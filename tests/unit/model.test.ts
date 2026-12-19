@@ -786,7 +786,7 @@ describe('Model state export and load', () => {
     expect(model.getSession(own.id)!.shell).toBe('git-bash');
     expect(model.getSession(follows.id)!.shell).toBeNull();
 
-    // A state of an older Mindal: sessions (also closed ones) without the field.
+    // A state of an older Mindal: sessions without the field.
     const old = structuredClone(state);
     for (const s of old.sessions) delete (s as { shell?: unknown }).shell;
     const { model: fromOld } = setup();
