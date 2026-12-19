@@ -77,9 +77,17 @@ describe("the skill's splits section", () => {
 
   it('tells the agent to close its split helpers by ID itself', () => {
     const flat = section.replace(/\s+/g, ' ');
-    expect(flat).toContain('Mindal does not close it for you (no session closes with the one that made it)');
-    expect(flat).toContain('keep its ID and close it yourself');
+    expect(flat).toContain('A split helper of your own session sits beside it, not under it, so it is not one of its helpers: it does not close with your session, not even with `--with-helpers`');
+    expect(flat).toContain('Keep its ID and close it yourself');
+    expect(flat).toContain('closes with it when that session is closed with its helpers');
     expect(commands()).toContain('session close "$S"');
+  });
+
+  it('tells the agent that --with-helpers closes a session with its own helpers, and the option parses', () => {
+    const flat = skill.slice(0, start).replace(/\s+/g, ' ');
+    expect(flat).toContain('Close only the sessions you created, once you no longer need them; `mindal session close <s> --with-helpers` closes one of them together with its own helpers');
+    expect(flat).toContain('Without `--with-helpers` its helpers stay open and move up a level.');
+    expect(parseArgs(['session', 'close', 's_abcd', '--with-helpers'])).toMatchObject({ kind: 'command', options: { 'with-helpers': true } });
   });
 
   it('names the split helper as the exception to the ownership and tree rules', () => {

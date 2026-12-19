@@ -848,10 +848,71 @@ export class Model {
     return clone(split);
   }
 
-  /** `{session, workspace?}`: removes the session (`session.closed`, then `workspace.updated`). */
+  /**
+   * `{session, workspace?, withHelpers?}`: removes the session (`session.closed`, then
+   * `workspace.updated`). Its children move up a level (`removeSession`), or, with `withHelpers`
+   * true, close with it at any depth (`removeSubtree`). Returns the closed session.
+   */
   closeSession(params: Params): Session {
+    const withHelpers = params?.withHelpers;
+    if (withHelpers !== undefined && typeof withHelpers !== 'boolean') {
+      throw new MindalError('invalid_params', 'withHelpers must be true or false');
+    }
     const s = this.findSession(params);
-    return this.removeSession(s.id, true);
+    return withHelpers === true ? this.removeSubtree(s.id) : this.removeSession(s.id, true);
+  }
+
+  /** The session's descendants (its helpers in the sidebar tree, at any depth) in tree order. */
+  descendants(id: SessionId): SessionId[] {
+    const s = this.sessions.get(id);
+    const ws = s ? this.workspaces.get(s.workspace) : undefined;
+    if (!ws) return [];
+    return ws.sessions.slice(ws.sessions.indexOf(id) + 1, this.blockEnd(ws, id));
+  }
+
+  /**
+   * Removes the session and its descendants (its block in `ws.sessions`) in reverse order: the
+   * deepest and last rows first, the session itself last, each leaving its split and getting
+   * `session.closed`. The window moves its selection at each `session.closed`, so this order leaves
+   * it on a session outside the block. Nothing moves up. Then, as `removeSession`: a folded parent
+   * left without children is unfolded, every session whose split fields changed gets
+   * `session.updated`, and the workspace gets one `workspace.updated`.
+   */
+  private removeSubtree(id: SessionId): Session {
+    const s = this.sessionById(id);
+    const ws = this.workspaces.get(s.workspace);
+    if (!ws) return this.removeSession(id, true);
+    const block = ws.sessions.slice(ws.sessions.indexOf(id), this.blockEnd(ws, id));
+    for (const sid of block.reverse()) {
+      const closed = this.sessionById(sid);
+      this.forgetSession(closed, ws);
+      this.dropFromSplit(ws, sid);
+      this.emitEvent('session.closed', closed);
+    }
+    const splitChanged = this.syncSplitFields(ws);
+    const updated = new Set<Session>();
+    const parent = s.parent !== null ? this.sessions.get(s.parent) : undefined;
+    if (parent?.folded && !this.hasChildren(parent)) {
+      parent.folded = false;
+      updated.add(parent);
+      this.emitEvent('session.updated', parent);
+    }
+    for (const changed of splitChanged) if (!updated.has(changed)) this.emitEvent('session.updated', changed);
+    this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  /** Drops a closed session from the Model's maps and its workspace's list; its ID is retired. */
+  private forgetSession(s: Session, ws: Workspace | undefined): void {
+    this.sessions.delete(s.id);
+    this.reported.delete(s.id);
+    this.keptMsg.delete(s.id);
+    this.barMemos.delete(s.id);
+    this.claudeSessions.delete(s.id);
+    this.restoreLines.delete(s.id);
+    this.loadedFields.delete(s.id);
+    this.retired.add(s.id);
+    if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== s.id);
   }
 
   /**
@@ -869,15 +930,7 @@ export class Model {
     // A parent is always in its children's workspace.
     const children = updateWorkspace && ws ? ws.sessions.map((sid) => this.sessions.get(sid)!).filter((c) => c.parent === id) : [];
     for (const child of children) child.parent = s.parent;
-    this.sessions.delete(id);
-    this.reported.delete(id);
-    this.keptMsg.delete(id);
-    this.barMemos.delete(id);
-    this.claudeSessions.delete(id);
-    this.restoreLines.delete(id);
-    this.loadedFields.delete(id);
-    this.retired.add(id);
-    if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
+    this.forgetSession(s, ws);
     if (ws && updateWorkspace) this.dropFromSplit(ws, id);
     const splitChanged = ws && updateWorkspace ? this.syncSplitFields(ws) : [];
     this.emitEvent('session.closed', s);

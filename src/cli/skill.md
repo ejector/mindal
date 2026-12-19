@@ -28,7 +28,8 @@ mindal session new --workspace demo --exec "npm run dev"   # runs a program inst
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
-mindal session close <s>            # kills its processes
+mindal session close <s>            # kills its processes; its children move up a level
+mindal session close <s> --with-helpers   # closes it with its helpers (its children, any depth)
 mindal session unsplit <s>          # takes it out of its split (see Splits below)
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
@@ -47,7 +48,9 @@ the user unlocks it. The exception is a split helper (`--split-of` without `--pa
 Splits below): it belongs to the session it is shown under, or to the user. So a split helper that
 one of your children opens on itself is shown under you and its `owner` is your ID, but it is that
 child's helper: leave it to the child. Close only the sessions you created, once you no longer
-need them.
+need them; `mindal session close <s> --with-helpers` closes one of them together with its own
+helpers (the sessions under it in the tree, at any depth), e.g. a child with the helpers that
+child made. Without `--with-helpers` its helpers stay open and move up a level.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,
@@ -151,10 +154,13 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
   child), or to the user when it is top-level (then the user's input in it is not locked). The
   owner only decides the input lock: `write`, `press`, `read`, `wait`, `close` and `unsplit` work
   on a split helper as on any session.
-- Mindal does not close it for you (no session closes with the one that made it): keep its ID
-  and close it yourself when it is done (`mindal session close "$S"`), or take it out of the split
-  (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). Closing or
-  unsplitting gives its width to the other panes; a split left with one session ends.
+- A split helper of your own session sits beside it, not under it, so it is not one of its
+  helpers: it does not close with your session, not even with `--with-helpers`. Keep its ID and
+  close it yourself when it is done (`mindal session close "$S"`), or take it out of the split
+  (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). A split
+  helper shown under a session (split off that session's child) is one of its helpers and closes
+  with it when that session is closed with its helpers. Closing or unsplitting gives its width to
+  the other panes; a split left with one session ends.
 - It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
   a name in `--workspace`, and a session of another workspace is an error. `--parent` or `--top`
   places it as without `--split-of` and makes it yours (locked), like any session you create.
