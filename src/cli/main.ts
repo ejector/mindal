@@ -269,6 +269,20 @@ export function sessionEndKeepsBar(input: string): boolean {
 }
 
 /**
+ * Whether the hook's JSON is the UserPromptSubmit hook's (`hook_event_name`): a new prompt starts
+ * a new turn, so its `working` report keeps no message from the last one. Empty or invalid input
+ * is not.
+ */
+export function isPromptSubmit(input: string): boolean {
+  try {
+    const value: unknown = JSON.parse(input);
+    return isObject(value) && value.hook_event_name === 'UserPromptSubmit';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The limit windows a report draws and remembers (`memo.limits` of its `session.setBar`): the
  * status line's (`rate_limits`), and a window it lacks taken from `previous`, the session's last
  * report's windows read through the same checks (anything else in it is ignored). A previous
@@ -629,8 +643,8 @@ export const COMMANDS: Command[] = [
       `States: ${STATUS_STATES.join(', ')}.`,
       '--hook is for Claude Code hooks (`mindal setup claude` installs them). The hook\'s JSON is',
       `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s`,
-      'background supervisor (CLAUDE_JOB_DIR set) or for `idle`; the Claude session id in it',
-      'decides where the status goes:',
+      'background supervisor (CLAUDE_JOB_DIR set), for `idle` or for `working` without --msg; the',
+      'Claude session id in it decides where the status goes:',
       '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
       '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
       '    (not the session named), none when it is not attached; a session goes back to idle',
@@ -646,8 +660,9 @@ export const COMMANDS: Command[] = [
       'without --msg keeps it while the session goes on working, gets blocked or reports an error,',
       'and clears it on done from another state (the turn ended) and on idle. The user opening a',
       'blocked session (or an agent writing into it) hides it and keeps it aside: the next working,',
-      'blocked or error --hook report without --msg shows it again. Never saved: after a restart',
-      'sessions start idle without one.',
+      'blocked or error --hook report without --msg shows it again. The UserPromptSubmit hook\'s',
+      '`working --hook` (its JSON\'s "hook_event_name") starts a new turn: it clears the message and',
+      'the one kept aside. Never saved: after a restart sessions start idle without one.',
       'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
       'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
       'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
@@ -667,8 +682,10 @@ export const COMMANDS: Command[] = [
       if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
       // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
       // Read only where it matters: the Claude session id for a report under the background
-      // supervisor, `reason` for the SessionEnd hook. Any other hook waits for nothing.
-      const needsInput = !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle';
+      // supervisor, `reason` for the SessionEnd hook, `hook_event_name` for a `working` hook
+      // without --msg (UserPromptSubmit starts a new turn). Any other hook waits for nothing.
+      const needsInput =
+        !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle' || (ctx.args.state === 'working' && msg === undefined);
       const input = needsInput ? await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS) : '';
       const routed = await routeReport(
         { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
@@ -677,8 +694,9 @@ export const COMMANDS: Command[] = [
       if (routed.sessions.length === 0) return { json: { skipped: true }, text: null };
       // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
       const clearBar = ctx.args.state === 'idle' && !sessionEndKeepsBar(input);
-      // Without --msg a hook keeps the agent's message (the Model's `nextStatusMsg` rule).
-      const message = msg !== undefined ? { msg } : { keepMsg: true };
+      // Without --msg a hook keeps the agent's message (the Model's `nextStatusMsg` rule), except
+      // UserPromptSubmit's: a new turn clears the last one's message and the one kept aside.
+      const message = msg !== undefined ? { msg } : isPromptSubmit(input) ? {} : { keepMsg: true };
       let result: unknown = null;
       for (const session of routed.sessions) {
         await skipGoneRouted(routed.background, async () => {

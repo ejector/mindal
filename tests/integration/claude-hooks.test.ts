@@ -29,8 +29,8 @@ afterAll(async () => {
  * Runs a hook command like Claude Code does, with `claudeEnv()` (a temp Claude config and home;
  * `MINDAL_APP_PID` stops the parent walk at this test).
  */
-function runHook(shim: string, state: HookState, env: Record<string, string>) {
-  return runProcess('/bin/sh', ['-c', hookCommand(shim, state)], claudeEnv(join(root, 'claude-env'), env));
+function runHook(shim: string, state: HookState, env: Record<string, string>, input?: string) {
+  return runProcess('/bin/sh', ['-c', hookCommand(shim, state)], claudeEnv(join(root, 'claude-env'), env), undefined, input);
 }
 
 async function sessionStatus(id: string): Promise<string> {
@@ -131,6 +131,34 @@ describe.runIf(posix)('Claude Code hook commands', () => {
     expect(await runHook(core.shim, 'working', env)).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(await sessionStatus(id)).toBe('working');
     expect(await sessionMsg(id)).toBe('editing the parser');
+    expect((await core.cli(['session', 'close', id])).code).toBe(0);
+  });
+
+  it('clear the message on a new prompt (UserPromptSubmit) and keep it after a tool (PostToolUse)', async () => {
+    const id = await newSession(['--name', 'turns']);
+    const env = { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id };
+    const hookJson = (event: string) => JSON.stringify({ session_id: '9cb27d19-0cfd-4a2b-8c3d-1234567890ab', hook_event_name: event });
+    expect((await core.cli(['status', 'set', id, 'working', '--msg', 'running the tests'])).code).toBe(0);
+    expect(await runHook(core.shim, 'working', env, hookJson('PostToolUse'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBe('running the tests');
+    // The turn was stopped with Esc (no Stop hook): the next prompt starts without the old message.
+    expect(await runHook(core.shim, 'working', env, hookJson('UserPromptSubmit'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionStatus(id)).toBe('working');
+    expect(await sessionMsg(id)).toBeNull();
+
+    // A message kept aside by the user opening a blocked session (then denying the prompt) is dropped too.
+    expect((await core.cli(['status', 'set', id, 'working', '--msg', 'editing the parser'])).code).toBe(0);
+    expect(await runHook(core.shim, 'blocked', env, hookJson('PermissionRequest'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    const client = await MindalClient.connect(core.socket);
+    try {
+      await client.call('session.markSeen', { session: id });
+    } finally {
+      client.close();
+    }
+    expect(await runHook(core.shim, 'working', env, hookJson('UserPromptSubmit'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBeNull();
+    expect(await runHook(core.shim, 'working', env, hookJson('PostToolUse'))).toEqual({ code: 0, stdout: '', stderr: '' });
+    expect(await sessionMsg(id)).toBeNull();
     expect((await core.cli(['session', 'close', id])).code).toBe(0);
   });
 

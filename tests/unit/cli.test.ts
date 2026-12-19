@@ -13,6 +13,7 @@ import {
   formatSessions,
   formatTable,
   formatWorkspaces,
+  isPromptSubmit,
   parseArgs,
   parseItemsOption,
   parseStatusList,
@@ -561,6 +562,16 @@ describe('sessionEndKeepsBar', () => {
   });
 });
 
+describe('isPromptSubmit', () => {
+  it('is true only for the UserPromptSubmit hook\'s JSON', () => {
+    expect(isPromptSubmit('{"hook_event_name":"UserPromptSubmit","prompt":"hi"}')).toBe(true);
+    expect(isPromptSubmit('{"hook_event_name":"PostToolUse"}')).toBe(false);
+    expect(isPromptSubmit('')).toBe(false);
+    expect(isPromptSubmit('{"hook_event_name":"UserPromptSubmit"')).toBe(false);
+    expect(isPromptSubmit('"UserPromptSubmit"')).toBe(false);
+  });
+});
+
 describe('reportedBarItems', () => {
   // A temp Claude config and home (`claudeEnv()`): the developer's real Claude setup is never read.
   const dataDir = join(root, 'report-data');
@@ -727,10 +738,27 @@ describe('routed background reports (status set --hook, bar report)', () => {
     }
   });
 
-  it('status set --hook reads stdin only under the background supervisor or for idle', async () => {
-    const reads = async (state: string, hookEnv: Record<string, string | undefined>): Promise<number> => {
+  it('status set working --hook from UserPromptSubmit sends neither keepMsg nor a message (a new turn)', async () => {
+    const prompt = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit' }), {});
+    await prompt.run;
+    const promptCalls = prompt.calls.filter(([method]) => method === 'session.setStatus');
+    expect(promptCalls).toHaveLength(3);
+    for (const [, params] of promptCalls) {
+      expect(params).toMatchObject({ state: 'working', background: true, jobId: '9cb27d19' });
+      expect(params).not.toHaveProperty('keepMsg');
+      expect(params).not.toHaveProperty('msg');
+    }
+    const tool = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, hook_event_name: 'PostToolUse' }), {});
+    await tool.run;
+    for (const [, params] of tool.calls.filter(([method]) => method === 'session.setStatus')) {
+      expect(params).toMatchObject({ state: 'working', keepMsg: true });
+    }
+  });
+
+  it('status set --hook reads stdin only under the background supervisor, for idle or for working without --msg', async () => {
+    const reads = async (state: string, hookEnv: Record<string, string | undefined>, extra: string[] = []): Promise<number> => {
       let count = 0;
-      const parsed = command(['status', 'set', 's_named', state, '--hook']);
+      const parsed = command(['status', 'set', 's_named', state, '--hook', ...extra]);
       await parsed.command
         .run({
           args: parsed.args,
@@ -752,7 +780,10 @@ describe('routed background reports (status set --hook, bar report)', () => {
       return count;
     };
     const plain = { ...env, CLAUDE_JOB_DIR: undefined };
-    expect(await reads('working', plain)).toBe(0);
+    expect(await reads('blocked', plain)).toBe(0);
+    expect(await reads('done', plain)).toBe(0);
+    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(0);
+    expect(await reads('working', plain)).toBe(1);
     expect(await reads('idle', plain)).toBe(1);
     expect(await reads('working', env)).toBe(1);
   });

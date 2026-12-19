@@ -209,9 +209,10 @@ mindal status set <s> error --msg "build failed"
 - Claude Code's hooks keep it while you go on working, and across a permission prompt or
   question answered by the user or an orchestrator: you need not send it again after each tool
   call.
-- It goes at the end of your turn (`done`), when Claude Code ends (`idle`), on a `status set` of
-  yours without `--msg`, and when the user opens your `done` session (or an agent writes into
-  it). It is never saved.
+- It goes at the end of your turn (`done`), with a new prompt (a new turn starts without the
+  old message, also after the user stopped a turn with Esc), when Claude Code ends (`idle`), on
+  a `status set` of yours without `--msg`, and when the user opens your `done` session (or an
+  agent writes into it). It is never saved.
 - `mindal session list` reads it back (STATUS `working: reading the parser`; `status.msg` with
   `--json`).
 - `mindal setup claude` pre-approves `mindal status set` for this skill. If setting the message

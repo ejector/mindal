@@ -463,9 +463,14 @@ describe('status messages', () => {
       expect(nextStatusMsg(empty, 'k', state, undefined, true)).toBe('k');
       expect(nextStatusMsg(empty, null, state, undefined, true)).toBeNull();
     }
-    expect(nextStatusMsg(working, 'k', 'idle', undefined, true)).toBeNull();
-    expect(nextStatusMsg(working, 'k', 'done', undefined, true)).toBeNull();
-    expect(nextStatusMsg(done, 'k', 'done', undefined, true)).toBe('m');
+    // `kept` exists only while the session is idle: from another state without a message, nothing comes back.
+    const bare = { state: 'working' as const, msg: null, at: 0 };
+    expect(nextStatusMsg(bare, null, 'working', undefined, true)).toBeNull();
+    expect(nextStatusMsg(working, null, 'idle', undefined, true)).toBeNull();
+    expect(nextStatusMsg(empty, 'k', 'idle', undefined, true)).toBeNull();
+    expect(nextStatusMsg(working, null, 'done', undefined, true)).toBeNull();
+    expect(nextStatusMsg(empty, 'k', 'done', undefined, true)).toBeNull();
+    expect(nextStatusMsg(done, null, 'done', undefined, true)).toBe('m');
     // A message stored with idle is not kept: idle shows no line, so a hook report does not revive it.
     const idleMsg = { state: 'idle' as const, msg: 'x', at: 0 };
     for (const state of ['working', 'blocked', 'error'] as const) {

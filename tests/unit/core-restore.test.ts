@@ -372,4 +372,36 @@ describe('the kept status message in the core', () => {
     await core.host.get(id)!.flush();
     expect(await hook('working')).toBe('m');
   });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('jobs, bg and fg for no such job keep it while the stopped claude lives; its end drops it', async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    const keepAside = async (): Promise<void> => {
+      await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+      await core.dispatch('session.markSeen', { session: id });
+    };
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await keepAside();
+    pty.end([...JOB_STOP_EXIT_CODES][0]);
+    await core.host.get(id)!.flush();
+    for (const line of ['jobs', 'bg']) {
+      pty.run(line, '/w');
+      pty.end();
+      await core.host.get(id)!.flush();
+    }
+    // The shell's "no such job" (1): the stopped claude is still alive.
+    pty.run('fg %9', '/w');
+    pty.end(1);
+    await core.host.get(id)!.flush();
+    pty.run('fg', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+    // The resumed claude ends: the message goes.
+    await keepAside();
+    pty.end(0);
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBeNull();
+  });
 });
