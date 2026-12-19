@@ -80,6 +80,8 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   env.MINDAL_DATA_DIR = dataDir;
   // The sidebar's context menu reads Claude's session folder: never the real one.
   env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');
+  // `mindal setup codex` writes Codex's hooks there: never the real `~/.codex`.
+  env.CODEX_HOME = join(dataDir, 'codex');
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   // Notifications are recorded in main, never shown (`globalThis.mindalTestNotifications`).
   env.MINDAL_TEST_NOTIFICATIONS = '1';
@@ -153,14 +155,16 @@ export interface CliResult {
  * it runs what `mindal.cmd` runs (Electron as Node with the bundled CLI and the data folder):
  * Node starts a `.cmd` only through cmd.exe, whose quoting would change the arguments. Sessions
  * there run `mindal.cmd` itself. `input` is its stdin (empty when not given), e.g. the status line
- * JSON for `bar report`.
+ * JSON for `bar report`. `CODEX_HOME` is `<dataDir>/codex`, as in the app (`isolatedEnv()`).
  */
 export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
   const [file, fileArgs, shimEnv]: [string, string[], Record<string, string>] = windows
     ? [require('electron') as unknown as string, [join(repoRoot, 'out', 'cli', 'mindal.js'), ...args], { ELECTRON_RUN_AS_NODE: '1', MINDAL_DATA_DIR: dataDir }]
     : [join(dataDir, 'bin', 'mindal'), args, {}];
+  // `sanitizedEnv()` drops CODEX_HOME: `setup codex` would write the real ~/.codex without it.
+  const codexHome = { CODEX_HOME: join(dataDir, 'codex') };
   return new Promise((resolve) => {
-    const child = execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...shimEnv, ...env } }, (error, stdout, stderr) => {
+    const child = execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...codexHome, ...shimEnv, ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });

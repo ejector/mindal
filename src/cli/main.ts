@@ -23,6 +23,7 @@ import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotR
 import { claudeSessionOf, routeReport } from './report-target';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
+import { setupCodex } from './setup-codex';
 import skillText from './skill.md?raw';
 
 export const EXIT = { ok: 0, error: 1, usage: 2, notFound: 3, notRunning: 4 } as const;
@@ -272,7 +273,7 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
   return items;
 }
 
-/** How long every `status set --hook` waits for the hook's JSON on stdin (`session_id`, and `reason` for SessionEnd). */
+/** How long every `status set --hook` waits for the hook's JSON on stdin (read for every state). */
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**
@@ -305,6 +306,17 @@ export function sessionEndKeepsBar(hook: Record<string, unknown> | undefined): b
  */
 export function isPromptSubmit(hook: Record<string, unknown> | undefined): boolean {
   return hook?.hook_event_name === 'UserPromptSubmit';
+}
+
+/**
+ * Whether the hook's JSON (as `hookObject` gave it) comes from a Codex run without a transcript
+ * (`"transcript_path": null`): Codex's internal threads (e.g. memory consolidation), which send
+ * prompt and tool events but no `Stop`, so their reports would leave a session working, and a
+ * user's `--ephemeral` run. `status set --hook` reports nothing for such a JSON, whatever the
+ * state. A missing `transcript_path` or no JSON object is not.
+ */
+export function isEphemeralHook(hook: Record<string, unknown> | undefined): boolean {
+  return hook !== undefined && hook.transcript_path === null;
 }
 
 /**
@@ -733,20 +745,23 @@ export const COMMANDS: Command[] = [
     summary: "Set a session's status (shown in the sidebar)",
     details: [
       `States: ${STATUS_STATES.join(', ')}.`,
-      '--hook is meant only for hook commands (`mindal setup claude` installs them): it reads',
-      'stdin, so elsewhere it may consume input meant for the next command. The hook\'s JSON is',
-      `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s`,
-      'background supervisor (CLAUDE_JOB_DIR set), for `idle` or for `working` without --msg; the',
-      'Claude session id in it decides where the status goes:',
+      '--hook is meant only for the hook commands of Claude Code and Codex (`mindal setup claude`',
+      'and `mindal setup codex` install them): it reads stdin, so elsewhere it may consume input',
+      'meant for the next command. For every state the hook\'s JSON is read from stdin when it is',
+      `not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms. A JSON with \`"transcript_path": null\` reports`,
+      'nothing for any state: a Codex run without a transcript (Codex\'s internal threads, which',
+      'never end their turn, and a `codex --ephemeral` or `codex exec --ephemeral` run) shows no',
+      'status at all. The Claude session id in the JSON decides where the status goes:',
       '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
       '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
       '    (not the session named), none when it is not attached; a session goes back to idle',
       '    with an empty bar when its attach command ends;',
-      '  - any other: the session named, left alone when the hook belongs to a claude started by',
-      '    another claude in the session or in a background Claude session, or when MINDAL_RUN_ID',
-      '    is not the running Mindal\'s (a claude started before Mindal restarted).',
-      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON',
-      'says `"reason": "clear"` (/clear).',
+      '  - any other: the session named, left alone when the hook belongs to a nested agent (a',
+      '    claude or codex started by another claude or codex in the session, or in a background',
+      '    Claude session), or when MINDAL_RUN_ID is not the running Mindal\'s (an agent started',
+      '    before Mindal restarted).',
+      '`idle --hook` (the SessionEnd hook; for Codex also Interrupt, Esc in a turn) also clears',
+      'the session bar, unless the hook\'s JSON says `"reason": "clear"` (/clear).',
       'The message (--msg) shows as a dim line under the session\'s name in the sidebar (none for',
       'idle) and in `session list`. A status set without --msg (or with --msg \'\') clears it, and',
       'so does the user opening a done session or an agent writing into it. A --hook report',
@@ -759,14 +774,17 @@ export const COMMANDS: Command[] = [
       'saved: after a restart sessions start idle without one.',
       'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
       'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
-      'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
+      'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session. Likewise, hooks that',
+      'Codex runs in its shared background app-server (outside Mindal) report nothing. Way out:',
+      '`codex --no-daemon`, or `codex features disable daemon_auto_start` then',
+      '`codex app-server daemon stop`.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
     options: [
       SESSION_WORKSPACE,
       { name: 'msg', value: 'text', help: "a short message, shown as a dim line under the session's name in the sidebar" },
-      { name: 'hook', help: 'called from a Claude Code hook: do nothing for a nested claude' },
+      { name: 'hook', help: 'called from a Claude Code or Codex hook: do nothing for a nested agent' },
     ],
     run: async (ctx) => {
       checkStatus(ctx.args.state!, 'mindal status set');
@@ -774,14 +792,16 @@ export const COMMANDS: Command[] = [
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
       if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
-      // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
-      // Read only where it matters: the Claude session id for a report under the background
-      // supervisor, `reason` for the SessionEnd hook, `hook_event_name` for a `working` hook
-      // without --msg (UserPromptSubmit starts a new turn). Any other hook waits for nothing.
-      const needsInput =
-        !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle' || (ctx.args.state === 'working' && msg === undefined);
-      // Parsed once: PostToolUse's JSON holds the tool's whole response.
-      const input = needsInput ? hookObject(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS)) : undefined;
+      // A hook: its JSON is read for every state (Claude Code and Codex close stdin after it, so
+      // the read waits for nothing). It names the Claude session, which decides where the report
+      // goes under the background supervisor (report-target.ts); `reason` tells the SessionEnd
+      // hook's /clear, `hook_event_name` the UserPromptSubmit hook's new turn, and
+      // `transcript_path` a run without a transcript. Parsed once: PostToolUse's JSON holds the
+      // tool's whole response.
+      const input = hookObject(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS));
+      // A Codex run without a transcript (its internal threads, which never send Stop, and a
+      // `--ephemeral` run) reports nothing for any state, so it never shows half its statuses.
+      if (isEphemeralHook(input)) return { json: { skipped: true }, text: null };
       const routed = await routeReport(
         { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
         { env: ctx.env, call: ctx.call },
@@ -1046,6 +1066,30 @@ export const COMMANDS: Command[] = [
     options: [],
     run: async (ctx) => {
       const result = await setupClaude({ env: ctx.env, cwd: ctx.cwd });
+      return { json: result, text: result.message };
+    },
+  },
+  {
+    noun: 'setup',
+    verb: 'codex',
+    summary: "Install Mindal's status hooks into Codex",
+    details: [
+      'Adds status hooks to <codex home>/hooks.json, so Codex sessions in Mindal report their',
+      'status: UserPromptSubmit, PreToolUse and PostToolUse → working, PermissionRequest →',
+      'blocked, Stop → done, Interrupt (Esc in a turn) and SessionEnd → idle. The hooks are',
+      'silent and do nothing outside a Mindal session.',
+      '<codex home> is $CODEX_HOME or ~/.codex. The other hooks and keys of hooks.json stay where',
+      'they are (the original is copied once to hooks.json.mindal-backup); config.toml and its',
+      '`notify` are never changed.',
+      'Codex runs new or changed hooks only after you trust them: start codex, open /hooks and',
+      "trust Mindal's hooks (again after their command changes, e.g. another shim path).",
+      'Running it again changes nothing. Works without a running Mindal; run it from a Mindal',
+      'session, so the hooks name the shim of the Mindal you use.',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const result = await setupCodex({ env: ctx.env, cwd: ctx.cwd });
       return { json: result, text: result.message };
     },
   },

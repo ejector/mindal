@@ -157,7 +157,7 @@ export function skillFile(shim: string): string {
   return [
     '---',
     `name: ${SKILL_NAME}`,
-    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done), open sessions side by side in a split, and change the session bar (the line under the terminal with the Claude plan, limits or cost). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user asks to change the session bar or mentions Mindal or mindal.',
+    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code (or Codex) agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done), open sessions side by side in a split, and change the session bar (the line under the terminal with the Claude plan, limits or cost). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user asks to change the session bar or mentions Mindal or mindal.',
     'allowed-tools:',
     '  - Bash(mindal skill show)',
     `  - ${JSON.stringify(`Bash(${showOutside})`)}`,
@@ -276,7 +276,7 @@ export function mergeHooks(settings: Record<string, unknown>, shim: string): Rec
  * The file to write for `path`: the end of its symlink chain when it is a symlink (whether or not
  * that target exists), else `path` itself.
  */
-function writeTarget(path: string): string {
+export function writeTarget(path: string): string {
   let current = path;
   for (let hops = 0; hops < 40; hops++) {
     let link: string;
@@ -292,7 +292,8 @@ function writeTarget(path: string): string {
   throw new SettingsError(`${path}: too many levels of symbolic links`);
 }
 
-function readIfExists(path: string): string | null {
+/** A file's text, or null when it does not exist. */
+export function readIfExists(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
   } catch (error) {

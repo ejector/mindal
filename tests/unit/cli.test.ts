@@ -14,6 +14,7 @@ import {
   formatTable,
   formatWorkspaces,
   hookObject,
+  isEphemeralHook,
   isPromptSubmit,
   parseArgs,
   parseItemsOption,
@@ -206,6 +207,7 @@ describe('parseArgs', () => {
       'settings set',
       'skill show',
       'setup claude',
+      'setup codex',
     ]);
   });
 
@@ -222,6 +224,24 @@ describe('parseArgs', () => {
     expect(write.kind === 'help' && write.text).toMatch(/does NOT press Enter/);
     const wait = parseArgs(['session', 'wait', '--help']);
     expect(wait.kind === 'help' && wait.text).toContain('(--status <list> | --exit)');
+  });
+
+  it('names Claude Code and Codex hooks in the status set help', () => {
+    const help = parseArgs(['status', 'set', '--help']);
+    const text = help.kind === 'help' ? help.text : '';
+    for (const needle of [
+      'called from a Claude Code or Codex hook: do nothing for a nested agent',
+      '`mindal setup claude`',
+      '`mindal setup codex`',
+      '"transcript_path": null',
+      'claude or codex started by another claude or codex',
+      'Interrupt',
+      '`codex --no-daemon`',
+      '`codex features disable daemon_auto_start`',
+      '`codex app-server daemon stop`',
+    ]) {
+      expect(text).toContain(needle);
+    }
   });
 
   it('gives a graphic meter example in the bar set help that parses with its style', () => {
@@ -535,6 +555,21 @@ describe('runCli without a server', () => {
     expect(result.stderr).toMatch(/^mindal: .*settings\.json is not valid JSON/);
   });
 
+  it('runs setup codex without Mindal and fails with exit 1 for a hooks.json it cannot merge', async () => {
+    const codex = join(root, 'codex-home');
+    const env = { MINDAL_DATA_DIR: join(root, 'empty'), CODEX_HOME: codex };
+    const setup = await run(['setup', 'codex'], env);
+    expect(setup).toMatchObject({ code: 0, stderr: '' });
+    expect(setup.stdout).toContain(`Installed Mindal's status hooks into Codex (${codex})`);
+    expect(JSON.parse((await run(['setup', 'codex', '--json'], env)).stdout)).toMatchObject({ installed: true, changed: false, codexHome: codex });
+    const bad = join(root, 'codex-bad');
+    mkdirSync(bad, { recursive: true });
+    writeFileSync(join(bad, 'hooks.json'), '{"hooks": []}');
+    const result = await run(['setup', 'codex'], { MINDAL_DATA_DIR: join(root, 'empty'), CODEX_HOME: bad });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^mindal: "hooks" in hooks\.json is not an object .*nothing was changed/);
+  });
+
   it('prints the skill with the rules agents need', async () => {
     const text = (await run(['skill', 'show'])).stdout;
     for (const needle of [
@@ -572,6 +607,19 @@ describe('isPromptSubmit', () => {
     expect(isPromptSubmit(hookObject(''))).toBe(false);
     expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit"'))).toBe(false);
     expect(isPromptSubmit(hookObject('"UserPromptSubmit"'))).toBe(false);
+  });
+});
+
+describe('isEphemeralHook', () => {
+  it('is true only for a JSON whose transcript_path is null (Codex\'s internal threads)', () => {
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"UserPromptSubmit","transcript_path":null}'))).toBe(true);
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse","transcript_path":"/tmp/rollout.jsonl"}'))).toBe(false);
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
+    expect(isEphemeralHook({ transcript_path: undefined })).toBe(false);
+    expect(isEphemeralHook({ transcript_path: '' })).toBe(false);
+    expect(isEphemeralHook(hookObject(''))).toBe(false);
+    expect(isEphemeralHook(hookObject('null'))).toBe(false);
+    expect(isEphemeralHook(undefined)).toBe(false);
   });
 });
 
@@ -758,7 +806,21 @@ describe('routed background reports (status set --hook, bar report)', () => {
     }
   });
 
-  it('status set --hook reads stdin only under the background supervisor, for idle or for working without --msg', async () => {
+  it('status set --hook skips a hook JSON with transcript_path null without calling Mindal', async () => {
+    for (const state of ['working', 'blocked', 'done', 'idle']) {
+      const input = JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit', transcript_path: null });
+      const { run, calls } = await runRouted(['status', 'set', 's_named', state, '--hook'], input, {});
+      expect(await run).toEqual({ json: { skipped: true }, text: null });
+      expect(calls).toEqual([]);
+    }
+    for (const state of ['working', 'blocked', 'done']) {
+      const kept = await runRouted(['status', 'set', 's_named', state, '--hook'], JSON.stringify({ session_id: UUID, transcript_path: '/t.jsonl' }), {});
+      await kept.run;
+      expect(kept.calls.filter(([method]) => method === 'session.setStatus')).toHaveLength(3);
+    }
+  });
+
+  it('status set --hook reads stdin for every state, with or without the background supervisor', async () => {
     const reads = async (state: string, hookEnv: Record<string, string | undefined>, extra: string[] = []): Promise<number> => {
       let count = 0;
       const parsed = command(['status', 'set', 's_named', state, '--hook', ...extra]);
@@ -783,11 +845,12 @@ describe('routed background reports (status set --hook, bar report)', () => {
       return count;
     };
     const plain = { ...env, CLAUDE_JOB_DIR: undefined };
-    expect(await reads('blocked', plain)).toBe(0);
-    expect(await reads('done', plain)).toBe(0);
-    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(0);
+    expect(await reads('blocked', plain)).toBe(1);
+    expect(await reads('done', plain)).toBe(1);
+    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(1);
     expect(await reads('working', plain)).toBe(1);
     expect(await reads('idle', plain)).toBe(1);
-    expect(await reads('working', env)).toBe(1);
+    expect(await reads('error', plain)).toBe(1);
+    expect(await reads('done', env)).toBe(1);
   });
 });
