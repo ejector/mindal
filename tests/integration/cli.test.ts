@@ -424,50 +424,53 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
 
   it('runs the shell of --shell, keeps it in --json and gives it to a --split-of session', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'shell-ws', '--cwd', home]);
-    // A session without --shell follows the setting: shell null.
-    const plain = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'plain']);
-    expect(plain.shell).toBeNull();
-    // /bin/sh has no integration: write delivers after the quiet period.
-    const own = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'own', '--shell', ' /bin/sh ']);
-    expect(own.shell).toBe('/bin/sh');
-    await ok(['session', 'write', own.id, 'echo "zero=$0"']);
-    await ok(['session', 'press', own.id, 'enter']);
-    await waitForRead([own.id], /^zero=\/bin\/sh$/m);
-    const listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
-    expect(Object.fromEntries(listed.map((s) => [s.name, s.shell]))).toEqual({ plain: null, own: '/bin/sh' });
+    try {
+      // A session without --shell follows the setting: shell null.
+      const plain = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'plain']);
+      expect(plain.shell).toBeNull();
+      // /bin/sh has no integration: write delivers after the quiet period.
+      const own = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'own', '--shell', ' /bin/sh ']);
+      expect(own.shell).toBe('/bin/sh');
+      await ok(['session', 'write', own.id, 'echo "zero=$0"']);
+      await ok(['session', 'press', own.id, 'enter']);
+      await waitForRead([own.id], /^zero=\/bin\/sh$/m);
+      const listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+      expect(Object.fromEntries(listed.map((s) => [s.name, s.shell]))).toEqual({ plain: null, own: '/bin/sh' });
 
-    // A --split-of session without --shell runs the shell of the session it splits, as its own.
-    const split = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'split', '--split-of', own.id]);
-    expect(split).toMatchObject({ shell: '/bin/sh', split: expect.stringMatching(/^sp_/) });
-    await ok(['session', 'write', split.id, 'echo "zero=$0"']);
-    await ok(['session', 'press', split.id, 'enter']);
-    await waitForRead([split.id], /^zero=\/bin\/sh$/m);
-    // A split of a following session follows the setting too; --shell wins over the split's shell.
-    expect((await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', plain.id])).shell).toBeNull();
-    const bash = await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', own.id, '--shell', '/bin/bash --noprofile --norc']);
-    expect(bash.shell).toBe('/bin/bash --noprofile --norc');
-    await ok(['session', 'write', bash.id, 'echo "zero=$0 $BASH_VERSION"']);
-    await ok(['session', 'press', bash.id, 'enter']);
-    await waitForRead([bash.id], /^zero=\/bin\/bash \d/m);
+      // A --split-of session without --shell runs the shell of the session it splits, as its own.
+      const split = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'split', '--split-of', own.id]);
+      expect(split).toMatchObject({ shell: '/bin/sh', split: expect.stringMatching(/^sp_/) });
+      await ok(['session', 'write', split.id, 'echo "zero=$0"']);
+      await ok(['session', 'press', split.id, 'enter']);
+      await waitForRead([split.id], /^zero=\/bin\/sh$/m);
+      // A split of a following session follows the setting too; --shell wins over the split's shell.
+      expect((await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', plain.id])).shell).toBeNull();
+      const bash = await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', own.id, '--shell', '/bin/bash --noprofile --norc']);
+      expect(bash.shell).toBe('/bin/bash --noprofile --norc');
+      await ok(['session', 'write', bash.id, 'echo "zero=$0 $BASH_VERSION"']);
+      await ok(['session', 'press', bash.id, 'enter']);
+      await waitForRead([bash.id], /^zero=\/bin\/bash \d/m);
 
-    // A shell that cannot be found fails (exit 2) and makes no session; --shell with --exec is a
-    // usage error before connecting.
-    const before = (await json<Session[]>(['session', 'list', '--workspace', ws.id])).length;
-    expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', join(root, 'missing-shell')])).toEqual({
-      exit: 2,
-      code: 'invalid_params',
-      message: `Shell not found: ${join(root, 'missing-shell')}`,
-    });
-    const missing = await cli(['session', 'new', '--workspace', ws.id, '--shell', 'no-such-shell-mindal']);
-    expect(missing).toMatchObject({ code: 2, stdout: '' });
-    expect(missing.stderr).toContain('Shell not found: no-such-shell-mindal');
-    expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', '/bin/sh', '--exec', 'true'])).toMatchObject({
-      exit: 2,
-      code: 'invalid_params',
-      message: 'Give either --exec or --shell, not both',
-    });
-    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).length).toBe(before);
-    await ok(['workspace', 'close', ws.id]);
+      // A shell that cannot be found fails (exit 2) and makes no session; --shell with --exec is a
+      // usage error before connecting.
+      const before = (await json<Session[]>(['session', 'list', '--workspace', ws.id])).length;
+      expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', join(root, 'missing-shell')])).toEqual({
+        exit: 2,
+        code: 'invalid_params',
+        message: `Shell not found: ${join(root, 'missing-shell')}`,
+      });
+      const missing = await cli(['session', 'new', '--workspace', ws.id, '--shell', 'no-such-shell-mindal']);
+      expect(missing).toMatchObject({ code: 2, stdout: '' });
+      expect(missing.stderr).toContain('Shell not found: no-such-shell-mindal');
+      expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', '/bin/sh', '--exec', 'true'])).toMatchObject({
+        exit: 2,
+        code: 'invalid_params',
+        message: 'Give either --exec or --shell, not both',
+      });
+      expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).length).toBe(before);
+    } finally {
+      await ok(['workspace', 'close', ws.id]);
+    }
   });
 
   it('sets statuses and waits for them', async () => {

@@ -25,7 +25,7 @@ mindal workspace new demo --cwd ~/projects/demo     # prints the workspace ID
 mindal session list --workspace demo
 mindal session new --workspace demo --name worker   # prints the session ID; runs a shell
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
-mindal session new --workspace demo --shell git-bash   # runs this shell instead of the user's (see below)
+mindal session new --workspace demo --shell bash   # runs this shell instead of the user's (see below)
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
@@ -46,10 +46,10 @@ when the session needs a given shell: a script written for bash, zsh or PowerShe
 `cmd` (cmd.exe) or `git-bash` (Git Bash) beside the default PowerShell. The values are those of
 `terminal.shell`: `default`, `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` (the last four on
 Windows only), or a shell's path or command line (`/bin/zsh`, `bash`, `"bash --noprofile"`); not
-together with `--exec`. A shell that cannot be found is an error (exit 2, `Shell not found`) and
-no session is made. The session keeps that shell, also after a restart or a reopen (`shell` in
+together with `--exec`. A `--shell` that cannot be found is an error (exit 2, `Shell not found`)
+and no session is made. The session keeps that shell, also after a restart or a reopen (`shell` in
 `--json`; null for a session that follows the setting), and a `--split-of` session of it gets it
-too. In a shell without Mindal's integration (`cmd`, `wsl`, `sh`, …) `session write` waits for
+too (if that shell is no longer found by then, the split starts the default shell with a notice). In a shell without Mindal's integration (`cmd`, `wsl`, `sh`, …) `session write` waits for
 the output to go quiet instead of for a prompt, and inside `wsl` the `mindal` CLI does not work.
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).

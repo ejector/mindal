@@ -144,11 +144,14 @@ describe('session new --shell', () => {
     const help = commandHelp(command(['session', 'new', '--workspace', 'w']).command);
     expect(help).toContain('[--exec <command> | --shell <shell>]');
     expect(help).toMatch(/--shell <shell>\s+run this shell instead of the terminal.shell setting/);
-    for (const choice of SHELL_CHOICES) expect(help).toContain(choice);
+    // Every choice, in order, in the option's line and in the details.
+    const choices = SHELL_CHOICES.join(', ');
+    expect(help).toMatch(new RegExp(`--shell <shell>\\s+run this shell[^\\n]*setting: ${choices}, or a shell's path`));
     expect(help).toContain('The shell is the terminal.shell setting');
     const flat = help.replace(/\s+/g, ' ');
-    expect(flat).toContain('A shell that cannot be found is an error and no session is made');
-    expect(flat).toContain('A --split-of session without --shell gets the --shell of the session it splits');
+    expect(flat).toContain(`or the shell of --shell: ${choices.replace('default', 'default (the login shell; PowerShell on Windows)')} (the last four only on Windows)`);
+    expect(flat).toContain('A --shell that cannot be found is an error and no session is made');
+    expect(flat).toContain('A --split-of session without --shell gets the --shell of the session it splits, if it had one; if that shell is no longer found, it starts the default shell with a notice');
   });
 });
 

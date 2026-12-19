@@ -18,8 +18,8 @@ describe("the skill's --shell paragraph", () => {
     expect(start).toBeGreaterThan(skill.indexOf('## Workspaces and sessions'));
     expect(start).toBeLessThan(skill.indexOf('## Run a command in a session'));
     const line = /^mindal (session new [^#\n]*--shell [^#\n]*?)\s+#/m.exec(skill)?.[1];
-    expect(line).toBe('session new --workspace demo --shell git-bash');
-    expect(parseArgs(line!.split(' '))).toMatchObject({ kind: 'command', options: { shell: 'git-bash' } });
+    expect(line).toBe('session new --workspace demo --shell bash');
+    expect(parseArgs(line!.split(' '))).toMatchObject({ kind: 'command', options: { shell: 'bash' } });
   });
 
   it('names every shell choice and the setting it overrides', () => {
@@ -31,9 +31,9 @@ describe("the skill's --shell paragraph", () => {
   it('names the session field, the error, the exec rule and the split rule', () => {
     const field: keyof Session = 'shell';
     expect(paragraph).toContain(`\`${field}\` in \`--json\``);
-    expect(paragraph).toContain('A shell that cannot be found is an error (exit 2, `Shell not found`) and no session is made');
+    expect(paragraph).toContain('A `--shell` that cannot be found is an error (exit 2, `Shell not found`) and no session is made');
     expect(paragraph).toContain('not together with `--exec`');
-    expect(paragraph).toContain('a `--split-of` session of it gets it too');
+    expect(paragraph).toContain('a `--split-of` session of it gets it too (if that shell is no longer found by then, the split starts the default shell with a notice)');
     expect(paragraph).toContain('inside `wsl` the `mindal` CLI does not work');
   });
 });
