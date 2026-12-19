@@ -136,13 +136,22 @@ export function terminalBackgroundArg(argv: readonly string[]): string | null {
   return value !== undefined && /^#[0-9a-f]{6}$/i.test(value) ? value : null;
 }
 
-/** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */
+/**
+ * Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen, or gains
+ * or loses the focus.
+ */
 export const WINDOW_STATE_CHANNEL = 'mindal:window-state';
 
-/** The window's state the title bar follows (`app.windowState`, `WINDOW_STATE_CHANNEL`). */
+/** The window's state the title bar and the seen rule follow (`app.windowState`, `WINDOW_STATE_CHANNEL`). */
 export interface WindowStateMessage {
   /** macOS hides the traffic lights in full screen: the bar drops its left gap. */
   fullScreen: boolean;
+  /**
+   * Whether the window has the focus (`BrowserWindow.isFocused()`). While a viewer's frame has the
+   * keyboard focus, the page's own `focus` event does not come when the window comes back to the
+   * front: the page re-checks what the user sees on this message.
+   */
+  focused: boolean;
 }
 
 /**

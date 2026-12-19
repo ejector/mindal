@@ -508,9 +508,15 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `app.evaluate`. Web links and Open in Browser are checked with `shell.openExternal` replaced in
   main through `app.evaluate` (it records the URLs). A link opens in the browser only within
   `EXTERNAL_OPEN_WINDOW_MS` (1 s) of the user's input, so a test that needs an input to have
-  expired waits 1.5 s first. A check that typed keys never reached the covered terminal types a
-  command into the terminal afterwards and waits for its echo before reading (keys reach the PTY in
-  order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
+  expired waits 1.5 s first; a check that a page's own navigation opened nothing counts its tries
+  with a `will-frame-navigate` listener added in main (`countNavigations`) and waits for several
+  more after the last input, never a fixed wait. A check that a file page's scripts did not run
+  waits for `document.readyState` `complete` and reads markers that an inline script and a module
+  script's first line would have set. The window's own focus (a second `BrowserWindow` made and
+  focused through `app.evaluate`, then destroyed) is seen by the page only with Playwright's focus
+  emulation off (`Emulation.setFocusEmulationEnabled` through `newCDPSession`). A check that
+  typed keys never reached the covered terminal types a command into the terminal afterwards
+  and waits for its echo before reading (keys reach the PTY in order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
   (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
   with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
   spaces and non-ASCII characters check the viewer URL's encoding.

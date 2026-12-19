@@ -213,7 +213,8 @@ report, a plan or a diff it wrote for you, or the page of a dev server it starte
   select that session; opening one never changes your selection.
 - A strip at the top names the file or the URL; a click on the name brings back the page that
   was opened after you followed a link. Open in Browser (HTML files and URLs) opens the page in
-  your default browser (a file by its own `file://` address). Close closes the viewer.
+  your default browser (an HTML file by its own `file://` address; after a link to a markdown
+  file, the file that was opened). Close closes the viewer.
 - Close it with its Close button, Close Session (⌘W / Ctrl+Shift+W, or the menu item) while its
   pane is the focused one (this closes the viewer, not the session), or `mindal view close <s>`.
   After you close it, the keyboard focus is back in the terminal.
@@ -229,8 +230,9 @@ report, a plan or a diff it wrote for you, or the page of a dev server it starte
   (when that folder is the root or your home folder, only the file itself).
 - A file viewer follows its file: when the agent rewrites it, the page reloads within about a
   second, keeping its scroll position. A URL page is not reloaded on its own (a dev server
-  reloads its page itself). A URL that cannot be reached, or a site that refuses to be shown in a
-  frame, shows an error in the viewer; Open in Browser still works.
+  reloads its page itself). A URL that cannot be reached, a site that refuses to be shown in a
+  frame, or a page that redirects to another site (another host or port, or `http` to `https`)
+  shows an error in the viewer; Open in Browser still works.
 - Isolation: the page runs in a sandboxed frame with an origin of its own, with no access to
   Mindal or the app's page. An HTML file's own scripts run only with `--js`; a URL page runs its
   scripts with its server's origin, as in a browser tab.

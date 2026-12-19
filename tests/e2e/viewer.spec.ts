@@ -170,6 +170,22 @@ function externalOpens(app: ElectronApplication): Promise<string[]> {
   return app.evaluate(() => [...(globalThis as unknown as { mindalTestOpened: string[] }).mindalTestOpened]);
 }
 
+/** Counts in main the window's frame navigations to `url` (`will-frame-navigate`, refused or not). */
+function countNavigations(app: ElectronApplication, url: string): Promise<void> {
+  return app.evaluate(({ BrowserWindow }, target) => {
+    const scope = globalThis as unknown as { mindalTestNavigations: number };
+    scope.mindalTestNavigations = 0;
+    BrowserWindow.getAllWindows()[0]!.webContents.on('will-frame-navigate', (event) => {
+      if (event.url === target) scope.mindalTestNavigations++;
+    });
+  }, url);
+}
+
+/** How many navigations `countNavigations` counted. */
+function navigations(app: ElectronApplication): Promise<number> {
+  return app.evaluate(() => (globalThis as unknown as { mindalTestNavigations: number }).mindalTestNavigations);
+}
+
 /** Whether the keyboard focus is in the session's terminal (its xterm.js text area). */
 function terminalFocused(window: Page, session: string): Promise<boolean> {
   return window.evaluate((id) => document.querySelector(`.terminal-view[data-session="${id}"]`)?.contains(document.activeElement) ?? false, session);
@@ -345,7 +361,8 @@ test('keeps a page apart from Mindal; a file page runs its scripts only with --j
       '<script>document.body.dataset.inline = "ran";</script>',
       '<script type="module" src="app.js"></script>',
     ].join('\n'),
-    'app.js': 'const answer = await fetch("data.json");\ndocument.getElementById("out").textContent = (await answer.json()).word;\n',
+    // Its first line runs before the page's DOMContentLoaded (a module script is deferred).
+    'app.js': 'document.body.dataset.module = "ran";\nconst answer = await fetch("data.json");\ndocument.getElementById("out").textContent = (await answer.json()).word;\n',
     'data.json': '{"word": "fetched"}',
   });
 
@@ -353,12 +370,13 @@ test('keeps a page apart from Mindal; a file page runs its scripts only with --j
   await expectViewerShown(window, id, 'page.html');
   const page = viewerFrame(window, id);
   await expect(page.locator('#out')).toHaveText('waiting');
-  // Loaded whole (the module script and its fetch would have run by then), and a moment more.
+  // Loaded whole: the inline script and the module script's first line would have run by then.
   const plain = await frameOf(window, id);
   await plain.waitForLoadState('load');
   await expect.poll(() => plain.evaluate(() => document.readyState)).toBe('complete');
-  await window.waitForTimeout(500);
-  expect(await plain.evaluate(() => [document.getElementById('out')?.textContent, document.body.dataset.inline ?? null])).toEqual(['waiting', null]);
+  expect(
+    await plain.evaluate(() => [document.getElementById('out')?.textContent, document.body.dataset.inline ?? null, document.body.dataset.module ?? null]),
+  ).toEqual(['waiting', null, null]);
   expect(await probe(plain)).toEqual({ mindal: 'undefined', require: 'undefined', parent: 'threw' });
 
   // With --js: another viewer (a new frame) whose inline and module scripts run.
@@ -366,6 +384,7 @@ test('keeps a page apart from Mindal; a file page runs its scripts only with --j
   await expect.poll(async () => (await viewerState(window, id))?.sandbox).toBe('allow-popups allow-scripts');
   await expect(page.locator('#out')).toHaveText('fetched');
   await expect(page.locator('body')).toHaveAttribute('data-inline', 'ran');
+  await expect(page.locator('body')).toHaveAttribute('data-module', 'ran');
   expect(await probe(await frameOf(window, id))).toEqual({ mindal: 'undefined', require: 'undefined', parent: 'threw' });
   await expect(window.locator(`.pane[data-session="${id}"] .viewer`)).toHaveCount(1);
 });
@@ -636,14 +655,18 @@ test('a pageâ€™s own navigation opens nothing; one click on a web link right aft
   await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
   await expect.poll(() => selectedSession(window)).toBe(second.id);
   await window.waitForTimeout(1500);
+  await countNavigations(app, 'https://example.com/by-script');
   await viewOpen(dataDir, first, join(dir, 'restless.html'), ['--js']);
   await expectViewerShown(window, first, 'restless.html');
   await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
-  await window.waitForTimeout(1000);
-  // Typing into the other pane's terminal never lets the page's redirect through.
+  // The page has tried to leave several times.
+  await expect.poll(() => navigations(app)).toBeGreaterThanOrEqual(3);
+  // Typing into the other pane's terminal never lets the page's redirect through: the page tries
+  // several more times right after the keys.
   await typeCommand(launched, 'echo typed-beside-a-restless-page');
+  const typed = await navigations(app);
   await expectTerminalText(window, second.id, /typed-beside-a-restless-page\n[^\n]*typed-beside-a-restless-page/);
-  await window.waitForTimeout(1000);
+  await expect.poll(() => navigations(app)).toBeGreaterThanOrEqual(typed + 3);
   expect(await externalOpens(app)).toEqual([]);
   await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
   expect(await selectedSession(window)).toBe(second.id);
@@ -697,7 +720,7 @@ test('follows its file: a rewrite and a rename over it update it; after a link, 
   await expect(window.locator(`.pane[data-session="${id}"] .viewer`)).toHaveCount(1);
 });
 
-test('a URL nothing listens on, or one that refuses to be framed, shows Mindalâ€™s error in the viewer', async () => {
+test('a URL nothing listens on, one that refuses to be framed, or one redirected to another origin shows Mindalâ€™s error in the viewer', async () => {
   launched = await launchApp();
   const { window, dataDir } = launched;
   const id = await readySelectedSession(launched);
@@ -720,6 +743,12 @@ test('a URL nothing listens on, or one that refuses to be framed, shows Mindalâ€
       response.end('<!doctype html><title>Denied</title><h1>Not in a frame</h1>');
       return;
     }
+    // A redirect on the same origin, then one to another origin (another host name for it).
+    if (request.url === '/hop' || request.url === '/moved') {
+      response.writeHead(302, { location: request.url === '/hop' ? '/moved' : `http://localhost:${port}/landed` });
+      response.end();
+      return;
+    }
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end('<!doctype html><title>Up</title><h1>Up now</h1>');
   });
@@ -731,6 +760,75 @@ test('a URL nothing listens on, or one that refuses to be framed, shows Mindalâ€
   // A page that refuses to be framed.
   await viewOpen(dataDir, id, `${url}denied`);
   await expect.poll(async () => (await viewerState(window, id))?.failure ?? null).toMatch(/ERR_BLOCKED_BY_RESPONSE/);
+
+  // A page redirected to another origin, which the viewer does not follow (Chromium reports no
+  // failed load for it): the error names the URL that redirected and where to.
+  await viewOpen(dataDir, id, `${url}hop`);
+  await expect
+    .poll(async () => (await viewerState(window, id))?.failure ?? null)
+    .toBe(`Could not show ${url}movedRedirected to http://localhost:${port}/landed, which the viewer does not follow.`);
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeVisible();
+});
+
+test('the shown session is marked seen when the window comes back to the front while its viewer has the keyboard', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  const agent = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'agent']);
+  await expect(sessionRow(window, 'agent')).toBeVisible();
+  await sessionRow(window, 'shell').click();
+  expect(await selectedSession(window)).toBe(shell);
+  const settings = await mindal(dataDir, ['settings', 'set', 'notifications.statuses', 'blocked']);
+  expect(settings.code, settings.stderr).toBe(0);
+  // The page's focus as the system gives it: Playwright otherwise keeps the page focused always.
+  const cdp = await window.context().newCDPSession(window);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows()[0]!;
+    (globalThis as unknown as { mindalTestMain: Electron.BrowserWindow }).mindalTestMain = main;
+    if (process.platform === 'darwin') electronApp.focus({ steal: true });
+    main.focus();
+  });
+  const mainFocused = () => app.evaluate(() => (globalThis as unknown as { mindalTestMain: Electron.BrowserWindow }).mindalTestMain.isFocused());
+  await expect.poll(mainFocused).toBe(true);
+  const dir = folder();
+  writeFiles(dir, { 'page.md': '# Page\n' });
+  await viewOpen(dataDir, shell, join(dir, 'page.md'));
+  await expect(viewerFrame(window, shell).locator('h1')).toHaveText('Page');
+  await expect.poll(() => frameFocused(app)).toBe(true);
+  const status = (name: string) => sessionRow(window, name).locator('.status');
+  const notified = () =>
+    app.evaluate(() => ((globalThis as { mindalTestNotifications?: Array<{ session: string }> }).mindalTestNotifications ?? []).map((n) => n.session));
+
+  // Another window takes the focus: the shown session's blocked stays, and raises a notification.
+  await app.evaluate(({ BrowserWindow }) => {
+    const other = new BrowserWindow({ width: 300, height: 200, show: true });
+    (globalThis as unknown as { mindalTestOther: Electron.BrowserWindow }).mindalTestOther = other;
+    other.focus();
+  });
+  await expect.poll(mainFocused).toBe(false);
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(false);
+  let result = await mindal(dataDir, ['status', 'set', shell, 'blocked']);
+  expect(result.code, result.stderr).toBe(0);
+  await expect.poll(notified).toEqual([shell]);
+  await expect(status('shell')).toHaveAttribute('data-state', 'blocked');
+
+  // The window comes back to the front, the viewer's frame still holding the keyboard: the user
+  // sees the session, so its blocked is reset.
+  await app.evaluate(() => {
+    const scope = globalThis as unknown as { mindalTestOther: Electron.BrowserWindow; mindalTestMain: Electron.BrowserWindow };
+    scope.mindalTestOther.destroy();
+    scope.mindalTestMain.focus();
+  });
+  await expect.poll(mainFocused).toBe(true);
+  await expect.poll(() => frameFocused(app)).toBe(true);
+  await expect(status('shell')).toHaveAttribute('data-state', 'idle');
+  // And main knows the user looks at it: its blocked raises nothing, another session's does.
+  for (const [session, state] of [[shell, 'working'], [agent.id, 'working'], [shell, 'blocked'], [agent.id, 'blocked']] as const) {
+    result = await mindal(dataDir, ['status', 'set', session, state]);
+    expect(result.code, result.stderr).toBe(0);
+  }
+  await expect.poll(notified).toEqual([shell, agent.id]);
 });
 
 test('copies the text selected in the viewer', async () => {

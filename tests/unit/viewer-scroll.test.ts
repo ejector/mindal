@@ -10,9 +10,11 @@ class FakeDebugger implements DebuggerLike {
   attached = false;
   attaches = 0;
   readonly commands: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
-  private readonly listeners = new Set<DebuggerMessageListener>();
+  readonly listeners = new Set<DebuggerMessageListener>();
+  /** Commands that never answered: Chromium rejects them when the debugger detaches. */
+  private readonly pending: Array<(error: Error) => void> = [];
 
-  constructor(readonly frames: Array<{ url: string; scroll: ScrollPosition; throws?: boolean }>) {}
+  constructor(readonly frames: Array<{ url: string; scroll: ScrollPosition; throws?: boolean; hangs?: boolean }>) {}
 
   isAttached(): boolean {
     return this.attached;
@@ -26,6 +28,7 @@ class FakeDebugger implements DebuggerLike {
 
   detach(): void {
     this.attached = false;
+    for (const reject of this.pending.splice(0)) reject(new Error('detached'));
   }
 
   on(_event: 'message', listener: DebuggerMessageListener): this {
@@ -52,6 +55,7 @@ class FakeDebugger implements DebuggerLike {
     if (!frame) throw new Error('no such session');
     if (method === 'Page.createIsolatedWorld') return { executionContextId: 7 };
     if (method === 'Runtime.evaluate') {
+      if (frame.hangs) return new Promise((_resolve, reject) => this.pending.push(reject));
       if (frame.throws) return { result: {}, exceptionDetails: { text: 'threw' } };
       const expression = String(params?.expression);
       const scrollTo = /^window\.scrollTo\((-?\d+), (-?\d+)\)$/.exec(expression);
@@ -107,6 +111,24 @@ describe('FrameScroll', () => {
     const answers = await Promise.all([scroll.read(PAGE), scroll.write(PAGE, { x: 0, y: 20 }), scroll.read(PAGE)]);
     expect(answers).toEqual([{ x: 0, y: 10 }, true, { x: 0, y: 20 }]);
     expect(debug.attaches).toBe(3);
+  });
+
+  it('gives up on a frame that never answers: the debugger detached, the steps after it not held', async () => {
+    const debug = new FakeDebugger([{ url: PAGE, scroll: { x: 0, y: 10 }, hangs: true }]);
+    const scroll = new FrameScroll(debug, 50);
+    expect(await scroll.read(PAGE)).toBeNull();
+    // Detached at the timeout (the pending command rejected), its listener gone.
+    expect(debug.attached).toBe(false);
+    expect(debug.listeners.size).toBe(0);
+    // Two steps queued behind a hanging one: each gives up in turn, none waits for good.
+    const hung = scroll.read(PAGE);
+    const next = scroll.write(PAGE, { x: 0, y: 30 });
+    expect(await Promise.all([hung, next])).toEqual([null, false]);
+    debug.frames[0]!.hangs = false;
+    expect(await scroll.write(PAGE, { x: 0, y: 40 })).toBe(true);
+    expect(await scroll.read(PAGE)).toEqual({ x: 0, y: 40 });
+    expect(debug.attached).toBe(false);
+    expect(debug.attaches).toBe(5);
   });
 });
 

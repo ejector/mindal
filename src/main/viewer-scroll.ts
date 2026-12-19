@@ -48,22 +48,6 @@ function isAttachedTarget(value: unknown): value is AttachedTarget {
   );
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timed out')), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      },
-    );
-  });
-}
-
 /**
  * Reads and sets the scroll position of the window's viewer frames through one webContents'
  * debugger. Steps run one at a time; a step that fails (no such frame, the debugger taken, a
@@ -99,13 +83,45 @@ export class FrameScroll {
 
   /** Runs `run` in an isolated world of the frame showing `url`, after the steps before it. */
   private step<T>(url: string, run: (evaluate: (expression: string) => Promise<unknown>) => Promise<T>): Promise<T | null> {
-    // The next step waits for this one to end (its debugger detached), even when its answer timed out.
-    const work = this.queue.then(() => this.inFrame(url, run));
+    // The next step waits for this one to end: its answer, its failure or its timeout, after which
+    // its debugger is detached (a frame that never answers never holds the steps after it).
+    const work = this.queue.then(() => this.bounded(url, run));
     this.queue = work.catch(() => null);
-    return withTimeout(work, this.timeoutMs).catch(() => null);
+    return work.catch(() => null);
   }
 
-  private async inFrame<T>(url: string, run: (evaluate: (expression: string) => Promise<unknown>) => Promise<T>): Promise<T | null> {
+  /** `inFrame` given `timeoutMs`: on a timeout it ends (null), its debugger detached at once. */
+  private bounded<T>(url: string, run: (evaluate: (expression: string) => Promise<unknown>) => Promise<T>): Promise<T | null> {
+    return new Promise<T | null>((resolve, reject) => {
+      let end: () => void = () => undefined;
+      const timer = setTimeout(() => {
+        // Detaching makes Chromium reject the commands still pending; the step answers now anyway.
+        end();
+        resolve(null);
+      }, this.timeoutMs);
+      this.inFrame(url, run, (release) => (end = release)).then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+  }
+
+  /**
+   * Runs `run` in the frame showing `url`. `onRelease` gets the step's cleanup (the listener
+   * removed, the debugger detached when this step attached it): it runs once, at the step's end or
+   * at its timeout, so a timed-out step never detaches the debugger of a step after it.
+   */
+  private async inFrame<T>(
+    url: string,
+    run: (evaluate: (expression: string) => Promise<unknown>) => Promise<T>,
+    onRelease: (release: () => void) => void,
+  ): Promise<T | null> {
     const debug = this.debug;
     const targets: AttachedTarget[] = [];
     const listener: DebuggerMessageListener = (_event, method, params) => {
@@ -114,6 +130,20 @@ export class FrameScroll {
     const attachedHere = !debug.isAttached();
     if (attachedHere) debug.attach('1.3');
     debug.on('message', listener);
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      debug.removeListener('message', listener);
+      if (attachedHere) {
+        try {
+          debug.detach();
+        } catch {
+          // already detached (the window closed)
+        }
+      }
+    };
+    onRelease(release);
     try {
       // The frames already out of process are attached at once (their events come before the answer).
       await debug.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
@@ -134,14 +164,7 @@ export class FrameScroll {
       };
       return await run(evaluate);
     } finally {
-      debug.removeListener('message', listener);
-      if (attachedHere) {
-        try {
-          debug.detach();
-        } catch {
-          // already detached (the window closed)
-        }
-      }
+      release();
     }
   }
 }

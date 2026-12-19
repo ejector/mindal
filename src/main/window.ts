@@ -60,14 +60,18 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
 
   win.once('ready-to-show', () => win.show());
 
-  // macOS hides the traffic lights in full screen: the page's bar drops their gap.
+  // macOS hides the traffic lights in full screen: the page's bar drops their gap. The window's
+  // focus too: while a viewer frame has the keyboard focus, the page sees no `focus` event when
+  // the window comes back to the front.
   const sendWindowState = () => {
     if (win.isDestroyed()) return;
-    const message: WindowStateMessage = { fullScreen: win.isFullScreen() };
+    const message: WindowStateMessage = { fullScreen: win.isFullScreen(), focused: win.isFocused() };
     win.webContents.send(WINDOW_STATE_CHANNEL, message);
   };
   win.on('enter-full-screen', sendWindowState);
   win.on('leave-full-screen', sendWindowState);
+  win.on('focus', sendWindowState);
+  win.on('blur', sendWindowState);
 
   // Navigation the page starts (a dropped file the renderer did not cancel, a link) is cancelled
   // in the main frame unless it goes to the app's page itself (which reloads it). Sub-frames are
@@ -86,9 +90,11 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   contents.on('before-mouse-event', (_event, mouse) => {
     if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') externalOpens.input(Date.now());
   });
-  const openOutside = (url: string): void => {
-    if (!externalOpens.take(url, Date.now())) return;
+  /** Opens `url` in the default browser when the user's input allows it; whether it did. */
+  const openOutside = (url: string): boolean => {
+    if (!externalOpens.take(url, Date.now())) return false;
     shell.openExternal(url).catch((error: unknown) => console.error(`Mindal: could not open ${url}:`, error));
+    return true;
   };
   const subFrameAllowed = (url: string, frame: WebFrameMain | null): boolean => {
     if (frame === null || isAppPage(page, url)) return false;
@@ -100,10 +106,22 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       return false; // the frame was disposed meanwhile
     }
   };
-  const checkSubFrame = (event: { url: string; frame: WebFrameMain | null; preventDefault: () => void }): void => {
-    if (subFrameAllowed(event.url, event.frame)) return;
+  /** Whether the frame was allowed to go on; a refused one is cancelled (or opened outside). */
+  const checkSubFrame = (event: { url: string; frame: WebFrameMain | null; preventDefault: () => void }): { allowed: boolean; openedOutside: boolean } => {
+    if (subFrameAllowed(event.url, event.frame)) return { allowed: true, openedOutside: false };
     event.preventDefault();
-    openOutside(event.url);
+    return { allowed: false, openedOutside: openOutside(event.url) };
+  };
+  // The URL each viewer frame's navigation is at now (where it started, then each redirect it
+  // followed), by frame tree ID: a refused redirect names the URL that redirected.
+  const navigating = new Map<number, string>();
+  const viewerFrameId = (frame: WebFrameMain | null): number | null => {
+    try {
+      // Only the viewer frames themselves (the app page's children), not a page's own iframes.
+      return frame && frame.parent !== null && frame.parent.parent === null ? frame.frameTreeNodeId : null;
+    } catch {
+      return null; // disposed meanwhile
+    }
   };
   contents.on('will-navigate', (event) => {
     if (!isAppPage(page, event.url)) event.preventDefault();
@@ -115,14 +133,49 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     }
     checkSubFrame(event);
   });
-  // A server's redirect emits no `will-frame-navigate`: the same rules, from the page the frame
-  // shows (a URL page's redirect to another origin is refused).
-  contents.on('will-redirect', (event) => {
-    if (!event.isMainFrame) checkSubFrame(event);
+  contents.on('did-start-navigation', (event) => {
+    if (event.isMainFrame || event.isSameDocument) return;
+    const id = viewerFrameId(event.frame);
+    if (id !== null) navigating.set(id, event.url);
+  });
+  // A committed navigation redirects no more.
+  contents.on('did-frame-navigate', (_event, _url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
+    if (isMainFrame) return;
+    try {
+      const id = viewerFrameId(webFrameMain.fromId(frameProcessId, frameRoutingId) ?? null);
+      if (id !== null) navigating.delete(id);
+    } catch {
+      // disposed meanwhile
+    }
   });
   const sendViewer = (message: ViewerMessage): void => {
     if (!contents.isDestroyed()) contents.send(VIEWER_CHANNEL, message);
   };
+  /** The sessions whose viewer the viewer frame `id`'s failed load of `url` belongs to. */
+  const viewerFailures = (url: string, id: number): string[] => {
+    const frames = viewerFrameList(contents);
+    const failing = frames.find((entry) => entry.id === id);
+    return failing ? failedViewerSessions(url, failing, frames, options.openViewers(), options.viewerSession) : [];
+  };
+  // A server's redirect emits no `will-frame-navigate`: the same rules, from the page the frame
+  // shows (a URL page's redirect to another origin is refused). Chromium reports no failed load
+  // for a refused redirect, and a viewer's first page would stay blank: a viewer frame's redirect
+  // that is refused and not opened outside shows Mindal's error panel, as a failed load does.
+  contents.on('will-redirect', (event) => {
+    if (event.isMainFrame) return;
+    const id = viewerFrameId(event.frame);
+    const from = id === null ? undefined : navigating.get(id);
+    const { allowed, openedOutside } = checkSubFrame(event);
+    if (id === null) return;
+    if (allowed) {
+      navigating.set(id, event.url);
+      return;
+    }
+    navigating.delete(id);
+    if (openedOutside || from === undefined) return;
+    const error = `Redirected to ${event.url}, which the viewer does not follow.`;
+    for (const session of viewerFailures(from, id)) sendViewer({ session, failed: { url: from, error } });
+  });
   // The app's page opens no windows. A viewer's popup (a `target="_blank"` link, `window.open`)
   // to one of an open viewer's own pages is shown in that viewer; to the web it opens in the
   // default browser right after the user's input; any other is dropped.
@@ -137,20 +190,14 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // the viewer. A cancelled navigation (ERR_ABORTED, -3: a refused link) is no failure.
   contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame, frameProcessId, frameRoutingId) => {
     if (isMainFrame || errorCode === -3) return;
-    let failing: ViewerFrameLike & { id: number };
-    let frames: Array<ViewerFrameLike & { id: number }>;
+    let id: number | null;
     try {
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      // Only the viewer frames themselves (the app page's children), not a page's own iframes.
-      if (!frame || frame.parent === null || frame.parent.parent !== null) return;
-      frames = viewerFrameList(contents);
-      failing = frames.find((entry) => entry.id === frame.frameTreeNodeId) ?? { url: frame.url, name: frame.name, id: frame.frameTreeNodeId };
+      id = viewerFrameId(webFrameMain.fromId(frameProcessId, frameRoutingId) ?? null);
     } catch {
       return; // disposed meanwhile
     }
-    for (const session of failedViewerSessions(validatedURL, failing, frames, options.openViewers(), options.viewerSession)) {
-      sendViewer({ session, failed: { url: validatedURL, error: errorDescription } });
-    }
+    if (id === null) return;
+    for (const session of viewerFailures(validatedURL, id)) sendViewer({ session, failed: { url: validatedURL, error: errorDescription } });
   });
   // The app's shortcuts while a viewer frame has the keyboard focus: its keys never reach the
   // page's own key handler (`main.ts`), so main matches them against the shortcut table and sends

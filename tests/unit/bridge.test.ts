@@ -400,11 +400,11 @@ describe('WindowBridge', () => {
 
   it("serves the window's state", async () => {
     let fullScreen = false;
-    const { bridge } = await setup({ windowState: () => ({ fullScreen }) });
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    const { bridge } = await setup({ windowState: () => ({ fullScreen, focused: true }) });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: true });
     fullScreen = true;
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true });
-    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true, focused: true });
+    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: false });
   });
 
   it("gives the URL a session's viewer frame loads, null without a viewer", async () => {
@@ -527,8 +527,8 @@ describe('WindowBridge', () => {
       await bridge.invoke('app.openViewer', { session: session.id });
     }
     const report = pathToFileURL(join(docs, 'report.html')).href;
-    // A linked markdown file is a page of its own; everything else gives way to the opened file.
-    expect(opened).toEqual([report, report, report, report, report, pathToFileURL(join(docs, 'notes.md')).href]);
+    // A linked markdown file too (the system would open it in an editor): the opened file.
+    expect(opened).toEqual([report, report, report, report, report, report]);
   });
 
   it("finds a URL viewer's frame by its name, else a frame of its origin that is no other viewer's", async () => {

@@ -376,7 +376,7 @@ async function start(): Promise<void> {
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       appMenu,
       runMenuItem,
-      windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false }),
+      windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false, focused: window?.isFocused() ?? false }),
       confirmClose,
       onViewState: (next, window) => {
         if (window && window === mainWindow) view = next;

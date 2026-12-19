@@ -1048,7 +1048,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   data, firstSeq, lastSeq}` or `{kind: 'resync', session}`); `mindal:ack` (window → main:
   `(session, chars)` parsed); `mindal:command` (main → window: an `AppCommand` from the menu,
   `src/preload/commands.ts`); `mindal:window-state` (`WINDOW_STATE_CHANNEL`, main → window:
-  `{fullScreen}` when the window enters or leaves full screen; the preload's `onWindowState`);
+  `{fullScreen, focused}` when the window enters or leaves full screen or gains or loses the
+  focus (`BrowserWindow` `focus` / `blur`); the preload's `onWindowState`);
   `mindal:select` (`SELECT_CHANNEL`, main → window: `{session, shown}` from `mindal session
   select`, `shown` when main has just shown the hidden or minimized window; the preload's
   `onSelect`: the renderer waits for the session to be known (only the latest request is
@@ -1093,7 +1094,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `VIEWER_CHANNEL` as `{session, url}`, which shows it in that viewer. A viewer frame's
   `did-fail-load` (nothing listens at a URL, a server refuses to be framed; Electron leaves a
   sub-frame blank; a cancelled navigation, `ERR_ABORTED`, is none) goes to the window as
-  `{session, failed: {url, error}}` for each session `failedViewerSessions` names: a file viewer's
+  `{session, failed: {url, error}}` for each session `failedViewerSessions` names, and so does a
+  viewer frame's redirect that is refused and not opened outside (Chromium reports no failed load
+  for it; `url` is the URL that redirected, kept per frame from `did-start-navigation` and each
+  followed redirect, `error` is `Redirected to <url>, which the viewer does not follow.`): a file viewer's
   by the token in the URL, a URL viewer's when its target has the URL's origin and the failing
   frame is one of its frames (`viewerFramesOf`: a URL viewer's frame by its `name`, which the
   window sets to `mindal-viewer:<session>` (`viewerFrameName`), else, when a page renamed it, the
@@ -1115,7 +1119,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (http, https and mailto only, through Electron's `shell.openExternal`), `app.menu` → the
   page menu's description (`PageMenu`) or null when the page draws none (macOS),
   `app.runMenuItem {id}` → `{ok}` (a missing or empty id → `invalid_params`, an id no enabled
-  item has → `not_found`), `app.windowState` → `{fullScreen}` (the request's window; `ipc.ts`
+  item has → `not_found`), `app.windowState` → `{fullScreen, focused}` (the request's window; `ipc.ts`
   binds `runMenuItem` and `windowState` to the request's contents and its window through
   `windowOf`), `app.viewState {selected, focused}` → `{ok}` (passed to main with the request's
   window: what it shows, for the notifications), `app.badgeImage {count, image}` → `{ok}` (a
@@ -1135,13 +1139,14 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (`reloadKeepingScroll` of `viewer-scroll.ts`: `scrollX`/`scrollY` read before `frame.reload()`
   and set again after the frame's next `did-frame-finish-load`, both through `webContents.debugger`
   in an isolated world of the frame's out-of-process target found by its URL, attached only for
-  the step; Chromium restores no scroll position for a page with an opaque origin, and a file page
+  the step; a step that gets no answer within 3 s ends with nothing and detaches the debugger at
+  once, so it never holds the steps after it; Chromium restores no scroll position for a page with an opaque origin, and a file page
   without `--js` runs no scripts); `{reloaded: false}` for a URL viewer, a frame on another page
   or none, and the window then loads the opened page itself), `app.openViewer {session}` →
   `{ok}` (Open in Browser: the page the viewer's frame shows now, found by `viewerFramesOf`; a
-  viewer URL by `core.viewerPath` as a `file://` URL only when it is a regular markdown or HTML
-  file (`viewerKind`, its resolved path, `stat().isFile()`; never a script, a program or an app
-  bundle, which the system would run), a web URL as is, else the opened file (its `file://` URL)
+  viewer URL by `core.viewerPath` as a `file://` URL only when it is a regular HTML file
+  (`viewerKind`, its resolved path, `stat().isFile()`; never a markdown file, which the system
+  opens in an editor, nor a script, a program or an app bundle, which the system would run), a web URL as is, else the opened file (its `file://` URL)
   or URL; `file:`, `http:` and `https:` only, through `openExternal`), `app.splitShown {shown}` →
   `{ok}` (whether the window shows a split: `before-input-event`'s pane keys; kept per window
   contents in `index.ts`), `app.claudeSessions {workspace?|session?}` →
@@ -1401,7 +1406,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   session's, never a hidden descendant's (the badge carries that). The window calls
   `session.markSeen` for the shown session when it is `blocked`/`done` and the user opened it
   (click, shortcut, sidebar keyboard) or the window has the focus (a status arriving for the
-  shown session, the window coming to the front); `navigation.ts` holds the rule. Next /
+  shown session, the window coming to the front); `navigation.ts` holds the rule. "The window has
+  the focus" is `document.hasFocus()` or main's last `focused` (`mindal:window-state`), which also
+  runs the check again (and `app.viewState`): while a viewer's frame has the keyboard focus, the
+  page gets no `focus` event when the window comes back to the front. Next /
   previous and ⌘1…9 walk the visible rows (`AppState.visibleFlat()`, `visibleSessions()`; a
   hidden selected session steps from the row it shows under); ⌘J walks every session and
   unfolds the folded ancestors of the one it selects (`session.fold false`).

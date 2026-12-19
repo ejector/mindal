@@ -165,6 +165,26 @@ async function run<T>(method: string, params?: Record<string, unknown>): Promise
 /** Sessions a `markSeen` is on its way for (one request at a time per session). */
 const markingSeen = new Set<SessionId>();
 
+/** Whether main last said the window has the focus (`WINDOW_STATE_CHANNEL`, `app.windowState`). */
+let windowFocused = false;
+
+/**
+ * Whether the user works in this window: the page has the focus, or the window has it (main's
+ * word: while a viewer's frame has the keyboard focus, the page may hear late of the window
+ * coming back to the front).
+ */
+function hasFocus(): boolean {
+  return document.hasFocus() || windowFocused;
+}
+
+/** The window gained or lost the focus (main's word): what the user sees is checked again. */
+function setWindowFocused(focused: boolean): void {
+  if (focused === windowFocused) return;
+  windowFocused = focused;
+  markShownSeen(false);
+  reportView();
+}
+
 /**
  * Resets the shown session's `blocked`/`done` to `idle` once the user has seen it: when they open
  * it (`opened`), or while the window has the focus (a status that arrives for the session in
@@ -173,7 +193,7 @@ const markingSeen = new Set<SessionId>();
 function markShownSeen(opened: boolean): void {
   const id = state.selected;
   if (id === null || markingSeen.has(id)) return;
-  if (!shouldMarkSeen(state.session(id), { opened, focused: document.hasFocus() })) return;
+  if (!shouldMarkSeen(state.session(id), { opened, focused: hasFocus() })) return;
   markingSeen.add(id);
   void api.invoke('session.markSeen', { session: id }).then(
     () => {
@@ -407,7 +427,7 @@ let reportedView = '';
  * raises a notification only while the user does not look at it.
  */
 function reportView(): void {
-  const view = { selected: state.selected, focused: document.hasFocus() };
+  const view = { selected: state.selected, focused: hasFocus() };
   const text = JSON.stringify(view);
   if (text === reportedView) return;
   reportedView = text;
@@ -521,14 +541,18 @@ api.onSelect(({ session, shown }) => {
 });
 // Windows: the taskbar badge's overlay icon is drawn here.
 api.onBadge(({ count, text }) => void api.invoke('app.badgeImage', { count, image: drawBadge(text) }).catch(() => {}));
-// The window's full-screen state: a message that arrives before the first answer wins over it.
+// The window's full-screen state and focus: a message that arrives before the first answer wins
+// over it.
 let windowStateKnown = false;
 api.onWindowState((message) => {
   windowStateKnown = true;
   titleBar.setFullScreen(message.fullScreen);
+  setWindowFocused(message.focused);
 });
 void run<WindowStateMessage>('app.windowState').then((message) => {
-  if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
+  if (!message || windowStateKnown) return;
+  titleBar.setFullScreen(message.fullScreen);
+  setWindowFocused(message.focused === true);
 });
 // The page menu's items run with the terminal focused, so Copy and Paste act on it.
 void pageMenuAnswer.then((menu) => {

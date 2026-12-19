@@ -23,7 +23,7 @@ export interface MindalApi {
   onOutput(listener: (message: OutputMessage) => void): () => void;
   /** Commands from the app menu (its keyboard shortcuts); returns the unsubscribe function. */
   onCommand(listener: (command: AppCommand) => void): () => void;
-  /** The window entered or left full screen; returns the unsubscribe function. */
+  /** The window entered or left full screen, or gained or lost the focus; returns the unsubscribe function. */
   onWindowState(listener: (state: WindowStateMessage) => void): () => void;
   /** `mindal session select`: select this session (unfolding its parents); returns the unsubscribe function. */
   onSelect(listener: (message: SelectMessage) => void): () => void;

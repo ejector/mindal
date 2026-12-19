@@ -253,12 +253,12 @@ function detach(a: Attachment): void {
 
 /**
  * Whether Open in Browser may open a local file by its address: a regular file (symbolic links
- * resolved: `path` is the real path) whose name is a markdown or HTML file's (`viewerKind`). Never
- * a folder (an `.app` bundle), a script or a program, which the system would run.
+ * resolved: `path` is the real path) whose name is an HTML file's (`viewerKind`). Never a markdown
+ * file (the system opens it in its editor, and a browser shows it as text), a folder (an `.app`
+ * bundle), a script or a program, which the system would run.
  */
 async function browserPage(path: string): Promise<boolean> {
-  const kind = viewerKind(path);
-  if (kind !== 'html' && kind !== 'markdown') return false;
+  if (viewerKind(path) !== 'html') return false;
   try {
     return (await stat(path)).isFile();
   } catch {
@@ -308,7 +308,7 @@ export class WindowBridge {
       case 'app.runMenuItem':
         return this.runMenuItem(params);
       case 'app.windowState':
-        return this.options.windowState?.() ?? { fullScreen: false };
+        return this.options.windowState?.() ?? { fullScreen: false, focused: false };
       case 'app.viewState':
         return this.viewState(params);
       case 'app.badgeImage':
