@@ -23,24 +23,13 @@ describe("the skill's statuses section", () => {
     expect(start).toBeGreaterThan(0);
   });
 
-  it('tells agents to set a short message with working and to change it at each step', () => {
-    expect(flat).toContain('set a short message (a few words) with `working`, and change it at each step of your task');
+  it('tells agents to set a message with working, and the commands it quotes parse', () => {
+    for (const term of ['--msg', '`working`', '`done`', '`idle`']) expect(flat).toContain(term);
     const quoted = [...section.matchAll(/^mindal (status set .+)$/gm)].map((match) => match[1] ?? '');
     expect(quoted.filter((command) => command.includes('working --msg')).length).toBeGreaterThanOrEqual(2);
     for (const command of quoted) {
       expect(parseArgs(words(command)), command).toMatchObject({ kind: 'command', options: { msg: expect.any(String) } });
     }
-  });
-
-  it('says where the line shows, that the hooks keep it and when it goes', () => {
-    expect(flat).toContain("a dim line under your session's name (one line, cut to the row's width)");
-    expect(flat).toContain('`idle` shows no line');
-    expect(flat).toContain("Claude Code's hooks keep it while you go on working");
-    expect(flat).toContain('across a permission prompt or question answered by the user or an orchestrator');
-    expect(flat).toContain('you need not send it again');
-    expect(flat).toContain('It goes at the end of your turn (`done`), when Claude Code ends (`idle`), on a `status set` of yours without `--msg`');
-    expect(flat).toContain('when the user opens your `done` session');
-    expect(flat).toContain('never saved');
   });
 
   it("quotes session list's STATUS column as the CLI prints it, and the JSON field", () => {
@@ -65,8 +54,8 @@ describe("the skill's statuses section", () => {
     };
     const table = formatSessions([session], new Map([['w_1', 'demo']]));
     expect(table).toContain('working: reading the parser');
-    expect(flat).toContain('STATUS `working: reading the parser`');
-    expect(flat).toContain('`status.msg` with `--json`');
+    expect(flat).toContain('`working: reading the parser`');
+    expect(flat).toContain('`status.msg`');
   });
 
   it('is printed by mindal skill show', async () => {

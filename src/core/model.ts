@@ -102,7 +102,7 @@ const SEEN_RESETS: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
  * Without one, a plain report (`keepMsg` false) clears it. A hook-style report (`keepMsg` true,
  * `status set --hook`) keeps the activity going: `idle` clears it (the Claude session ended);
  * `done` keeps it only from `done` (a move to `done` ends the turn); `working`, `blocked` and
- * `error` keep the current message, or bring back `kept` (the message put aside when the user or
+ * `error` keep the current message (not one stored with `idle`), or bring back `kept` (the message put aside when the user or
  * an agent answered a `blocked` session) when there is none.
  */
 export function nextStatusMsg(
@@ -120,7 +120,8 @@ export function nextStatusMsg(
     case 'done':
       return prev.state === 'done' ? prev.msg : null;
     default:
-      return prev.msg ?? kept;
+      // A message stored with `idle` (a plain `status set idle --msg`) is no activity to go on.
+      return prev.state === 'idle' ? kept : (prev.msg ?? kept);
   }
 }
 

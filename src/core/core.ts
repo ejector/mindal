@@ -321,11 +321,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     endRouted(id);
   };
   const lineEnded = (id: SessionId, exitCode: number | null): void => {
-    // The program that set a kept-aside status message is gone (also when it ended without its hooks).
-    model.dropKeptMsg(id);
+    // The program that set a kept-aside status message is gone (also when it ended without its
+    // hooks), unless the job control only stopped it (Ctrl+Z: `fg` resumes it, message and all).
+    const jobStop = exitCode !== null && JOB_STOP_EXIT_CODES.has(exitCode);
+    if (!jobStop) model.dropKeptMsg(id);
     const job = jobLines.get(id);
     jobLines.delete(id);
-    const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || JOB_STOP_EXIT_CODES.has(exitCode));
+    const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || jobStop);
     // `fg %9` / `%9` for a job that does not exist ends with 1 (the shell's "no such job"): the
     // stopped job is still alive, so its line stays.
     const noSuchJob = job === 'foreground' && exitCode === FG_NO_SUCH_JOB_EXIT_CODE;

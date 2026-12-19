@@ -214,6 +214,11 @@ mindal status set <s> error --msg "build failed"
   it). It is never saved.
 - `mindal session list` reads it back (STATUS `working: reading the parser`; `status.msg` with
   `--json`).
+- `mindal setup claude` pre-approves `mindal status set` for this skill. If setting the message
+  asks for permission, the skill file is from an older Mindal: tell the user once that running
+  `mindal setup claude` again pre-approves it, and set no more messages until then.
+- Set no message when `CLAUDE_JOB_DIR` is set: under Claude Code's background supervisor
+  `$MINDAL_SESSION_ID` names the shell that started the supervisor, not your session.
 
 ## Session bar
 

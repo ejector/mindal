@@ -356,4 +356,20 @@ describe('the kept status message in the core', () => {
     await core.host.get(id)!.flush();
     expect(await hook('working')).toBeNull();
   });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('a job-control stop keeps it: Ctrl+Z, then fg brings the same claude back', async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+    await core.dispatch('session.markSeen', { session: id });
+    // Ctrl+Z: the shell ends the line with 128 + SIGTSTP, the program is still alive.
+    pty.end([...JOB_STOP_EXIT_CODES][0]);
+    await core.host.get(id)!.flush();
+    pty.run('fg', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+  });
 });

@@ -160,11 +160,12 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   keepMsg?}` follows `nextStatusMsg` in `model.ts`. A given `msg` wins (`''` included). Without
   one, a plain report clears it; a report with the internal boolean `keepMsg` (anything else is
   `invalid_params`; `status set --hook` sends it) gives `null` for `idle`, keeps the message on
-  `done` only from `done`, and for `working`/`blocked`/`error` keeps the current message, or brings
-  back the kept-aside one when there is none. Kept aside: the reset of a `blocked` session (by
+  `done` only from `done`, and for `working`/`blocked`/`error` keeps the current message (not one
+  stored with `idle`), or brings back the kept-aside one when there is none. Kept aside: the reset of a `blocked` session (by
   `markSeen` or an agent's write/press) moves its message into a private `keptMsg` map; every
   `setStatus`, the shell's own end of the session's command line (`Model.dropKeptMsg`, from the
-  core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one) and
+  core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one; not
+  a job-control stop, Ctrl+Z, after which `fg` resumes the same program) and
   the session's close drop the entry, so one exists only while the session is `idle` after a
   `blocked` reset. When the hooks report one permission prompt twice, the second `blocked` report
   brings the kept message back and its reset puts it aside again. The kept message is never on the

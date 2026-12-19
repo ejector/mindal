@@ -180,7 +180,8 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
   put in its place that keeps your status line's output and feeds the bar too.
 
 Run it from inside a Mindal session (or with the shim's full path) so the hooks point at the
-right shim. Then `claude` in any Mindal session shows its status in the sidebar.
+right shim. Then `claude` in any Mindal session shows its status in the sidebar. Run it again after
+upgrading Mindal to get the skill file's current pre-approvals (e.g. `mindal status set`).
 
 ### Background sessions
 
