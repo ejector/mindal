@@ -14,6 +14,7 @@ import {
   formatTable,
   formatWorkspaces,
   hookObject,
+  isEphemeralHook,
   isPromptSubmit,
   parseArgs,
   parseItemsOption,
@@ -222,6 +223,24 @@ describe('parseArgs', () => {
     expect(write.kind === 'help' && write.text).toMatch(/does NOT press Enter/);
     const wait = parseArgs(['session', 'wait', '--help']);
     expect(wait.kind === 'help' && wait.text).toContain('(--status <list> | --exit)');
+  });
+
+  it('names Claude Code and Codex hooks in the status set help', () => {
+    const help = parseArgs(['status', 'set', '--help']);
+    const text = help.kind === 'help' ? help.text : '';
+    for (const needle of [
+      'called from a Claude Code or Codex hook: do nothing for a nested agent',
+      '`mindal setup claude`',
+      '`mindal setup codex`',
+      '"transcript_path": null',
+      'claude or codex started by another claude or codex',
+      'Interrupt',
+      '`codex --no-daemon`',
+      '`codex features disable daemon_auto_start`',
+      '`codex app-server daemon stop`',
+    ]) {
+      expect(text).toContain(needle);
+    }
   });
 
   it('gives a graphic meter example in the bar set help that parses with its style', () => {
@@ -575,6 +594,18 @@ describe('isPromptSubmit', () => {
   });
 });
 
+describe('isEphemeralHook', () => {
+  it('is true only for a JSON whose transcript_path is null (Codex\'s internal threads)', () => {
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"UserPromptSubmit","transcript_path":null}'))).toBe(true);
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse","transcript_path":"/tmp/rollout.jsonl"}'))).toBe(false);
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
+    expect(isEphemeralHook(hookObject('{"transcript_path":undefined}'))).toBe(false);
+    expect(isEphemeralHook(hookObject(''))).toBe(false);
+    expect(isEphemeralHook(hookObject('null'))).toBe(false);
+    expect(isEphemeralHook(undefined)).toBe(false);
+  });
+});
+
 describe('reportedBarItems', () => {
   // A temp Claude config and home (`claudeEnv()`): the developer's real Claude setup is never read.
   const dataDir = join(root, 'report-data');
@@ -756,6 +787,18 @@ describe('routed background reports (status set --hook, bar report)', () => {
     for (const [, params] of tool.calls.filter(([method]) => method === 'session.setStatus')) {
       expect(params).toMatchObject({ state: 'working', keepMsg: true });
     }
+  });
+
+  it('status set --hook skips a hook JSON with transcript_path null without calling Mindal', async () => {
+    for (const state of ['working', 'idle']) {
+      const input = JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit', transcript_path: null });
+      const { run, calls } = await runRouted(['status', 'set', 's_named', state, '--hook'], input, {});
+      expect(await run).toEqual({ json: { skipped: true }, text: null });
+      expect(calls).toEqual([]);
+    }
+    const kept = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, transcript_path: '/t.jsonl' }), {});
+    await kept.run;
+    expect(kept.calls.filter(([method]) => method === 'session.setStatus')).toHaveLength(3);
   });
 
   it('status set --hook reads stdin only under the background supervisor, for idle or for working without --msg', async () => {

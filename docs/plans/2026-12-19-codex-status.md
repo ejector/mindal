@@ -186,9 +186,9 @@ PermissionRequest → `blocked --hook` (no stdin read); Stop → `done --hook`; 
 - [x] `ARCHITECTURE.md`: the hook guard's description counts Claude Code and Codex runs.
 
 ### Task 2: `status set --hook` skips Codex's internal threads (user-facing)
-- [ ] `src/cli/main.ts`: an exported helper `isEphemeralHook(hook)` (`hook?.transcript_path === null`); `status set --hook` returns `{json: {skipped: true}, text: null}` without connecting when the JSON it read is ephemeral (stdin is read only where it is today). The `status set` help: `--hook` is "called from a Claude Code or Codex hook: do nothing for a nested agent"; the details name `mindal setup claude` and `mindal setup codex`, the nested agent rule (claude or codex), the `transcript_path: null` skip (Codex's internal threads), and the known limit that Codex hooks run by Codex's shared background app-server report nothing (way out: `codex --no-daemon`, or `codex features disable daemon_auto_start` then `codex app-server daemon stop`).
-- [ ] Unit test of `isEphemeralHook` (null → true; a string, missing, undefined JSON → false) and of the help text naming Codex where the existing help tests check help.
-- [ ] `ARCHITECTURE.md`: the `status set --hook` description gets the skip and the Codex wording.
+- [x] `src/cli/main.ts`: an exported helper `isEphemeralHook(hook)` (`hook?.transcript_path === null`); `status set --hook` returns `{json: {skipped: true}, text: null}` without connecting when the JSON it read is ephemeral (stdin is read only where it is today). The `status set` help: `--hook` is "called from a Claude Code or Codex hook: do nothing for a nested agent"; the details name `mindal setup claude` and `mindal setup codex`, the nested agent rule (claude or codex), the `transcript_path: null` skip (Codex's internal threads), and the known limit that Codex hooks run by Codex's shared background app-server report nothing (way out: `codex --no-daemon`, or `codex features disable daemon_auto_start` then `codex app-server daemon stop`).
+- [x] Unit test of `isEphemeralHook` (null → true; a string, missing, undefined JSON → false) and of the help text naming Codex where the existing help tests check help.
+- [x] `ARCHITECTURE.md`: the `status set --hook` description gets the skip and the Codex wording.
 
 ### Task 3: `mindal setup codex` (user-facing)
 - [ ] `src/cli/setup-claude.ts`: export `writeTarget` and `readIfExists` (no behaviour change).
