@@ -705,7 +705,7 @@ export const COMMANDS: Command[] = [
     run: async (ctx) => {
       const help = 'mindal session join';
       const splitOf = stringOption(ctx, 'split-of');
-      if (!splitOf) throw new UsageError('--split-of needs a session', help);
+      if (!splitOf?.trim()) throw new UsageError('--split-of needs a session', help);
       try {
         return silent(await ctx.call('session.join', { ...sessionRef(ctx), splitOf }));
       } catch (error) {

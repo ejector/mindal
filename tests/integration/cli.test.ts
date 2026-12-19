@@ -352,6 +352,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     // workspace 2 (in the option's wording), an unknown target or session 3; nothing changes.
     expect(await jsonError(['session', 'join', b.id])).toMatchObject({ exit: 2, message: 'Missing option --split-of <s>' });
     expect(await jsonError(['session', 'join', b.id, '--split-of', ''])).toMatchObject({ exit: 2, message: '--split-of needs a session' });
+    expect(await jsonError(['session', 'join', b.id, '--split-of', ' '])).toMatchObject({ exit: 2, message: '--split-of needs a session' });
     expect(await jsonError(['session', 'join', a.id, '--split-of', a.id])).toEqual({
       exit: 2,
       code: 'invalid_params',
@@ -1064,6 +1065,7 @@ describe('mindal CLI without a running Mindal', () => {
     expect((await cli(['session', 'unsplit'], { env })).code).toBe(2);
     expect(await cli(['session', 'join', 's_abcd'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Missing option --split-of <s>') });
     expect(await cli(['session', 'join', 's_abcd', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect(await cli(['session', 'join', 's_abcd', '--split-of', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
     expect((await cli(['session', 'join', '--split-of', 's_abcd'], { env })).code).toBe(2);
     expect(await cli(['session', 'reopen', 'worker'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('not a name') });
     expect((await cli(['nope'], { env })).code).toBe(2);
