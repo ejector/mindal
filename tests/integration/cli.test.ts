@@ -951,6 +951,7 @@ describe('mindal CLI without a running Mindal', () => {
         `  terminal.font-family:   ${DEFAULT_TERMINAL_FONT_FAMILY}  (default ${DEFAULT_TERMINAL_FONT_FAMILY}, a font list)`,
         '  terminal.font-size:     13  (default 13, 6–48 px)',
         '  terminal.theme:         dark  (default dark, dark, light or a theme file)',
+        '  terminal.shell:         default  (default default, default, a choice, or a path or command line)',
       ].join('\n'),
     );
     // `set` writes the default file with the one change.
@@ -975,10 +976,14 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await ok(['settings', 'set', 'restore.commands', ''], { env: senv })).toBe(`restore.commands set in ${path}`);
     expect(await ok(['settings', 'set', 'terminal.theme', 'light'], { env: senv })).toBe(`terminal.theme set in ${path}`);
     expect(await ok(['settings', 'set', 'terminal.font-family', 'JetBrains Mono, monospace'], { env: senv })).toBe(`terminal.font-family set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.shell', '/bin/sh'], { env: senv })).toBe(`terminal.shell set in ${path}`);
+    expect(readFileSync(path, 'utf8')).toMatch(/^ {2}shell: "\/bin\/sh" +# shell of new sessions/m);
+    // An empty shell is refused; any other value is taken (whether it exists shows when a session starts).
+    expect(await cli(['settings', 'set', 'terminal.shell', ' '], { env: senv })).toMatchObject({ code: 2 });
     const lists = await json<{ values: AppSettings }>(['settings'], { env: senv });
     expect(lists.values.restore).toEqual({ enabled: true, commands: [] });
     expect(lists.values.notifications).toEqual({ statuses: ['blocked', 'done'], sound: false });
-    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light' });
+    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light', shell: '/bin/sh' });
     const shownLists = await ok(['settings'], { env: senv });
     expect(shownLists).toContain('  notifications.statuses: [blocked, done]  (default [], list of blocked, done)');
     expect(shownLists).toContain('  restore.commands:       []  (default [claude], list of program names)');

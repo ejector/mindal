@@ -155,6 +155,8 @@ function parseSession(value: unknown, index: number): SavedSession {
   check(v.parent === undefined || v.parent === null || isSessionId(v.parent), `${what}: parent is invalid`);
   check(v.folded === undefined || typeof v.folded === 'boolean', `${what}: folded is invalid`);
   // The restore line and the Claude session id came with 0.2.0 too, and only a session that has one saves it.
+  // `shell` came after 0.2.0: a file without it has sessions that follow the setting.
+  check(v.shell === undefined || v.shell === null || (isString(v.shell) && v.shell.trim() !== ''), `${what}: shell is invalid`);
   const restoreLine = v.restoreLine === undefined ? undefined : parseRestoreLine(v.restoreLine, what);
   check(v.claudeSession === undefined || isClaudeSessionId(v.claudeSession), `${what}: claudeSession is invalid`);
   const saved: SavedSession = {
@@ -164,6 +166,7 @@ function parseSession(value: unknown, index: number): SavedSession {
     cwd: v.cwd,
     mode: v.mode,
     exec: v.exec,
+    shell: v.shell ?? null,
     owner: v.owner,
     parent: v.parent ?? null,
     folded: v.folded ?? false,

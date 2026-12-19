@@ -338,6 +338,7 @@ describe('formatting', () => {
       cwd: '/p',
       mode: 'exec',
       exec: 'false',
+      shell: null,
       owner: 'user',
       parent: null,
       folded: false,

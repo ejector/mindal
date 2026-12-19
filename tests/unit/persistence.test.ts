@@ -170,6 +170,9 @@ describe('Persistence state', () => {
       { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: '', cwd: '/w' } }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: 'claude', cwd: 'w' } }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], claudeSession: 'nope' }, good.sessions[1]] },
+      // The session's own shell: a non-empty string or null.
+      { ...good, sessions: [{ ...good.sessions[0], shell: '' }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], shell: ['/bin/zsh'] }, good.sessions[1]] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -210,10 +213,10 @@ describe('Persistence session tree', () => {
     };
     const state = parseSavedState(file);
     expect(state.workspaces[0]!.sessions).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
-    expect(state.sessions.map((s) => [s.id, s.parent, s.folded, s.owner])).toEqual([
-      ['s_bbbb', null, false, 'user'],
-      ['s_aaaa', null, false, 's_bbbb'],
-      ['s_cccc', null, false, 'user'],
+    expect(state.sessions.map((s) => [s.id, s.parent, s.folded, s.owner, s.shell])).toEqual([
+      ['s_bbbb', null, false, 'user', null],
+      ['s_aaaa', null, false, 's_bbbb', null],
+      ['s_cccc', null, false, 'user', null],
     ]);
     const model = new Model({ defaultCwd: '/w' });
     model.load(state);
@@ -250,19 +253,19 @@ describe('Persistence session tree', () => {
     ]);
   });
 
-  it('saves parent and folded and reads them back', () => {
+  it('saves parent, folded and the own shell and reads them back', () => {
     const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
     const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
     const a = model.createSession({ workspace: ws.id });
-    model.createSession({ workspace: ws.id, parent: a.id });
+    model.createSession({ workspace: ws.id, parent: a.id, shell: '/bin/bash --noprofile' });
     model.foldSession({ session: a.id, folded: true });
     const state = model.exportState();
     const { persistence } = makePersistence(() => state);
     persistence.saveNow();
     const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
-    expect(raw.sessions.map((s: { parent: unknown; folded: unknown }) => [s.parent, s.folded])).toEqual([
-      [null, true],
-      [a.id, false],
+    expect(raw.sessions.map((s: { parent: unknown; folded: unknown; shell: unknown }) => [s.parent, s.folded, s.shell])).toEqual([
+      [null, true, null],
+      [a.id, false, '/bin/bash --noprofile'],
     ]);
     expect(persistence.load()).toEqual({ kind: 'loaded', state });
   });

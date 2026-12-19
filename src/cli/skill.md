@@ -540,6 +540,7 @@ mindal settings set notifications.statuses ''         # the empty list
 | `terminal.font-family` | `Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` | the terminal's font list (CSS `font-family`) |
 | `terminal.font-size` | 13 | the terminal's text size, a whole number of px from 6 to 48 |
 | `terminal.theme` | `dark` | the terminal's colours: `dark`, `light`, or `<name>` for `themes/<name>.json` in the data folder |
+| `terminal.shell` | `default` | the shell of new shell sessions: `default` (the OS default), `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` (the last four on Windows only), or a shell's path or command line (`/opt/homebrew/bin/fish`, `/bin/bash --noprofile`); running sessions keep their shell |
 
 The open window applies a saved change at once; both commands work without a running Mindal.
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also

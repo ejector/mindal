@@ -223,6 +223,20 @@ function optionalString(params: Params, key: string): string | undefined {
   return value;
 }
 
+/**
+ * A new session's own shell: `params.shell` trimmed (non-empty, not with an exec), else the own
+ * shell of the session it is a split of (an exec session's null stays null), else null.
+ */
+function sessionShell(params: Params, exec: string | null, splitOf: Session | undefined): string | null {
+  const given = optionalString(params, 'shell');
+  if (given !== undefined) {
+    if (given.trim() === '') throw new MindalError('invalid_params', 'shell must not be empty');
+    if (exec !== null) throw new MindalError('invalid_params', 'Give either exec or shell, not both');
+    return given.trim();
+  }
+  return exec === null ? (splitOf?.shell ?? null) : null;
+}
+
 function requiredString(params: Params, key: string, what = key): string {
   const value = optionalString(params, key);
   if (value === undefined || value.trim() === '') throw new MindalError('invalid_params', `${what} is required`);
@@ -464,7 +478,9 @@ export class Model {
     const at = this.now();
     for (const ws of state.workspaces) this.workspaces.set(ws.id, clone(ws));
     for (const { restoreLine, claudeSession, ...saved } of state.sessions) {
-      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null });
+      // A state saved before sessions had their own shell: every session follows the setting.
+      const shell = saved.shell ?? null;
+      this.sessions.set(saved.id, { ...clone(saved), shell, status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null });
       this.reported.set(saved.id, null);
       if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
       if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
@@ -472,7 +488,12 @@ export class Model {
     }
     for (const ws of this.workspaces.values()) this.syncSplitFields(ws);
     this.closed = clone(state.closed ?? []);
-    for (const entry of this.closed) for (const s of entry.sessions) this.retired.add(s.id);
+    for (const entry of this.closed) {
+      for (const s of entry.sessions) {
+        s.shell ??= null;
+        this.retired.add(s.id);
+      }
+    }
   }
 
   /**
@@ -655,7 +676,7 @@ export class Model {
   }
 
   /**
-   * `{workspace, name?, cwd?, exec?, owner?, parent? | top? | after?, splitOf?}`. A given name already used in the
+   * `{workspace, name?, cwd?, exec? | shell?, owner?, parent? | top? | after?, splitOf?}`. A given name already used in the
    * workspace is rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the
    * program's basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller
    * session if it exists, else `user`; input locked iff the owner is not the user.
@@ -673,6 +694,10 @@ export class Model {
    * (as the window's Split Session), and its owner is that session's parent, or `user` when that
    * session is top-level: the `owner` param is ignored, so the caller does not matter.
    * A session of another workspace given to `after` / `splitOf` is `invalid_params`.
+   * `shell` (a non-empty value as `terminal.shell` takes it, trimmed; not with `exec`) is the
+   * session's own shell; without it a shell session made with `splitOf` gets that session's own
+   * shell (null stays null: the setting), any other one null. Whether the shell exists is checked
+   * by the core before it calls this.
    * Emits `session.created`, `session.updated` for every other session whose split fields changed,
    * then `workspace.updated`.
    */
@@ -702,6 +727,7 @@ export class Model {
     }
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
+    const shell = sessionShell(params, exec, splitOf);
     const givenName = optionalName(params);
     let name: string;
     if (givenName !== undefined) {
@@ -729,6 +755,7 @@ export class Model {
       cwd,
       mode: exec ? 'exec' : 'shell',
       exec,
+      shell,
       owner,
       parent,
       folded: false,

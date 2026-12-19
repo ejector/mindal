@@ -37,7 +37,7 @@ const DEFAULTS: AppSettings = {
   bar: { height: 28, 'font-size': 12, color: '#d4d4d4' },
   restore: { enabled: false, commands: ['claude'] },
   notifications: { statuses: [], sound: false },
-  terminal: { 'font-family': DEFAULT_TERMINAL_FONT_FAMILY, 'font-size': 13, theme: 'dark' },
+  terminal: { 'font-family': DEFAULT_TERMINAL_FONT_FAMILY, 'font-size': 13, theme: 'dark', shell: 'default' },
 };
 
 /** The defaults with some sections changed. */
@@ -81,6 +81,7 @@ describe('settings table and default file', () => {
       ['terminal.font-family', DEFAULT_TERMINAL_FONT_FAMILY],
       ['terminal.font-size', 13],
       ['terminal.theme', 'dark'],
+      ['terminal.shell', 'default'],
     ]);
     expect(defaultSettings()).toEqual(DEFAULTS);
   });
@@ -123,6 +124,7 @@ describe('settings table and default file', () => {
         `  font-family: '${DEFAULT_TERMINAL_FONT_FAMILY}'  # terminal font list (CSS font-family)`,
         '  font-size: 13   # terminal text, 6–48 px',
         '  theme: "dark"   # dark, light or <name> of themes/<name>.json',
+        '  shell: "default"  # shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell\'s path or command line',
         '',
       ].join('\n'),
     );
@@ -361,6 +363,13 @@ describe('setSettingInText', () => {
       ['terminal.font-size', '16', 16],
       ['terminal.theme', 'light', 'light'],
       ['terminal.theme', 'my-theme_2', 'my-theme_2'],
+      ['terminal.shell', '/bin/sh', '/bin/sh'],
+      ['terminal.shell', ' git-bash ', 'git-bash'],
+      ['terminal.shell', '/bin/bash --noprofile --norc', '/bin/bash --noprofile --norc'],
+      ['terminal.shell', '"/Applications/My Shell/bin/fish" -l', '"/Applications/My Shell/bin/fish" -l'],
+      ['terminal.shell', 'C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\bin\\bash.exe'],
+      // Any value is taken: whether the shell exists is known when a session starts.
+      ['terminal.shell', '/missing/shell', '/missing/shell'],
     ];
     for (const [key, value, expected] of cases) {
       for (const text of [DEFAULT_SETTINGS_TEXT, TEXT_0_1_1, '']) {
@@ -405,6 +414,9 @@ describe('setSettingInText', () => {
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.font-family', '  ').code).toBe('invalid_params');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.theme', '../x').code).toBe('invalid_params');
     expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.font-size', '49').code).toBe('invalid_params');
+    expect(refusal(DEFAULT_SETTINGS_TEXT, 'terminal.shell', '  ').message).toBe(
+      "terminal.shell must be default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line:   ",
+    );
   });
 
   it('reads a list through one alias level and never expands nested ones', () => {
