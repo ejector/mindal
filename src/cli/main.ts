@@ -170,7 +170,8 @@ function timeoutMs(ctx: Context, help: string): number | undefined {
  * (`<scheme>://…`) must be http(s); anything else is a path, made absolute against `cwd`, of a
  * markdown or HTML file that exists; `--js` goes with an HTML file only.
  */
-export function viewTarget(given: string, js: boolean, cwd: string, help = 'mindal view open'): { target: string; js: boolean } {
+export function viewTarget(given: string, js: boolean, cwd: string): { target: string; js: boolean } {
+  const help = 'mindal view open';
   if (given.trim() === '') throw new UsageError('<target> needs a file or a URL', help);
   const url = isUrlTarget(given);
   const target = url ? given : resolve(cwd, given);
@@ -1004,22 +1005,24 @@ export const COMMANDS: Command[] = [
     summary: "Show a markdown file, an HTML file or a web page over a session's terminal",
     details: [
       'The viewer covers the session\'s terminal in the window (only its pane in a split) until the',
-      'user closes it (its Close button, or Close Session while it has the focus) or `mindal view',
-      'close` does; the terminal underneath keeps running and keeps its size. The window selection',
-      'does not change (`mindal session select` shows the session).',
+      'user closes it (its Close button, or Close Session while its pane is the focused one) or',
+      '`mindal view close` does; the terminal underneath keeps running and keeps its size. The',
+      'window selection does not change (`mindal session select` shows the session).',
       '<target> is a markdown file (.md, .markdown; rendered in the terminal theme\'s colours), an',
       'HTML file (.html, .htm) or an http:// or https:// URL (e.g. a dev server). A relative path is',
       'taken from the current folder. A file page can load and link the files in its own folder and',
       'below, and web resources; its own scripts run only with --js (HTML files only). A file viewer',
       'reloads when its file changes; a URL page runs its scripts and is reloaded only by `view open`',
       'with the same URL. A session has one viewer: another `view open` replaces it. Viewers are',
-      'not kept across a restart. Prints the viewer\'s kind and target (with --json, the viewer).',
+      'not kept across a restart. Prints the viewer\'s kind and target (with --json, the viewer',
+      '{kind, target, js, revision}, where `js` is true only for an HTML file opened with --js: a',
+      'URL page runs its scripts all the same).',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'target', help: 'a markdown or HTML file, or an http:// or https:// URL' }],
     options: [SESSION_WORKSPACE, { name: 'js', help: "run the HTML file's own scripts (HTML files only)" }],
     run: async (ctx) => {
-      const { target, js } = viewTarget(ctx.args.target!, ctx.options.js === true, ctx.cwd, 'mindal view open');
+      const { target, js } = viewTarget(ctx.args.target!, ctx.options.js === true, ctx.cwd);
       const session = (await ctx.call('view.open', { ...sessionRef(ctx), target, js })) as Session;
       const viewer = session.viewer;
       return { json: viewer, text: viewer ? `${viewer.kind} ${viewer.target}` : null };

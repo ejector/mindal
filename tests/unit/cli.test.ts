@@ -161,10 +161,12 @@ describe('view open and view close', () => {
   mkdirSync(join(pages, 'sub'), { recursive: true });
   for (const name of ['plan.md', 'notes.MARKDOWN', 'report.html', 'old.HTM', 'log.txt']) writeFileSync(join(pages, name), 'x');
 
-  /** Runs a view command with a fake connection; returns the request it sent and its output. */
-  async function viewRun(argv: string[], answer: unknown = { viewer: null }) {
+  /**
+   * Runs a view command with a fake connection; returns the requests it sent (also into `calls`,
+   * which keeps them when the run rejects) and its output.
+   */
+  async function viewRun(argv: string[], answer: unknown = { viewer: null }, calls: Array<{ method: string; params: unknown }> = []) {
     const parsed = command(argv);
-    const calls: Array<{ method: string; params: unknown }> = [];
     const output = await parsed.command.run({
       args: parsed.args,
       options: parsed.options,
@@ -227,7 +229,9 @@ describe('view open and view close', () => {
       ['view', 'open', 's_ab12', 'ftp://example.com/'],
       ['view', 'open', 's_ab12', 'plan.md', '--js'],
     ]) {
-      await expect(viewRun(argv), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
+      const calls: Array<{ method: string; params: unknown }> = [];
+      await expect(viewRun(argv, undefined, calls), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
+      expect(calls, argv.join(' ')).toEqual([]);
     }
     const viewer = { kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 };
     const opened = await viewRun(['view', 'open', 'worker', 'plan.md', '--workspace', 'demo'], { id: 's_ab12', viewer });

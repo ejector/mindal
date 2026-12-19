@@ -43,6 +43,9 @@ describe('viewerKind', () => {
     expect(viewerKind('/a/report.html')).toBe('html');
     expect(viewerKind('C:\\a\\Report.HTM')).toBe('html');
     expect(viewerKind('report.html')).toBe('html');
+    // A drive path with forward slashes is a path, also with two of them (Windows takes `C://`).
+    expect(viewerKind('C:/Users/me/plan.md')).toBe('markdown');
+    expect(viewerKind('C://Users/me/plan.md')).toBe('markdown');
   });
 
   it('knows http and https URLs', () => {

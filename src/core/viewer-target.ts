@@ -6,8 +6,11 @@ import type { ViewerKind } from './types';
 /** What the viewer shows, for messages. */
 export const VIEWER_KINDS_TEXT = 'markdown files (.md, .markdown), HTML files (.html, .htm) and http:// or https:// URLs';
 
-/** A target that starts with a scheme and `//`: a URL, never a path (`C:\…` has no `//`). */
-const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
+/**
+ * A target that starts with a scheme of two or more characters and `//`: a URL, never a path (a
+ * drive path such as `C:\…`, `C:/…` or `C://…` has a one-letter "scheme").
+ */
+const URL_LIKE = /^[a-z][a-z0-9+.-]+:\/\//i;
 
 /** Whether `target` is written as a URL (`<scheme>://…`), whatever its scheme. */
 export function isUrlTarget(target: string): boolean {
