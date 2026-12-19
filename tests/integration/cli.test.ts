@@ -185,6 +185,41 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'close', elsewhere.id]);
   });
 
+  it('closes a session with its helpers with --with-helpers; without it the helpers move up', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'helpers-ws', '--cwd', home]);
+    const make = (name: string, parent?: string): Promise<Session> =>
+      json<Session>(['session', 'new', '--workspace', ws.id, '--name', name], parent ? { env: { MINDAL_SESSION_ID: parent } } : undefined);
+    const listed = async () => {
+      const sessions = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+      const names = new Map(sessions.map((s) => [s.id, s.name]));
+      return sessions.map((s) => `${s.name}:${s.parent === null ? '-' : names.get(s.parent)}`);
+    };
+    const p = await make('p');
+    const c = await make('c', p.id);
+    await make('g', c.id);
+    await make('x');
+    expect(await listed()).toEqual(['p:-', 'c:p', 'g:c', 'x:-']);
+    // Without the option the children move up a level, in place.
+    expect(await ok(['session', 'close', p.id])).toBe('');
+    expect(await listed()).toEqual(['c:-', 'g:c', 'x:-']);
+    // With it the session and all its helpers close, printing nothing.
+    const q = await make('q');
+    const d = await make('d', q.id);
+    await make('h', d.id);
+    expect(await listed()).toEqual(['c:-', 'g:c', 'x:-', 'q:-', 'd:q', 'h:d']);
+    expect(await ok(['session', 'close', 'q', '--workspace', 'helpers-ws', '--with-helpers'])).toBe('');
+    expect(await listed()).toEqual(['c:-', 'g:c', 'x:-']);
+    expect((await jsonError(['session', 'read', d.id])).exit).toBe(3);
+    // On a session without helpers it closes that session alone.
+    expect(await ok(['session', 'close', 'x', '--workspace', 'helpers-ws', '--with-helpers'])).toBe('');
+    expect(await listed()).toEqual(['c:-', 'g:c']);
+    expect(await json<Session>(['session', 'close', c.id, '--with-helpers'])).toMatchObject({ id: c.id });
+    expect(await listed()).toEqual([]);
+    // The help lists the option.
+    expect(await ok(['session', 'close', '--help'])).toMatch(/--with-helpers\s+close its helpers/);
+    await ok(['workspace', 'close', ws.id]);
+  });
+
   it('opens sessions in a split with --split-of and takes them out with session unsplit', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'split-ws', '--cwd', home]);
     const a = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'a']);

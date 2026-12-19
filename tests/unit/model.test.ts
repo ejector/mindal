@@ -1247,6 +1247,89 @@ describe('session tree', () => {
     expect(shape()).toBe('a1x .n a1y a2 b');
   });
 
+  it('closing with withHelpers closes the whole subtree, deepest and last rows first, the session last', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    const a1x = make('a1x', a1);
+    const a1y = make('a1y', a1);
+    const a2 = make('a2', a);
+    const b = make('b');
+    const b1 = make('b1', b);
+    expect(model.descendants(a)).toEqual([a1, a1x, a1y, a2]);
+    expect(model.descendants(a1)).toEqual([a1x, a1y]);
+    expect(model.descendants(b1)).toEqual([]);
+    expect(model.descendants('s_zzzz')).toEqual([]);
+    events.length = 0;
+    expect(model.closeSession({ session: a1, withHelpers: true })).toMatchObject({ id: a1, name: 'a1', parent: a });
+    expect(shape()).toBe('a .a2 b .b1');
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'a1y'],
+      ['session.closed', 'a1x'],
+      ['session.closed', 'a1'],
+      ['workspace.updated', 'w'],
+    ]);
+    // Closed IDs are retired and every helper is gone; sessions outside keep their parents.
+    for (const id of [a1, a1x, a1y]) {
+      expect(model.getSession(id)).toBeUndefined();
+      expect(model.isIdTaken(id)).toBe(true);
+    }
+    expect(model.getSession(a2)?.parent).toBe(a);
+    expect(model.getSession(b1)?.parent).toBe(b);
+    events.length = 0;
+    model.closeSession({ session: 'a', workspace: 'w', withHelpers: true });
+    expect(shape()).toBe('b .b1');
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'a2'],
+      ['session.closed', 'a'],
+      ['workspace.updated', 'w'],
+    ]);
+  });
+
+  it('withHelpers on a session without children closes it alone; false or absent moves children up', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    make('a1x', a1);
+    const lone = make('lone');
+    events.length = 0;
+    model.closeSession({ session: lone, withHelpers: true });
+    expect(events.map((e) => e.event)).toEqual(['session.closed', 'workspace.updated']);
+    expect(shape()).toBe('a .a1 ..a1x');
+    model.closeSession({ session: a1, withHelpers: false });
+    expect(shape()).toBe('a .a1x');
+    model.closeSession({ session: a });
+    expect(shape()).toBe('a1x');
+  });
+
+  it('refuses a withHelpers that is not a boolean and closes nothing', () => {
+    const { model, make, shape } = tree();
+    const a = make('a');
+    make('a1', a);
+    expectError(() => model.closeSession({ session: a, withHelpers: 'yes' }), 'invalid_params');
+    expectError(() => model.closeSession({ session: a, withHelpers: 1 }), 'invalid_params');
+    expectError(() => model.closeSession({ session: a, withHelpers: null }), 'invalid_params');
+    expect(shape()).toBe('a .a1');
+  });
+
+  it('withHelpers unfolds a folded parent left without children and sends one session.updated', () => {
+    const { model, events, make } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    make('a1x', a1);
+    model.foldSession({ session: a, folded: true });
+    model.foldSession({ session: a1, folded: true });
+    events.length = 0;
+    model.closeSession({ session: a1, withHelpers: true });
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'a1x'],
+      ['session.closed', 'a1'],
+      ['session.updated', 'a'],
+      ['workspace.updated', 'w'],
+    ]);
+    expect(model.getSession(a)?.folded).toBe(false);
+  });
+
   it('closing a workspace closes parents and children without re-parenting events', () => {
     const { model, events, make } = tree();
     const a = make('a');
