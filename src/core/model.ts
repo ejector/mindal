@@ -16,6 +16,7 @@ import {
   MindalError,
   normalizeSizes,
   STATUS_STATES,
+  VIEWER_KINDS,
   type BarItem,
   type EventData,
   type EventMessage,
@@ -28,6 +29,7 @@ import {
   type SplitId,
   type StatusState,
   type UserInput,
+  type ViewerKind,
   type Workspace,
   type WorkspaceId,
 } from './protocol';
@@ -1264,6 +1266,8 @@ export class Model {
 
   /** Drops a closed session from the Model's maps and its workspace's list; its ID is retired. */
   private forgetSession(s: Session, ws: Workspace | undefined): void {
+    // Its viewer goes with it (`session.closed` carries none; the core stops its watcher there).
+    s.viewer = null;
     this.sessions.delete(s.id);
     this.reported.delete(s.id);
     this.keptMsg.delete(s.id);
@@ -1508,6 +1512,62 @@ export class Model {
   getBar(params: Params): { items: BarItem[]; memo: unknown } {
     const s = this.findSession(params);
     return { items: clone(s.bar), memo: this.barMemos.has(s.id) ? clone(this.barMemos.get(s.id)) : null };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Viewers (a page shown over a session's terminal; live only, never saved)
+
+  /**
+   * `{session, workspace?, kind, target, js?}`: shows a page over the session's terminal (an exited
+   * session too: its terminal still shows its output). The core checks the target first (the
+   * file exists, the URL's scheme, a refused origin); here only the shape: `kind` one of
+   * `VIEWER_KINDS`, `target` not empty, `js` a boolean and true only for `html`. The same target
+   * with the same `js` keeps the viewer with `revision + 1` (the page is loaded again); anything
+   * else replaces it with a new viewer at revision 1. Emits `session.viewer`.
+   */
+  openViewer(params: Params): Session {
+    const s = this.findSession(params);
+    const kind = params?.kind;
+    if (typeof kind !== 'string' || !(VIEWER_KINDS as readonly string[]).includes(kind)) {
+      throw new MindalError('invalid_params', `kind must be one of: ${VIEWER_KINDS.join(', ')}`);
+    }
+    const target = requiredString(params, 'target');
+    const js = params?.js ?? false;
+    if (typeof js !== 'boolean') throw new MindalError('invalid_params', 'js must be true or false');
+    if (js && kind !== 'html') throw new MindalError('invalid_params', 'js applies to HTML files only');
+    const current = s.viewer;
+    s.viewer =
+      current && current.kind === kind && current.target === target && current.js === js
+        ? { ...current, revision: current.revision + 1 }
+        : { kind: kind as ViewerKind, target, js, revision: 1 };
+    this.emitEvent('session.viewer', s);
+    return clone(s);
+  }
+
+  /**
+   * `{session, workspace?}`: closes the session's viewer (`session.viewer`). A session without one
+   * is returned unchanged, with no event: an agent that closes its viewer after the user did must
+   * not fail.
+   */
+  closeViewer(params: Params): Session {
+    const s = this.findSession(params);
+    if (s.viewer !== null) {
+      s.viewer = null;
+      this.emitEvent('session.viewer', s);
+    }
+    return clone(s);
+  }
+
+  /**
+   * The page a session's viewer shows should be loaded again (its file changed, the theme of a
+   * rendered markdown file changed): `revision + 1` and `session.viewer`. Nothing happens when the
+   * session is gone or its viewer no longer shows `target` (it changed meanwhile).
+   */
+  bumpViewer(id: SessionId, target: string): void {
+    const s = this.sessions.get(id);
+    if (!s?.viewer || s.viewer.target !== target) return;
+    s.viewer = { ...s.viewer, revision: s.viewer.revision + 1 };
+    this.emitEvent('session.viewer', s);
   }
 
   /** The app settings in use and the problems of their file. */

@@ -1,0 +1,310 @@
+// Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
+// URL, the scheme's answers through the core, the file watcher and the theme bump. Over a core with
+// a fake PTY backend.
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Readable } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startCore, type Core } from '../../src/core/core';
+import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
+import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
+import type { ViewerResponse } from '../../src/core/viewer';
+
+class FakePty implements PtyProcess {
+  readonly pid = 4242;
+  private exitListeners: Array<(e: PtyExit) => void> = [];
+  write(): void {}
+  resize(): void {}
+  onData(): Disposable {
+    return { dispose: () => {} };
+  }
+  onExit(listener: (exit: PtyExit) => void): Disposable {
+    this.exitListeners.push(listener);
+    return { dispose: () => {} };
+  }
+  kill(): void {
+    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
+  }
+  async foreground(): Promise<string | null | undefined> {
+    return null;
+  }
+}
+
+const roots: string[] = [];
+const cores: Core[] = [];
+
+afterEach(async () => {
+  for (const core of cores.splice(0)) await core.shutdown();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+interface Setup {
+  core: Core;
+  dataDir: string;
+  home: string;
+  /** A folder with `plan.md`, `report.html`, `notes.txt` and `sub/pic.png`. */
+  docs: string;
+  session: SessionId;
+}
+
+async function setup(options: { refusedViewerOrigins?: string[] } = {}): Promise<Setup> {
+  // Resolved: macOS's temp folder is behind a symbolic link, and served paths are resolved.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-viewer-')));
+  roots.push(root);
+  const home = join(root, 'home');
+  const dataDir = join(root, 'data');
+  const docs = join(root, 'docs');
+  mkdirSync(home);
+  mkdirSync(dataDir);
+  mkdirSync(join(docs, 'sub'), { recursive: true });
+  writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+  writeFileSync(join(docs, 'report.html'), '<!DOCTYPE html><p>Report</p>');
+  writeFileSync(join(docs, 'notes.txt'), 'notes');
+  writeFileSync(join(docs, 'sub', 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const backend: PtyBackend = { spawn: () => new FakePty() };
+  const core = await startCore({
+    dataDir,
+    home,
+    backend,
+    shellOverride: '/bin/sh',
+    shellEnv: {},
+    loginEnv: {},
+    snapshotIntervalMs: 60_000,
+    settingsDebounceMs: 20,
+    viewerWatchIntervalMs: 50,
+    refusedViewerOrigins: options.refusedViewerOrigins,
+    host: { killGraceMs: 10 },
+  });
+  cores.push(core);
+  const session = core.model.listSessions()[0]!.id;
+  return { core, dataDir, home, docs, session };
+}
+
+async function expectRejects(promise: Promise<unknown>, code: ErrorCode, message?: string | RegExp): Promise<void> {
+  try {
+    await promise;
+  } catch (err) {
+    expect(err).toBeInstanceOf(MindalError);
+    expect((err as MindalError).code).toBe(code);
+    if (typeof message === 'string') expect((err as MindalError).message).toBe(message);
+    else if (message) expect((err as MindalError).message).toMatch(message);
+    return;
+  }
+  throw new Error(`expected a ${code} error`);
+}
+
+async function bodyText(response: ViewerResponse): Promise<string> {
+  if (Buffer.isBuffer(response.body)) return response.body.toString('utf8');
+  const chunks: Buffer[] = [];
+  for await (const chunk of response.body as Readable) chunks.push(Buffer.from(chunk as Buffer));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** A response's status and headers; a streamed body is closed unread. */
+function head(response: ViewerResponse): { status: number; headers: Record<string, string> } {
+  if (!Buffer.isBuffer(response.body)) (response.body as Readable).destroy();
+  return { status: response.status, headers: response.headers };
+}
+
+const revision = (core: Core, id: SessionId): number | undefined => core.model.getSession(id)?.viewer?.revision;
+
+describe('view.open', () => {
+  it('opens a file viewer with the normalized absolute path and returns the session', async () => {
+    const { core, docs, session } = await setup();
+    const s = (await core.dispatch('view.open', { session, target: join(docs, 'sub', '..', 'plan.md') })) as { id: string; viewer: unknown };
+    expect(s.id).toBe(session);
+    expect(s.viewer).toEqual({ kind: 'markdown', target: join(docs, 'plan.md'), js: false, revision: 1 });
+    const html = (await core.dispatch('view.open', { session, target: join(docs, 'report.html'), js: true })) as { viewer: unknown };
+    expect(html.viewer).toEqual({ kind: 'html', target: join(docs, 'report.html'), js: true, revision: 1 });
+  });
+
+  it('opens a URL viewer with the URL as its href', async () => {
+    const { core, session } = await setup();
+    const s = (await core.dispatch('view.open', { session, target: 'http://127.0.0.1:5173' })) as { viewer: unknown };
+    expect(s.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:5173/', js: false, revision: 1 });
+    expect(core.viewerFrameUrl(session)).toBe('http://127.0.0.1:5173/');
+  });
+
+  it('refuses what cannot be shown', async () => {
+    const { core, docs, session } = await setup({ refusedViewerOrigins: ['http://localhost:5173/'] });
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'missing.md') }), 'invalid_params', `File not found: ${join(docs, 'missing.md')}`);
+    mkdirSync(join(docs, 'folder.md'));
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'folder.md') }), 'invalid_params', `Not a file: ${join(docs, 'folder.md')}`);
+    await expectRejects(core.dispatch('view.open', { session, target: 'plan.md' }), 'invalid_params', /absolute path/);
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'notes.txt') }), 'invalid_params', /the viewer shows markdown files/);
+    await expectRejects(core.dispatch('view.open', { session, target: 'ftp://example.com/a.md' }), 'invalid_params', /cannot show ftp:/);
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'plan.md'), js: true }), 'invalid_params', 'js applies to HTML files only');
+    await expectRejects(core.dispatch('view.open', { session, target: 'http://example.com/', js: true }), 'invalid_params', 'js applies to HTML files only');
+    await expectRejects(core.dispatch('view.open', { session, target: 'http://localhost:5173/index.html' }), 'invalid_params', /Mindal's own page/);
+    await expectRejects(core.dispatch('view.open', { session }), 'invalid_params');
+    await expectRejects(core.dispatch('view.open', { session: 's_nope', target: join(docs, 'missing.md') }), 'not_found');
+    expect(core.model.getSession(session)!.viewer).toBeNull();
+  });
+});
+
+describe('view.close', () => {
+  it('closes the viewer, and succeeds without one', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    expect(((await core.dispatch('view.close', { session })) as { viewer: unknown }).viewer).toBeNull();
+    expect(((await core.dispatch('view.close', { session })) as { viewer: unknown }).viewer).toBeNull();
+    expect(core.viewerFrameUrl(session)).toBeNull();
+  });
+});
+
+describe('tokens, frame URLs and responses', () => {
+  it('gives a file viewer a frame URL under a random token, relative to its scope', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    const url = core.viewerFrameUrl(session)!;
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/plan\.md$/);
+    const page = await core.viewerResponse(url);
+    expect(page.status).toBe(200);
+    expect(await bodyText(page)).toContain('<h1>Plan</h1>');
+    // Files beside it and below it are served; the token never appears in the session.
+    const token = new URL(url).hostname;
+    expect(JSON.stringify(core.model.getSession(session))).not.toContain(token);
+    expect(head(await core.viewerResponse(`mindal-view://${token}/sub/pic.png`)).headers['Content-Type']).toBe('image/png');
+    expect(await bodyText(await core.viewerResponse(`mindal-view://${token}/notes.txt`))).toBe('notes');
+    expect(head(await core.viewerResponse(`mindal-view://${token}/../home/x`)).status).not.toBe(200);
+  });
+
+  it('serves only the file itself when it lies in the home folder', async () => {
+    const { core, home, session } = await setup();
+    writeFileSync(join(home, 'report.html'), '<p>home report</p>');
+    writeFileSync(join(home, 'secret.txt'), 'secret');
+    await core.dispatch('view.open', { session, target: join(home, 'report.html') });
+    const url = core.viewerFrameUrl(session)!;
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/report\.html$/);
+    expect(await bodyText(await core.viewerResponse(url))).toBe('<p>home report</p>');
+    const token = new URL(url).hostname;
+    expect((await core.viewerResponse(`mindal-view://${token}/secret.txt`)).status).toBe(403);
+  });
+
+  it('answers 404 for an unknown token and for a closed viewer', async () => {
+    const { core, docs, session } = await setup();
+    expect((await core.viewerResponse(`mindal-view://${'0'.repeat(32)}/plan.md`)).status).toBe(404);
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    const url = core.viewerFrameUrl(session)!;
+    expect((await core.viewerResponse(url)).status).toBe(200);
+    await core.dispatch('view.close', { session });
+    expect((await core.viewerResponse(url)).status).toBe(404);
+  });
+
+  it('forgets the token when the session closes', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    const url = core.viewerFrameUrl(session)!;
+    await core.dispatch('session.close', { session });
+    expect((await core.viewerResponse(url)).status).toBe(404);
+    expect(core.openViewers()).toEqual([]);
+  });
+
+  it('keeps the token for the same target opened again, and makes a new one otherwise', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'report.html') });
+    const first = core.viewerFrameUrl(session)!;
+    await core.dispatch('view.open', { session, target: join(docs, 'report.html') });
+    expect(core.viewerFrameUrl(session)).toBe(first);
+    expect(revision(core, session)).toBe(2);
+    await core.dispatch('view.open', { session, target: join(docs, 'report.html'), js: true });
+    const withJs = core.viewerFrameUrl(session)!;
+    expect(withJs).not.toBe(first);
+    expect((await core.viewerResponse(first)).status).toBe(404);
+    expect(head(await core.viewerResponse(withJs)).headers['Content-Security-Policy']).toContain("'unsafe-inline'");
+    // A URL viewer replaces it: the file's token goes.
+    await core.dispatch('view.open', { session, target: 'https://example.com/' });
+    expect((await core.viewerResponse(withJs)).status).toBe(404);
+  });
+
+  it('maps a viewer URL back to its file path (viewerPath)', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    const token = new URL(core.viewerFrameUrl(session)!).hostname;
+    expect(await core.viewerPath(`mindal-view://${token}/sub/pic.png`)).toBe(join(docs, 'sub', 'pic.png'));
+    expect(await core.viewerPath(`mindal-view://${token}/missing.png`)).toBeNull();
+    expect(await core.viewerPath(`mindal-view://${'0'.repeat(32)}/plan.md`)).toBeNull();
+  });
+
+  it('lists the open viewers (openViewers)', async () => {
+    const { core, docs, session } = await setup();
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    await core.dispatch('view.open', { session: other, target: 'http://127.0.0.1:3000/' });
+    expect(core.openViewers()).toEqual([
+      { session, kind: 'markdown', target: join(docs, 'plan.md') },
+      { session: other, kind: 'url', target: 'http://127.0.0.1:3000/' },
+    ]);
+  });
+});
+
+describe('following the file', () => {
+  it('bumps the revision when the file is written, replaced by a rename, deleted and made again', async () => {
+    const { core, docs, session } = await setup();
+    const file = join(docs, 'plan.md');
+    await core.dispatch('view.open', { session, target: file });
+    const url = core.viewerFrameUrl(session)!;
+    writeFileSync(file, '# Plan, rewritten\n');
+    await vi.waitFor(() => expect(revision(core, session)).toBe(2), { timeout: 5000 });
+    // The token stays: the frame reloads the same URL.
+    expect(core.viewerFrameUrl(session)).toBe(url);
+    expect(await bodyText(await core.viewerResponse(url))).toContain('Plan, rewritten');
+
+    const temp = join(docs, 'plan.md.tmp');
+    writeFileSync(temp, '# Plan, renamed over it\n');
+    renameSync(temp, file);
+    await vi.waitFor(() => expect(revision(core, session)).toBe(3), { timeout: 5000 });
+    expect(await bodyText(await core.viewerResponse(url))).toContain('Plan, renamed over it');
+
+    unlinkSync(file);
+    await vi.waitFor(() => expect(revision(core, session)).toBe(4), { timeout: 5000 });
+    expect((await core.viewerResponse(url)).status).toBe(404);
+    writeFileSync(file, '# Back\n');
+    await vi.waitFor(() => expect(revision(core, session)).toBe(5), { timeout: 5000 });
+    expect((await core.viewerResponse(url)).status).toBe(200);
+  });
+
+  it('stops watching when the viewer closes or its session closes', async () => {
+    const { core, docs, session } = await setup();
+    const file = join(docs, 'plan.md');
+    let events = 0;
+    core.model.subscribe((m) => {
+      if (m.event === 'session.viewer') events++;
+    });
+    await core.dispatch('view.open', { session, target: file });
+    await core.dispatch('view.close', { session });
+    expect(events).toBe(2);
+    writeFileSync(file, '# Changed after the close\n');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(events).toBe(2);
+
+    await core.dispatch('view.open', { session, target: file });
+    await core.dispatch('session.close', { session });
+    expect(events).toBe(3);
+    writeFileSync(file, '# Changed after the session closed\n');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(events).toBe(3);
+  });
+
+  it('does not reload for a change of another file in its folder', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.open', { session, target: join(docs, 'report.html') });
+    writeFileSync(join(docs, 'notes.txt'), 'other notes, longer');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(revision(core, session)).toBe(1);
+  });
+
+  it('bumps markdown viewers, not HTML ones, when the terminal theme changes', async () => {
+    const { core, dataDir, docs, session } = await setup();
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
+    await core.dispatch('view.open', { session: other, target: join(docs, 'report.html') });
+    const page = await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!));
+    writeFileSync(join(dataDir, 'settings.yaml'), 'terminal:\n  theme: light\n');
+    await vi.waitFor(() => expect(revision(core, session)).toBe(2), { timeout: 5000 });
+    expect(revision(core, other)).toBe(1);
+    // The page is rendered in the new theme's colours.
+    expect(await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!))).not.toBe(page);
+  });
+});

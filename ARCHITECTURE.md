@@ -39,8 +39,9 @@ focus keys, Move Out of Split, Split With: `session.join` from the context menu;
 in `docs/plans/2026-12-19-join-split.md`), the sidebar's split marks, and the README and the skill's
 "Splits" section. The HTML and markdown viewer (plan and decisions in
 `docs/plans/2026-12-19-viewer.md`) is in progress: its content modules (`viewer-target.ts`,
-`viewer.ts`, `markdown.ts`) and the `Session.viewer` field exist, not yet wired into the core,
-the CLI or the window.
+`viewer.ts`, `markdown.ts`), the Model's `Session.viewer` with its operations and the core's
+`view.open` / `view.close` (tokens, file watchers, `core.viewerResponse`) exist, not yet wired
+into the CLI or the window.
 
 ## Processes
 
@@ -89,7 +90,7 @@ the CLI or the window.
 | Process table | `src/core/process-table.ts` | pid, parent pid and full command line of every process: `ps -A -ww -o pid=,ppid=,args=` on macOS/Linux, PowerShell's `Get-CimInstance Win32_Process` on Windows (`processTableCommand`, the parsers `parsePsOutput`, `parseWindowsOutput`); `createProcessTableReader` reads asynchronously with a 1 s cache (counted from the read's end, failures cached too) and one shared read in flight, `readFresh()` gives a table read at most 200 ms before or after the call (concurrent ones share one read), `clear()` forgets it; `hook-guard.ts` uses its `ps` arguments and parser; host-free | **implemented** |
 | Settings | `src/core/settings-table.ts`, `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment; whole numbers, hex colours, booleans, strings and lists of words; `bar.*`, `restore.*`, `notifications.*`, `terminal.*`), their defaults (`defaultSettings`, built from the table), how a value is shown (`showValue`: a list as `[a, b]`) and compared (`sameValue`: a list by its items) in `settings-table.ts` (no Node APIs, no YAML: the Model's defaults come from there), parsing with errors (`parseSettings`; a YAML sequence reaches a check as an array; a file without newer keys gives them their defaults), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettingsChoice`, `ensureSettingsFile`), the terminal theme `terminal.theme` names (`parseSettings` gives a built-in one, else `dark`; `withTerminalTheme` reads `<dataDir>/themes/<name>.json`, `dark` and a problem when it is missing or no JSON object; `readSettingsChoice` and the CLI's `settings`/`settings set` use it; `themeFileName`), the file a write goes to through a symbolic link (`linkTarget`) and editing one value in place (`setSettingInText`; a list is written as a flow sequence `[a, b]`, a missing key is added under its section); the window's CSS variables, message and terminal zoom (`TerminalZoom`: a step added to `terminal.font-size`, kept within 6–48, ended by a new `terminal.font-size`) from them (`app-settings.ts`, no DOM) | **implemented** |
 | Terminal theme | `src/core/terminal-theme.ts` | `TerminalTheme` (background, foreground, cursor, selection, optional `cursorAccent`, `selectionForeground` and 16 ANSI colours), the built-in `DARK_THEME` (Mindal's colours before themes were a setting) and `LIGHT_THEME` (VS Code's Light+ terminal colours and palette), `builtInTheme`, `themeColor`, `relativeLuminance` and `parseThemeFile` (xterm.js theme keys; `#rgb`/`#rrggbb`; unknown keys and wrong colours as problems, the rest kept; the keys left out and the wrong ones come from the file's base: `"base": "dark"`/`"light"`, else `light` for a background with a relative luminance above 0.5 and `dark` otherwise, which the problem names; no JSON object: no theme). No Node APIs: the renderer and `terminal-queries.ts` import it | **implemented** |
-| Viewer content | `src/core/viewer-target.ts`, `src/core/viewer.ts`, `src/core/markdown.ts` | what `mindal view open` shows: a target's kind (`viewerKind`: `.md`/`.markdown`, `.html`/`.htm`, an absolute `http(s)` URL; `viewer-target.ts`, no Node APIs, for the CLI's check before it connects); a file page's scope (`viewerScope`: the file's folder, null for the root, a drive's root or the home folder; `scopedPath`: a request path joined under the scope and `realpath`ed, refused out of scope, only the opened file when the scope resolves to a root or the home folder); the responses of the `mindal-view://<token>/<path>` scheme (`viewerResponse`: an open viewer's token only, 403/404/415 helper pages in the theme's colours, markdown rendered up to 8 MB, other files streamed by the type of the name asked for with `Range` support, HTML and CSS UTF-8 unless they name their encoding, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, `Referrer-Policy: no-referrer`, a CSP that runs scripts only with `--js`); `renderMarkdown` (`markdown.ts`: markdown-it CommonMark with tables and strikethrough, raw HTML as text, `diff` fences coloured, the page in the terminal theme's colours) | **in progress**: content only, not yet wired into the core, the CLI or main |
+| Viewer content | `src/core/viewer-target.ts`, `src/core/viewer.ts`, `src/core/markdown.ts` | what `mindal view open` shows: a target's kind (`viewerKind`: `.md`/`.markdown`, `.html`/`.htm`, an absolute `http(s)` URL; `viewer-target.ts`, no Node APIs, for the CLI's check before it connects); a file page's scope (`viewerScope`: the file's folder, null for the root, a drive's root or the home folder; `scopedPath`: a request path joined under the scope and `realpath`ed, refused out of scope, only the opened file when the scope resolves to a root or the home folder); the responses of the `mindal-view://<token>/<path>` scheme (`viewerResponse`: an open viewer's token only, 403/404/415 helper pages in the theme's colours, markdown rendered up to 8 MB, other files streamed by the type of the name asked for with `Range` support, HTML and CSS UTF-8 unless they name their encoding, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, `Referrer-Policy: no-referrer`, a CSP that runs scripts only with `--js`); `renderMarkdown` (`markdown.ts`: markdown-it CommonMark with tables and strikethrough, raw HTML as text, `diff` fences coloured, the page in the terminal theme's colours) | **in progress**: content and the core's `view.open` / `view.close`, not yet wired into the CLI or main |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
@@ -122,8 +123,15 @@ the CLI or the window.
   bar: BarItem[], split: SplitId|null, splitPlace: number|null, viewer: Viewer|null}`; `split` and `splitPlace` (1-based, left to right)
   are derived from the workspace's `splits`, never saved. `viewer` (`{kind: 'markdown'|'html'|'url',
   target, js, revision}`, the page shown over the terminal by `mindal view open`) is live only:
-  never saved, null for created, loaded and reopened sessions; the operations that set it and its
-  `session.viewer` event (in `EVENTS`) are not wired in yet (viewer plan, Task 2).
+  never saved, null for created, loaded and reopened sessions, left out of the reopen record and
+  cleared when the session closes (`session.closed` carries `viewer: null`). `openViewer {session,
+  workspace?, kind, target, js?}` (an exited session too; `kind` one of `VIEWER_KINDS`, `target`
+  not empty, `js` a boolean, true only for `html`, else `invalid_params`; the core checks the
+  target itself first) sets a new viewer at `revision: 1`, or for the same kind, target and `js`
+  keeps it with `revision + 1`; `closeViewer {session, workspace?}` clears it (no viewer: the
+  session unchanged, no event); `bumpViewer(id, target)` (internal: the core's file watcher and
+  theme change) adds 1 to the revision of a viewer still showing `target`. Each change emits
+  `session.viewer` with the session; `session.wait` ignores it.
 - Own shell: `shell` is the session's own shell choice (a value as `terminal.shell` takes it,
   trimmed), or null when it follows `terminal.shell` (and for exec sessions). `createSession`'s
   `shell` (a non-empty string; with an `exec` → `invalid_params` `Give either exec or shell, not
@@ -681,6 +689,26 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   Other hook and status line reports skip `session.route` and pass `MINDAL_RUN_ID` as the internal `runId` of `session.setStatus`,
   `session.getBar` and `session.setBar`, which answer `{skipped: true}` (no error, the session not
   even resolved) when it is not `core.runId`.
+- Viewers: `view.open {session, workspace?, target, js?}` → the session with its viewer, after
+  the session is resolved and the target checked again (`viewerKind`; a file an absolute path of
+  a regular file, normalized with `resolve`; a URL kept as its `href`, refused when its origin is
+  in `CoreOptions.refusedViewerOrigins`, which main fills with the dev server's origin under
+  `npm run dev`; `js` only for an HTML file; all `invalid_params`), then `Model.openViewer`.
+  `view.close {session, workspace?}` → the session (`Model.closeViewer`). Following
+  `session.viewer` and `session.closed`, the core keeps for each file viewer a random token
+  (`randomBytes(16)` hex, the host of its `mindal-view://<token>/<path>` URLs; never in the
+  Session, events or the CLI), its scope (`viewerScope(file, home)`) and an `fs.watchFile`
+  watcher of its file (`viewerWatchIntervalMs`, default 500 ms, not persistent): a change of the
+  file's mtime, ctime, size or inode (a write, a rename over it, a delete, a re-create) calls
+  `bumpViewer`. The same file with the same `js` keeps its token and watcher; another target or
+  `js` gets new ones and the old token's URLs answer 404; a URL viewer has neither. A terminal
+  theme change (`settings.yaml` read again with other colours) bumps the markdown viewers.
+  `session.viewer` schedules no save. Exported for main: `viewerFrameUrl(session)` (a file
+  viewer's `viewerFileUrl`, a URL viewer's target, null without a viewer),
+  `viewerResponse(url, range?)` (`viewerResponse` with the token's entry, the active theme and
+  the core's `home`), `viewerPath(url)` (the file a viewer URL names, null when unknown, out of
+  scope or missing) and `openViewers()` (`{session, kind, target}` of each viewer). The watchers
+  stop at shutdown.
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
   what closing those sessions would stop, checked in parallel: a running exec session's program
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
