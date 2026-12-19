@@ -22,7 +22,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, type LineSyntax } from './restore';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
@@ -311,9 +311,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * may be seen up to the cache time late.
    * A started line that `restore.commands` keeps (OSC 633 E), split with the quoting of the
    * session's shell, becomes the session's restore line, with the folder it runs in, while
-   * `restore.enabled` is true (a line started while it is false is not saved); a kept `claude`
-   * line also sets the session's Claude session id to the one it names (none: cleared until its
-   * status line reports one). A C without such a line (a program printed it) changes neither. The
+   * `restore.enabled` is true (a line started while it is false is not saved). A running `claude`
+   * line (`claudeLines`, whether `restore.commands` keeps it or not) also sets the session's Claude
+   * session id to the one it names (none: cleared until its status line reports one). A C without such a line (a program printed it) changes neither. The
    * shell's own end of the line (`lineEnded`: an OSC 133 D with the session's nonce; a D or A a
    * program printed, e.g. through `ssh` or `tmux`, ends no line) clears it, unless a signal from outside ended it (`KILLED_EXIT_CODES`: a logout or system shutdown
    * signals the programs and Mindal at once) or the job control stopped it (`JOB_STOP_EXIT_CODES`,
@@ -344,7 +344,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const kept = keptLine(line, restore.commands, syntax);
     // The line itself (its prompt, its `VAR=value` words) is saved only while restore is on.
     model.setRestoreLine(id, kept === null || !restore.enabled ? null : { line: kept, cwd: session.cwd });
-    if (kept !== null && programOf(kept, syntax) === 'claude') model.setClaudeSession(id, claudeLineId(kept, syntax));
+    // Whatever `restore.commands` says: a reopen's resume line must not name an earlier conversation.
+    if (claudeLines.has(id)) model.setClaudeSession(id, claudeLineId(claudeLines.get(id)!.line, syntax));
   };
   const commandEnded = (id: SessionId, exitCode: number | null): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
@@ -421,14 +422,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * The line a close of the session records for a reopen (`ModelOptions.reopenLine`): its running
    * `claude attach` line as it is; its running `claude` line as its resume line (`claudeResumeLine`:
    * the prompt left out, so no prompt is saved), only with a Claude id of this run; else none.
+   * While `restore.enabled` is false the line also loses its `VAR=value` words (`withoutAssignments`):
+   * the entry reaches state.json, which then holds no line as typed.
    */
   const reopenLine = (id: SessionId): RestoreLine | null => {
     const line = claudeLines.get(id);
     if (!line) return null;
     const syntax = syntaxOf(id);
-    if (isClaudeAttachLine(line.line, syntax)) return { ...line };
+    const saved = (text: string): RestoreLine => ({
+      line: model.getSettings().values.restore.enabled ? text : withoutAssignments(text, syntax),
+      cwd: line.cwd,
+    });
+    if (isClaudeAttachLine(line.line, syntax)) return saved(line.line);
     const claudeId = model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id);
-    return claudeId === null ? null : { line: claudeResumeLine(line.line, claudeId.toLowerCase(), syntax), cwd: line.cwd };
+    return claudeId === null ? null : saved(claudeResumeLine(line.line, claudeId.toLowerCase(), syntax));
   };
 
   /**
@@ -721,7 +728,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Found again: the entry may have left the list meanwhile (`not_found` then).
     const entry = model.closedEntry({ session: target });
     const separator = `\x1b[0m\r\n${reopenSeparator(now())}\r\n`;
-    for (const s of entry.sessions) preludes.set(s.id, (persistence.loadSnapshot(s.id) ?? '') + separator);
+    const histories = await Promise.all(entry.sessions.map((s) => persistence.loadSnapshotAsync(s.id)));
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    // An entry that left the list during the reads makes `model.reopenSession` throw `not_found`.
+    entry.sessions.forEach((s, i) => preludes.set(s.id, (histories[i] ?? '') + separator));
     let session: Session;
     try {
       session = model.reopenSession({ session: target });
@@ -813,6 +823,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         await runRound();
         // Sessions stay `running` in the saved state, so they get a new shell after the restart.
         unsubscribe();
+        // A close during the round (the window's) queued its history write after it.
+        await lastRound.catch(() => undefined);
         persistence.saveNow();
       } finally {
         // The sessions are killed even when saving failed; the error is then reported to the caller.

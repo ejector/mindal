@@ -1,7 +1,7 @@
 // state.json (atomic, debounced writes), history snapshots and corrupt-file handling.
 // Data folder layout: `<dataDir>/state.json`, `<dataDir>/history/<sessionId>.snap`.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { atomicWrite, atomicWriteAsync } from './atomic-write';
 import { isClaudeSessionId } from './claude-id';
@@ -433,6 +433,15 @@ export class Persistence {
   loadSnapshot(id: string): string | null {
     try {
       return readFileSync(this.snapshotPath(id), 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  /** The saved snapshot of a session, or null when there is none, read without blocking the event loop. */
+  async loadSnapshotAsync(id: string): Promise<string | null> {
+    try {
+      return await readFile(this.snapshotPath(id), 'utf8');
     } catch {
       return null;
     }

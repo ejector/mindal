@@ -295,6 +295,57 @@ describe('closed sessions in the core', () => {
     expect(core.model.claudeSessionOf(x.id)).toBe(CLAUDE_ID);
   });
 
+  it('saves a closed claude line without its VAR=value words while restore.enabled is false', async () => {
+    const s = dataFolder();
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const x = await newSession(core, s, 'agent');
+    ptyOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden FOO=1 claude --model opus "fix the secret bug"', s.proj);
+    await core.host.get(x.id)!.flush();
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    await core.dispatch('session.close', { session: x.id });
+    await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]).toMatchObject({ claudeSession: CLAUDE_ID }));
+    expect(savedClosed(s)[0]!.sessions[0]!.restoreLine).toEqual({ line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj });
+    const state = readFileSync(join(s.dataDir, 'state.json'), 'utf8');
+    expect(state).not.toContain('sk-ant-hidden');
+    expect(state).not.toContain('FOO=1');
+
+    await core.dispatch('session.reopen', { session: x.id });
+    await core.whenReopened();
+    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+  });
+
+  it('keeps the VAR=value words of a closed claude line while restore.enabled is true', async () => {
+    const s = dataFolder();
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const x = await newSession(core, s, 'agent');
+    ptyOf(x.id).run('FOO=1 claude', s.proj);
+    await core.host.get(x.id)!.flush();
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    await core.dispatch('session.close', { session: x.id });
+    await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]?.restoreLine).toEqual({ line: `FOO=1 claude --resume ${CLAUDE_ID}`, cwd: s.proj }));
+  });
+
+  it('forgets the previous Claude id at a new claude line that restore.commands does not keep', async () => {
+    const s = dataFolder();
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  commands: [npm]\n');
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const x = await newSession(core, s, 'agent');
+    ptyOf(x.id).run('claude', s.proj);
+    await core.host.get(x.id)!.flush();
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    // That Claude ended without its SessionEnd hook; a new one starts and has not reported yet.
+    ptyOf(x.id).run('claude', s.proj);
+    await core.host.get(x.id)!.flush();
+    expect(core.model.claudeSessionOf(x.id)).toBeNull();
+    await core.dispatch('session.close', { session: x.id });
+    await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]).toBeDefined());
+    expect(savedClosed(s)[0]!.sessions[0]!.restoreLine ?? null).toBeNull();
+  });
+
   it('types no Claude line without its conversation file, nor any other line, and a claude attach line as it was', async () => {
     const s = dataFolder();
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n  commands: [claude, npm]\n');
