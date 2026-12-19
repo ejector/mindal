@@ -218,7 +218,7 @@ src/
                         terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
-                        (`status set --hook`: the nested-claude check over `ps`), report-target.ts (which
+                        (`status set --hook`: the nested-agent check (claude or codex) over `ps`), report-target.ts (which
                         sessions a hook or status line report goes to: background routing,
                         stale run ids), claude-plan.ts
                         (the session bar's Claude plan from the env, `.claude.json`, `settings.json`

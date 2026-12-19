@@ -1531,10 +1531,12 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -ww -o pid=,ppid=,comm=` (`args=` on
   Linux; the arguments and parser of `src/core/process-table.ts`) and walks from its parent up to the session's root process (whose parent is
   `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate agent runs (Claude
-  Code or Codex) on the way (`countAgentRuns`: an agent process whose parent is an agent process,
-  as `claude rc` starts its sessions or Codex's npm launcher `node …/codex.js` starts the native
-  `codex`, is the same run; so `codex exec` run by Claude's Bash tool, or a `claude` run by
-  Codex, leaves the outer agent's status alone), and when the walk reaches pid 1 without meeting
+  Code or Codex) on the way (`countAgentRuns`: every agent process starts a run, except a `claude`
+  directly under a `claude`, as `claude rc` starts its sessions, and the native `codex` directly
+  under Codex's npm launcher `node …/codex.js`; Codex execs its command shell and sandbox
+  wrappers, so a `claude` or `codex` it starts is its direct child and still a separate run; so
+  `codex exec` run by Claude's Bash tool, or a `claude` run by Codex, leaves the outer agent's
+  status alone), and when the walk reaches pid 1 without meeting
   `MINDAL_APP_PID` (tmux, screen or nohup started in a session, Codex's shared background
   app-server: outside Mindal). A process is `claude` by its executable (`claude`, the native
   `…/claude/versions/<v>`) or, for `node`/`bun`, by its script (`…/claude`,

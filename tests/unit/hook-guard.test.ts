@@ -48,7 +48,7 @@ describe('isClaudeProcess', () => {
 
 describe('isCodexProcess', () => {
   it('knows the native codex binary by name', () => {
-    // npm: node_modules/@openai/codex/vendor/<triple>/bin/codex (the launcher starts it).
+    // npm: node_modules/@openai/codex/vendor/<triple>/…/codex (the launcher starts it).
     expect(isCodexProcess('/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex', 'comm')).toBe(true);
     expect(isCodexProcess('/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex --yolo', 'args')).toBe(true);
     // Homebrew's cask link and the desktop app's bundled CLI.
@@ -147,6 +147,8 @@ describe('sessionChain and countAgentRuns', () => {
   // Codex chains: app 100 → zsh 200 → the native codex 300 → its hook sh 310; an npm install's
   // launcher node 400 → native codex 410 → hook sh 420; claude 500 → Bash tool zsh 510 → codex 520
   // (`codex exec`) → hook sh 530; codex 600 → its command shell zsh 610 → claude 620 → hook sh 630.
+  // Codex execs its command shell and sandbox wrappers, so an agent it starts is its direct child:
+  // codex 700 → claude 720 → hook sh 730; codex 800 → launcher node 810 → native codex 820 → hook sh 830.
   const codex = parseProcessTable(
     ps([
       [100, 1, 'Electron'],
@@ -164,19 +166,52 @@ describe('sessionChain and countAgentRuns', () => {
       [610, 600, '/bin/zsh'],
       [620, 610, 'claude'],
       [630, 620, '/bin/sh'],
+      [700, 200, '/opt/homebrew/bin/codex'],
+      [720, 700, 'claude'],
+      [730, 720, '/bin/sh'],
+      [800, 200, '/opt/homebrew/bin/codex'],
+      [810, 800, '/opt/homebrew/bin/node'],
+      [820, 810, '/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex'],
+      [830, 820, '/bin/sh'],
     ]),
   );
+  const launcher = 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js';
+  /** The chain from `startPid`, copied, with the launcher's command line on `launcherPid`. */
+  function withLauncher(startPid: number, launcherPid: number) {
+    const chain = sessionChain(codex, startPid, 100);
+    if (!Array.isArray(chain)) throw new Error('no chain');
+    return chain.map((info) => (info.pid === launcherPid ? { ...info, args: launcher } : { ...info }));
+  }
 
   it('counts codex runs as agent runs, mixed with claude', () => {
     expect(runs(codex, 310, 100)).toBe(1);
     // The launcher's node is no agent without its command line; with it, it counts with the binary.
     expect(runs(codex, 420, 100)).toBe(1);
-    const chain = sessionChain(codex, 420, 100);
-    if (!Array.isArray(chain)) throw new Error('no chain');
-    for (const info of chain) if (info.pid === 400) info.args = 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js';
-    expect(countAgentRuns(chain, 'comm')).toBe(1);
+    expect(countAgentRuns(withLauncher(420, 400), 'comm')).toBe(1);
+    expect(codex.get(400)?.args).toBeUndefined();
     expect(runs(codex, 530, 100)).toBe(2);
     expect(runs(codex, 630, 100)).toBe(2);
+  });
+
+  it('starts a run for an agent directly under codex: no shell is left between them', () => {
+    expect(runs(codex, 730, 100)).toBe(2);
+    // `codex exec` run by Codex: native codex → launcher → native codex.
+    expect(runs(codex, 830, 100)).toBe(2);
+    expect(countAgentRuns(withLauncher(830, 810), 'comm')).toBe(2);
+  });
+
+  it('continues a run only for claude under claude and the native codex under its launcher', () => {
+    const chain = (rows: Array<[number, string, string?]>) =>
+      rows.map(([pid, command, args], i) => ({ pid, ppid: rows[i + 1]?.[0] ?? 1, command, args }));
+    expect(countAgentRuns(chain([[2, 'claude'], [3, 'claude']]), 'comm')).toBe(1);
+    expect(countAgentRuns(chain([[2, '/opt/homebrew/bin/codex'], [3, '/opt/homebrew/bin/node', launcher]]), 'comm')).toBe(1);
+    expect(countAgentRuns(chain([[2, '/opt/homebrew/bin/codex'], [3, '/opt/homebrew/bin/codex']]), 'comm')).toBe(2);
+    expect(countAgentRuns(chain([[2, 'claude'], [3, '/opt/homebrew/bin/node', launcher]]), 'comm')).toBe(2);
+    expect(countAgentRuns(chain([[2, '/opt/homebrew/bin/node', launcher], [3, '/opt/homebrew/bin/codex']]), 'comm')).toBe(2);
+    expect(countAgentRuns(chain([[2, '/opt/homebrew/bin/codex'], [3, 'claude']]), 'comm')).toBe(2);
+    // Linux `args`: the same rules from the command lines.
+    expect(countAgentRuns(chain([[2, '/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex'], [3, 'node /usr/lib/node_modules/@openai/codex/bin/codex.js']]), 'args')).toBe(1);
+    expect(countAgentRuns(chain([[2, 'claude -p hi'], [3, 'codex --yolo']]), 'args')).toBe(2);
   });
 });
 
@@ -220,6 +255,31 @@ describe('hookShouldReport', () => {
     expect(report(440)).toBe(false);
     expect(report(410)).toBe(true);
     expect(report(510)).toBe(false);
+  });
+
+  it('reads the launcher command line on macOS: launcher → codex is one run, codex → launcher → codex two', () => {
+    const comm = ps([
+      [100, 1, 'Electron'],
+      [200, 100, '/bin/zsh'],
+      [300, 200, '/opt/homebrew/bin/node'],
+      [310, 300, '/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex'],
+      [320, 310, '/bin/sh'],
+      [400, 200, '/opt/homebrew/bin/codex'],
+      [410, 400, '/opt/homebrew/bin/node'],
+      [420, 410, '/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex'],
+      [430, 420, '/bin/sh'],
+    ]);
+    const args = ps([
+      [300, 200, 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js'],
+      [410, 400, 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js exec hi'],
+    ]);
+    const asked: string[] = [];
+    const readTable = (column: 'comm' | 'args') => (asked.push(column), column === 'comm' ? comm : args);
+    expect(hookShouldReport({ env, platform: 'darwin', startPid: 320, readTable })).toBe(true);
+    expect(asked).toEqual(['comm', 'args']);
+    asked.length = 0;
+    expect(hookShouldReport({ env, platform: 'darwin', startPid: 430, readTable })).toBe(false);
+    expect(asked).toEqual(['comm', 'args']);
   });
 
   it('reports when ps fails, the chain is broken, and always on Windows', () => {

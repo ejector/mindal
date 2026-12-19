@@ -4,12 +4,14 @@
 // would report `done` for the outer agent that is still working. Like agterm's Claude status
 // script, the hook walks its parent processes up to the session's root process (the one whose
 // parent is Mindal, `MINDAL_APP_PID`) and stays silent when it finds two or more separate agent
-// runs (Claude Code or Codex) on the way. An agent process whose parent is an agent process
-// directly belongs to the same run: the observed cases are `claude rc`, which starts its sessions
-// as `claude --print --sdk-url …` children, and Codex's npm launcher (`node …/codex.js`), which
-// starts the native `codex` binary; an agent's own nested agent always has a shell (the Bash
-// tool's, Codex's command shell) in between. A native interactive `claude` or `codex` is a single
-// process.
+// runs (Claude Code or Codex) on the way. Two agent processes in a row are the same run only in
+// the observed cases: a `claude` directly under a `claude` (`claude rc` starts its sessions as
+// `claude --print --sdk-url …` children) and the native `codex` directly under Codex's npm
+// launcher (`node …/@openai/codex/bin/codex.js`). Any other agent process starts a run, also one
+// directly under another agent: Codex runs a tool command as `[shell, "-lc", cmd]` through its
+// sandbox wrappers (`sandbox-exec`, `codex-linux-sandbox`), each of which execs the next, and a
+// shell execs a single simple `-c` command, so no shell is left between Codex and a `claude` or
+// `codex` it starts. A native interactive `claude` or `codex` is a single process.
 // A process that inherited the session's variables but left Mindal's process tree (tmux, screen
 // or nohup started in a session re-parent to pid 1; Codex's shared background app-server, which
 // runs hooks of sessions started anywhere) is outside Mindal: its hooks stay silent too.
@@ -87,7 +89,7 @@ function runtimeScript(command: string, column: 'comm' | 'args', args?: string):
 
 /**
  * Whether a process is OpenAI's Codex CLI: an executable named `codex` (the npm and Homebrew
- * installs' `…/vendor/<triple>/bin/codex` or a link to it, the desktop app's
+ * installs' `…/vendor/<triple>/…/codex` (`…/bin/codex` or `…/codex/codex`) or a link to it, the desktop app's
  * `…/CodexCLI.app/Contents/MacOS/codex`), or a JS runtime whose script is `…/codex` or the npm
  * package's launcher `@openai/codex/bin/codex.js`. Helpers such as `codex-linux-sandbox` are not
  * Codex runs. `column` and `args` as for `isClaudeProcess`.
@@ -126,17 +128,37 @@ export function sessionChain(table: Map<number, ProcessInfo>, startPid: number, 
   return null;
 }
 
+/** Whether a process is the native `codex` executable (not a JS runtime running a script). */
+function isNativeCodex(info: ProcessInfo, column: 'comm' | 'args'): boolean {
+  return basename(programOf(info.command, column)) === 'codex';
+}
+
+/** Whether a process is Codex's npm launcher: a JS runtime whose script is `…/codex` or `@openai/codex/bin/codex.js`. */
+function isCodexLauncher(info: ProcessInfo, column: 'comm' | 'args'): boolean {
+  const script = runtimeScript(info.command, column, info.args);
+  return script !== undefined && (basename(script) === 'codex' || CODEX_SCRIPT.test(script));
+}
+
 /**
- * The number of separate agent runs (Claude Code or Codex) in a chain: an agent process whose
- * parent is an agent process counts with it.
+ * Whether an agent process continues the run of its agent child: a `claude` directly under a
+ * `claude` (`claude rc`), or Codex's npm launcher directly above the native `codex` it starts.
+ */
+function continuesRun(child: ProcessInfo, parent: ProcessInfo, column: 'comm' | 'args'): boolean {
+  if (isClaudeProcess(child.command, column, child.args) && isClaudeProcess(parent.command, column, parent.args)) return true;
+  return isNativeCodex(child, column) && isCodexLauncher(parent, column);
+}
+
+/**
+ * The number of separate agent runs (Claude Code or Codex) in a chain (listed from the start up):
+ * every agent process starts a run, except one that continues the run of the process right below
+ * it (`continuesRun`).
  */
 export function countAgentRuns(chain: ProcessInfo[], column: 'comm' | 'args'): number {
   let runs = 0;
-  let previousWasAgent = false;
+  let child: ProcessInfo | undefined;
   for (const info of chain) {
-    const agent = isAgentProcess(info.command, column, info.args);
-    if (agent && !previousWasAgent) runs++;
-    previousWasAgent = agent;
+    if (isAgentProcess(info.command, column, info.args) && !(child !== undefined && continuesRun(child, info, column))) runs++;
+    child = info;
   }
   return runs;
 }
