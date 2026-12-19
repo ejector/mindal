@@ -154,11 +154,11 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
     return null;
   }
   if (platform !== 'win32') return path;
-  // Windows: `file:///C:/Users/x` → `C:/Users/x`; Git Bash (MSYS) `/c/Users/x` and WSL
-  // `/mnt/c/Users/x` → `C:/Users/x`; a UNC path (`//server/share`) stays. Any other path (WSL's
+  // Windows: `file:///C:/Users/x` → `C:/Users/x`; Git Bash (MSYS) `/c/Users/x`, WSL
+  // `/mnt/c/Users/x` and Cygwin `/cygdrive/c/Users/x` → `C:/Users/x`; a UNC path (`//server/share`) stays. Any other path (WSL's
   // `/home/u`, MSYS's own `/usr/bin`) is no Windows folder: ignored.
   if (/^\/[A-Za-z]:/.test(path)) return path.slice(1);
-  const drive = /^(?:\/mnt)?\/([A-Za-z])(?:\/(.*))?$/.exec(path);
+  const drive = /^(?:\/mnt|\/cygdrive)?\/([A-Za-z])(?:\/(.*))?$/.exec(path);
   if (drive) return `${drive[1]!.toUpperCase()}:/${drive[2] ?? ''}`;
   if (/^\/\/[^/]/.test(path)) return path;
   return null;

@@ -199,7 +199,9 @@ export function gitBashPath(
   const git = find('git');
   if (git) {
     const dir = win32.dirname(git);
-    candidates.push(win32.join(dir, '..', 'bin', 'bash.exe'), win32.join(dir, '..', '..', 'bin', 'bash.exe'));
+    candidates.push(win32.join(dir, '..', 'bin', 'bash.exe'));
+    // Git\mingw64\bin\git.exe (or mingw32): bash.exe is two folders up, in Git\bin.
+    if (/[\\/]mingw(?:32|64)[\\/]bin$/i.test(dir)) candidates.push(win32.join(dir, '..', '..', 'bin', 'bash.exe'));
   }
   return candidates.find((path) => isFile(path)) ?? null;
 }
@@ -241,8 +243,12 @@ export function resolveShellChoice(value: string, lookup: ShellChoiceLookup = {}
       return spec(find('pwsh'), ['-NoLogo']);
     case 'powershell':
       return windows ? spec(existing(win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')), ['-NoLogo']) : null;
-    case 'cmd':
-      return windows ? spec(existing(getEnv(env, 'ComSpec', platform) ?? win32.join(systemRoot, 'System32', 'cmd.exe')), []) : null;
+    case 'cmd': {
+      // %ComSpec% when it names an existing file, else cmd.exe of the system folder.
+      if (!windows) return null;
+      const comspec = getEnv(env, 'ComSpec', platform);
+      return spec((comspec ? existing(comspec) : null) ?? existing(win32.join(systemRoot, 'System32', 'cmd.exe')), []);
+    }
     case 'git-bash':
       return windows ? spec(gitBashPath(env, (name) => findIn(name, env), isFile), ['--login', '-i']) : null;
     case 'wsl':

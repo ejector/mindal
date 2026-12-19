@@ -60,7 +60,7 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
   - `default` → `override` when given, else `defaultShell()` (unchanged).
   - `pwsh` → `pwsh` found on the PATH (macOS/Linux: the login env's PATH first, as a bare name), args `['-NoLogo']`.
   - `powershell` (win32 only) → `<SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe`, `['-NoLogo']`.
-  - `cmd` (win32 only) → `%ComSpec%`, else `<SystemRoot>\System32\cmd.exe`, `[]`.
+  - `cmd` (win32 only) → `%ComSpec%` when that file exists, else `<SystemRoot>\System32\cmd.exe`, `[]`.
   - `git-bash` (win32 only) → `gitBashPath()`: the first existing of `%ProgramW6432%\Git\bin\bash.exe`, `%ProgramFiles%\Git\bin\bash.exe`, `%ProgramFiles(x86)%\Git\bin\bash.exe`, `%LocalAppData%\Programs\Git\bin\bash.exe`, then `<dir of git.exe on PATH>\..\bin\bash.exe` (and `..\..\bin\bash.exe` for `mingw64\bin\git.exe`); never a bare `bash`. Args `['--login', '-i']`.
   - `wsl` (win32 only) → `<SystemRoot>\System32\wsl.exe`, `[]`.
   - Any other value: when the whole trimmed value is an existing file, it is the program with no arguments; else `splitCommandLine` → program + args. A program with a path separator must be an absolute path to an existing file; a bare name is looked up on the PATH of `loginEnv` (macOS/Linux, when given), then of `env`. Without arguments: macOS/Linux → `['-l']`; Windows → `['-NoLogo']` for a PowerShell, else `[]`. With arguments: as given.
@@ -72,7 +72,7 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
 **`src/core/shell-integration/bash/mindal.bash`**: under MSYS/Cygwin (`command -v cygpath` succeeds and `MINDAL_BIN` looks like `X:\…` or `X:/…`), the PATH de-duplication and prepend use `cygpath -u "$MINDAL_BIN"` (converted once per value; the exported `MINDAL_BIN` stays a Windows path). bash 3.2 compatible; checked with `bash -n`.
 
 **`src/core/session-host.ts`**
-- `parseOsc7` on win32: `/C:/…` as today; `/<letter>/…` (MSYS, Git Bash) and `/mnt/<letter>/…` (WSL) → `<LETTER>:/…`; any other path → null (ignored: the cwd stays).
+- `parseOsc7` on win32: `/C:/…` as today; `/<letter>/…` (MSYS, Git Bash), `/mnt/<letter>/…` (WSL) and `/cygdrive/<letter>/…` (Cygwin) → `<LETTER>:/…`; any other path → null (ignored: the cwd stays).
 - `SessionHostOptions.shell: ShellSpec` is replaced by `shellFor(spec: SessionSpec): ShellStart | Promise<ShellStart>` with `ShellStart = { shell: ShellSpec; notice: string | null }`. `SessionSpec` gains `shell` (`Pick<Session, … | 'shell'>`).
 - `start()` of a shell session calls `shellFor`; when it returns a promise (a bare name waiting for the login env), the spawn waits for it as an exec session waits for `loginEnv` (the same killed/replaced checks). A `notice` is written into the terminal before the spawn (as the missing-cwd notice is).
 - `HostedSession.whenSpawned(): Promise<void>`: resolves when its process has started, or its start was abandoned (killed, replaced, failed); at once for a session restored as exited.
@@ -117,7 +117,7 @@ SessionHost.start ─> HostedSession { shell: ShellSpec, kind, integrated } ─>
 ### Task 1: Resolve a shell choice
 - [x] `src/core/shell.ts`: `SHELL_CHOICES`, `resolveShellChoice(value, lookup)` with `ShellChoiceLookup` (`platform`, `env`, `loginEnv`, `override`, `findExecutable`, `isFile`) as the plan's Architecture describes: `default` (override, else `defaultShell`), `pwsh`, `powershell`, `cmd`, `git-bash` (`gitBashPath`: the VS Code candidates, never a bare `bash`), `wsl`, and a command line (whole value an existing file; `splitCommandLine`; absolute path must exist; bare name on the login env's PATH, then `env`'s; `-l` without arguments on macOS/Linux, `-NoLogo` for a PowerShell on Windows, else `[]`; arguments as given); null when not found or not on this OS
 - [x] `shellIntegration`: WSL's System32/Sysnative `bash.exe` on win32 is returned unchanged; a win32 bash gets its `--rcfile` path with forward slashes; export the argument lists that keep the integration per kind (`KEEPS_INTEGRATION`) and use them in `shellIntegration`
-- [x] `parseOsc7` on win32: `/<letter>/…` and `/mnt/<letter>/…` map to `<LETTER>:/…`; other paths that are not Windows paths give null
+- [x] `parseOsc7` on win32: `/<letter>/…`, `/mnt/<letter>/…` and `/cygdrive/<letter>/…` map to `<LETTER>:/…`; other paths that are not Windows paths give null
 - [x] `mindal.bash`: under MSYS/Cygwin (`cygpath` exists and `MINDAL_BIN` is a Windows path) convert `MINDAL_BIN` with `cygpath -u` before the de-duplication and the prepend; `bash -n`; keep bash 3.2 working
 - [x] Unit tests in `tests/unit/shell.test.ts`, `tests/unit/shell-integration.test.ts` and the `parseOsc7` tests: every choice per OS over fake lookups, Git Bash candidates in order, the `-l` rule, a quoted path, a whole-value path with spaces, login PATH before the app's, null cases, override for `default`; WSL bash not injected; Git Bash injected with a forward-slash rcfile; OSC 7 mappings
 

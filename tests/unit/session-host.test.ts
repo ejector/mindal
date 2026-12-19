@@ -601,11 +601,13 @@ describe('parseOsc7', () => {
     expect(parseOsc7('file://host/%E0%A4%A', 'linux')).toBeNull();
   });
 
-  it('maps Git Bash and WSL drive paths on Windows and drops other POSIX paths', () => {
+  it('maps Git Bash, WSL and Cygwin drive paths on Windows and drops other POSIX paths', () => {
     expect(parseOsc7('file://PC/c/Users/me/my%20dir', 'win32')).toBe('C:/Users/me/my dir');
     expect(parseOsc7('file://PC/d', 'win32')).toBe('D:/');
     expect(parseOsc7('file://box/mnt/c/Users/me', 'win32')).toBe('C:/Users/me');
     expect(parseOsc7('file://box/mnt/e/', 'win32')).toBe('E:/');
+    expect(parseOsc7('file://PC/cygdrive/c/Users/me', 'win32')).toBe('C:/Users/me');
+    expect(parseOsc7('file://PC/cygdrive/d', 'win32')).toBe('D:/');
     expect(parseOsc7('file://PC/C%3A/Users/me', 'win32')).toBe('C:/Users/me');
     expect(parseOsc7('file://PC//server/share/x', 'win32')).toBe('//server/share/x');
     expect(parseOsc7('file://box/home/u', 'win32')).toBeNull();

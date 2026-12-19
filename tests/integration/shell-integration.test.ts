@@ -420,11 +420,11 @@ describe.runIf(posix)('the bash script under MSYS (Git Bash)', () => {
   function pathAfterScript(mindalBin: string, path: string): { path: string; bin: string } {
     const out = execFileSync(
       '/bin/bash',
-      ['--rcfile', join(integrationDir, 'bash', 'mindal.bash'), '-i', '-c', 'printf "%s\\n%s\\n" "$PATH" "$MINDAL_BIN"'],
+      ['--rcfile', join(integrationDir, 'bash', 'mindal.bash'), '-i', '-c', 'printf "<<PATH=%s>>\\n<<BIN=%s>>\\n" "$PATH" "$MINDAL_BIN"'],
       { env: { HOME: home, PATH: path, MINDAL_BIN: mindalBin, MINDAL_SHELL_NORC: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     );
-    const [p = '', bin = ''] = out.split('\n');
-    return { path: p, bin };
+    // Between markers: a system bashrc (Debian's sudo hint) may print to stdout first.
+    return { path: /<<PATH=(.*)>>/.exec(out)?.[1] ?? '', bin: /<<BIN=(.*)>>/.exec(out)?.[1] ?? '' };
   }
 
   it('puts the cygpath form of a Windows MINDAL_BIN first on PATH; MINDAL_BIN stays as it is', () => {

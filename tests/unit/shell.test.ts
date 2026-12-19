@@ -143,6 +143,8 @@ describe('resolveShellChoice', () => {
     expect(resolveShellChoice('wsl', win)).toEqual({ file: files[2], args: [] });
     // Without ComSpec, cmd.exe of the system folder.
     expect(resolveShellChoice('cmd', fake({ platform: 'win32', env: { SystemRoot: 'D:\\Win' }, files }))).toEqual({ file: files[1], args: [] });
+    // A ComSpec naming a missing file: cmd.exe of the system folder too.
+    expect(resolveShellChoice('cmd', fake({ platform: 'win32', env: { SystemRoot: 'D:\\Win', ComSpec: 'X:\\gone\\cmd.exe' }, files }))).toEqual({ file: files[1], args: [] });
     const empty = fake({ platform: 'win32', env });
     for (const choice of ['powershell', 'cmd', 'wsl', 'git-bash']) {
       expect(resolveShellChoice(choice, empty), choice).toBeNull();
@@ -173,6 +175,16 @@ describe('resolveShellChoice', () => {
     expect(resolveShellChoice('git-bash', cmdGit)).toEqual({ file: 'E:\\Tools\\Git\\bin\\bash.exe', args: ['--login', '-i'] });
     const find = (n: string) => (n === 'git' ? 'E:\\Git\\mingw64\\bin\\git.exe' : null);
     expect(gitBashPath({}, find, (p) => p === 'E:\\Git\\bin\\bash.exe')).toBe('E:\\Git\\bin\\bash.exe');
+    // Two folders up only from mingw64\bin (or mingw32\bin): never Tools\bin or a scoop user's bin.
+    const tried: string[] = [];
+    const record = (p: string): boolean => {
+      tried.push(p);
+      return false;
+    };
+    expect(gitBashPath({}, () => 'E:\\Tools\\Git\\cmd\\git.exe', record)).toBeNull();
+    expect(gitBashPath({}, () => 'C:\\Users\\u\\scoop\\shims\\git.exe', record)).toBeNull();
+    expect(gitBashPath({}, () => 'E:\\Git\\mingw32\\bin\\git.exe', record)).toBeNull();
+    expect(tried).toEqual(['E:\\Tools\\Git\\bin\\bash.exe', 'C:\\Users\\u\\scoop\\bin\\bash.exe', 'E:\\Git\\mingw32\\bin\\bash.exe', 'E:\\Git\\bin\\bash.exe']);
     // A bare bash (WSL's launcher) is never taken.
     const onlyBash = fake({ platform: 'win32', env: { Path: 'P' }, paths: { P: { bash: 'C:\\Windows\\System32\\bash.exe' } }, files: ['C:\\Windows\\System32\\bash.exe'] });
     expect(resolveShellChoice('git-bash', onlyBash)).toBeNull();
