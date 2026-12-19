@@ -94,6 +94,19 @@ describe('AppState', () => {
     expect(state.selected).toBe('s_1');
   });
 
+  it('applies session.viewer: the session’s viewer is set and cleared, the selection stays', () => {
+    const state = loaded();
+    const changed = vi.fn();
+    state.onChange(changed);
+    const viewer = { kind: 'markdown' as const, target: '/tmp/plan.md', js: false, revision: 1 };
+    state.apply({ event: 'session.viewer', data: session('s_2', 'ws_a', { viewer }) });
+    expect(state.session('s_2')?.viewer).toEqual(viewer);
+    expect(state.selected).toBe('s_1');
+    state.apply({ event: 'session.viewer', data: session('s_2', 'ws_a') });
+    expect(state.session('s_2')?.viewer).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it('passes the selection to the session that takes the closed one’s place', () => {
     const state = loaded();
     state.select('s_2');

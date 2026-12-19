@@ -233,7 +233,11 @@ src/
                         changes paced during a sidebar or divider drag, no DOM), title-bar.ts (the
                         title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
                         lock-line.ts, session-bar.ts (a pane's session bar under its
-                        terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
+                        terminal), split-sash.ts (the divider between two panes),
+                        viewer.ts (a viewer's strip name, Open in Browser, the frame's
+                        sandbox, what a viewer change does to the frame; no DOM),
+                        viewer-view.ts (a viewer over a pane's terminal: the strip and the
+                        sandboxed frame), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -337,7 +341,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `viewer.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -473,6 +477,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   runs on macOS without that switch and checks the page-drawn menu there (right-click, and
   Ctrl+click as macOS's secondary click).
 
+- Viewer E2E (`tests/e2e/viewer.spec.ts`): pages written into a temp folder of the test's own and
+  opened with `mindal view open` through the app's shim (`mindal()`'s `cwd` for a relative path);
+  `viewerState(window, session)` reads `mindalDebug.viewer` (shown, the strip's name, the frame's
+  `src` and `sandbox`), `viewerFrame(window, session)` is a frame locator for the page; probes run
+  in the frame through Playwright's `Frame.evaluate` (also in a frame without scripts). A web font
+  is Playwright's codicon font copied beside the page; a URL page comes from a Node HTTP server on
+  `127.0.0.1:0`. A link outside the page's folder is `..%2F…` (the URL parser keeps it, the scope
+  check decodes it).
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must

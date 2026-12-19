@@ -166,15 +166,16 @@ export interface CliResult {
  * Node starts a `.cmd` only through cmd.exe, whose quoting would change the arguments. Sessions
  * there run `mindal.cmd` itself. `input` is its stdin (empty when not given), e.g. the status line
  * JSON for `bar report`. `CODEX_HOME` is `<dataDir>/codex`, as in the app (`isolatedEnv()`).
+ * `cwd` is the folder it runs in (a relative path argument is resolved against it).
  */
-export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
+export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string, cwd?: string): Promise<CliResult> {
   const [file, fileArgs, shimEnv]: [string, string[], Record<string, string>] = windows
     ? [require('electron') as unknown as string, [join(repoRoot, 'out', 'cli', 'mindal.js'), ...args], { ELECTRON_RUN_AS_NODE: '1', MINDAL_DATA_DIR: dataDir }]
     : [join(dataDir, 'bin', 'mindal'), args, {}];
   // `sanitizedEnv()` drops CODEX_HOME: `setup codex` would write the real ~/.codex without it.
   const codexHome = { CODEX_HOME: join(dataDir, 'codex') };
   return new Promise((resolve) => {
-    const child = execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...codexHome, ...shimEnv, ...env } }, (error, stdout, stderr) => {
+    const child = execFile(file, fileArgs, { cwd, env: { ...sanitizedEnv(), ...codexHome, ...shimEnv, ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -204,6 +205,26 @@ interface MindalDebug {
   paneWidths(): number[];
   /** The font, text size and background colour of the session's terminal (null when the window has not opened it). */
   look(session: string): TerminalLook | null;
+  /** The session's viewer as the window shows it, null without one (or when the window has not opened the session). */
+  viewer(session: string): ViewerDebug | null;
+}
+
+/** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`. */
+export interface ViewerDebug {
+  shown: boolean;
+  label: string;
+  src: string | null;
+  sandbox: string;
+}
+
+/** The session's viewer as the window shows it (null without one, or when the window has not opened the session). */
+export function viewerState(window: Page, session: string): Promise<ViewerDebug | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.viewer(id), session);
+}
+
+/** The frame of a session's viewer, for locators inside the page. */
+export function viewerFrame(window: Page, session: string) {
+  return window.frameLocator(`.pane[data-session="${session}"] .viewer-frame`);
 }
 
 export interface TerminalLook {

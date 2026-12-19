@@ -1,0 +1,65 @@
+// The window's viewer rules (src/renderer/viewer.ts): the strip's name, Open in Browser, the
+// frame's sandbox per kind and what a change of the session's viewer does to its frame.
+import { describe, expect, it } from 'vitest';
+import type { Viewer } from '../../src/core/types';
+import { frameSandbox, opensInBrowser, viewerChange, viewerLabel } from '../../src/renderer/viewer';
+
+const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, ...extra });
+
+describe('viewerLabel', () => {
+  it('names a file by its base name, POSIX or Windows', () => {
+    expect(viewerLabel(viewer())).toBe('plan.md');
+    expect(viewerLabel(viewer({ kind: 'html', target: 'C:\\Users\\me\\report.html' }))).toBe('report.html');
+    expect(viewerLabel(viewer({ kind: 'html', target: '\\\\server\\share\\out\\index.htm' }))).toBe('index.htm');
+  });
+
+  it('names a URL viewer by its URL', () => {
+    expect(viewerLabel(viewer({ kind: 'url', target: 'http://127.0.0.1:3000/' }))).toBe('http://127.0.0.1:3000/');
+  });
+});
+
+describe('opensInBrowser', () => {
+  it('offers Open in Browser for HTML files and URLs, not for markdown', () => {
+    expect(opensInBrowser(viewer())).toBe(false);
+    expect(opensInBrowser(viewer({ kind: 'html', target: '/r.html' }))).toBe(true);
+    expect(opensInBrowser(viewer({ kind: 'url', target: 'https://example.com/' }))).toBe(true);
+  });
+});
+
+describe('frameSandbox', () => {
+  it('gives a file page an opaque origin and popups, with scripts only with --js', () => {
+    expect(frameSandbox(viewer())).toBe('allow-popups');
+    expect(frameSandbox(viewer({ kind: 'html', target: '/r.html' }))).toBe('allow-popups');
+    expect(frameSandbox(viewer({ kind: 'html', target: '/r.html', js: true }))).toBe('allow-popups allow-scripts');
+    for (const kind of ['markdown', 'html'] as const) expect(frameSandbox(viewer({ kind, js: true }))).not.toContain('allow-same-origin');
+  });
+
+  it('lets a URL page keep its origin and run its scripts and forms', () => {
+    expect(frameSandbox(viewer({ kind: 'url', target: 'http://localhost:5173/' })).split(' ').sort()).toEqual([
+      'allow-forms',
+      'allow-popups',
+      'allow-same-origin',
+      'allow-scripts',
+    ]);
+  });
+});
+
+describe('viewerChange', () => {
+  it('opens, closes, or does nothing without a viewer on either side', () => {
+    expect(viewerChange(null, null)).toBe('none');
+    expect(viewerChange(null, viewer())).toBe('open');
+    expect(viewerChange(viewer(), null)).toBe('close');
+  });
+
+  it('reloads the same page on a new revision and does nothing on the same one', () => {
+    expect(viewerChange(viewer(), viewer({ revision: 2 }))).toBe('reload');
+    expect(viewerChange(viewer(), viewer())).toBe('none');
+  });
+
+  it('replaces the frame for another target, kind or --js', () => {
+    expect(viewerChange(viewer(), viewer({ target: '/home/me/work/other.md', revision: 1 }))).toBe('replace');
+    const html = viewer({ kind: 'html', target: '/r.html' });
+    expect(viewerChange(html, { ...html, js: true })).toBe('replace');
+    expect(viewerChange(html, viewer({ kind: 'url', target: 'http://127.0.0.1/', revision: 5 }))).toBe('replace');
+  });
+});

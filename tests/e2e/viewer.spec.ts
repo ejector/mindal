@@ -1,0 +1,402 @@
+// The viewer over a session's terminal (`mindal view open`): a markdown file rendered in the
+// terminal theme's colours (screenshot), an HTML page with its CSS, picture and web font from its
+// folder (a file outside it not loaded), its links to a page, a text file and a file outside its
+// folder; the frame kept apart from Mindal (no `window.mindal`, no `require`, no `parent.document`)
+// with a page's scripts only under `--js` (a module script that fetches a JSON file beside it); a
+// URL page from a local server with its same-origin module script; in a split it covers only its
+// pane (the other pane takes typed text); the strip's Close button, `view close`, a second open
+// replacing the first, a closed session taking its viewer along; the terminal under it keeps its
+// columns and rows; a viewer opened on a session that is not shown appears when it is shown, and
+// a reloaded window shows it again.
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { dirname, join } from 'node:path';
+import { expect, test, type Frame, type Page } from '@playwright/test';
+import type { Session } from '../../src/core/protocol';
+import {
+  expectTerminalText,
+  launchApp,
+  mindal,
+  mindalJson,
+  readySelectedSession,
+  removeTempDir,
+  repoRoot,
+  screenshot,
+  selectedSession,
+  sessionRow,
+  tempDir,
+  terminalLook,
+  typeCommand,
+  viewerFrame,
+  viewerState,
+  type LaunchedApp,
+} from './helpers';
+
+let launched: LaunchedApp | null = null;
+const extraDirs: string[] = [];
+let server: Server | null = null;
+
+test.afterEach(async () => {
+  await launched?.close();
+  launched = null;
+  for (const dir of extraDirs.splice(0)) removeTempDir(dir);
+  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+  server = null;
+});
+
+/** A temp folder of the test's own, removed after it. */
+function folder(): string {
+  const dir = tempDir('mindal-view-');
+  extraDirs.push(dir);
+  return dir;
+}
+
+/** Writes files into `dir` (folders made as needed). */
+function writeFiles(dir: string, files: Record<string, string>): void {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+}
+
+/** A PNG picture (the app's icon) at `path`. */
+function picture(path: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  copyFileSync(join(repoRoot, 'resources', 'icon.png'), path);
+}
+
+/** A TrueType font at `path` (Playwright's codicon font, a dev dependency). */
+function font(path: string): void {
+  const fonts = join(repoRoot, 'node_modules', 'playwright-core', 'lib', 'vite', 'traceViewer');
+  const name = readdirSync(fonts).find((file) => /^codicon.*\.ttf$/.test(file));
+  if (!name) throw new Error(`no codicon font in ${fonts}`);
+  copyFileSync(join(fonts, name), path);
+}
+
+/** `mindal view open <session> <target> [more]`, expecting success. */
+async function viewOpen(dataDir: string, session: string, target: string, more: string[] = [], cwd?: string): Promise<void> {
+  const result = await mindal(dataDir, ['view', 'open', session, target, ...more], {}, undefined, cwd);
+  expect(result.code, result.stderr).toBe(0);
+}
+
+/** Waits until the session's viewer is on screen with this name and a URL in its frame. */
+async function expectViewerShown(window: Page, session: string, label: string): Promise<void> {
+  await expect.poll(() => viewerState(window, session)).toMatchObject({ shown: true, label, src: expect.any(String) });
+}
+
+/** The frame of a session's viewer, for evaluating in the page. */
+async function frameOf(window: Page, session: string): Promise<Frame> {
+  const handle = await window.locator(`.pane[data-session="${session}"] .viewer-frame`).elementHandle();
+  const frame = await handle?.contentFrame();
+  if (!frame) throw new Error(`no viewer frame for ${session}`);
+  return frame;
+}
+
+/** What a page in a viewer's frame can reach of Mindal: `window.mindal`, `require`, the app page. */
+function probe(frame: Frame): Promise<{ mindal: string; require: string; parent: string }> {
+  return frame.evaluate(() => {
+    let parentDocument: string;
+    try {
+      parentDocument = typeof window.parent.document.title;
+    } catch {
+      parentDocument = 'threw';
+    }
+    const scope = window as unknown as Record<string, unknown>;
+    return { mindal: typeof scope.mindal, require: typeof scope.require, parent: parentDocument };
+  });
+}
+
+/** `#rrggbb` as CSS's computed `rgb(r, g, b)`. */
+function rgb(hex: string): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+}
+
+/** The terminal's size in cells. */
+function terminalSize(window: Page, session: string): Promise<{ cols: number; rows: number } | null> {
+  return window.evaluate(
+    (id) => (window as unknown as { mindalDebug: { terminalSize(s: string): { cols: number; rows: number } | null } }).mindalDebug.terminalSize(id),
+    session,
+  );
+}
+
+/** A session's viewer as `session list --json` gives it. */
+async function listedViewer(dataDir: string, session: string): Promise<Session['viewer'] | undefined> {
+  const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  return sessions.find((s) => s.id === session)?.viewer;
+}
+
+test('renders a markdown file opened by a relative path in the terminal theme’s colours; the terminal keeps its size', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  picture(join(dir, 'diagram.png'));
+  writeFiles(dir, {
+    'plan.md': [
+      '# The plan',
+      '',
+      'Steps with a ~~struck~~ word and `inline code`.',
+      '',
+      '| Step | Owner |',
+      '| --- | --- |',
+      '| Build | agent |',
+      '| Review | user |',
+      '',
+      '```ts',
+      'const answer: number = 42;',
+      '```',
+      '',
+      '```diff',
+      '@@ -1,2 +1,2 @@',
+      '-old line',
+      '+new line',
+      ' same line',
+      '```',
+      '',
+      '![diagram](diagram.png)',
+      '',
+    ].join('\n'),
+  });
+  const before = await terminalSize(window, id);
+  expect(before).not.toBeNull();
+
+  await viewOpen(dataDir, id, 'plan.md', [], dir);
+  await expectViewerShown(window, id, 'plan.md');
+  expect((await viewerState(window, id))?.sandbox).toBe('allow-popups');
+  const page = viewerFrame(window, id);
+  await expect(page.locator('h1')).toHaveText('The plan');
+  await expect(page.locator('table td').first()).toHaveText('Build');
+  await expect(page.locator('pre code').first()).toContainText('const answer: number = 42;');
+  await expect.poll(() => page.locator('img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  // Drawn in the terminal theme's colours.
+  const look = await terminalLook(window, id);
+  expect(await page.locator('html').evaluate((html) => getComputedStyle(html).backgroundColor)).toBe(rgb(look!.background));
+  // The strip names the file; a markdown page has no Open in Browser.
+  const strip = window.locator(`.pane[data-session="${id}"] .viewer-strip`);
+  await expect(strip.locator('.viewer-name')).toHaveText('plan.md');
+  await expect(strip.locator('.viewer-browser')).toBeHidden();
+  await screenshot(window, 'viewer-markdown');
+  // The terminal under the viewer keeps its columns and rows, and after it closes.
+  expect(await terminalSize(window, id)).toEqual(before);
+  expect(await listedViewer(dataDir, id)).toMatchObject({ kind: 'markdown', target: join(dir, 'plan.md'), js: false });
+  expect((await mindal(dataDir, ['view', 'close', id])).code).toBe(0);
+  await expect.poll(() => viewerState(window, id)).toBeNull();
+  await expect(window.locator('.viewer')).toHaveCount(0);
+  expect(await terminalSize(window, id)).toEqual(before);
+  expect(await listedViewer(dataDir, id)).toBeNull();
+});
+
+test('shows an HTML page with its CSS, picture and web font, not a file outside its folder; follows its links', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const root = folder();
+  const dir = join(root, 'report');
+  picture(join(dir, 'pic.png'));
+  picture(join(root, 'x.png')); // outside the page's folder
+  mkdirSync(dir, { recursive: true });
+  font(join(dir, 'probe.ttf'));
+  writeFiles(dir, {
+    'report.html': [
+      '<!doctype html><html><head><title>Report</title><link rel="stylesheet" href="style.css"></head><body>',
+      '<h1 id="title">Report</h1>',
+      '<p id="styled">Styled by its CSS.</p>',
+      '<p id="font">In the web font.</p>',
+      '<img id="pic" src="pic.png" alt="pic"><img id="out" src="../x.png" alt="outside">',
+      '<ul><li><a id="details" href="details.html">Details</a></li>',
+      '<li><a id="notes" href="notes.txt">Notes</a></li>',
+      '<li><a id="outside" href="..%2Foutside.html">Outside</a></li></ul>',
+      '</body></html>',
+    ].join('\n'),
+    'style.css': '@font-face { font-family: Probe; src: url(probe.ttf); }\n#styled { color: rgb(200, 30, 40); }\n#font { font-family: Probe; }\n',
+    'details.html': '<!doctype html><title>Details</title><h1>The details</h1>',
+    'notes.txt': 'plain notes, line one\nline two\n',
+  });
+  writeFiles(root, { 'outside.html': '<!doctype html><h1>Outside</h1>' });
+
+  await viewOpen(dataDir, id, join(dir, 'report.html'));
+  await expectViewerShown(window, id, 'report.html');
+  const page = viewerFrame(window, id);
+  await expect(page.locator('#title')).toHaveText('Report');
+  expect(await page.locator('#styled').evaluate((p) => getComputedStyle(p).color)).toBe('rgb(200, 30, 40)');
+  await expect.poll(() => page.locator('#pic').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+  // `../x.png` is the page folder's own `x.png` in the viewer's URL, which does not exist.
+  await expect.poll(() => page.locator('#out').evaluate((img: HTMLImageElement) => [img.complete, img.naturalWidth])).toEqual([true, 0]);
+  const frame = await frameOf(window, id);
+  await expect
+    .poll(() =>
+      frame.evaluate(async () => {
+        await document.fonts.ready;
+        return [...document.fonts].find((face) => face.family.replace(/"/g, '') === 'Probe')?.status ?? 'none';
+      }),
+    )
+    .toBe('loaded');
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeVisible();
+  await screenshot(window, 'viewer-html');
+
+  // A page beside it opens in the viewer; the strip keeps naming the opened file, whose name goes back to it.
+  await page.locator('#details').click();
+  await expect(page.locator('h1')).toHaveText('The details');
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-name`)).toHaveText('report.html');
+  await window.locator(`.pane[data-session="${id}"] .viewer-name`).click();
+  await expect(page.locator('#title')).toHaveText('Report');
+  // A text file shows as text.
+  await page.locator('#notes').click();
+  await expect(page.locator('body')).toContainText('plain notes, line one');
+  await window.locator(`.pane[data-session="${id}"] .viewer-name`).click();
+  await expect(page.locator('#title')).toHaveText('Report');
+  // A file outside the page's folder is not served.
+  await page.locator('#outside').click();
+  await expect(page.locator('body')).toContainText("Outside the viewer's folder");
+  await expect(page.locator('h1', { hasText: /^Outside$/ })).toHaveCount(0);
+});
+
+test('keeps a page apart from Mindal; a file page runs its scripts only with --js', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  writeFiles(dir, {
+    'page.html': [
+      '<!doctype html><title>Page</title><p id="out">waiting</p>',
+      '<script>document.body.dataset.inline = "ran";</script>',
+      '<script type="module" src="app.js"></script>',
+    ].join('\n'),
+    'app.js': 'const answer = await fetch("data.json");\ndocument.getElementById("out").textContent = (await answer.json()).word;\n',
+    'data.json': '{"word": "fetched"}',
+  });
+
+  await viewOpen(dataDir, id, join(dir, 'page.html'));
+  await expectViewerShown(window, id, 'page.html');
+  const page = viewerFrame(window, id);
+  await expect(page.locator('#out')).toHaveText('waiting');
+  expect(await page.locator('body').getAttribute('data-inline')).toBeNull();
+  expect(await probe(await frameOf(window, id))).toEqual({ mindal: 'undefined', require: 'undefined', parent: 'threw' });
+
+  // With --js: another viewer (a new frame) whose inline and module scripts run.
+  await viewOpen(dataDir, id, join(dir, 'page.html'), ['--js']);
+  await expect.poll(async () => (await viewerState(window, id))?.sandbox).toBe('allow-popups allow-scripts');
+  await expect(page.locator('#out')).toHaveText('fetched');
+  await expect(page.locator('body')).toHaveAttribute('data-inline', 'ran');
+  expect(await probe(await frameOf(window, id))).toEqual({ mindal: 'undefined', require: 'undefined', parent: 'threw' });
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer`)).toHaveCount(1);
+});
+
+test('shows a URL page from a local server with its same-origin module script', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  server = createServer((request, response) => {
+    if (request.url === '/app.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript' });
+      response.end('document.getElementById("out").textContent = "module ran on " + location.origin;');
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end('<!doctype html><title>Dev server</title><p id="out">waiting</p><script type="module" src="/app.js"></script>');
+  });
+  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  await viewOpen(dataDir, id, `${origin}/`);
+  await expectViewerShown(window, id, `${origin}/`);
+  expect((await viewerState(window, id))?.src).toBe(`${origin}/`);
+  const page = viewerFrame(window, id);
+  await expect(page.locator('#out')).toHaveText(`module ran on ${origin}`);
+  expect(await probe(await frameOf(window, id))).toEqual({ mindal: 'undefined', require: 'undefined', parent: 'threw' });
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer-browser`)).toBeVisible();
+  await screenshot(window, 'viewer-url');
+});
+
+test('covers only its pane in a split: the other pane takes typed text', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const first = await readySelectedSession(launched);
+  const alone = (await terminalSize(window, first))!;
+  const second = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'right', '--split-of', first]);
+  await expect.poll(() => window.evaluate(() => (window as unknown as { mindalDebug: { panes(): string[] } }).mindalDebug.panes())).toEqual([first, second.id]);
+  // The left terminal has taken its pane's width.
+  await expect.poll(async () => (await terminalSize(window, first))!.cols).toBeLessThan(alone.cols);
+  const dir = folder();
+  writeFiles(dir, { 'notes.md': '# Notes\n\nOver the left pane only.\n' });
+  const size = await terminalSize(window, first);
+
+  await viewOpen(dataDir, first, join(dir, 'notes.md'));
+  await expectViewerShown(window, first, 'notes.md');
+  await expect(viewerFrame(window, first).locator('h1')).toHaveText('Notes');
+  const viewerBox = (await window.locator(`.pane[data-session="${first}"] .viewer`).boundingBox())!;
+  const leftBox = (await window.locator(`.pane[data-session="${first}"]`).boundingBox())!;
+  const rightBox = (await window.locator(`.pane[data-session="${second.id}"]`).boundingBox())!;
+  expect(viewerBox.x).toBeGreaterThanOrEqual(leftBox.x);
+  expect(viewerBox.x + viewerBox.width).toBeLessThanOrEqual(leftBox.x + leftBox.width + 0.5);
+  expect(viewerBox.x + viewerBox.width).toBeLessThanOrEqual(rightBox.x + 0.5);
+  expect(await terminalSize(window, first)).toEqual(size);
+
+  await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
+  await expect.poll(() => selectedSession(window)).toBe(second.id);
+  await typeCommand(launched, 'echo typed-beside-the-viewer');
+  await expectTerminalText(window, second.id, /typed-beside-the-viewer\n[^\n]*typed-beside-the-viewer/);
+  expect(await viewerState(window, first)).toMatchObject({ shown: true, label: 'notes.md' });
+  await screenshot(window, 'viewer-split');
+});
+
+test('closes by its Close button and view close; a second open replaces it; a closed session takes it along', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  writeFiles(dir, { 'a.md': '# A\n', 'b.md': '# B\n' });
+
+  await viewOpen(dataDir, id, join(dir, 'a.md'));
+  await expectViewerShown(window, id, 'a.md');
+  await window.locator(`.pane[data-session="${id}"] .viewer-close`).click();
+  await expect.poll(() => viewerState(window, id)).toBeNull();
+  await expect.poll(() => listedViewer(dataDir, id)).toBeNull();
+  // Without a viewer `view close` still succeeds.
+  expect((await mindal(dataDir, ['view', 'close', id])).code).toBe(0);
+
+  await viewOpen(dataDir, id, join(dir, 'a.md'));
+  await expectViewerShown(window, id, 'a.md');
+  const firstSrc = (await viewerState(window, id))!.src!;
+  await viewOpen(dataDir, id, join(dir, 'b.md'));
+  await expectViewerShown(window, id, 'b.md');
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('B');
+  const secondSrc = (await viewerState(window, id))!.src!;
+  expect(new URL(secondSrc).host).not.toBe(new URL(firstSrc).host);
+  await expect(window.locator(`.pane[data-session="${id}"] .viewer`)).toHaveCount(1);
+  expect(await listedViewer(dataDir, id)).toMatchObject({ kind: 'markdown', target: join(dir, 'b.md') });
+
+  // A viewer opened on a session that is not shown waits for it, and never changes the selection.
+  const other = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other']);
+  await viewOpen(dataDir, other.id, join(dir, 'a.md'));
+  await expect.poll(() => listedViewer(dataDir, other.id)).toMatchObject({ target: join(dir, 'a.md') });
+  expect(await selectedSession(window)).toBe(id);
+  expect(await viewerState(window, other.id)).toBeNull();
+  await sessionRow(window, 'other').click();
+  await expectViewerShown(window, other.id, 'a.md');
+  await expect(viewerFrame(window, other.id).locator('h1')).toHaveText('A');
+  expect(await viewerState(window, id)).toMatchObject({ shown: false, label: 'b.md' });
+
+  // Closing the session takes its viewer along.
+  expect((await mindal(dataDir, ['session', 'close', other.id])).code).toBe(0);
+  await expect(window.locator(`.pane[data-session="${other.id}"]`)).toHaveCount(0);
+  expect(await viewerState(window, other.id)).toBeNull();
+  await expectViewerShown(window, id, 'b.md');
+});
+
+test('a reloaded window shows the viewer again', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = folder();
+  writeFiles(dir, { 'kept.md': '# Kept over a reload\n' });
+
+  await viewOpen(dataDir, id, join(dir, 'kept.md'));
+  await expectViewerShown(window, id, 'kept.md');
+  await window.reload();
+  await window.waitForLoadState('domcontentloaded');
+  await expectViewerShown(window, id, 'kept.md');
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Kept over a reload');
+});

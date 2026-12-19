@@ -21,7 +21,7 @@ import { Terminal } from '@xterm/xterm';
 import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
 import { swallowQueries } from '../core/terminal-queries';
 import { DARK_THEME } from '../core/terminal-theme';
-import type { BarItem, SessionId, Split, SplitId } from '../core/types';
+import type { BarItem, SessionId, Split, SplitId, Viewer } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
 import type { TerminalLook } from './app-settings';
 import { ColumnPacer } from './column-pacer';
@@ -31,6 +31,7 @@ import { OutputGate, type OutputBatch } from './output-gate';
 import { SessionBar } from './session-bar';
 import { dragSizes, type PaneLayout } from './split-layout';
 import { SplitSash } from './split-sash';
+import { ViewerView, type ViewerActions, type ViewerDebug } from './viewer-view';
 import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
 
@@ -44,9 +45,11 @@ export interface TerminalOptions {
   splitShown(): boolean;
 }
 
-export interface AreaOptions extends TerminalOptions {
+export interface AreaOptions extends TerminalOptions, ViewerActions {
   /** The session's bar items, drawn under its pane. */
   barOf(session: SessionId): readonly BarItem[];
+  /** The session's viewer, drawn over its terminal (a new pane takes it). */
+  viewerOf(session: SessionId): Viewer | null;
   /** A click or the keyboard focus went into the session's pane. */
   activate(session: SessionId): void;
   /** The split a session is a pane of (a drag needs every pane of it shown). */
@@ -384,13 +387,16 @@ export class TerminalView {
 
 
 /**
- * One session's pane: its terminal view, the lock line inside it and its session bar under it.
- * Created when the session is first shown; hidden (alive) while it is not.
+ * One session's pane: its terminal view, the lock line inside it and its session bar under it,
+ * and the session's viewer (`mindal view open`) laid over the terminal when it has one. Created
+ * when the session is first shown; hidden (alive) while it is not.
  */
 class Pane {
   readonly element: HTMLDivElement;
   readonly view: TerminalView;
   readonly bar: SessionBar;
+  /** The viewer over the terminal, or null. The terminal keeps its size under it. */
+  viewer: ViewerView | null = null;
 
   constructor(
     session: SessionId,
@@ -416,7 +422,22 @@ class Pane {
     return !this.element.hidden;
   }
 
+  /** Shows, updates or removes the viewer over the terminal; the terminal is never hidden or resized for it. */
+  setViewer(viewer: Viewer | null, actions: ViewerActions): void {
+    if (viewer === null) {
+      this.viewer?.dispose();
+      this.viewer = null;
+    } else if (this.viewer === null) {
+      this.viewer = new ViewerView(this.view.session, viewer, actions);
+      // After the terminal in the DOM (the Tab order), laid over it by the pane's grid.
+      this.view.element.after(this.viewer.element);
+    } else {
+      this.viewer.update(viewer);
+    }
+  }
+
   dispose(): void {
+    this.viewer?.dispose();
     this.bar.dispose();
     this.view.dispose();
     this.element.remove();
@@ -557,6 +578,7 @@ export class TerminalArea {
     pane.element.addEventListener('focusin', () => this.options.activate(session));
     this.resizes.observe(pane.view.element);
     this.panes.set(session, pane);
+    pane.setViewer(this.options.viewerOf(session), this.options);
     return pane;
   }
 
@@ -708,6 +730,20 @@ export class TerminalArea {
   /** Lays the shown bars' spacers out again (the app settings changed the text size). */
   layoutBars(): void {
     for (const pane of this.shownPanes()) pane.bar.layout();
+  }
+
+  /**
+   * Shows, updates or removes a session's viewer. A session without a pane yet takes its viewer
+   * when its pane is made (`viewerOf`).
+   */
+  setViewer(session: SessionId, viewer: Viewer | null): void {
+    this.panes.get(session)?.setViewer(viewer, this.options);
+  }
+
+  /** A session's viewer as the window shows it, null without one (diagnostics and E2E tests). */
+  viewerDebug(session: SessionId): ViewerDebug | null {
+    const pane = this.panes.get(session);
+    return pane?.viewer?.debug(pane.shown) ?? null;
   }
 
   /** Puts the keyboard focus into the focused pane's terminal. */

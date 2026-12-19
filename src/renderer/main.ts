@@ -25,6 +25,7 @@ import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
 import { DEFAULT_LOOK, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
+import type { ViewerDebug } from './viewer-view';
 import { TitleBar } from './title-bar';
 import { foldedAncestors, shownAs, visibleSessions } from './tree';
 
@@ -54,6 +55,9 @@ const terminals = new TerminalArea(terminalElement, {
   splitOf: (session) => state.splitOf(session),
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
   splitShown,
+  viewerOf: (session) => state.session(session)?.viewer ?? null,
+  closeViewer: (session) => void run('view.close', { session }),
+  openViewerInBrowser: (session) => void run('app.openViewer', { session }),
 });
 
 /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
@@ -367,7 +371,10 @@ state.onChange(() => {
   // terminal titles (a spinner) change many times a second.
   const title = windowTitle(state);
   if (document.title !== title) document.title = title;
-  terminals.retain(state.sessionIds());
+  const ids = state.sessionIds();
+  terminals.retain(ids);
+  // Each opened pane's viewer (`session.viewer`, or `app.state` after a reload) over its terminal.
+  for (const id of ids) terminals.setViewer(id, state.session(id)?.viewer ?? null);
   // The selected session's split side by side (or the session alone), the selected session's
   // pane focused. A newly focused pane takes the keyboard, unless the user is working in the
   // sidebar.
@@ -529,6 +536,8 @@ Object.defineProperty(window, 'mindalDebug', {
     paneWidths: (): number[] => terminals.paneWidths(),
     cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
     look: (session: SessionId): { fontFamily: string; fontSize: number; background: string } | null => terminals.view(session)?.look ?? null,
+    /** A session's viewer as the window shows it (shown, the strip's name, the frame's src and sandbox), null without one. */
+    viewer: (session: SessionId): ViewerDebug | null => terminals.viewerDebug(session),
   },
 });
 
