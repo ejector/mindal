@@ -19,8 +19,8 @@
 //   appended at the end of its event, and nothing moves; Mindal never writes the trust itself.
 // - `notify` (one program for the whole config, only at the end of a turn) is not used, and
 //   `config.toml` is never written (Codex rewrites it itself): it is read only to note inline
-//   hooks (`[[hooks.<Event>]]`, a `[hooks]` table's event keys, `hooks.<Event> = …`), which make
-//   Codex warn that it loads hooks from both files.
+//   hooks (`[[hooks.<Event>]]`, a `[hooks]` table's event keys, `hooks.<Event> = …`,
+//   `hooks = { <Event> = … }`), which make Codex warn that it loads hooks from both files.
 // - Hooks that Codex runs in its shared background app-server run outside Mindal's process tree,
 //   where `status set --hook` reports nothing.
 // Everything else in `hooks.json` is kept; the file is written atomically (through a symlink to
@@ -52,29 +52,34 @@ export const CODEX_HOOKS: readonly CodexHookSpec[] = [
 
 const BACKUP_SUFFIX = '.mindal-backup';
 
-/** An event name, bare or quoted; group 1 or 2 holds it. */
-const EVENT = String.raw`(?:"([A-Za-z]+)"|([A-Za-z]+))`;
+/**
+ * A Codex hook event name (CamelCase: `Stop`, `PreToolUse`), bare or quoted. Codex's trust
+ * (`state`) and other lowercase keys (`enabled`) are no events.
+ */
+const EVENT = String.raw`(?:"([A-Z][A-Za-z]*)"|([A-Z][A-Za-z]*))`;
 const ARRAY_TABLE = new RegExp(String.raw`^\[\[\s*hooks\s*\.\s*${EVENT}`);
 const HOOKS_TABLE = /^\[\s*hooks\s*\]/;
 const TABLE_KEY = new RegExp(String.raw`^${EVENT}\s*[.=]`);
 const DOTTED_KEY = new RegExp(String.raw`^hooks\s*\.\s*${EVENT}\s*[.=]`);
+/** A top-level `hooks = { Stop = […] }`: an event key inside the inline table. */
+const INLINE_TABLE = new RegExp(String.raw`^hooks\s*=\s*\{(?:.*[{,])?\s*${EVENT}\s*[.=]`);
 
 /**
  * Whether `config.toml` has hooks of its own: `[[hooks.Stop]]`, an event key in a `[hooks]`
- * table, or a top-level `hooks.Stop = …`, with bare or quoted event names. Codex's trust
- * (`[hooks.state]`, `[hooks.state."…"]`, `state` in `[hooks]`) does not count. A line scan, not a
- * TOML parser.
+ * table, a top-level `hooks.Stop = …`, or a top-level inline table `hooks = { Stop = … }`, with
+ * bare or quoted event names. Only Codex's event names (CamelCase) count: Codex's trust
+ * (`[hooks.state]`, `[hooks.state."…"]`, `state` in `[hooks]`) and other lowercase keys do not.
+ * A line scan, not a TOML parser.
  */
 export function hasInlineHooks(toml: string): boolean {
   let table: 'top' | 'hooks' | 'other' = 'top';
-  const event = (match: RegExpExecArray | null): boolean => match !== null && (match[1] ?? match[2]) !== 'state';
   for (const raw of toml.split(/\r?\n/)) {
     const line = raw.trim();
     if (line === '' || line.startsWith('#')) continue;
     if (line.startsWith('[')) {
-      if (event(ARRAY_TABLE.exec(line))) return true;
+      if (ARRAY_TABLE.test(line)) return true;
       table = HOOKS_TABLE.test(line) ? 'hooks' : 'other';
-    } else if (table === 'hooks' ? event(TABLE_KEY.exec(line)) : table === 'top' && event(DOTTED_KEY.exec(line))) {
+    } else if (table === 'hooks' ? TABLE_KEY.test(line) : table === 'top' && (DOTTED_KEY.test(line) || INLINE_TABLE.test(line))) {
       return true;
     }
   }
@@ -172,8 +177,9 @@ function trustCount(count: number): string {
 export async function setupCodex(options: SetupCodexOptions = {}): Promise<SetupCodexResult> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const home = codexHome(env, cwd, options.platform);
-  const shim = shimPath(env, cwd, options.platform);
+  const platform = options.platform ?? process.platform;
+  const home = codexHome(env, cwd, platform);
+  const shim = shimPath(env, cwd, platform);
 
   const hooksPath = join(home, 'hooks.json');
   const original = readIfExists(hooksPath);
@@ -235,6 +241,7 @@ export async function setupCodex(options: SetupCodexOptions = {}): Promise<Setup
     : [`Mindal's status hooks are already in Codex (${hooksPath}); nothing was changed.`, UNTRUSTED_HINT];
   if (inlineHooks) lines.push(`Note: ${configPath} has hooks of its own: Codex warns that it loads hooks from both files; that is harmless.`);
   if (!existsSync(shim)) lines.push(`Note: ${shim} does not exist yet; Mindal writes it when it starts.`);
+  if (platform === 'win32') lines.push('Note: Codex hooks on Windows are not verified; the hooks use POSIX shell syntax.');
   return {
     installed: true,
     changed,

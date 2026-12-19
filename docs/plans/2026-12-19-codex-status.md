@@ -60,8 +60,9 @@ codex (TUI, in a Mindal session's PTY; in-process app-server)
    - `CODEX_HOOKS: readonly CodexHookSpec[]` = `{event, state, timeout}`:
      `UserPromptSubmit` working 10, `PreToolUse` working 10, `PostToolUse` working 10,
      `PermissionRequest` blocked 10, `Stop` done 10, `Interrupt` idle 3, `SessionEnd` idle 10.
-   - `mergeCodexHooks(file: Record<string, unknown>, shim): Record<string, unknown>`: returns a new
-     object. `file.hooks` absent → `{}`; not an object → `SettingsError`; an event's value not a
+   - `mergeCodexHooks(file: Record<string, unknown>, shim): CodexMerge`: returns `{file, review}`,
+     `file` a new object and `review` the number of Mindal handlers added or rewritten (Codex asks
+     to trust these again). `file.hooks` absent → `{}`; not an object → `SettingsError`; an event's value not a
      list → `SettingsError`. Per event of `CODEX_HOOKS`: walk the groups in order; in each group
      (object with a `hooks` array; other entries kept as they are) every handler that
      `isMindalHandler` recognizes (the first and any duplicates alike) → rewritten in place to
@@ -77,8 +78,9 @@ codex (TUI, in a Mindal session's PTY; in-process app-server)
      `hooks.json.mindal-backup` copy (`COPYFILE_EXCL`, never over an existing backup), mode kept
      (new file 0600), `mkdir -p` of the folder, `atomicWrite`. It reads
      `<codexHome>/config.toml` only to look for inline hooks (`hasInlineHooks`, a line scan:
-     `[[hooks.<Event>]]`, an event key of a `[hooks]` table, a top-level `hooks.<Event> = …`,
-     bare or quoted event names; never `state`, Codex's trust) and never writes it. Result:
+     `[[hooks.<Event>]]`, an event key of a `[hooks]` table, a top-level `hooks.<Event> = …` or
+     inline table `hooks = { <Event> = … }`, bare or quoted; only Codex's CamelCase event names
+     count, never `state` (Codex's trust) or another lowercase key) and never writes it. Result:
      `{installed: true, changed, codexHome, shim, hooks: {path, changed, backup}, inlineHooks:
      boolean, message}`.
    - Message (changed):
@@ -87,14 +89,19 @@ codex (TUI, in a Mindal session's PTY; in-process app-server)
        hooks: <path>
        the previous hooks were copied to <backup>          (when a backup was made)
      Codex runs new or changed hooks only after you trust them: start codex, open /hooks and
-     trust Mindal's 7 hooks (they are among those Codex lists as needing review).
+     trust Mindal's <review> hooks (they are among those Codex lists as needing review).
      Then Codex sessions in Mindal report their status (working, blocked, done) to Mindal.
      ```
+     The count is `review` (`trustCount`: "1 hook (it is among …)" for one); when a change needs
+     no new trust (`review` 0), the last three lines give way to `If Codex sessions show no status,
+     open /hooks in Codex and trust Mindal's hooks.`
      (unchanged): `Mindal's status hooks are already in Codex (<path>); nothing was changed.` plus
-     `If Codex sessions show no status, open /hooks in Codex and trust Mindal's hooks.`
+     that same line.
      Notes appended in both cases: inline hooks →
      `Note: <codexHome>/config.toml has hooks of its own: Codex warns that it loads hooks from both
-     files; that is harmless.`; missing shim → the `setup claude` note.
+     files; that is harmless.`; missing shim → the `setup claude` note; on Windows (the
+     `platform` option, by default the process's) → `Note: Codex hooks on Windows are not
+     verified; the hooks use POSIX shell syntax.`
    - From `setup-claude.ts` it imports `hookCommand`, `isMindalHandler`, `shimPath`, `claudeHome`,
      `SettingsError`, and two helpers that become exported there: `writeTarget`, `readIfExists`
      (no behaviour change in `setup claude`).
@@ -170,11 +177,12 @@ codex (TUI, in a Mindal session's PTY; in-process app-server)
    notes on tooling: the codex hook tests and the E2E).
 
 ### Data flow per Codex event (verified with codex-cli 0.177.4)
-UserPromptSubmit → `working --hook` (stdin read; `hook_event_name` = UserPromptSubmit → new turn,
-message cleared); PreToolUse/PostToolUse → `working --hook` (stdin read; message kept);
-PermissionRequest → `blocked --hook` (no stdin read); Stop → `done --hook`; Interrupt → `idle
---hook` (stdin read; clears the bar, which a Codex session does not have); SessionEnd → `idle
---hook`.
+Every event's `status set --hook` reads the hook JSON from stdin, and a JSON with
+`"transcript_path": null` reports nothing, whatever the event. UserPromptSubmit → `working --hook`
+(`hook_event_name` = UserPromptSubmit → new turn, message cleared); PreToolUse/PostToolUse →
+`working --hook` (message kept); PermissionRequest → `blocked --hook`; Stop → `done --hook`;
+Interrupt → `idle --hook` (clears the bar, which a Codex session does not have); SessionEnd →
+`idle --hook`.
 
 ### Project's user
 - PROJECT_USER: a developer who runs OpenAI's Codex CLI in Mindal sessions and follows them in the sidebar, the badge and notifications; also Claude Code agents that start Codex in another session and wait on its status.
@@ -190,14 +198,14 @@ PermissionRequest → `blocked --hook` (no stdin read); Stop → `done --hook`; 
 
 ### Task 2: `status set --hook` skips Codex's internal threads (user-facing)
 - [x] `src/cli/main.ts`: an exported helper `isEphemeralHook(hook)` (`hook?.transcript_path === null`); `status set --hook` returns `{json: {skipped: true}, text: null}` without connecting when the JSON it read is ephemeral; it reads the hook JSON for every state, so the skip covers `blocked` and `done` too (a `--ephemeral` run shows no status at all). The `status set` help: `--hook` is "called from a Claude Code or Codex hook: do nothing for a nested agent"; the details name `mindal setup claude` and `mindal setup codex`, the nested agent rule (claude or codex), the `transcript_path: null` skip for every state (Codex's internal threads, `--ephemeral` runs), and the known limit that Codex hooks run by Codex's shared background app-server report nothing (way out: `codex --no-daemon`, or `codex features disable daemon_auto_start` then `codex app-server daemon stop`).
-- [x] Unit test of `isEphemeralHook` (null → true; a string, missing, undefined JSON → false) and of the help text naming Codex where the existing help tests check help.
+- [x] Unit test of `isEphemeralHook` (null → true; a string, missing, undefined JSON → false) and of the help text naming Codex where the existing help tests check help; `status set --hook` run in process with a `transcript_path: null` JSON for every state, a transcript path, and no JSON in `tests/integration/status-hook.test.ts` (integration: the nested-agent guard reads the real process table).
 - [x] `ARCHITECTURE.md`: the `status set --hook` description gets the skip and the Codex wording.
 
 ### Task 3: `mindal setup codex` (user-facing)
 - [x] `src/cli/setup-claude.ts`: export `writeTarget` and `readIfExists` (no behaviour change).
 - [x] `src/cli/setup-codex.ts` as the architecture describes: `codexHome`, `CODEX_HOOKS` (UserPromptSubmit/PreToolUse/PostToolUse → working 10 s, PermissionRequest → blocked 10 s, Stop → done 10 s, Interrupt → idle 3 s, SessionEnd → idle 10 s), `mergeCodexHooks` (in-place rewrite of every Mindal handler per event, duplicates too, nothing removed, a missing one appended as a matcher-less group at the end, everything else kept), `setupCodex` (read, `SettingsError` with nothing written, backup once, symlink target, mode kept / 0600, atomic write, `config.toml` read only for inline hooks (`hasInlineHooks`), the messages and the result object), with a file comment giving the Codex facts it relies on (verified against codex-cli 0.177.4: hooks.json shape, events, trust, no `notify`, no `SessionStart`, Interrupt without Stop, daemon-run hooks silent).
 - [x] `src/cli/main.ts`: the `setup codex` command (summary, details, `run`), `SettingsError` → exit 1 as for `setup claude`.
-- [x] `tests/unit/setup-codex.test.ts`: `codexHome` (CODEX_HOME relative/absolute, HOME, USERPROFILE on win32); `mergeCodexHooks` (empty file; other top-level keys kept; the user's own handlers in the same events kept at their group and handler indexes; Mindal's appended last; another shim's handler rewritten in place; a wrong state rewritten; duplicates rewritten in place with every group and handler index kept, and counted in `review`; a second merge returns an equal object; `hooks` not an object / an event not a list → `SettingsError`; Mindal handlers in other events untouched); `setupCodex` on a temp `CODEX_HOME` (creates the folder and the file with mode 0600 and exactly the seven handlers; second run `changed: false` and the file byte for byte; backup made once and never overwritten; a symlinked `hooks.json` stays a symlink with its target written; invalid JSON and a non-object → error, file unchanged, no backup; `config.toml` byte for byte unchanged, `inlineHooks` and the note when it has `[[hooks.Stop]]`, no note for `[hooks.state]` alone; `hasInlineHooks` for each TOML form (array of tables, `[hooks]` table key, top-level dotted key, quoted names) and `state`-only negatives; the trust step in the message; the missing-shim note).
+- [x] `tests/unit/setup-codex.test.ts`: `codexHome` (CODEX_HOME relative/absolute, HOME, USERPROFILE on win32); `mergeCodexHooks` (empty file; other top-level keys kept; the user's own handlers in the same events kept at their group and handler indexes; Mindal's appended last; another shim's handler rewritten in place; a wrong state rewritten; duplicates rewritten in place with every group and handler index kept, and counted in `review`; a second merge returns an equal object; `hooks` not an object / an event not a list → `SettingsError`; Mindal handlers in other events untouched); `setupCodex` on a temp `CODEX_HOME` (creates the folder and the file with mode 0600 and exactly the seven handlers; second run `changed: false` and the file byte for byte; backup made once and never overwritten; a symlinked `hooks.json` stays a symlink with its target written; invalid JSON and a non-object → error, file unchanged, no backup; `config.toml` byte for byte unchanged, `inlineHooks` and the note when it has `[[hooks.Stop]]`, no note for `[hooks.state]` alone; `hasInlineHooks` for each TOML form (array of tables, `[hooks]` table key, top-level dotted key, top-level inline table, quoted names) and negatives for `state` and other lowercase keys (`[hooks]` `enabled`); the Windows note only with `platform: 'win32'`; the trust step in the message; the missing-shim note).
 - [x] `tests/integration/codex-hooks.test.ts` (POSIX; run-core; `claudeEnv()`): the commands read back from a `hooks.json` that `setupCodex` wrote under a temp `CODEX_HOME`, run as Codex runs them (`/bin/sh -c <command>`, Codex's hook JSON on stdin with `session_id`, `transcript_path`, `cwd`, `hook_event_name`, …) as children of a fake `codex` (a symlink to `/bin/bash` named `codex` running the command), with `MINDAL_SESSION_ID` of a run-core session: UserPromptSubmit/PreToolUse/PostToolUse → working, PermissionRequest → blocked, Stop → done, Interrupt → idle, SessionEnd → idle; every run silent with exit 0; without `MINDAL_SESSION_ID` nothing changes and exit 0; with Mindal stopped (a socket that is gone) exit 0; `transcript_path: null` → unchanged; a codex hook under a fake `claude` → shell → fake `codex` → unchanged; a claude hook (`hookCommand`) under fake `codex` → shell → fake `claude` → unchanged. The bundled CLI's `mindal setup codex` (text with the trust step, `--json` fields, exit 1 and nothing written for invalid JSON) with a temp `CODEX_HOME`.
 - [x] `ARCHITECTURE.md`: CLI table row `setup codex`, a `setup codex` paragraph next to `setup claude`'s (file, mapping, merge, trust, config.toml note, limits), the components table's CLI row, the tests table; `AGENTS.md`: source layout (`setup-codex.ts`), notes on tooling (`setup codex` tests set a temp `CODEX_HOME`; codex hook tests run the command as Codex does with a fake `codex`).
 - [x] `npm run typecheck` and `npm test` pass.
@@ -237,3 +245,5 @@ PermissionRequest → `blocked --hook` (no stdin read); Stop → `done --hook`; 
 - Not done: a Mindal skill for Codex agents (`$CODEX_HOME/skills`). Why: beyond the task (statuses only).
 - Not done: `Stop` → `blocked` when the last answer ends in a question (agterm's check). Why: beyond the task; `Stop` → `done` as for Claude.
 - Not done: an approved long-running command keeps the session `blocked` until it ends (`PostToolUse`). Why: beyond the task; Claude sessions behave the same today.
+- Sub-agent threads need no filter: checked with codex-cli 0.177.4 (a sub-agent spawned with `spawn_agent`), a sub-agent's `PreToolUse`/`PostToolUse` carry its `agent_id` and report `working` like the main thread, and its end fires `SubagentStop` (not installed), never `Stop`; the one `Stop` came from the main thread at the end of its turn. Why: a review asked whether a sub-agent's `Stop` could show a false `done` while the main turn runs.
+- Not done: a sub-agent that keeps running after the main thread's turn ends sets the session back to `working` by its tool hooks, and nothing reports its end (`SubagentStop` is not installed), so the session can stay `working` until the next turn. Why: not observed (the checked main thread waited for its sub-agent); handling it needs a rule for when a session with live sub-agents is done.

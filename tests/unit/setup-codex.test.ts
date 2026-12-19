@@ -159,6 +159,8 @@ describe('hasInlineHooks', () => {
     ['a top-level dotted key', 'model = "m"\nhooks.Stop = [{ hooks = [] }]\n'],
     ['a quoted top-level dotted key', 'hooks."Stop" = []\n'],
     ['after the trust tables', `${trust}[[hooks.Stop]]\n`],
+    ['a top-level inline table', 'hooks = { Stop = [{ hooks = [{ type = "command", command = "x" }] }] }\n'],
+    ['a top-level inline table after its trust', 'hooks = { state = { "/h:stop:0:0" = { trusted_hash = "x" } }, "PreToolUse" = [] }\n'],
   ])('finds %s', (_name, toml) => {
     expect(hasInlineHooks(toml)).toBe(true);
   });
@@ -170,6 +172,9 @@ describe('hasInlineHooks', () => {
     ['a top-level dotted state key', 'hooks.state."/h:stop:0:0".trusted_hash = "x"\n'],
     ['an event key in another table', '[hooks]\n[profiles.a]\nStop = 1\n[tui]\nhooks.Stop = 1\n'],
     ['comments', '# [[hooks.Stop]]\n# hooks.Stop = []\n'],
+    ['a lowercase key in a [hooks] table', '[hooks]\nenabled = true\n'],
+    ['a lowercase top-level dotted key', 'hooks.enabled = true\n'],
+    ['a top-level inline table with the trust alone', 'hooks = { state = { "/h:stop:0:0" = { trusted_hash = "x" } } }\n'],
   ])('ignores %s', (_name, toml) => {
     expect(hasInlineHooks(toml)).toBe(false);
   });
@@ -302,5 +307,17 @@ describe('setupCodex', () => {
     writeFileSync(join(bin, 'mindal'), '');
     const result = await setupCodex({ env: { ...env, MINDAL_DATA_DIR: join(root, 'data-shim') }, cwd: root });
     expect(result.message).not.toContain('does not exist yet');
+  });
+
+  it('notes that Windows is not verified, only on win32', async () => {
+    const { env } = fresh();
+    const note = 'Note: Codex hooks on Windows are not verified; the hooks use POSIX shell syntax.';
+    const windows = await setupCodex({ env, cwd: root, platform: 'win32' });
+    expect(windows.message).toContain(note);
+    const again = await setupCodex({ env, cwd: root, platform: 'win32' });
+    expect(again.changed).toBe(false);
+    expect(again.message).toContain(note);
+    const linux = await setupCodex({ env, cwd: root, platform: 'linux' });
+    expect(linux.message).not.toContain('Windows');
   });
 });

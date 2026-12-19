@@ -284,7 +284,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - `setup claude` tests always set `CLAUDE_CONFIG_DIR` to a temp folder (`runCli` and
   `setupClaude` read it from the env they are given). Hook and status line commands are tested
   as Claude Code runs them (`sh -c <command>`, JSON on stdin) with `claudeEnv()`, whose
-  `MINDAL_APP_PID` is the test's PID so the nested-claude walk stops there
+  `MINDAL_APP_PID` is the test's PID so the nested-agent walk stops there
   (`tests/integration/claude-hooks.test.ts`, `tests/integration/bar-report.test.ts`;
   `tests/integration/background-report.test.ts` for stale run ids and background reports routed
   to fake `claude attach` clients;
@@ -396,7 +396,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Activity line E2E (`tests/e2e/activity-line.spec.ts`): messages set with `mindal status set …
   --msg` on sessions that are not selected (the window marks its selected session seen); the hook
   reports run the app's shim with `claudeEnv()` as its env (`MINDAL_APP_PID` = the test's PID, so
-  the nested-claude walk stops there); a title is set by `printf '\033]0;…\007'` typed into the
+  the nested-agent walk stops there); a title is set by `printf '\033]0;…\007'` typed into the
   session (skipped on Windows); "opening" a session is a click on its row.
 - Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
   `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` as an extra

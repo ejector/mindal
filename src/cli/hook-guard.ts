@@ -95,7 +95,16 @@ function runtimeScript(command: string, column: 'comm' | 'args', args?: string):
  * Codex runs. `column` and `args` as for `isClaudeProcess`.
  */
 export function isCodexProcess(command: string, column: 'comm' | 'args', args?: string): boolean {
-  if (basename(programOf(command, column)) === 'codex') return true;
+  return isNativeCodex(command, column) || isCodexLauncher(command, column, args);
+}
+
+/** Whether a process is the native `codex` executable (not a JS runtime running a script). */
+function isNativeCodex(command: string, column: 'comm' | 'args'): boolean {
+  return basename(programOf(command, column)) === 'codex';
+}
+
+/** Whether a process is Codex's npm launcher: a JS runtime whose script is `…/codex` or `@openai/codex/bin/codex.js`. */
+function isCodexLauncher(command: string, column: 'comm' | 'args', args?: string): boolean {
   const script = runtimeScript(command, column, args);
   return script !== undefined && (basename(script) === 'codex' || CODEX_SCRIPT.test(script));
 }
@@ -128,24 +137,13 @@ export function sessionChain(table: Map<number, ProcessInfo>, startPid: number, 
   return null;
 }
 
-/** Whether a process is the native `codex` executable (not a JS runtime running a script). */
-function isNativeCodex(info: ProcessInfo, column: 'comm' | 'args'): boolean {
-  return basename(programOf(info.command, column)) === 'codex';
-}
-
-/** Whether a process is Codex's npm launcher: a JS runtime whose script is `…/codex` or `@openai/codex/bin/codex.js`. */
-function isCodexLauncher(info: ProcessInfo, column: 'comm' | 'args'): boolean {
-  const script = runtimeScript(info.command, column, info.args);
-  return script !== undefined && (basename(script) === 'codex' || CODEX_SCRIPT.test(script));
-}
-
 /**
  * Whether an agent process continues the run of its agent child: a `claude` directly under a
  * `claude` (`claude rc`), or Codex's npm launcher directly above the native `codex` it starts.
  */
 function continuesRun(child: ProcessInfo, parent: ProcessInfo, column: 'comm' | 'args'): boolean {
   if (isClaudeProcess(child.command, column, child.args) && isClaudeProcess(parent.command, column, parent.args)) return true;
-  return isNativeCodex(child, column) && isCodexLauncher(parent, column);
+  return isNativeCodex(child.command, column) && isCodexLauncher(parent.command, column, parent.args);
 }
 
 /**
