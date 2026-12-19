@@ -56,18 +56,26 @@ interface Asked {
   sheet: boolean;
 }
 
+/** A question's default button, its Cancel button (Esc, an abort) and whether Windows may show command links. */
+interface Choices {
+  defaultId: number | undefined;
+  cancelId: number | undefined;
+  noLink: boolean | undefined;
+}
+
 /**
  * Replaces the native message box in main: it records each question and answers `response` (the
  * button's index: 0 Close or Close All, the last one Cancel), or leaves it open (`null`) until it
  * is aborted, which answers Cancel, as Electron's message box does. `blur` takes the focus from the
  * page before answering, as a real question does. Each answer is counted (`answered()`), and whether the window was shown when asked
- * (`shownWhenAsked()`).
+ * (`shownWhenAsked()`) and the question's default and Cancel buttons (`choices()`).
  */
 function stubQuestion(app: ElectronApplication, response: number | null, { blur = false } = {}): Promise<void> {
   return app.evaluate(
     ({ dialog, BrowserWindow }, { answer, blur }) => {
-      const g = globalThis as { asked?: Asked[]; answered?: number; shown?: boolean[] };
+      const g = globalThis as { asked?: Asked[]; answered?: number; shown?: boolean[]; choices?: Choices[] };
       const asked = (g.asked ??= []);
+      const choices = (g.choices ??= []);
       const shown = (g.shown ??= []);
       g.answered ??= 0;
       const answered = (response: number): { response: number; checkboxChecked: boolean } => {
@@ -82,6 +90,7 @@ function stubQuestion(app: ElectronApplication, response: number | null, { blur 
           buttons: options.buttons?.join('/') ?? '',
           sheet: args.length > 1,
         });
+        choices.push({ defaultId: options.defaultId, cancelId: options.cancelId, noLink: options.noLink });
         const window = BrowserWindow.getAllWindows()[0];
         shown.push(!!window && window.isVisible() && !window.isMinimized());
         if (blur) await window?.webContents.executeJavaScript('document.activeElement?.blur()');
@@ -97,6 +106,11 @@ function stubQuestion(app: ElectronApplication, response: number | null, { blur 
 
 function asked(app: ElectronApplication): Promise<Asked[]> {
   return app.evaluate(() => (globalThis as { asked?: Asked[] }).asked ?? []);
+}
+
+/** Per question the replaced message box was asked: its default button, Cancel button and `noLink`. */
+function choices(app: ElectronApplication): Promise<Choices[]> {
+  return app.evaluate(() => (globalThis as { choices?: Choices[] }).choices ?? []);
 }
 
 /** Per question the replaced message box was asked: whether the window was shown (visible, not minimized). */
@@ -188,6 +202,8 @@ test('closing a session with a running program asks; Cancel keeps it, Close clos
   await pressCloseShortcut(window);
   await expect(sessionRow(window, 'shell')).toHaveCount(0);
   expect(await asked(app)).toHaveLength(3);
+  // Close is the default and the last button, Cancel, is what Esc or an abort answers.
+  expect(await choices(app)).toEqual(Array(3).fill({ defaultId: 0, cancelId: 1, noLink: true }));
   expect(await sessionNames(dataDir)).toEqual(['idle']);
   await expect(window.locator('.error-bar')).toBeHidden();
 });
@@ -621,9 +637,11 @@ test.describe('closing a session with helpers', () => {
     for (const s of tree) await expect(sessionRow(window, s.name)).toHaveCount(0);
     expect((await asked(app)).at(-1)).toEqual(helpersQuestion('boss'));
     expect(await asked(app)).toHaveLength(3);
+    // Close All is the default; Cancel, the last of three buttons, is what Esc or an abort answers.
+    expect(await choices(app)).toEqual(Array(3).fill({ defaultId: 0, cancelId: 2, noLink: true }));
     expect(await sessionNames(dataDir)).toEqual(['shell', 'lead-helper', 'lead-subhelper']);
-    const selected = await selectedSession(window);
-    expect([shell, helper!.id, subhelper!.id]).toContain(selected);
+    // 'boss' was the last block in the list: the selection lands on the row before it.
+    expect(await selectedSession(window)).toBe(subhelper!.id);
     await expect(window.locator('.error-bar')).toBeHidden();
     await screenshot(window, 'close-helpers-all');
   });
