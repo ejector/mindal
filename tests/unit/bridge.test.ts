@@ -558,6 +558,18 @@ describe('WindowBridge', () => {
       });
       return { asked, confirmClose };
     }
+
+    /** `lead` with a child `child` and a grandchild `grand`, then a top-level `other`. */
+    async function tree(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' | 'sendOutput'>> = {}) {
+      const done = await setup(options);
+      const { core, session } = done;
+      const lead = core.model.renameSession({ session: session.id, name: 'lead' });
+      const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
+      const grand = core.model.createSession({ workspace: session.workspace, parent: child.id, name: 'grand' });
+      const other = core.model.createSession({ workspace: session.workspace, name: 'other' });
+      return { ...done, lead, child, grand, other };
+    }
+
     const buttons = ['Close', 'Cancel'];
     const ids = (core: Core) => core.model.listSessions().map((s) => s.id);
 
@@ -784,17 +796,6 @@ describe('WindowBridge', () => {
       const CLOSE_ONLY = 1;
       const CANCEL_HELPERS = 2;
 
-      /** `lead` with a child `child` and a grandchild `grand`, then a top-level `other`. */
-      async function tree(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' | 'sendOutput'>> = {}) {
-        const done = await setup(options);
-        const { core, session } = done;
-        const lead = core.model.renameSession({ session: session.id, name: 'lead' });
-        const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
-        const grand = core.model.createSession({ workspace: session.workspace, parent: child.id, name: 'grand' });
-        const other = core.model.createSession({ workspace: session.workspace, name: 'other' });
-        return { ...done, lead, child, grand, other };
-      }
-
       it('asks also when nothing runs; Cancel keeps all of them', async () => {
         const { asked, confirmClose } = asker(CANCEL_HELPERS);
         const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
@@ -978,7 +979,7 @@ describe('WindowBridge', () => {
           [1, ['lead']],
           [0, ['lead', 'child', 'grand']],
         ] as const) {
-          const { core, bridge, lead, child, grand } = await setupTree(answer);
+          const { core, bridge, lead, child, grand } = await tree({ confirmClose: asker(answer).confirmClose });
           await bridge.invoke('app.closeSession', { session: lead.id });
           const entry = core.model.closedEntry({ session: lead.id });
           expect(entry.by).toBe('window');
@@ -994,16 +995,6 @@ describe('WindowBridge', () => {
         expect(byOf(agent.core, agent.session.id)).toBe('agent');
         expect(byOf(agent.core, other.id)).toBe('agent');
       });
-
-      /** `lead` with a child and a grandchild, closed from the window with the helpers question answered `answer`. */
-      async function setupTree(answer: number) {
-        const done = await setup({ confirmClose: asker(answer).confirmClose });
-        const { core, session } = done;
-        const lead = core.model.renameSession({ session: session.id, name: 'lead' });
-        const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
-        const grand = core.model.createSession({ workspace: session.workspace, parent: child.id, name: 'grand' });
-        return { ...done, lead, child, grand };
-      }
 
       it('app.reopenSession brings back the newest window close, never an agent close; null without one', async () => {
         const { core, bridge, session, events } = await setup();

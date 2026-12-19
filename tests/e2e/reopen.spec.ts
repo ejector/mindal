@@ -179,6 +179,11 @@ test("an agent's close between the window's close and the shortcut does not chan
   await expectReopened(window, a.id, 'marker');
   // The agent's close stays closed: the shortcut has nothing more to reopen, and does nothing.
   await pressReopen(window);
+  // The shortcut's reopen has settled once a reopen asked after it answers: the core runs
+  // reopens one at a time, in order. That one finds nothing either.
+  expect(
+    await window.evaluate(() => (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.reopenSession')),
+  ).toBeNull();
   await expect(window.locator('.error-bar')).toBeHidden();
   expect(await shownNames(window)).toEqual(['shell', 'a']);
   expect(await selectedSession(window)).toBe(a.id);
