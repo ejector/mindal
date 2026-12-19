@@ -159,10 +159,13 @@ export interface SetupCodexResult {
 
 const UNTRUSTED_HINT = "If Codex sessions show no status, open /hooks in Codex and trust Mindal's hooks.";
 
-/** "7 hooks (Codex says "7 hooks need review before they can run")", for `count` hooks. */
+/**
+ * "7 hooks (they are among those Codex lists as needing review)", for `count` hooks. Codex's own
+ * count covers every untrusted hook, the user's too, so the message does not quote its number.
+ */
 function trustCount(count: number): string {
   const one = count === 1;
-  return `${count} hook${one ? '' : 's'} (Codex says "${count} hook${one ? ' needs' : 's need'} review before ${one ? 'it' : 'they'} can run")`;
+  return `${count} hook${one ? ' (it is' : 's (they are'} among those Codex lists as needing review)`;
 }
 
 /** Installs the hooks into `hooks.json`; idempotent. Throws `SettingsError` for a file it cannot merge. */

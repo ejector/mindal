@@ -87,7 +87,7 @@ codex (TUI, in a Mindal session's PTY; in-process app-server)
        hooks: <path>
        the previous hooks were copied to <backup>          (when a backup was made)
      Codex runs new or changed hooks only after you trust them: start codex, open /hooks and
-     trust Mindal's 7 hooks (Codex says "7 hooks need review before they can run").
+     trust Mindal's 7 hooks (they are among those Codex lists as needing review).
      Then Codex sessions in Mindal report their status (working, blocked, done) to Mindal.
      ```
      (unchanged): `Mindal's status hooks are already in Codex (<path>); nothing was changed.` plus
@@ -132,7 +132,8 @@ codex (TUI, in a Mindal session's PTY; in-process app-server)
    hooks trusted in `/hooks`; after a timed-out wait, "hooks need review", Codex's folder-trust
    question or Codex back at its input box with its answer → stop waiting, read the result or tell
    the user which session needs them; under auto review a short `blocked` can be the reviewer:
-   `session read` before telling the user.
+   `session read` before telling the user, and when it shows the reviewer, wait for
+   `working,done`, then `done,blocked` again, without telling the user.
 
 5. Tests
    - `tests/test-env.ts`: `sanitizedEnv()` drops `CODEX_HOME` and every `CODEX_*`; `claudeEnv()`
@@ -203,7 +204,7 @@ PermissionRequest → `blocked --hook` (no stdin read); Stop → `done --hook`; 
 
 ### Task 4: Codex in the README and the skill (user-facing)
 - [x] `README.md`: a "Codex" section after "Claude Code": `mindal setup codex`, the file (`$CODEX_HOME/hooks.json` or `~/.codex/hooks.json`), the mapping, silent hooks that do nothing outside Mindal, the other Codex settings (`config.toml`, `notify`, own hooks) untouched, the backup, idempotent, run it from a Mindal session; the trust step (`/hooks`, again after the shim path changes); the "loads hooks from both files" warning is harmless; known limits: hooks run by Codex's shared background app-server report nothing (way out), a `codex --ephemeral` / `codex exec --ephemeral` run shows no status (no transcript), a short false `blocked` under Codex's auto review (`--approve-for-me`), Windows unverified; no Codex session bar, sessions submenu or restore. The CLI table gets the `mindal setup codex` row.
-- [x] `src/cli/skill.md`: the Statuses section says Claude Code and Codex sessions report through hooks (`mindal setup claude`, `mindal setup codex`); where the skill starts a child agent and waits, a Codex paragraph: start it as `codex "<task>"`; its statuses need `mindal setup codex` and Mindal's hooks trusted in Codex (`/hooks`); after a timed-out wait, a screen with "hooks need review", Codex's folder-trust question, or Codex back at its input box with its answer → do not wait again: read the result or tell the user which session needs them; under Codex's auto review a short `blocked` can be the reviewer: `session read` the child before telling the user it needs them.
+- [x] `src/cli/skill.md`: the Statuses section says Claude Code and Codex sessions report through hooks (`mindal setup claude`, `mindal setup codex`); where the skill starts a child agent and waits, a Codex paragraph: start it as `codex "<task>"`; its statuses need `mindal setup codex` and Mindal's hooks trusted in Codex (`/hooks`); after a timed-out wait, a screen with "hooks need review", Codex's folder-trust question, or Codex back at its input box with its answer → do not wait again: read the result or tell the user which session needs them; under Codex's auto review a short `blocked` can be the reviewer: `session read` the child before telling the user it needs them; when it shows the reviewer, wait with `--status working,done --timeout 540`, then for `done,blocked` again, without telling the user.
 - [x] The skill tests (`tests/unit/skill-*.test.ts`) still pass; add a check that the skill names `mindal setup codex` and `codex "<task>"`; `ARCHITECTURE.md`'s skill description mentions the Codex lines.
 
 ### Task 5: E2E: Codex statuses in the sidebar and the notifications

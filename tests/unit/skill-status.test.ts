@@ -59,6 +59,13 @@ describe("the skill's statuses section", () => {
     expect(flat).toContain('`status.msg`');
   });
 
+  it('names both setup commands, and both are commands', () => {
+    expect(flat).toContain('`mindal setup claude`');
+    expect(flat).toContain('`mindal setup codex`');
+    expect(parseArgs(['setup', 'codex'])).toMatchObject({ kind: 'command' });
+    expect(parseArgs(['setup', 'claude'])).toMatchObject({ kind: 'command' });
+  });
+
   it('is printed by mindal skill show', async () => {
     let stdout = '';
     const code = await runCli(['skill', 'show'], {
@@ -77,13 +84,6 @@ describe("the skill's Codex lines", () => {
   const codex = skill.slice(codexStart, skill.indexOf('\n## ', codexStart + 1));
   const codexFlat = codex.replace(/\s+/g, ' ');
 
-  it('the statuses section names both setup commands, and both are commands', () => {
-    expect(flat).toContain('`mindal setup claude`');
-    expect(flat).toContain('`mindal setup codex`');
-    expect(parseArgs(['setup', 'codex'])).toMatchObject({ kind: 'command' });
-    expect(parseArgs(['setup', 'claude'])).toMatchObject({ kind: 'command' });
-  });
-
   it('starts a Codex child as codex "<task>" and waits on it as on a Claude child', () => {
     expect(codexStart).toBeGreaterThan(0);
     expect(codexFlat).toContain('`codex "<task>"`');
@@ -99,5 +99,13 @@ describe("the skill's Codex lines", () => {
     for (const term of ['`mindal setup codex`', '`/hooks`', '"hooks need review"', 'trusting the folder', 'input box', '`--approve-for-me`', '`session read`']) {
       expect(codexFlat).toContain(term);
     }
+  });
+
+  it("waits out the auto reviewer's blocked with working,done, then done,blocked again", () => {
+    const reviewer = codexFlat.slice(codexFlat.indexOf('`--approve-for-me`'));
+    expect(reviewer).toContain('do not tell the user');
+    expect(reviewer).toContain('`--status working,done --timeout 540`');
+    expect(reviewer).toContain('wait for `done,blocked` again');
+    expect(parseArgs(['session', 'wait', 'S', '--status', 'working,done', '--timeout', '540'])).toMatchObject({ kind: 'command' });
   });
 });

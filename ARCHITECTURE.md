@@ -1445,7 +1445,8 @@ a Codex child (`codex "<task>"`, waited on the same way; its statuses need `mind
 and Mindal's hooks trusted in `/hooks`; after a timed-out wait "hooks need review", Codex's
 folder-trust question or Codex back at its input box with its answer mean reading the result or
 telling the user instead of waiting again; under Codex's auto review a short `blocked` can be
-the reviewer, so `session read` the child first), `status set` (Claude Code and Codex report
+the reviewer, so `session read` the child first, and when it shows the reviewer wait for
+`working,done`, then `done,blocked` again, without telling the user), `status set` (Claude Code and Codex report
 through hooks: `mindal setup claude`, `mindal setup codex`; `tests/unit/skill-status.test.ts`
 checks the setup commands and the Codex lines), the session bar (the `bar` commands, the item format, the bar template with its
 kinds, blocks, colours, escapes and settings (`meter style: graphic` for drawn meters, `▰▱` in
@@ -1586,7 +1587,8 @@ its environment (so `MINDAL_SESSION_ID` of the session) and the hook's JSON on s
 - Trust: Codex runs a new or changed hook only after the user trusts it in `/hooks` ("N hooks
   need review before they can run"); Codex keeps the trust in `config.toml` (`[hooks.state]`).
   Mindal never writes it: the message gives the step, with the number of Mindal hooks that were
-  added or rewritten (all seven the first time, again after the shim path changes).
+  added or rewritten (all seven the first time, again after the shim path changes); Codex's own
+  count covers every untrusted hook, the user's too, so the message does not quote it.
 - `config.toml` is never written (Codex rewrites it itself) and `notify` is not used (one
   program for the whole config, only at the end of a turn); `config.toml` is read only to note
   inline hooks (`inlineHooks`, `hasInlineHooks`: a line scan for `[[hooks.<Event>]]`, an event

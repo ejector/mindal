@@ -162,7 +162,9 @@ mindal session wait "$S" --status done,blocked --timeout 540
   about trusting the folder, or Codex back at its input box with its answer printed, do not wait
   again: read the result, or tell the user which session needs them.
 - Under Codex's auto review (`--approve-for-me`) a short `blocked` can be the reviewer, not the
-  user: `session read` the child before telling the user it needs them.
+  user: `session read` the child before telling the user it needs them. If it shows the reviewer
+  at work (no question for the user), do not tell the user: wait with
+  `--status working,done --timeout 540`, then wait for `done,blocked` again.
 
 ## Splits: helpers side by side
 
@@ -245,10 +247,9 @@ sessions do not keep working:
 
 Statuses are `working`, `blocked`, `done`, `error` and `idle`; the sidebar shows them. Claude Code
 and Codex sessions report theirs through hooks (`mindal setup claude` and `mindal setup codex`
-install them). Any program can set
-one, with a message (an `error`'s says what went wrong). While you work, tell the user what you
-are doing: set a short message (a few words) with `working`, and change it at each step of your
-task:
+install them). Any program can set one, with a message (an `error`'s says what went wrong).
+While you work, tell the user what you are doing: set a short message (a few words) with
+`working`, and change it at each step of your task:
 
 ```sh
 mindal status set "$MINDAL_SESSION_ID" working --msg "reading the parser"

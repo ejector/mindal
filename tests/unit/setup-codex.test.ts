@@ -191,7 +191,7 @@ describe('setupCodex', () => {
     if (process.platform !== 'win32') expect(statSync(join(dir, 'hooks.json')).mode & 0o777).toBe(0o600);
     expect(first.message).toContain(`Installed Mindal's status hooks into Codex (${dir})`);
     expect(first.message).toContain('open /hooks');
-    expect(first.message).toContain('"7 hooks need review before they can run"');
+    expect(first.message).toContain("trust Mindal's 7 hooks (they are among those Codex lists as needing review).");
     expect(first.message).toContain(`Note: ${shim} does not exist yet`);
     expect(first.message).not.toContain('config.toml');
     expect(readdirSync(dir)).toEqual(['hooks.json']);
@@ -222,7 +222,7 @@ describe('setupCodex', () => {
     // Another shim: rewritten in place, the first backup stays.
     const moved = await setupCodex({ env: { ...env, MINDAL_DATA_DIR: join(root, 'data2') }, cwd: root });
     expect(moved.hooks).toMatchObject({ changed: true, backup: null });
-    expect(moved.message).toContain('"7 hooks need review');
+    expect(moved.message).toContain("trust Mindal's 7 hooks (they are among");
     expect(readFileSync(join(dir, 'hooks.json.mindal-backup'), 'utf8')).toBe(originalText);
     const after = readHooks(dir);
     expect(after.hooks.Stop).toEqual([original.hooks.Stop[0], { hooks: [mindal('done', 10, moved.shim)] }]);

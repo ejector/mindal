@@ -190,7 +190,7 @@ describe.runIf(posix)('mindal setup codex (bundled CLI)', () => {
     expect(first.stdout).toContain(`Installed Mindal's status hooks into Codex (${codexHome}):`);
     expect(first.stdout).toContain(`  hooks: ${join(codexHome, 'hooks.json')}`);
     expect(first.stdout).toContain('start codex, open /hooks and');
-    expect(first.stdout).toContain('"7 hooks need review before they can run"');
+    expect(first.stdout).toContain("trust Mindal's 7 hooks (they are among those Codex lists as needing review).");
     expect(first.stdout).not.toContain('does not exist yet');
     const text = readFileSync(join(codexHome, 'hooks.json'), 'utf8');
     expect(text).toContain(JSON.stringify(hookCommand(core.shim, 'blocked')));

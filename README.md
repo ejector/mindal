@@ -295,7 +295,8 @@ to `hooks.json.mindal-backup`. Running it again changes nothing. Run it from ins
 session (or with the shim's full path) so the hooks point at the right shim.
 
 Codex runs new or changed hooks only after you trust them: start `codex`, open `/hooks` and
-trust Mindal's hooks (the first time, Codex says "7 hooks need review before they can run").
+trust Mindal's hooks (the first time, Mindal's 7 hooks are among those Codex lists as needing
+review).
 Do it again when their command changes, e.g. after `setup codex` from a Mindal with another shim
 path. Then `codex` in any Mindal session shows its status in the sidebar, the badge and the
 notifications (see [Notifications](#notifications)).
