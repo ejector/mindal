@@ -277,7 +277,7 @@ describe('closing sessions in a split', () => {
     const p = session('p');
     const c = session('c', { parent: p.id });
     const g = session('g', { parent: c.id, splitOf: c.id });
-    // A mixed split: x, a helper of p and p itself.
+    // A mixed split: x, y (top-level) and h, a helper of p.
     const y = session('y', { splitOf: x.id });
     const h = session('h', { parent: p.id, splitOf: y.id });
     model.resizeSplit({ split: model.getSession(x.id)!.split!, sizes: [2, 1, 1] });

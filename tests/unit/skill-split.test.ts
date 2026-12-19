@@ -87,6 +87,8 @@ describe("the skill's splits section", () => {
     const flat = skill.slice(0, start).replace(/\s+/g, ' ');
     expect(flat).toContain('Close only the sessions you created, once you no longer need them; `mindal session close <s> --with-helpers` closes one of them together with its own helpers');
     expect(flat).toContain('Without `--with-helpers` its helpers stay open and move up a level.');
+    // A child's own split helper sits beside the child, so it is not closed with the child.
+    expect(flat).toContain("it is not one of the child's helpers and stays open when you close the child, even with `--with-helpers`");
     expect(parseArgs(['session', 'close', 's_abcd', '--with-helpers'])).toMatchObject({ kind: 'command', options: { 'with-helpers': true } });
   });
 

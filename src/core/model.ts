@@ -874,14 +874,16 @@ export class Model {
    * Removes the session and its descendants (its block in `ws.sessions`) in reverse order: the
    * deepest and last rows first, the session itself last, each leaving its split and getting
    * `session.closed`. The window moves its selection at each `session.closed`, so this order leaves
-   * it on a session outside the block. Nothing moves up. Then, as `removeSession`: a folded parent
+   * it on a session outside the block in the end; on the way it can pass through sessions of the
+   * block that close next (e.g. a closed row's parent, or its neighbour pane in a split), each
+   * shown for a moment. Nothing moves up. Then, as `removeSession` (`finishClose`): a folded parent
    * left without children is unfolded, every session whose split fields changed gets
    * `session.updated`, and the workspace gets one `workspace.updated`.
    */
   private removeSubtree(id: SessionId): Session {
     const s = this.sessionById(id);
-    const ws = this.workspaces.get(s.workspace);
-    if (!ws) return this.removeSession(id, true);
+    // A live session is always in its workspace.
+    const ws = this.workspaces.get(s.workspace)!;
     const block = ws.sessions.slice(ws.sessions.indexOf(id), this.blockEnd(ws, id));
     for (const sid of block.reverse()) {
       const closed = this.sessionById(sid);
@@ -889,9 +891,18 @@ export class Model {
       this.dropFromSplit(ws, sid);
       this.emitEvent('session.closed', closed);
     }
-    const splitChanged = this.syncSplitFields(ws);
-    const updated = new Set<Session>();
-    const parent = s.parent !== null ? this.sessions.get(s.parent) : undefined;
+    this.finishClose(ws, s.parent, this.syncSplitFields(ws), new Set());
+    return clone(s);
+  }
+
+  /**
+   * The end of a close (`removeSession`, `removeSubtree`): a folded parent left without children is
+   * unfolded (`session.updated`), so a child created later under it is not hidden; every other
+   * session whose split fields changed gets `session.updated` (none that `updated` already got);
+   * then the workspace gets `workspace.updated`.
+   */
+  private finishClose(ws: Workspace, parentId: SessionId | null, splitChanged: Session[], updated: Set<Session>): void {
+    const parent = parentId !== null ? this.sessions.get(parentId) : undefined;
     if (parent?.folded && !this.hasChildren(parent)) {
       parent.folded = false;
       updated.add(parent);
@@ -899,7 +910,6 @@ export class Model {
     }
     for (const changed of splitChanged) if (!updated.has(changed)) this.emitEvent('session.updated', changed);
     this.emitEvent('workspace.updated', ws);
-    return clone(s);
   }
 
   /** Drops a closed session from the Model's maps and its workspace's list; its ID is retired. */
@@ -934,17 +944,9 @@ export class Model {
     if (ws && updateWorkspace) this.dropFromSplit(ws, id);
     const splitChanged = ws && updateWorkspace ? this.syncSplitFields(ws) : [];
     this.emitEvent('session.closed', s);
-    const updated = new Set<Session>();
-    if (updateWorkspace) for (const child of children) updated.add(child);
+    const updated = new Set<Session>(children);
     for (const child of updated) this.emitEvent('session.updated', child);
-    const parent = updateWorkspace && s.parent !== null ? this.sessions.get(s.parent) : undefined;
-    if (parent?.folded && !this.hasChildren(parent)) {
-      parent.folded = false;
-      updated.add(parent);
-      this.emitEvent('session.updated', parent);
-    }
-    for (const changed of splitChanged) if (!updated.has(changed)) this.emitEvent('session.updated', changed);
-    if (ws && updateWorkspace) this.emitEvent('workspace.updated', ws);
+    if (ws && updateWorkspace) this.finishClose(ws, s.parent, splitChanged, updated);
     return clone(s);
   }
 

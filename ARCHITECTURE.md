@@ -149,8 +149,10 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   deepest and last rows first and the session itself last, each leaving its split and getting
   `session.closed`; nothing moves up; then the folded parent left without children is unfolded,
   surviving sessions whose split fields changed get `session.updated`, and one `workspace.updated`
-  follows. The window moves its selection at each `session.closed`, so this order leaves it on a
-  session outside the block. `descendants(id)` gives a session's helpers in tree order. `foldSession` (`session.fold {session, folded}`, the
+  follows (`finishClose`, shared with the plain close). The window moves its selection at each
+  `session.closed`, so this order leaves it on a session outside the block in the end; on the way
+  it can pass through sessions of the block that close next (a closed row's parent, its neighbour
+  pane), each shown for a moment. `descendants(id)` gives a session's helpers in tree order. `foldSession` (`session.fold {session, folded}`, the
   window's fold arrow) sets `folded` (`session.updated` on a change, saved); a session without
   children stays unfolded (folding it changes nothing), and one that loses its last child is
   unfolded (`session.updated`), so a child created later is never hidden. `session.select

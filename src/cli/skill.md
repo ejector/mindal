@@ -45,12 +45,13 @@ agent can reorder between your calls. A `--before`/`--after` session given by na
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. The exception is a split helper (`--split-of` without `--parent`/`--top`, see
-Splits below): it belongs to the session it is shown under, or to the user. So a split helper that
-one of your children opens on itself is shown under you and its `owner` is your ID, but it is that
-child's helper: leave it to the child. Close only the sessions you created, once you no longer
-need them; `mindal session close <s> --with-helpers` closes one of them together with its own
-helpers (the sessions under it in the tree, at any depth), e.g. a child with the helpers that
-child made. Without `--with-helpers` its helpers stay open and move up a level.
+Splits below): it belongs to the session it is shown under, or to the user. Close only the
+sessions you created, once you no longer need them; `mindal session close <s> --with-helpers`
+closes one of them together with its own helpers (the sessions under it in the tree, at any
+depth). Without `--with-helpers` its helpers stay open and move up a level. A split helper that
+one of your children opens on itself is shown under you, beside that child, and its `owner` is
+your ID: it is not one of the child's helpers and stays open when you close the child, even with
+`--with-helpers`. Have the child close it first, or close it yourself after the child.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,
