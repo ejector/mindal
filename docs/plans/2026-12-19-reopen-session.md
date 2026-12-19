@@ -264,7 +264,7 @@ state.json), `AGENTS.md` (plan link).
 - [x] Docs: README (the keyboard shortcuts table, the reopen paragraph: what is remembered, 20 per kind, across a restart, helpers, the ID, workspace and split cases, Claude resumed regardless of `restore.enabled`), `ARCHITECTURE.md` (the window's reopen), `AGENTS.md` (this plan's link)
 
 ### Task 4: Verify everything
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots in `test-results/screenshots/`
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e` pass; look at the screenshots in `test-results/screenshots/`
 
 ## Decisions
 
