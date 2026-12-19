@@ -121,6 +121,23 @@ const WORKSPACE_ARG: ArgSpec = { name: 'W', help: 'the workspace: its ID or name
 const SESSION_WORKSPACE: OptionSpec = { name: 'workspace', value: 'W', help: "the session's workspace (ID or name) when <s> is a name" };
 const SESSION_REF_DETAILS = ['Sessions are given explicitly: by ID (s_…), or by name with --workspace <W>.'];
 
+/**
+ * The error to throw for a request with `--split-of`: the Model's foreign-workspace error names its
+ * parameter (`splitOf`), so it becomes the same message with the option's name; any other error is
+ * thrown as it is.
+ */
+function splitOfError(error: unknown, splitOf: string | undefined, help: string): unknown {
+  if (
+    splitOf !== undefined &&
+    error instanceof RemoteError &&
+    error.payload.code === 'invalid_params' &&
+    error.message === foreignSessionMessage('splitOf', splitOf)
+  ) {
+    return new UsageError(foreignSessionMessage('--split-of', splitOf), help);
+  }
+  return error;
+}
+
 /** `{session, workspace?}` for the request. */
 function sessionRef(ctx: Context): Record<string, unknown> {
   const ref: Record<string, unknown> = { session: ctx.args.s };
@@ -475,16 +492,7 @@ export const COMMANDS: Command[] = [
       try {
         session = (await ctx.call('session.create', params)) as Session;
       } catch (error) {
-        // The Model names its parameter: the same message with the option's name instead.
-        if (
-          splitOf !== undefined &&
-          error instanceof RemoteError &&
-          error.payload.code === 'invalid_params' &&
-          error.message === foreignSessionMessage('splitOf', splitOf)
-        ) {
-          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
-        }
-        throw error;
+        throw splitOfError(error, splitOf, help);
       }
       return { json: session, text: session.id };
     },
@@ -686,8 +694,8 @@ export const COMMANDS: Command[] = [
       "the same workspace. The session's place in the sidebar, its parent, owner and input lock",
       'stay as they are. The window shows the change only when the split of the selected session',
       'changes; the selected session and the focus stay. `mindal session unsplit` takes it out again.',
-      'Sessions are given explicitly: by ID (s_…), or by name with --workspace <W>. A --split-of',
-      "name is looked up in the session's own workspace.",
+      ...SESSION_REF_DETAILS,
+      "A --split-of name is looked up in the session's own workspace.",
     ],
     args: [SESSION_ARG],
     options: [
@@ -701,11 +709,7 @@ export const COMMANDS: Command[] = [
       try {
         return silent(await ctx.call('session.join', { ...sessionRef(ctx), splitOf }));
       } catch (error) {
-        // The Model names its parameter: the same message with the option's name instead.
-        if (error instanceof RemoteError && error.payload.code === 'invalid_params' && error.message === foreignSessionMessage('splitOf', splitOf)) {
-          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
-        }
-        throw error;
+        throw splitOfError(error, splitOf, help);
       }
     },
   },

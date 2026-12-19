@@ -193,7 +193,9 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
 - Agent commands never change which session the window shows or where the user's keyboard goes:
   only `session select` does. A `--split-of` (of `session new` or `session join`) the user is
   looking at (your own session while it is shown) adds the pane next to it at once; any other
-  split shows when the user selects one of its sessions.
+  split shows when the user selects one of its sessions. A `session join` of the shown session
+  shows the `--split-of` session's split at once, and one that takes a pane out of the shown split
+  removes that pane at once; the selected session and the focus still stay.
 
 ## After a restart of Mindal
 
