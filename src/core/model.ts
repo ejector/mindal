@@ -995,6 +995,24 @@ export class Model {
     if (dropped.length > 0) this.onClosedDropped(dropped.flatMap((entry) => entry.sessions.map((s) => s.id)));
   }
 
+  /**
+   * Rewrites the lines recorded in the list of closed sessions (`rewrite`, e.g. without their
+   * `VAR=value` words); `onSavedChange` when one changed.
+   */
+  rewriteClosedLines(rewrite: (line: string) => string): void {
+    let changed: SessionId | null = null;
+    for (const entry of this.closed) {
+      for (const s of entry.sessions) {
+        if (!s.restoreLine) continue;
+        const line = rewrite(s.restoreLine.line);
+        if (line === s.restoreLine.line) continue;
+        s.restoreLine = { ...s.restoreLine, line };
+        changed = s.id;
+      }
+    }
+    if (changed !== null) this.onSavedChange(changed);
+  }
+
   /** Whether a session ID is in the list of closed sessions (a reopen can bring it back). */
   isListedClosed(id: SessionId): boolean {
     return this.closed.some((entry) => entry.sessions.some((s) => s.id === id));

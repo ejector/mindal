@@ -351,6 +351,31 @@ describe('closed sessions in the core', () => {
     expect(ptyOf2(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
   });
 
+  it("drops the VAR=value words of the closed sessions' lines when restore is turned off while Mindal runs, and still resumes", async () => {
+    const s = dataFolder();
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const x = await newSession(core, s, 'agent');
+    ptyOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
+    await core.host.get(x.id)!.flush();
+    await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+    await core.dispatch('session.close', { session: x.id });
+    await vi.waitFor(() => expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).toContain('sk-ant-hidden'));
+
+    writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    await vi.waitFor(() => expect(core.model.closedEntry({ session: x.id }).sessions[0]!.restoreLine?.line).toBe(`claude --model opus --resume ${CLAUDE_ID}`), {
+      timeout: 5000,
+    });
+    // The rewrite schedules a save: state.json no longer holds the line as typed.
+    await vi.waitFor(() => expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).not.toContain('sk-ant-hidden'));
+    expect(savedClosed(s)[0]!.sessions[0]!.restoreLine).toEqual({ line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj });
+
+    await core.dispatch('session.reopen', { session: x.id });
+    await core.whenReopened();
+    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+  });
+
   it('records the resume line of an exec session whose program is claude, and the reopened shell types it', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
@@ -401,6 +426,42 @@ describe('closed sessions in the core', () => {
     }
     expect(core.model.closedEntry({ session: killed.id }).sessions[0]!.restoreLine).toBeUndefined();
     expect(core.model.closedEntry({ session: stopped.id }).sessions[0]!.restoreLine).toEqual({ line: `claude --resume ${CLAUDE_ID}`, cwd: s.proj });
+  });
+
+  it('keeps the line of a claude stopped by the job control across later commands and an fg, until the resumed job ends', async () => {
+    const s = dataFolder();
+    conversation(s, CLAUDE_ID);
+    const { core, ptyOf } = await start(s);
+    const stopCode = [...JOB_STOP_EXIT_CODES][0]!;
+    const end = async (id: SessionId, code: number): Promise<void> => {
+      const pty = ptyOf(id);
+      pty.output(`\x1b]133;D;${code};${pty.nonce}\x07\x1b]133;A\x07$ `);
+      await core.host.get(id)!.flush();
+    };
+    const runLine = async (id: SessionId, line: string): Promise<void> => {
+      ptyOf(id).run(line, s.proj);
+      await core.host.get(id)!.flush();
+    };
+    // Stopped, `ls`, then `fg` (still running at the close), and stopped, then `ls` (closed while stopped).
+    const resumed = await newSession(core, s, 'resumed');
+    const stopped = await newSession(core, s, 'stopped');
+    // Stopped, `ls`, `fg`, and the resumed job ended: nothing to resume.
+    const ended = await newSession(core, s, 'ended');
+    for (const x of [resumed, stopped, ended]) {
+      await runLine(x.id, 'claude --model opus');
+      await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
+      await end(x.id, stopCode);
+      await runLine(x.id, 'ls');
+      await end(x.id, 0);
+    }
+    await runLine(resumed.id, 'fg');
+    await runLine(ended.id, 'fg');
+    await end(ended.id, 0);
+    for (const x of [resumed, stopped, ended]) await core.dispatch('session.close', { session: x.id });
+    const line = { line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj };
+    expect(core.model.closedEntry({ session: resumed.id }).sessions[0]!.restoreLine).toEqual(line);
+    expect(core.model.closedEntry({ session: stopped.id }).sessions[0]!.restoreLine).toEqual(line);
+    expect(core.model.closedEntry({ session: ended.id }).sessions[0]!.restoreLine).toBeUndefined();
   });
 
   it('forgets the previous Claude id at a new claude line that restore.commands does not keep', async () => {

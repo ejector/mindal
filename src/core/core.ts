@@ -292,6 +292,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * memory only. A close records it for a reopen (`reopenLine`).
    */
   const claudeLines = new Map<SessionId, RestoreLine>();
+  /**
+   * The `claude` line of the last job the job control stopped in each session (Ctrl+Z), with the
+   * Claude id it had then: kept across later commands until the end of an `fg`/`%…` that resumed a
+   * job (assumed to be that one), in memory only. A close records it when no `claude` line runs
+   * (`reopenLine`), so a Claude stopped, then a command, then `fg`, is still resumed by a reopen.
+   */
+  const stoppedClaude = new Map<SessionId, { line: RestoreLine; claudeId: string | null }>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
   let stopping = false;
   /** Resets a routed session (its command ended); the caller clears the process-table cache. */
@@ -370,6 +377,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // A reopen happens within the run: a `claude` killed from outside (`KILLED_EXIT_CODES`) is no
     // longer running, so only a live job (stopped, or left by a job-control line) keeps its line.
     if (!stopping && job !== 'other' && !noSuchJob && !jobStop) claudeLines.delete(id);
+    const claudeLine = claudeLines.get(id);
+    if (!stopping && jobStop && claudeLine) {
+      stoppedClaude.set(id, { line: claudeLine, claudeId: model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id) });
+    }
+    // The job an `fg`/`%…` resumed ended (not stopped again, nor "no such job").
+    if (!stopping && job === 'foreground' && !noSuchJob && !jobStop) stoppedClaude.delete(id);
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
@@ -378,6 +391,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     commandStarts.delete(id);
     jobLines.delete(id);
     claudeLines.delete(id);
+    stoppedClaude.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
@@ -445,7 +459,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    */
   const reopenLine = (id: SessionId): RestoreLine | null => {
     const exec = execClaudeLine(id);
-    const line = exec?.line ?? claudeLines.get(id);
+    // Without a running `claude` line, the one of a Claude the job control stopped (`stoppedClaude`).
+    const stopped = exec || claudeLines.has(id) ? undefined : stoppedClaude.get(id);
+    const line = exec?.line ?? claudeLines.get(id) ?? stopped?.line;
     if (!line) return null;
     const syntax = exec?.syntax ?? syntaxOf(id);
     const saved = (text: string): RestoreLine => ({
@@ -453,7 +469,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       cwd: line.cwd,
     });
     if (isClaudeAttachLine(line.line, syntax)) return saved(line.line);
-    const claudeId = model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id);
+    const claudeId = stopped ? stopped.claudeId : model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id);
     return claudeId === null ? null : saved(claudeResumeLine(line.line, claudeId.toLowerCase(), syntax));
   };
 
@@ -610,6 +626,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     restoreOff = read.restoreOff;
     terminalTheme = state.terminalTheme;
     model.setSettings(state, { restoreOff });
+    // Restore turned off while Mindal runs: the closed sessions' lines lose their `VAR=value` words
+    // as at a startup with restore off (see `closedWithoutAssignments`), so state.json holds no
+    // line as typed.
+    if (restoreOff) model.rewriteClosedLines((line) => withoutAssignments(line, shellSyntax()));
     settingsWatcher.watchTheme(themeFileName(state.values));
   };
   const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
