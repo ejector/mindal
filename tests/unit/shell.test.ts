@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   choiceSearchesPath,
@@ -83,6 +83,23 @@ describe('findExecutable', () => {
     expect(findExecutable('plain', env)).toBeNull();
     expect(findExecutable('folder', env)).toBeNull();
     expect(findExecutable('missing', env)).toBeNull();
+  });
+
+  it('skips relative PATH entries when absoluteOnly; resolveShellChoice always does', () => {
+    if (process.platform === 'win32') return;
+    mkdirSync(join(dir, 'rel'), { recursive: true });
+    writeFileSync(join(dir, 'rel', 'relsh'), '#!/bin/sh\n');
+    chmodSync(join(dir, 'rel', 'relsh'), 0o755);
+    // A relative entry naming that folder from the test's working folder.
+    const rel = relative(process.cwd(), join(dir, 'rel'));
+    const env = { PATH: `${rel}:/nonexistent` };
+    expect(findExecutable('relsh', env)).toBe(join(rel, 'relsh'));
+    expect(findExecutable('relsh', env, process.platform, true)).toBeNull();
+    expect(resolveShellChoice('relsh', { platform: process.platform, env, loginEnv: { PATH: rel } })).toBeNull();
+    expect(resolveShellChoice('relsh', { platform: process.platform, env: { PATH: `${rel}:${join(dir, 'rel')}` } })).toEqual({
+      file: join(dir, 'rel', 'relsh'),
+      args: ['-l'],
+    });
   });
 });
 

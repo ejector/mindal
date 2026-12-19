@@ -356,8 +356,11 @@ in `docs/plans/2026-12-19-join-split.md`), the sidebar's split marks, and the RE
   `exec`) resolves it first (after the login environment when it needs it) and answers
   `invalid_params` `Shell not found: <value>` without making a session. A resolution (a walk over
   the PATH's folders with synchronous file checks) is kept per trimmed value for `SHELL_CACHE_MS`
-  (5 s) and dropped when the login environment is captured and at each read of `settings.yaml`;
-  `session.create`'s check looks a choice cached as missing up again.
+  (5 s; `CoreOptions.shellCacheMs` in tests), dropped once older at the next lookup that misses,
+  and all dropped when the login environment is captured and at each read of `settings.yaml`;
+  `session.create`'s check looks a choice cached as missing up again. A bare name is looked up
+  only in a PATH's absolute folders (`findExecutable(…, absoluteOnly)`): a relative entry would
+  name a different program per session folder.
 - **Exec:** `/bin/sh -c` runs a script that first checks the program (`command -v`; missing →
   `mindal: command not found: <program>` and exit 127), then `exec <command>` for a simple
   command (plain `<command>` for compound commands or leading `VAR=value`). Windows:

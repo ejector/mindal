@@ -85,19 +85,25 @@ function getEnv(env: Record<string, string | undefined>, key: string, platform: 
   return found === undefined ? undefined : env[found];
 }
 
-/** Finds an executable on the PATH of `env` (Windows: also tries PATHEXT extensions). */
+/**
+ * Finds an executable on the PATH of `env` (Windows: also tries PATHEXT extensions). With
+ * `absoluteOnly`, PATH entries that are not absolute (`.`, `bin`) are skipped, so the result is
+ * always an absolute path.
+ */
 export function findExecutable(
   name: string,
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
+  absoluteOnly = false,
 ): string | null {
   const pathValue = getEnv(env, 'PATH', platform) ?? '';
   const sep = platform === 'win32' ? ';' : delimiter;
   const joinPath = platform === 'win32' ? win32.join : join;
+  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
   const exts =
     platform === 'win32' ? ['', ...(getEnv(env, 'PATHEXT', platform) ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
   for (const dir of pathValue.split(sep)) {
-    if (!dir) continue;
+    if (!dir || (absoluteOnly && !isAbsolute(dir))) continue;
     for (const ext of exts) {
       const candidate = joinPath(dir, name + ext);
       try {
@@ -229,7 +235,8 @@ export function defaultShellChoice(lookup: ShellChoiceLookup = {}): ShellSpec {
 export function resolveShellChoice(value: string, lookup: ShellChoiceLookup = {}): ShellSpec | null {
   const platform = lookup.platform ?? process.platform;
   const env = lookup.env ?? process.env;
-  const findIn = lookup.findExecutable ?? ((name: string, e: Record<string, string | undefined>) => findExecutable(name, e, platform));
+  // Absolute PATH entries only: a relative one would name a different program per session folder.
+  const findIn = lookup.findExecutable ?? ((name: string, e: Record<string, string | undefined>) => findExecutable(name, e, platform, true));
   const isFile = lookup.isFile ?? ((path: string) => startableFile(path, platform));
   const windows = platform === 'win32';
   const loginEnv = windows ? null : (lookup.loginEnv ?? null);

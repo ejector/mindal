@@ -111,6 +111,8 @@ export interface CoreOptions {
   now?: () => Date;
   /** Delay of re-reading `settings.yaml` after it changed; default 100 ms. */
   settingsDebounceMs?: number;
+  /** How long a shell choice's resolution is reused; default `SHELL_CACHE_MS`. */
+  shellCacheMs?: number;
   /**
    * Selects a session in the window (`session.select`): the app shows it, unfolding the sessions
    * above it. Without it (run-core) `session.select` fails with `Mindal has no window`.
@@ -244,8 +246,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   /**
    * Shell choices resolved lately (`resolveChoice`), by their trimmed value: a lookup walks the
    * PATH's folders with synchronous file checks on main's event loop. Cleared when the login env
-   * is captured and at each read of `settings.yaml`; an entry is used for `SHELL_CACHE_MS`.
+   * is captured and at each read of `settings.yaml`; an entry is used for `shellCacheMs` and
+   * dropped once older (at the next lookup that misses).
    */
+  const shellCacheMs = options.shellCacheMs ?? SHELL_CACHE_MS;
   const shellCache = new Map<string, { spec: ShellSpec | null; at: number }>();
   const loginEnvReady: Promise<void> = Promise.resolve(loginEnv).then(
     (env) => {
@@ -435,7 +439,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const choiceLookup = (): ShellChoiceLookup => ({ platform, env: options.shellEnv ?? process.env, loginEnv: loginEnvValue, override: shellOverride });
   /**
    * Resolves a shell choice, with the login env's PATH when it is captured (`resolveShellChoice`):
-   * from `shellCache` when it was resolved less than `SHELL_CACHE_MS` ago, except a choice found
+   * from `shellCache` when it was resolved less than `shellCacheMs` ago, except a choice found
    * missing when `fresh` (`session.create`'s check sees a shell installed just before).
    */
   const resolveChoice = (value: string, fresh = false): ShellSpec | null => {
@@ -443,8 +447,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const now = performance.now();
     const cached = shellCache.get(key);
     let spec: ShellSpec | null;
-    if (cached && now - cached.at < SHELL_CACHE_MS && !(fresh && cached.spec === null)) spec = cached.spec;
+    if (cached && now - cached.at < shellCacheMs && !(fresh && cached.spec === null)) spec = cached.spec;
     else {
+      // Expired entries go, so the cache holds only what was resolved in the last `shellCacheMs`.
+      for (const [k, entry] of shellCache) if (now - entry.at >= shellCacheMs) shellCache.delete(k);
       spec = resolveShellChoice(value, choiceLookup());
       shellCache.set(key, { spec, at: now });
     }

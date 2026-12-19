@@ -113,7 +113,11 @@ async function changeSetting(core: Core, s: Setup, shell: string, restore = fals
 }
 
 /** Starts a core over the setup's data folder; every spawn's fake PTY in order. */
-async function launch(s: Setup, loginEnv: Env | Promise<Env> = { PATH: s.loginBin }): Promise<{ core: Core; ptys: FakePty[] }> {
+async function launch(
+  s: Setup,
+  loginEnv: Env | Promise<Env> = { PATH: s.loginBin },
+  shellCacheMs?: number,
+): Promise<{ core: Core; ptys: FakePty[] }> {
   const ptys: FakePty[] = [];
   const backend: PtyBackend = {
     spawn: (options: PtySpawnOptions) => {
@@ -133,6 +137,7 @@ async function launch(s: Setup, loginEnv: Env | Promise<Env> = { PATH: s.loginBi
     snapshotIntervalMs: 60_000,
     saveDebounceMs: 5,
     settingsDebounceMs: 5,
+    shellCacheMs,
     host: { killGraceMs: 10, readyQuietMs: 5, integratedReadyQuietMs: 5, promptSettleMs: 1 },
   });
   cores.push(core);
@@ -269,7 +274,8 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     const s = makeRoot();
     const later = join(s.shells, 'later-zsh');
     writeSettings(s, later);
-    const { core, ptys } = await launch(s);
+    // An hour: the steps below never outlast a resolution, however slow the machine.
+    const { core, ptys } = await launch(s, undefined, 3_600_000);
     // Not found: the default shell, and the miss is remembered.
     expect(spawnOf(ptys, firstSession(core)).options.file).toBe(OVERRIDE);
     executable(join(s.shells, 'later-zsh'));
@@ -278,7 +284,7 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     expect(spawnOf(ptys, own.id).options.file).toBe(later);
     const following = await create(core);
     expect(spawnOf(ptys, following.id).options.file).toBe(later);
-    // Removed: a session started within SHELL_CACHE_MS still gets the resolved path (no new PATH walk).
+    // Removed: a session started within the cache time still gets the resolved path (no new PATH walk).
     unlinkSync(later);
     const next = await create(core);
     expect(spawnOf(ptys, next.id).options.file).toBe(later);
@@ -289,6 +295,18 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     expect(spawnOf(ptys, after.id).options.file).toBe(OVERRIDE);
     await core.host.get(after.id)!.flush();
     expect(core.host.get(after.id)!.readText()[0]).toBe(`mindal: shell not found: ${later}; started the default shell`);
+  });
+
+  it('an expired resolution is looked up again', async () => {
+    const s = makeRoot();
+    const later = join(s.shells, 'later-zsh');
+    writeSettings(s, later);
+    const { core, ptys } = await launch(s, undefined, 0);
+    expect(spawnOf(ptys, firstSession(core)).options.file).toBe(OVERRIDE);
+    executable(later);
+    expect(spawnOf(ptys, (await create(core)).id).options.file).toBe(later);
+    unlinkSync(later);
+    expect(spawnOf(ptys, (await create(core)).id).options.file).toBe(OVERRIDE);
   });
 
   it('a bare name waits for the login environment and is looked up on its PATH first', async () => {
