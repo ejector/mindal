@@ -1203,8 +1203,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const found = await scopedPath(entry.scope, entry.file, new URL(url).pathname, { home });
       return 'path' in found ? found.path : null;
     },
-    openViewers: () =>
-      model.listSessions().flatMap((s) => (s.viewer ? [{ session: s.id, kind: s.viewer.kind, target: s.viewer.target }] : [])),
+    openViewers: () => model.openViewers(),
     shutdown,
   };
 }

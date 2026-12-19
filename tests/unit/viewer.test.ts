@@ -185,6 +185,12 @@ describe('on the file system', () => {
       expect(await scopedPath(scope, file, '/in.png')).toEqual({ path: join(scope, 'img', 'in.png') });
     });
 
+    it.skipIf(windows)('serves the opened file when it is a link to a file out of the scope', async () => {
+      symlinkSync(join(root, 'secret.png'), join(scope, 'opened.png'));
+      expect(await scopedPath(scope, join(scope, 'opened.png'), '/opened.png')).toEqual({ path: join(root, 'secret.png') });
+      expect(await scopedPath(scope, join(scope, 'opened.png'), '/../secret.png')).toEqual({ outside: true });
+    });
+
     it.skipIf(windows)('resolves the scope own links', async () => {
       symlinkSync(scope, join(root, 'alias'));
       const aliased = join(root, 'alias');

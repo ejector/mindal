@@ -85,10 +85,11 @@ async function isWholeFolder(realScope: string, options: ScopeOptions, platform:
 /**
  * The file a request path (`/sub/a%20b.png`, URL-encoded, relative to the scope) names, if the
  * viewer may serve it: joined under the scope, symbolic links resolved, and still the scope or
- * below it (the scope's own links resolved too). With a null scope only the opened `file` itself;
- * the same when the scope resolves to the file system's root, a drive's root or the home folder
- * (`options.home`), as a scope written through a symbolic link may. `{outside}` for anything out
- * of scope, `{missing}` for a file that does not exist.
+ * below it (the scope's own links resolved too). The opened `file` itself is always served (its
+ * resolved path), even when it is a symbolic link to a file out of the scope. With a null scope
+ * only that file; the same when the scope resolves to the file system's root, a drive's root or
+ * the home folder (`options.home`), as a scope written through a symbolic link may. `{outside}`
+ * for anything out of scope, `{missing}` for a file that does not exist.
  */
 export async function scopedPath(scope: string | null, file: string, requestPath: string, options: ScopeOptions = {}): Promise<ScopedPath> {
   const platform = options.platform ?? process.platform;
@@ -107,6 +108,14 @@ export async function scopedPath(scope: string | null, file: string, requestPath
   if (segments.some((s) => s.includes('\0'))) return { missing: true };
   const joined = p.join(base, ...segments);
   if (!isInside(p, base, joined)) return { outside: true };
+  // The opened file itself is always served, even as a symbolic link to a file out of its folder.
+  if (samePath(p, joined, file, platform)) {
+    try {
+      return { path: await realpath(joined) };
+    } catch {
+      return { missing: true };
+    }
+  }
   let realScope: string | null = null;
   if (scope !== null) {
     try {
@@ -116,14 +125,13 @@ export async function scopedPath(scope: string | null, file: string, requestPath
     }
     if (await isWholeFolder(realScope, options, platform, realpath)) realScope = null;
   }
-  if (realScope === null && !samePath(p, joined, file, platform)) return { outside: true };
+  if (realScope === null) return { outside: true };
   let real: string;
   try {
     real = await realpath(joined);
   } catch {
     return { missing: true };
   }
-  if (realScope === null) return { path: real };
   return isInside(p, realScope, real) ? { path: real } : { outside: true };
 }
 

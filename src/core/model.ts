@@ -1570,6 +1570,21 @@ export class Model {
     this.emitEvent('session.viewer', s);
   }
 
+  /**
+   * The sessions with a viewer, in sidebar order: each one's kind and target, without cloning the
+   * sessions (main asks at every navigation of a viewer frame).
+   */
+  openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }> {
+    const found: Array<{ session: SessionId; kind: ViewerKind; target: string }> = [];
+    for (const ws of this.workspaces.values()) {
+      for (const id of ws.sessions) {
+        const viewer = this.sessions.get(id)?.viewer;
+        if (viewer) found.push({ session: id, kind: viewer.kind, target: viewer.target });
+      }
+    }
+    return found;
+  }
+
   /** The app settings in use and the problems of their file. */
   getSettings(): SettingsState {
     return clone(this.settings);

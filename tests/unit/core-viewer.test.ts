@@ -1,7 +1,7 @@
 // Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
 // URL, the scheme's answers through the core, the file watcher and the theme bump. Over a core with
 // a fake PTY backend.
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -218,6 +218,27 @@ describe('tokens, frame URLs and responses', () => {
     expect((await core.viewerResponse(withJs)).status).toBe(404);
   });
 
+  it.skipIf(process.platform === 'win32')('serves the opened file when it is a symbolic link to a file out of its folder', async () => {
+    const { core, docs, session } = await setup();
+    const elsewhere = join(docs, '..', 'elsewhere');
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, 'plan.md'), '# Linked plan\n');
+    writeFileSync(join(elsewhere, 'secret.txt'), 'secret');
+    const link = join(docs, 'linked.md');
+    symlinkSync(join(elsewhere, 'plan.md'), link);
+    await core.dispatch('view.open', { session, target: link });
+    const url = core.viewerFrameUrl(session)!;
+    expect(new URL(url).pathname).toBe('/linked.md');
+    const response = await core.viewerResponse(url);
+    expect(response.status).toBe(200);
+    expect(await bodyText(response)).toContain('Linked plan');
+    expect(await core.viewerPath(url)).toBe(join(elsewhere, 'plan.md'));
+    // The link's folder stays the scope: the target's own folder is not served.
+    const token = new URL(url).hostname;
+    expect((await core.viewerResponse(`mindal-view://${token}/../elsewhere/secret.txt`)).status).not.toBe(200);
+    expect(await core.viewerPath(`mindal-view://${token}/sub/pic.png`)).toBe(join(docs, 'sub', 'pic.png'));
+  });
+
   it('maps a viewer URL back to its file path (viewerPath)', async () => {
     const { core, docs, session } = await setup();
     await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
@@ -268,6 +289,12 @@ describe('following the file', () => {
   it('stops watching when the viewer closes or its session closes', async () => {
     const { core, docs, session } = await setup();
     const file = join(docs, 'plan.md');
+    // A viewer of the same file in another session stays open: its bump shows that the file's
+    // poll saw the change (Node polls one file with one watcher for all its listeners).
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await core.dispatch('view.open', { session: other, target: file });
+    const bumps = vi.spyOn(core.model, 'bumpViewer');
+    const bumpsOf = (id: SessionId): number => bumps.mock.calls.filter(([s]) => s === id).length;
     let events = 0;
     core.model.subscribe((m) => {
       if (m.event === 'session.viewer') events++;
@@ -276,22 +303,31 @@ describe('following the file', () => {
     await core.dispatch('view.close', { session });
     expect(events).toBe(2);
     writeFileSync(file, '# Changed after the close\n');
-    await new Promise((r) => setTimeout(r, 300));
-    expect(events).toBe(2);
+    await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
+    expect(bumpsOf(session)).toBe(0);
+    expect(events).toBe(3);
 
     await core.dispatch('view.open', { session, target: file });
     await core.dispatch('session.close', { session });
-    expect(events).toBe(3);
-    writeFileSync(file, '# Changed after the session closed\n');
-    await new Promise((r) => setTimeout(r, 300));
-    expect(events).toBe(3);
+    expect(events).toBe(4);
+    writeFileSync(file, '# Changed after the session closed, longer\n');
+    await vi.waitFor(() => expect(revision(core, other)).toBe(3), { timeout: 5000 });
+    expect(bumpsOf(session)).toBe(0);
+    expect(events).toBe(5);
   });
 
   it('does not reload for a change of another file in its folder', async () => {
     const { core, docs, session } = await setup();
     await core.dispatch('view.open', { session, target: join(docs, 'report.html') });
+    // A viewer of another file, polled as often: two of its bumps after the change of notes.txt
+    // span a whole poll interval, so the report's own poll has run since that change.
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await core.dispatch('view.open', { session: other, target: join(docs, 'plan.md') });
     writeFileSync(join(docs, 'notes.txt'), 'other notes, longer');
-    await new Promise((r) => setTimeout(r, 300));
+    writeFileSync(join(docs, 'plan.md'), '# Plan, changed\n');
+    await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
+    writeFileSync(join(docs, 'plan.md'), '# Plan, changed again\n');
+    await vi.waitFor(() => expect(revision(core, other)).toBe(3), { timeout: 5000 });
     expect(revision(core, session)).toBe(1);
   });
 
