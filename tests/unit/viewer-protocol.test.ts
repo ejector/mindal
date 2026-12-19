@@ -12,6 +12,7 @@ import {
   shortcutForInput,
   VIEWER_SCHEME,
   VIEWER_SCHEME_PRIVILEGES,
+  viewerFramesOf,
   viewerNavigationAllowed,
   type InputLike,
   type OpenViewerInfo,
@@ -209,6 +210,28 @@ describe('shortcutForInput', () => {
   });
 });
 
+describe('viewerFramesOf', () => {
+  const frames = [
+    { url: `mindal-view://${TOKEN}/docs/plan.md`, name: viewerFrameName('s_d') },
+    { url: 'http://127.0.0.1:3000/a', name: viewerFrameName('s_a') },
+    { url: 'http://127.0.0.1:3000/renamed', name: 'renamed' },
+    { url: 'http://127.0.0.1:3000/b', name: viewerFrameName('s_other') },
+  ];
+
+  it("finds a file viewer's frames by its token", () => {
+    expect(viewerFramesOf({ session: 's_d', kind: 'markdown', target: '/docs/plan.md', token: TOKEN }, frames)).toEqual([frames[0]]);
+    expect(viewerFramesOf({ session: 's_d', kind: 'markdown', target: '/docs/plan.md', token: 'other' }, frames)).toEqual([]);
+    expect(viewerFramesOf({ session: 's_d', kind: 'html', target: '/docs/r.html', token: null }, frames)).toEqual([]);
+  });
+
+  it("finds a URL viewer's frame by its name, else the frames of its origin no viewer's name marks", () => {
+    expect(viewerFramesOf({ session: 's_a', kind: 'url', target: 'http://127.0.0.1:3000/', token: null }, frames)).toEqual([frames[1]]);
+    // Its frame renamed by its page: the unmarked frame of the origin, never another viewer's.
+    expect(viewerFramesOf({ session: 's_b', kind: 'url', target: 'http://127.0.0.1:3000/', token: null }, frames)).toEqual([frames[2]]);
+    expect(viewerFramesOf({ session: 's_c', kind: 'url', target: 'http://127.0.0.1:4000/', token: null }, frames)).toEqual([]);
+  });
+});
+
 describe('failedViewerSessions', () => {
   const viewers = [
     { session: 's_a', kind: 'url' as const, target: 'http://127.0.0.1:3000/' },
@@ -217,20 +240,34 @@ describe('failedViewerSessions', () => {
     { session: 's_d', kind: 'markdown' as const, target: '/home/me/plan.md' },
   ];
   const byToken = (url: string): string | null => (url.startsWith('mindal-view://abc/') ? 's_d' : null);
+  const frame = (name: string, url = 'about:blank') => ({ url, name });
 
   it("finds a file viewer's session by the token in the URL", () => {
-    expect(failedViewerSessions('mindal-view://abc/home/me/plan.md', '', viewers, byToken)).toEqual(['s_d']);
-    expect(failedViewerSessions('mindal-view://other/home/me/plan.md', '', viewers, byToken)).toEqual([]);
+    const failing = frame('');
+    expect(failedViewerSessions('mindal-view://abc/home/me/plan.md', failing, [failing], viewers, byToken)).toEqual(['s_d']);
+    expect(failedViewerSessions('mindal-view://other/home/me/plan.md', failing, [failing], viewers, byToken)).toEqual([]);
   });
 
-  it("finds a URL viewer's session by its frame's name, else every URL viewer of the origin", () => {
-    expect(failedViewerSessions('http://127.0.0.1:3000/', viewerFrameName('s_b'), viewers, byToken)).toEqual(['s_b']);
-    expect(failedViewerSessions('http://127.0.0.1:3000/x', 'renamed', viewers, byToken)).toEqual(['s_a', 's_b']);
+  it("finds a URL viewer's session by its frame's name", () => {
+    const failing = frame(viewerFrameName('s_b'));
+    const a = frame(viewerFrameName('s_a'), 'http://127.0.0.1:3000/');
+    expect(failedViewerSessions('http://127.0.0.1:3000/', failing, [a, failing], viewers, byToken)).toEqual(['s_b']);
     // A name of a session whose viewer shows another origin does not count.
-    expect(failedViewerSessions('http://127.0.0.1:3000/', viewerFrameName('s_c'), viewers, byToken)).toEqual(['s_a', 's_b']);
-    expect(failedViewerSessions('http://127.0.0.1:5000/', viewerFrameName('s_a'), viewers, byToken)).toEqual([]);
-    expect(failedViewerSessions('ftp://127.0.0.1/', '', viewers, byToken)).toEqual([]);
-    expect(failedViewerSessions('not a url', '', viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('http://127.0.0.1:5000/', frame(viewerFrameName('s_a')), [], viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('ftp://127.0.0.1/', failing, [failing], viewers, byToken)).toEqual([]);
+    expect(failedViewerSessions('not a url', failing, [failing], viewers, byToken)).toEqual([]);
+  });
+
+  it('gives a renamed frame\'s failure only to the viewers of its origin whose own named frame is not shown', () => {
+    // s_a's healthy page has its own named frame: only s_b, whose frame was renamed, gets the failure.
+    const failing = frame('renamed', 'http://127.0.0.1:3000/x');
+    const a = frame(viewerFrameName('s_a'), 'http://127.0.0.1:3000/');
+    expect(failedViewerSessions('http://127.0.0.1:3000/x', failing, [a, failing], viewers, byToken)).toEqual(['s_b']);
+    // A frame carrying the name of a viewer of another origin is no frame of this origin's viewers.
+    const c = frame(viewerFrameName('s_c'), 'about:blank');
+    expect(failedViewerSessions('http://127.0.0.1:3000/', c, [a, c], viewers, byToken)).toEqual([]);
+    // Neither has a frame of its own name: both (the failing frame cannot be told apart).
+    expect(failedViewerSessions('http://127.0.0.1:3000/x', failing, [failing], viewers, byToken)).toEqual(['s_a', 's_b']);
   });
 });
 

@@ -10,7 +10,7 @@
 // viewer takes the keyboard focus wherever the pane's terminal would (`focus()`).
 import type { SessionId, Viewer } from '../core/types';
 import { viewerFrameName } from '../preload/messages';
-import { failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from './viewer';
+import { failureBelongs, failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from './viewer';
 
 /** What the strip's buttons ask of the window. */
 export interface ViewerActions {
@@ -130,8 +130,12 @@ export class ViewerView {
     this.frame.src = url;
   }
 
-  /** The page could not be loaded: Mindal's error panel over the frame, until the next load. */
+  /**
+   * The page could not be loaded: Mindal's error panel over the frame, until the next load. A
+   * failure of an earlier target (the frame was replaced meanwhile) is ignored (`failureBelongs`).
+   */
   showFailure(failure: { url: string; error: string }): void {
+    if (!failureBelongs(this.viewer, this.frame.getAttribute('src'), failure.url)) return;
     const { title, detail } = failureText(failure);
     const heading = document.createElement('div');
     heading.className = 'viewer-failure-title';

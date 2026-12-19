@@ -49,8 +49,14 @@ the keyboard focus (`Pane.focus()`: the viewer's frame when the pane has one; th
 split state from `app.splitShown`; Close Session closes the focused pane's viewer), the user's
 clicks for opening web links counted by `before-mouse-event` (a viewer's frame is out of process:
 `input-event` never sees its clicks), `VIEWER_CHANNEL` (a local `target="_blank"` link shown in its
-viewer, a failed load shown as Mindal's error panel), the reload that keeps the scroll position
-(`app.reloadViewer`) and Open in Browser (`app.openViewer`). The README, the skill and the rest of
+viewer, a failed load shown as Mindal's error panel for the viewers whose frame it is,
+`failedViewerSessions`, and only while it is the viewer's current page, `failureBelongs`), the
+reload that keeps the scroll position (`app.reloadViewer`: Chromium restores none for a file
+page's opaque origin, so `viewer-scroll.ts` reads it before the reload and sets it after the load
+through `webContents.debugger`, in an isolated world of the frame's target), the frames of a
+session's viewer found by one matcher (`viewerFramesOf`) and Open in Browser (`app.openViewer`:
+a linked file by its address only when it is a regular markdown or HTML file, else the opened
+file). The README, the skill and the rest of
 this file describe it with the viewer's last task.
 
 ## Processes
@@ -110,7 +116,7 @@ this file describe it with the viewer's last task.
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
-| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
+| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts`, `src/main/viewer-scroll.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), a file viewer's scroll position kept over its reload (`viewer-scroll.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item; its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table and its key matcher (`commandFor`) shared by main and the window | **implemented** |
 | Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |

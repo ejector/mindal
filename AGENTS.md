@@ -196,10 +196,16 @@ src/
                         resources.ts (paths of the icons in `resources/`),
                         viewer-protocol.ts (the viewer scheme's privileges, the viewer
                         frames' navigation/redirect/popup rules, `ExternalOpens`,
-                        shortcutForInput; no Electron values)
+                        shortcutForInput, which frames show a session's viewer
+                        (`viewerFramesOf`), whose viewer a failed load belongs to
+                        (`failedViewerSessions`); no Electron values), viewer-scroll.ts
+                        (a file viewer's scroll position kept over its reload: read and set
+                        through `webContents.debugger` in an isolated world of the frame's
+                        target, `FrameScroll`, `reloadKeepingScroll`; no Electron values)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
-                        messages.ts the IPC channels and payloads, the title bar's constants
-                        and the `PageMenu` types, commands.ts the menu commands, the
+                        messages.ts the IPC channels and payloads (`VIEWER_CHANNEL`,
+                        `viewerMessage`, a viewer frame's name `viewerFrameName`), the title
+                        bar's constants and the `PageMenu` types, commands.ts the menu commands, the
                         per-OS shortcut table and the key matcher `commandFor` (shared
                         with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
@@ -481,7 +487,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Viewer E2E (`tests/e2e/viewer.spec.ts`): pages written into a temp folder of the test's own and
   opened with `mindal view open` through the app's shim (`mindal()`'s `cwd` for a relative path);
   `viewerState(window, session)` reads `mindalDebug.viewer` (shown, the strip's name, the frame's
-  `src` and `sandbox`), `knownViewer(window, session)` reads `mindalDebug.knownViewer` (the
+  `src` and `sandbox`, the error panel's text as `failure`, whether the keyboard focus is in it as
+  `focused`), `knownViewer(window, session)` reads `mindalDebug.knownViewer` (the
   viewer in the window's state, also for a session it has not opened: wait for it before checking
   what a `session.viewer` event did), `viewerFrame(window, session)` is a frame locator for the
   page; probes run in the frame through Playwright's `Frame.evaluate` (also in a frame without
@@ -490,7 +497,18 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   folder is a plain `../…` (the viewer URL's path is the file's absolute path) or `..%2F…` (the
   scope check decodes it); a same-named file inside the folder proves the link never lands
   there. On macOS the file system ignores case: never put `readme.md` and `README.md` in one
-  folder.
+  folder. The app's shortcuts inside a viewer's frame are keys sent from main
+  (`webContents.sendInputEvent` through `app.evaluate`), which reach `before-input-event` as the
+  OS's keys do; whether main sees a viewer frame focused is `webContents.focusedFrame` read through
+  `app.evaluate`. Web links and Open in Browser are checked with `shell.openExternal` replaced in
+  main through `app.evaluate` (it records the URLs). A link opens in the browser only within
+  `EXTERNAL_OPEN_WINDOW_MS` (1 s) of the user's input, so a test that needs an input to have
+  expired waits 1.5 s first. A check that typed keys never reached the covered terminal types a
+  command into the terminal afterwards and waits for its echo before reading (keys reach the PTY in
+  order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
+  (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
+  with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
+  spaces and non-ASCII characters check the viewer URL's encoding.
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must

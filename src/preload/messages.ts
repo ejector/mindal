@@ -159,13 +159,20 @@ export const VIEWER_CHANNEL = 'mindal:viewer';
  */
 export type ViewerMessage = { session: SessionId; url: string } | { session: SessionId; failed: { url: string; error: string } };
 
+const VIEWER_FRAME_PREFIX = 'mindal-viewer:';
+
 /**
  * A viewer frame's `name`: its session's ID (no secret: `session list` shows it). Main reads it
  * back (`WebFrameMain.name`) to tell which session a URL viewer's frame belongs to; a page's own
  * script may rename its frame, and main then goes by the frame's origin.
  */
 export function viewerFrameName(session: SessionId): string {
-  return `mindal-viewer:${session}`;
+  return `${VIEWER_FRAME_PREFIX}${session}`;
+}
+
+/** Whether a frame's name is a viewer frame's (`viewerFrameName` of some session). */
+export function isViewerFrameName(name: string): boolean {
+  return name.startsWith(VIEWER_FRAME_PREFIX);
 }
 
 /** A `ViewerMessage` from untrusted data (IPC), or null when it is not one. */

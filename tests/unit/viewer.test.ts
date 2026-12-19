@@ -12,6 +12,7 @@ import {
   looksLikeText,
   MAX_MARKDOWN_BYTES,
   requestedFile,
+  sameViewerPage,
   scopedPath,
   viewerCsp,
   viewerFileUrl,
@@ -166,6 +167,21 @@ describe('viewerFileUrl and viewerUrlToken', () => {
     expect(viewerUrlToken('mindal-view://abc123/x/y.png')).toBe('abc123');
     expect(viewerUrlToken('https://abc123/x')).toBeNull();
     expect(viewerUrlToken('not a url')).toBeNull();
+  });
+
+  it('tells the same page however its path is encoded, its query and fragment aside (sameViewerPage)', () => {
+    const url = viewerFileUrl('t0k', '/p/my notes ü/long report (1).md', 'linux');
+    expect(sameViewerPage(url, url)).toBe(true);
+    expect(sameViewerPage(`${url}?r=3#top`, url)).toBe(true);
+    expect(sameViewerPage('mindal-view://t0k/p/my%20notes%20%C3%BC/long%20report%20%281%29.md', url)).toBe(true);
+    expect(sameViewerPage('mindal-view://t0k/p/my notes ü/long report (1).md', url)).toBe(true);
+    expect(sameViewerPage('mindal-view://t0k/%70/my%20notes%20%C3%BC/long%20report%20(1).md', url)).toBe(true);
+    expect(sameViewerPage(viewerFileUrl('t0k', 'C:\\p q\\r.html', 'win32'), 'mindal-view://t0k/C:/p%20q/r.html')).toBe(true);
+    // Another file, another token, not a viewer URL.
+    expect(sameViewerPage(viewerFileUrl('t0k', '/p/other.md', 'linux'), url)).toBe(false);
+    expect(sameViewerPage(url.replace('t0k', 'other'), url)).toBe(false);
+    expect(sameViewerPage('https://t0k/p/a.md', 'https://t0k/p/a.md')).toBe(false);
+    expect(sameViewerPage('not a url', url)).toBe(false);
   });
 });
 

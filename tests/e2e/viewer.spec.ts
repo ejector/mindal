@@ -76,6 +76,12 @@ function writeFiles(dir: string, files: Record<string, string>): void {
   }
 }
 
+/** Replaces a file at once (a temp file renamed over it): a watcher never sees it half written. */
+function replaceFile(path: string, text: string): void {
+  writeFileSync(`${path}.tmp`, text);
+  renameSync(`${path}.tmp`, path);
+}
+
 /** A PNG picture (the app's icon) at `path`. */
 function picture(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -505,8 +511,6 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   // Tab through the page several times, then type.
   for (let n = 0; n < 6; n++) await window.keyboard.press('Tab');
   await window.keyboard.type('zztabbed');
-  await window.waitForTimeout(300);
-  expect(await terminalText(window, id)).not.toMatch(/zz/);
 
   // Next Session from inside the frame selects the next session, as from the terminal.
   await sendKey(app, NEXT_SESSION);
@@ -525,8 +529,6 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   await expect.poll(() => selectedSession(window)).toBe(id);
   await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
   await window.keyboard.type('zznext');
-  await window.waitForTimeout(300);
-  expect(await terminalText(window, id)).not.toMatch(/zz/);
 
   // The focused sidebar's arrow keys move past it, the sidebar keeping the keyboard.
   await workspaceGroup(window, 'default').locator('.workspace-row').click();
@@ -547,6 +549,8 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   await expect.poll(() => viewerState(window, id)).toBeNull();
   await expect.poll(() => terminalFocused(window, id)).toBe(true);
   expect((await mindalJson<Session[]>(dataDir, ['session', 'list'])).map((s) => s.id)).toContain(id);
+  // Text typed into the terminal reaches it in order: once this echo shows, any `zz` typed above
+  // while the viewer had the keyboard would show before it.
   await typeCommand(launched, 'echo typed-after-close');
   await expectTerminalText(window, id, /typed-after-close\n[^\n]*typed-after-close/);
   expect(await terminalText(window, id)).not.toMatch(/zz/);
@@ -676,16 +680,20 @@ test('follows its file: a rewrite and a rename over it update it; after a link, 
   // After a link to another page, a change of the opened file brings it back.
   await page.locator('a', { hasText: 'the other page' }).click();
   await expect(page.locator('h1')).toHaveText('Other');
-  writeFileSync(join(dir, 'other.md'), '# Other, changed\n');
-  await window.waitForTimeout(1500);
-  await expect(page.locator('h1')).toHaveText('Other'); // a linked page's change reloads nothing
-  writeFileSync(join(dir, 'live.md'), '# Fourth\n\nSee [the other page](other.md).\n');
+  const revision = (await knownViewer(window, id))!.revision;
+  replaceFile(join(dir, 'other.md'), '# Other, changed\n');
+  replaceFile(join(dir, 'live.md'), '# Fourth\n\nSee [the other page](other.md).\n');
   await expect(page.locator('h1')).toHaveText('Fourth', { timeout: 5000 });
+  // One more change of the opened file: by the time it shows, the watchers have polled past the
+  // linked page's change, which bumped no revision (each change of the opened file bumps one).
+  replaceFile(join(dir, 'live.md'), '# Fifth\n\nSee [the other page](other.md).\n');
+  await expect(page.locator('h1')).toHaveText('Fifth', { timeout: 5000 });
+  expect((await knownViewer(window, id))!.revision).toBe(revision + 2);
   // And a click on the strip's name.
   await page.locator('a', { hasText: 'the other page' }).click();
   await expect(page.locator('h1')).toHaveText('Other, changed');
   await window.locator(`.pane[data-session="${id}"] .viewer-name`).click();
-  await expect(page.locator('h1')).toHaveText('Fourth');
+  await expect(page.locator('h1')).toHaveText('Fifth');
   await expect(window.locator(`.pane[data-session="${id}"] .viewer`)).toHaveCount(1);
 });
 
@@ -755,4 +763,58 @@ test('copies the text selected in the viewer', async () => {
   } finally {
     await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
   }
+});
+
+/** A long page: a heading over 200 paragraphs, as markdown or HTML. */
+function longPage(kind: 'md' | 'html', title: string): string {
+  const paragraphs = Array.from({ length: 200 }, (_, i) => `Paragraph ${i} of a long report.`);
+  if (kind === 'md') return [`# ${title}`, ...paragraphs].join('\n\n') + '\n';
+  return `<!doctype html><title>${title}</title><h1>${title}</h1>` + paragraphs.map((p) => `<p>${p}</p>`).join('\n');
+}
+
+/** The scroll position of a session's viewer page (read by Playwright, which runs in a frame without scripts too). */
+async function scrollOf(page: Page, session: string): Promise<number> {
+  return (await frameOf(page, session)).evaluate(() => window.scrollY);
+}
+
+test('keeps the scroll position when its file changes: markdown rewritten, HTML renamed over, with and without --js', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const dir = join(folder(), 'my notes ü');
+  mkdirSync(dir, { recursive: true });
+  const cases = [
+    { name: 'long report ü.md', kind: 'md' as const, js: [] as string[], rename: false },
+    { name: 'long page é ü.html', kind: 'html' as const, js: [] as string[], rename: true },
+    { name: 'long page é ü.html', kind: 'html' as const, js: ['--js'], rename: true },
+  ];
+  for (const { name, kind, js, rename } of cases) {
+    writeFiles(dir, { [name]: longPage(kind, 'First') });
+    await viewOpen(dataDir, id, join(dir, name), js);
+    await expectViewerShown(window, id, name);
+    await expect.poll(async () => (await viewerState(window, id))?.sandbox).toBe(js.length > 0 ? 'allow-popups allow-scripts' : 'allow-popups');
+    const page = viewerFrame(window, id);
+    await expect(page.locator('h1')).toHaveText('First');
+    // Scrolled down by the wheel, as the user scrolls.
+    const box = (await window.locator(`.pane[data-session="${id}"] .viewer-frame`).boundingBox())!;
+    await window.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await window.mouse.wheel(0, 1500);
+    await expect.poll(() => scrollOf(window, id)).toBeGreaterThan(1000);
+    const before = await scrollOf(window, id);
+    const src = (await viewerState(window, id))!.src!;
+    // The agent rewrites the file, in place or by a temp file renamed over it.
+    if (rename) {
+      writeFileSync(join(dir, `${name}.tmp`), longPage(kind, 'Second'));
+      renameSync(join(dir, `${name}.tmp`), join(dir, name));
+    } else {
+      writeFileSync(join(dir, name), longPage(kind, 'Second'));
+    }
+    await expect(page.locator('h1')).toHaveText('Second', { timeout: 5000 });
+    // Main reloaded the frame (the window never set a new `src`), and the page is back where it was.
+    await expect.poll(() => scrollOf(window, id)).toBeGreaterThan(before - 5);
+    expect(await scrollOf(window, id)).toBeLessThan(before + 5);
+    expect((await viewerState(window, id))?.src).toBe(src);
+    expect(src).not.toContain('?r=');
+  }
+  await screenshot(window, 'viewer-scroll-kept');
 });

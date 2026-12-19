@@ -2,7 +2,7 @@
 // frame's sandbox per kind and what a change of the session's viewer does to its frame.
 import { describe, expect, it } from 'vitest';
 import type { Viewer } from '../../src/core/types';
-import { failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
+import { failureBelongs, failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
 
 const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, ...extra });
 
@@ -78,5 +78,25 @@ describe('failureText', () => {
       detail: 'ERR_CONNECTION_REFUSED',
     });
     expect(failureText({ url: 'http://x/', error: '' }).detail).toBe('The page did not load.');
+  });
+});
+
+describe('failureBelongs', () => {
+  it("takes a URL viewer's failure on its target's origin only", () => {
+    const url = viewer({ kind: 'url', target: 'http://127.0.0.1:3000/' });
+    expect(failureBelongs(url, 'http://127.0.0.1:3000/', 'http://127.0.0.1:3000/x')).toBe(true);
+    // An earlier target's failure, on its way while the frame was replaced.
+    expect(failureBelongs(url, 'http://127.0.0.1:3000/', 'http://127.0.0.1:1/')).toBe(false);
+    expect(failureBelongs(url, null, 'not a url')).toBe(false);
+  });
+
+  it("takes a file viewer's failure with its frame's token only", () => {
+    const file = viewer();
+    const src = 'mindal-view://abc123/home/me/work/plan.md';
+    expect(failureBelongs(file, src, 'mindal-view://abc123/home/me/work/other.md')).toBe(true);
+    expect(failureBelongs(file, `${src}?r=2`, src)).toBe(true);
+    expect(failureBelongs(file, src, 'mindal-view://old456/home/me/work/plan.md')).toBe(false);
+    expect(failureBelongs(file, src, 'http://abc123/home/me/work/plan.md')).toBe(false);
+    expect(failureBelongs(file, null, src)).toBe(false);
   });
 });

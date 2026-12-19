@@ -59,3 +59,30 @@ export function revisionUrl(url: string, revision: number): string {
 export function failureText(failure: { url: string; error: string }): { title: string; detail: string } {
   return { title: `Could not show ${failure.url}`, detail: failure.error === '' ? 'The page did not load.' : failure.error };
 }
+
+/** A URL's origin and host, or null when it does not parse. */
+function parts(url: string): { protocol: string; origin: string; host: string } | null {
+  try {
+    const parsed = new URL(url);
+    return { protocol: parsed.protocol, origin: parsed.origin, host: parsed.host };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a failed load (main's `did-fail-load` message) belongs to the page the viewer loads now:
+ * a URL viewer's when the failed URL has its target's origin; a file viewer's when the failed URL
+ * has the token (the host) of the frame's `src`. A failure for an earlier target, still on its way
+ * when the frame was replaced, is ignored.
+ */
+export function failureBelongs(viewer: Viewer, frameSrc: string | null, failedUrl: string): boolean {
+  const failed = parts(failedUrl);
+  if (failed === null) return false;
+  if (viewer.kind === 'url') {
+    const target = parts(viewer.target);
+    return target !== null && target.origin === failed.origin;
+  }
+  const shown = frameSrc === null ? null : parts(frameSrc);
+  return shown !== null && shown.host !== '' && shown.protocol === failed.protocol && shown.host === failed.host;
+}

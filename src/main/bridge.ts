@@ -38,6 +38,7 @@
 //   it is dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never
 //   throttled.
 import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Core } from '../core/core';
@@ -54,7 +55,8 @@ import {
   type WorkspaceId,
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
-import { viewerUrlToken } from '../core/viewer';
+import { sameViewerPage, viewerUrlToken } from '../core/viewer';
+import { viewerKind } from '../core/viewer-target';
 import type { ViewState } from './attention';
 import {
   closeHelpersQuestion,
@@ -66,13 +68,13 @@ import {
 import {
   FOCUS_REPORTS,
   UNLOCK_KEY,
-  viewerFrameName,
   type OutputMessage,
   type PageMenu,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
+import { isWebUrl, viewerFramesOf, type ViewerFrameLike } from './viewer-protocol';
 
 /** Output is flushed to the window at most this often. */
 export const OUTPUT_FLUSH_MS = 16;
@@ -217,29 +219,13 @@ export function workspaceNameFor(folder: string): string {
 /** The link schemes Open in Browser (`app.openViewer`) opens: a file by its own address, or a web page. */
 const VIEWER_BROWSER_SCHEMES = new Set(['file:', 'http:', 'https:']);
 
-/** One of the window's viewer frames as main sees it (`WebFrameMain`). */
-export interface ViewerFrameHandle {
-  /** The URL the frame shows now. */
-  url: string;
-  /** The frame's name (the window sets `viewerFrameName(session)`; a page's script may change it). */
-  name: string;
-  /** Loads the frame's page again (Chromium keeps its scroll position); false when it could not. */
-  reload(): boolean;
-}
-
-/** A URL without its query and fragment (a viewer URL with `?r=<revision>` is the same page). */
-function withoutQuery(url: string): string {
-  return url.replace(/[?#].*$/s, '');
-}
-
-/** A URL's origin, or null. */
-function originOf(url: string): string | null {
-  try {
-    const origin = new URL(url).origin;
-    return origin === 'null' ? null : origin;
-  } catch {
-    return null;
-  }
+/** One of the window's viewer frames as main sees it (`WebFrameMain`): its URL and name. */
+export interface ViewerFrameHandle extends ViewerFrameLike {
+  /**
+   * Loads the frame's page again, its scroll position kept (`viewer-scroll.ts`); false when it
+   * could not.
+   */
+  reload(): Promise<boolean>;
 }
 
 /** The answer of `app.viewerFrame`: the URL the session's viewer frame loads, null without a viewer. */
@@ -263,6 +249,21 @@ interface OpenQuestion {
 function detach(a: Attachment): void {
   a.unsubscribe();
   for (const cancel of [...a.cancels]) cancel();
+}
+
+/**
+ * Whether Open in Browser may open a local file by its address: a regular file (symbolic links
+ * resolved: `path` is the real path) whose name is a markdown or HTML file's (`viewerKind`). Never
+ * a folder (an `.app` bundle), a script or a program, which the system would run.
+ */
+async function browserPage(path: string): Promise<boolean> {
+  const kind = viewerKind(path);
+  if (kind !== 'html' && kind !== 'markdown') return false;
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 export class WindowBridge {
@@ -454,48 +455,37 @@ export class WindowBridge {
     return { url: this.core.viewerFrameUrl(session.id) };
   }
 
-  /**
-   * The window's frames that show a session's viewer: a file viewer's by the token in their URL
-   * (any page of its scope); a URL viewer's by their name (`viewerFrameName`), else by its target's
-   * origin (a page's script renamed its frame).
-   */
+  /** The window's frames that show a session's viewer (`viewerFramesOf`). */
   private framesOf(session: Session): ViewerFrameHandle[] {
     const viewer = session.viewer;
     if (!viewer) return [];
-    const frames = this.options.viewerFrames?.() ?? [];
-    if (viewer.kind !== 'url') {
-      const token = viewerUrlToken(this.core.viewerFrameUrl(session.id) ?? '');
-      return token === null ? [] : frames.filter((frame) => viewerUrlToken(frame.url) === token);
-    }
-    const named = frames.filter((frame) => frame.name === viewerFrameName(session.id));
-    if (named.length > 0) return named;
-    const origin = originOf(viewer.target);
-    return origin === null ? [] : frames.filter((frame) => originOf(frame.url) === origin);
+    const token = viewer.kind === 'url' ? null : viewerUrlToken(this.core.viewerFrameUrl(session.id) ?? '');
+    return viewerFramesOf({ session: session.id, kind: viewer.kind, target: viewer.target, token }, this.options.viewerFrames?.() ?? []);
   }
 
   /**
    * A file viewer's file changed (a revision bump): its frame is reloaded when it shows the opened
-   * file (Chromium keeps the scroll position), `{reloaded: true}`. `{reloaded: false}` when it shows
-   * another page (after a link), nothing yet, or the viewer is a URL viewer: the window then loads
-   * the opened page itself.
+   * file (`sameViewerPage`, also with the window's `?r=` query), its scroll position kept,
+   * `{reloaded: true}`. `{reloaded: false}` when it shows another page (after a link), nothing yet,
+   * or the viewer is a URL viewer: the window then loads the opened page itself.
    */
-  private reloadViewer(params: Params): { reloaded: boolean } {
+  private async reloadViewer(params: Params): Promise<{ reloaded: boolean }> {
     const session = this.core.model.resolveSession(params);
     if (!session.viewer || session.viewer.kind === 'url') return { reloaded: false };
     const opened = this.core.viewerFrameUrl(session.id);
     if (opened === null) return { reloaded: false };
-    let reloaded = false;
-    for (const frame of this.framesOf(session)) {
-      if (withoutQuery(frame.url) === opened && frame.reload()) reloaded = true;
-    }
-    return { reloaded };
+    const frames = this.framesOf(session).filter((frame) => sameViewerPage(frame.url, opened));
+    const reloads = await Promise.all(frames.map((frame) => frame.reload().catch(() => false)));
+    return { reloaded: reloads.includes(true) };
   }
 
   /**
    * Open in Browser: the page the session's viewer shows now, in the default browser. A file by
-   * its own `file://` address (never a viewer URL, which stops working when the viewer closes), a
-   * web page by its current address; the opened file or URL when the frame shows nothing yet or a
-   * helper page (a file outside the scope, a missing file).
+   * its own `file://` address (never a viewer URL, which stops working when the viewer closes) when
+   * it is a page the viewer opens itself (`browserPage`), a web page by its current address; the
+   * opened file or URL when the frame shows nothing yet, a helper page (a file outside the scope, a
+   * missing file) or any other file (a linked script, an app bundle, a folder: opening those by
+   * their address would run them).
    */
   private async openViewer(params: Params): Promise<{ ok: true }> {
     const session = this.core.model.resolveSession(params);
@@ -505,8 +495,8 @@ export class WindowBridge {
     let url: string | null = null;
     if (viewerUrlToken(current) !== null) {
       const path = await this.core.viewerPath(current);
-      if (path !== null) url = pathToFileURL(path).href;
-    } else if (/^https?:/i.test(current)) {
+      if (path !== null && (await browserPage(path))) url = pathToFileURL(path).href;
+    } else if (isWebUrl(current)) {
       url = current;
     }
     url ??= viewer.kind === 'url' ? viewer.target : pathToFileURL(viewer.target).href;

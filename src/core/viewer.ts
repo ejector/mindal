@@ -191,6 +191,40 @@ export function viewerUrlToken(url: string): string | null {
   }
 }
 
+/** A viewer URL's path with each part decoded (a part that does not decode is kept as it is). */
+function decodedPath(pathname: string): string {
+  return pathname
+    .split('/')
+    .filter((s) => s !== '')
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    })
+    .join('/');
+}
+
+/**
+ * Whether two viewer URLs name the same page: the same token and the same file, their paths
+ * compared decoded (however each was percent-encoded), query and fragment ignored (the window's
+ * `?r=<revision>`). False for anything that is not a viewer URL.
+ */
+export function sameViewerPage(a: string, b: string): boolean {
+  let x: URL;
+  let y: URL;
+  try {
+    x = new URL(a);
+    y = new URL(b);
+  } catch {
+    return false;
+  }
+  if (x.protocol !== `${VIEWER_SCHEME}:` || y.protocol !== `${VIEWER_SCHEME}:`) return false;
+  if (x.hostname === '' || x.hostname !== y.hostname) return false;
+  return decodedPath(x.pathname) === decodedPath(y.pathname);
+}
+
 /** An open viewer as the scheme serves it: its token, opened file, scope and whether scripts run. */
 export interface ViewerEntry {
   token: string;

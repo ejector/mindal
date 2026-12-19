@@ -1,12 +1,14 @@
 // The window's rules for viewer frames (`mindal view open`): the sandboxed iframes the page lays
 // over a session's terminal. The viewer's scheme and its privileges, which navigations a viewer
-// frame may make, when a web link it was refused opens in the default browser instead, and which
-// keys the app takes while a viewer frame has the keyboard focus. `index.ts` registers the scheme,
-// `window.ts` applies the rules. No Electron values here (unit-tested).
-import { VIEWER_SCHEME } from '../core/viewer';
+// frame may make, when a web link it was refused opens in the default browser instead, which keys
+// the app takes while a viewer frame has the keyboard focus, which of the window's frames show a
+// session's viewer (`viewerFramesOf`) and whose viewer a failed load belongs to. `index.ts`
+// registers the scheme, `window.ts` applies the rules, `bridge.ts` finds a viewer's frames. No
+// Electron values here (unit-tested).
+import { VIEWER_SCHEME, viewerUrlToken } from '../core/viewer';
 import type { ViewerKind } from '../core/types';
 import { commandFor, type AppCommand, type KeyLike } from '../preload/commands';
-import { viewerFrameName } from '../preload/messages';
+import { isViewerFrameName, viewerFrameName } from '../preload/messages';
 
 export { VIEWER_SCHEME };
 
@@ -45,6 +47,18 @@ function parse(url: string): URL | null {
 
 function isWeb(url: URL): boolean {
   return url.protocol === 'http:' || url.protocol === 'https:';
+}
+
+/** Whether `url` is an `http(s)` URL. */
+export function isWebUrl(url: string): boolean {
+  const parsed = parse(url);
+  return parsed !== null && isWeb(parsed);
+}
+
+/** The origin of an `http(s)` URL, or null for anything else. */
+export function webOrigin(url: string): string | null {
+  const parsed = parse(url);
+  return parsed !== null && isWeb(parsed) ? parsed.origin : null;
 }
 
 /** How a sub-frame of the window that is about to navigate stands (`viewerNavigationAllowed`). */
@@ -154,15 +168,46 @@ export function shortcutForInput(input: InputLike, platform: string, splitShown:
   return commandFor(key, platform, splitShown);
 }
 
+/** One of the window's viewer frames (the app page's child frames) as the matcher reads it. */
+export interface ViewerFrameLike {
+  /** The URL the frame shows now. */
+  url: string;
+  /** The frame's name (the window sets `viewerFrameName(session)`; a page's script may change it). */
+  name: string;
+}
+
+/** An open viewer as `viewerFramesOf` reads it: a file viewer's token is its URL's host. */
+export interface FramedViewer extends OpenSessionViewer {
+  /** A file viewer's token (`viewerUrlToken` of the URL main gave its frame), null for a URL viewer. */
+  token: string | null;
+}
+
+/**
+ * The frames among `frames` that show a session's viewer: a file viewer's by the token in their
+ * URL (any page of its scope); a URL viewer's by their name (`viewerFrameName`), else, when no frame
+ * carries that name (a page's script renamed it), the frames on its target's origin that carry no
+ * viewer frame's name (another session's frame is never this one's).
+ */
+export function viewerFramesOf<F extends ViewerFrameLike>(viewer: FramedViewer, frames: readonly F[]): F[] {
+  if (viewer.kind !== 'url') return viewer.token === null ? [] : frames.filter((frame) => viewerUrlToken(frame.url) === viewer.token);
+  const name = viewerFrameName(viewer.session);
+  const named = frames.filter((frame) => frame.name === name);
+  if (named.length > 0) return named;
+  const origin = webOrigin(viewer.target);
+  return origin === null ? [] : frames.filter((frame) => !isViewerFrameName(frame.name) && webOrigin(frame.url) === origin);
+}
+
 /**
  * The sessions whose viewer a failed load of a viewer frame (`did-fail-load`) belongs to: a file
- * viewer's by the token in the URL (`viewerSession`); a URL viewer's by the frame's name
- * (`viewerFrameName`), else every open URL viewer whose target has the URL's origin (a page's
- * script renamed its frame).
+ * viewer's by the token in the URL (`viewerSession`); a URL viewer's when its target has the URL's
+ * origin and the failing frame is one of its frames (`viewerFramesOf`, the failing frame taken as
+ * showing `url`). `frames` are the window's viewer frames, `failing` among them (by identity) or
+ * not: a viewer whose own named frame is another, healthy one never gets the failure.
  */
-export function failedViewerSessions(
+export function failedViewerSessions<F extends ViewerFrameLike>(
   url: string,
-  frameName: string,
+  failing: F,
+  frames: readonly F[],
   viewers: readonly OpenSessionViewer[],
   viewerSession: (url: string) => string | null,
 ): string[] {
@@ -173,7 +218,11 @@ export function failedViewerSessions(
     return session === null ? [] : [session];
   }
   if (!isWeb(parsed)) return [];
-  const candidates = viewers.filter((viewer) => viewer.kind === 'url' && parse(viewer.target)?.origin === parsed.origin).map((viewer) => viewer.session);
-  const named = candidates.find((session) => viewerFrameName(session) === frameName);
-  return named !== undefined ? [named] : candidates;
+  // The failing frame as showing the failed URL (it may still show `about:blank` or an error page).
+  const shown: ViewerFrameLike = { url, name: failing.name };
+  const all: ViewerFrameLike[] = [...frames.filter((frame) => frame !== failing), shown];
+  return viewers
+    .filter((viewer) => viewer.kind === 'url' && webOrigin(viewer.target) === parsed.origin)
+    .filter((viewer) => viewerFramesOf({ ...viewer, token: null }, all).includes(shown))
+    .map((viewer) => viewer.session);
 }

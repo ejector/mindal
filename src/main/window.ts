@@ -13,7 +13,7 @@ import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
 import { titleBarOptions } from './title-bar';
-import { ExternalOpens, failedViewerSessions, shortcutForInput, viewerNavigationAllowed, type OpenSessionViewer } from './viewer-protocol';
+import { ExternalOpens, failedViewerSessions, shortcutForInput, viewerNavigationAllowed, type OpenSessionViewer, type ViewerFrameLike } from './viewer-protocol';
 
 export interface MainWindowOptions {
   /** The page to show (see `app-page.ts`). */
@@ -137,16 +137,18 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // the viewer. A cancelled navigation (ERR_ABORTED, -3: a refused link) is no failure.
   contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame, frameProcessId, frameRoutingId) => {
     if (isMainFrame || errorCode === -3) return;
-    let name: string;
+    let failing: ViewerFrameLike & { id: number };
+    let frames: Array<ViewerFrameLike & { id: number }>;
     try {
       const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
       // Only the viewer frames themselves (the app page's children), not a page's own iframes.
       if (!frame || frame.parent === null || frame.parent.parent !== null) return;
-      name = frame.name;
+      frames = viewerFrameList(contents);
+      failing = frames.find((entry) => entry.id === frame.frameTreeNodeId) ?? { url: frame.url, name: frame.name, id: frame.frameTreeNodeId };
     } catch {
       return; // disposed meanwhile
     }
-    for (const session of failedViewerSessions(validatedURL, name, options.openViewers(), options.viewerSession)) {
+    for (const session of failedViewerSessions(validatedURL, failing, frames, options.openViewers(), options.viewerSession)) {
       sendViewer({ session, failed: { url: validatedURL, error: errorDescription } });
     }
   });
@@ -196,6 +198,19 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   });
 
   return win;
+}
+
+/** The window's viewer frames (the app page's child frames) with their frame tree IDs; a disposed one is left out. */
+function viewerFrameList(contents: WebContents): Array<ViewerFrameLike & { id: number }> {
+  const list: Array<ViewerFrameLike & { id: number }> = [];
+  for (const frame of contents.mainFrame.frames) {
+    try {
+      list.push({ url: frame.url, name: frame.name, id: frame.frameTreeNodeId });
+    } catch {
+      // disposed
+    }
+  }
+  return list;
 }
 
 /** Whether a viewer frame (any frame but the main one) has the keyboard focus. */
