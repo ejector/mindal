@@ -22,7 +22,8 @@
 //   another session when a program runs in it; a workspace always. The agent API's
 //   `session.close` / `workspace.close` never ask. The window's closes are recorded as `window`
 //   closes (`Model.closeSession(params, 'window')`); `app.reopenSession` brings back the newest
-//   of them (`session.reopen` with `by: window`), null when there is none.
+//   of them (`session.reopen` with `by: window`), null when there is none. `app.viewerFrame`
+//   gives the URL a session's viewer frame loads (`core.viewerFrameUrl`).
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -80,7 +81,10 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine'>;
+  core: Pick<
+    Core,
+    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl'
+  >;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -200,6 +204,11 @@ export function workspaceNameFor(folder: string): string {
   return nameProblem(name) ? `${name} folder` : name;
 }
 
+/** The answer of `app.viewerFrame`: the URL the session's viewer frame loads, null without a viewer. */
+export interface ViewerFrame {
+  url: string | null;
+}
+
 /** The answer of `app.closeSession` / `app.closeWorkspace`: false when the user kept it. */
 export interface CloseResult {
   closed: boolean;
@@ -287,6 +296,8 @@ export class WindowBridge {
         return this.closeWorkspace(params);
       case 'app.reopenSession':
         return this.reopenSession();
+      case 'app.viewerFrame':
+        return this.viewerFrame(params);
       default:
         return this.core.dispatch(method, params);
     }
@@ -387,6 +398,16 @@ export class WindowBridge {
         if (this.attached.get(session.id) === attachment && attachment.pending.length > 0) this.scheduleFlush();
       });
     });
+  }
+
+  /**
+   * The URL a session's viewer frame loads (`core.viewerFrameUrl`): a file viewer's
+   * `mindal-view:` URL, a URL viewer's target; null when the session shows no viewer (it was
+   * closed meanwhile).
+   */
+  private viewerFrame(params: Params): ViewerFrame {
+    const session = this.core.model.resolveSession(params);
+    return { url: this.core.viewerFrameUrl(session.id) };
   }
 
   private resize(params: Params): { ok: true } {

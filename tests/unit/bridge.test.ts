@@ -405,6 +405,24 @@ describe('WindowBridge', () => {
     expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
   });
 
+  it("gives the URL a session's viewer frame loads, null without a viewer", async () => {
+    const { bridge, session, root } = await setup();
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: null });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // The file's URL under a random token of the viewer, relative to its scope (the file's folder).
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/plan\.md$/);
+    // A URL viewer's frame loads its target.
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000' });
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: 'http://127.0.0.1:3000/' });
+    await bridge.invoke('view.close', { session: session.id });
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: null });
+    await expect(bridge.invoke('app.viewerFrame', { session: 's_nope' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
   it('passes on what the window shows and the badge it drew', async () => {
     const views: unknown[] = [];
     const images: Array<[number, string]> = [];

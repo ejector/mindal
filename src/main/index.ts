@@ -7,7 +7,8 @@
 // Quitting saves the history and the state and stops every session.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, type Tray, type WebContents } from 'electron';
+import { Readable } from 'node:stream';
+import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, protocol, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { MindalError } from '../core/protocol';
 import { DARK_THEME } from '../core/terminal-theme';
@@ -24,12 +25,17 @@ import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } fro
 import { resourcePath } from './resources';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
+import { VIEWER_SCHEME, VIEWER_SCHEME_PRIVILEGES } from './viewer-protocol';
 import { createMainWindow } from './window';
 
 // Mindal plays no video. On Linux, Chromium's GPU process otherwise probes VA-API (hardware video
 // decoding) at startup and logs `vaInitialize failed` wherever no VA-API driver works (e.g. NVIDIA,
 // or no intel-media-driver). Switches must be added before `ready`.
 if (process.platform === 'linux') app.commandLine.appendSwitch('disable-accelerated-video-decode');
+
+// The viewers' file pages (`mindal view open`) come from the scheme `mindal-view:`, answered by
+// the core (`viewerResponse`). A scheme's privileges must be registered before `ready`.
+protocol.registerSchemesAsPrivileged([{ scheme: VIEWER_SCHEME_PRIVILEGES.scheme, privileges: { ...VIEWER_SCHEME_PRIVILEGES.privileges } }]);
 
 // `MINDAL_DATA_DIR` overrides the data folder (tests, several isolated instances).
 // A relative value is resolved against the current folder (`app.setPath` needs an absolute path);
@@ -78,6 +84,7 @@ function openWindow(): BrowserWindow {
     quitting: () => quitting,
     onSessionEnd: () => void shutdownAndExit(),
     terminalBackground: core?.settings().terminalTheme.background ?? DARK_THEME.background,
+    openViewers: () => core?.openViewers() ?? [],
   });
   // Whether the page can receive a selection: not while it loads (at start, a reload after a
   // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:
@@ -300,6 +307,29 @@ async function failStart(error: unknown): Promise<void> {
   app.exit(1);
 }
 
+/**
+ * Answers the viewer scheme from the core: an open viewer's file in its scope (streamed, with the
+ * request's `Range`), its rendered markdown or a helper page; anything else 404.
+ */
+function handleViewerScheme(started: Core): void {
+  protocol.handle(VIEWER_SCHEME, async (request) => {
+    try {
+      const answer = await started.viewerResponse(request.url, request.headers.get('range'));
+      // A Buffer of Node's own memory (never shared): typed as `ArrayBufferLike`, it is a plain view.
+      const body = Buffer.isBuffer(answer.body)
+        ? (answer.body as Uint8Array<ArrayBuffer>)
+        : (Readable.toWeb(answer.body) as ReadableStream<Uint8Array<ArrayBuffer>>);
+      return new Response(body, { status: answer.status, headers: answer.headers });
+    } catch (error) {
+      console.error('Mindal: a viewer request failed:', error);
+      return new Response('Mindal could not answer this request.', {
+        status: 500,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    }
+  });
+}
+
 /** A positive whole number from a test-only variable, or undefined. */
 function testLimit(name: string): number | undefined {
   const value = Number(process.env[name]);
@@ -321,11 +351,14 @@ async function start(): Promise<void> {
       // The tests' shell (a command line used as is); the user's login shell otherwise.
       shellOverride: process.env.MINDAL_TEST_SHELL || undefined,
       onSelect: selectInWindow,
+      // Under `npm run dev` the page is the Vite dev server's: no viewer may show its origin.
+      refusedViewerOrigins: page.kind === 'url' ? [page.url] : undefined,
       // Only once the socket is ours: a Mindal already serving this folder keeps its shim.
       beforeStart: () => {
         writeElectronCliShim(join(dataDir, 'bin'), dataDir);
       },
     });
+    handleViewerScheme(core);
     // A corrupted state file was reset: the window says so until the user dismisses it.
     let noticeText = core.corruptStateCopy ? corruptStateNotice(core.corruptStateCopy) : null;
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };

@@ -6,12 +6,13 @@
 // The page draws the title bar (`title-bar.ts`): the system title bar is hidden, and off macOS the
 // native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, shell, type WebContents } from 'electron';
 import { TERMINAL_BG_SWITCH, WINDOW_STATE_CHANNEL, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
 import { closeBehavior, CrashReloads } from './lifecycle';
 import { resourcePath } from './resources';
 import { titleBarOptions } from './title-bar';
+import { opensExternally, viewerNavigationAllowed, type OpenViewerInfo } from './viewer-protocol';
 
 export interface MainWindowOptions {
   /** The page to show (see `app-page.ts`). */
@@ -22,6 +23,8 @@ export interface MainWindowOptions {
   onSessionEnd: () => void;
   /** The terminal theme's background (`#rrggbb`): the window's own and the page's first one. */
   terminalBackground: string;
+  /** The open viewers (`core.openViewers()`): which web origins a viewer frame may load. */
+  openViewers: () => readonly OpenViewerInfo[];
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
@@ -61,17 +64,46 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   win.on('enter-full-screen', sendWindowState);
   win.on('leave-full-screen', sendWindowState);
 
-  // Navigation a page starts (a dropped file the renderer did not cancel, a link) is cancelled,
-  // in every frame, unless it goes to the app's page itself (which reloads it). Loads from main
-  // and reloads do not emit these events.
+  // Navigation the page starts (a dropped file the renderer did not cancel, a link) is cancelled
+  // in the main frame unless it goes to the app's page itself (which reloads it). Sub-frames are
+  // the viewers' frames (`mindal view open`) and the frames nested in their pages: they navigate
+  // by `viewerNavigationAllowed` and never to the app's page. A refused web link opens in the
+  // default browser instead, only right after the user's input (`opensExternally`), so a page's
+  // own redirect never opens one. Loads from main and reloads do not emit these events.
   const page = options.page;
-  win.webContents.on('will-navigate', (event) => {
+  const contents = win.webContents;
+  /** When the user last pressed a mouse button in the window, or a key in a viewer frame. */
+  let lastInputAt = -Infinity;
+  contents.on('input-event', (_event, input) => {
+    // Any frame's mouse press: the first click on a link in a viewer without the focus counts.
+    // Keys only in a viewer frame: typing in a terminal never lets a page's redirect through.
+    if (input.type === 'mouseDown' || input.type === 'mouseUp') lastInputAt = Date.now();
+    else if ((input.type === 'keyDown' || input.type === 'rawKeyDown') && viewerFocused(contents)) lastInputAt = Date.now();
+  });
+  const openOutside = (url: string): void => {
+    if (!opensExternally(url, lastInputAt, Date.now())) return;
+    shell.openExternal(url).catch((error: unknown) => console.error(`Mindal: could not open ${url}:`, error));
+  };
+  contents.on('will-navigate', (event) => {
     if (!isAppPage(page, event.url)) event.preventDefault();
   });
-  win.webContents.on('will-frame-navigate', (event) => {
-    if (!event.isMainFrame || !isAppPage(page, event.url)) event.preventDefault();
+  contents.on('will-frame-navigate', (event) => {
+    if (event.isMainFrame) {
+      if (!isAppPage(page, event.url)) event.preventDefault();
+      return;
+    }
+    // A frame whose parent is not the main frame is nested inside a viewer's page.
+    const nested = (event.frame?.parent?.parent ?? null) !== null;
+    if (!isAppPage(page, event.url) && viewerNavigationAllowed(event.url, { nested }, options.openViewers())) return;
+    event.preventDefault();
+    openOutside(event.url);
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // The app's page opens no windows. A viewer's popup (a `target="_blank"` link, `window.open`)
+  // to the web opens in the default browser right after the user's input; any other is dropped.
+  contents.setWindowOpenHandler((details) => {
+    openOutside(details.url);
+    return { action: 'deny' };
+  });
 
   win.on('close', (event) => {
     if (options.quitting()) return;
@@ -105,4 +137,10 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   });
 
   return win;
+}
+
+/** Whether a viewer frame (any frame but the main one) has the keyboard focus. */
+function viewerFocused(contents: WebContents): boolean {
+  const frame = contents.focusedFrame;
+  return frame !== null && frame.parent !== null;
 }
