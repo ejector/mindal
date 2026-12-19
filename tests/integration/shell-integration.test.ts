@@ -1,7 +1,7 @@
 // Shell integration, readiness, write and press against real shells: a clean bash
 // (`--noprofile --norc`), a login bash and zsh with temp HOME / ZDOTDIR, and the real login $SHELL.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -405,4 +405,36 @@ describe.runIf(posix)('the real login shell', () => {
     await run(s, 'echo $((6*7))');
     await waitForLine(s, (l) => l === '42', 15_000);
   }, 40_000);
+});
+
+describe.runIf(posix)('the bash script under MSYS (Git Bash)', () => {
+  // Git Bash gets MINDAL_BIN as a Windows path; its PATH holds POSIX paths. A fake `cygpath`
+  // stands in for MSYS's: the script puts its POSIX form first on PATH, once.
+  const fakeBin = join(root, 'msys-bin');
+  mkdirSync(fakeBin);
+  writeFileSync(join(fakeBin, 'cygpath'), '#!/bin/sh\n[ "$1" = -u ] && [ "$2" = \'C:\\Mindal\\bin\' ] && printf \'/c/Mindal/bin\\n\'\n');
+  chmodSync(join(fakeBin, 'cygpath'), 0o755);
+  const home = join(root, 'msys-home');
+  mkdirSync(home);
+
+  function pathAfterScript(mindalBin: string, path: string): { path: string; bin: string } {
+    const out = execFileSync(
+      '/bin/bash',
+      ['--rcfile', join(integrationDir, 'bash', 'mindal.bash'), '-i', '-c', 'printf "%s\\n%s\\n" "$PATH" "$MINDAL_BIN"'],
+      { env: { HOME: home, PATH: path, MINDAL_BIN: mindalBin, MINDAL_SHELL_NORC: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    const [p = '', bin = ''] = out.split('\n');
+    return { path: p, bin };
+  }
+
+  it('puts the cygpath form of a Windows MINDAL_BIN first on PATH; MINDAL_BIN stays as it is', () => {
+    const result = pathAfterScript('C:\\Mindal\\bin', `${fakeBin}:/usr/bin:/c/Mindal/bin:/bin`);
+    expect(result.path).toBe(`/c/Mindal/bin:${fakeBin}:/usr/bin:/bin`);
+    expect(result.bin).toBe('C:\\Mindal\\bin');
+  });
+
+  it('without cygpath, or for a POSIX MINDAL_BIN, the value goes on PATH as it is', () => {
+    expect(pathAfterScript('C:\\Mindal\\bin', '/usr/bin:/bin').path).toBe('C:\\Mindal\\bin:/usr/bin:/bin');
+    expect(pathAfterScript('/data/bin', `${fakeBin}:/data/bin:/usr/bin:/bin`).path).toBe(`/data/bin:${fakeBin}:/usr/bin:/bin`);
+  });
 });

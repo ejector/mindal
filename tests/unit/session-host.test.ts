@@ -600,6 +600,22 @@ describe('parseOsc7', () => {
     expect(parseOsc7('http://x/y', 'linux')).toBeNull();
     expect(parseOsc7('file://host/%E0%A4%A', 'linux')).toBeNull();
   });
+
+  it('maps Git Bash and WSL drive paths on Windows and drops other POSIX paths', () => {
+    expect(parseOsc7('file://PC/c/Users/me/my%20dir', 'win32')).toBe('C:/Users/me/my dir');
+    expect(parseOsc7('file://PC/d', 'win32')).toBe('D:/');
+    expect(parseOsc7('file://box/mnt/c/Users/me', 'win32')).toBe('C:/Users/me');
+    expect(parseOsc7('file://box/mnt/e/', 'win32')).toBe('E:/');
+    expect(parseOsc7('file://PC/C%3A/Users/me', 'win32')).toBe('C:/Users/me');
+    expect(parseOsc7('file://PC//server/share/x', 'win32')).toBe('//server/share/x');
+    expect(parseOsc7('file://box/home/u', 'win32')).toBeNull();
+    expect(parseOsc7('file://PC/usr/bin', 'win32')).toBeNull();
+    expect(parseOsc7('file://box/mnt/wsl', 'win32')).toBeNull();
+    expect(parseOsc7('file:///', 'win32')).toBeNull();
+    // Elsewhere the same paths are kept as they are.
+    expect(parseOsc7('file://host/c/Users/me', 'linux')).toBe('/c/Users/me');
+    expect(parseOsc7('file://host/mnt/c', 'linux')).toBe('/mnt/c');
+  });
 });
 
 describe('SessionHost readiness, write and press (fake PTY)', () => {

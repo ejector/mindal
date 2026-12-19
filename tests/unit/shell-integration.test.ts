@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { installShellIntegration, SHELL_INTEGRATION_FILES } from '../../src/core/shell-integration';
-import { shellIntegration, shellKind } from '../../src/core/shell';
+import { isWslBash, KEEPS_INTEGRATION, shellIntegration, shellKind } from '../../src/core/shell';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-si-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -155,6 +155,41 @@ describe('shellIntegration', () => {
       const result = shellIntegration(shell, env, dir, 'linux');
       expect(result, shell.file + ' ' + shell.args.join(' ')).toEqual({ file: shell.file, args: shell.args, env, injected: false });
     }
+  });
+
+  it('Git Bash on Windows: injected as bash, the rcfile path with forward slashes', () => {
+    const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe';
+    const result = shellIntegration({ file: gitBash, args: ['--login', '-i'] }, { Path: 'C:\\x' }, 'C:\\Users\\u\\AppData\\Roaming\\mindal\\si', 'win32');
+    expect(result.injected).toBe(true);
+    expect(result.file).toBe(gitBash);
+    expect(result.args).toEqual(['--rcfile', 'C:/Users/u/AppData/Roaming/mindal/si/bash/mindal.bash']);
+    expect(result.env.MINDAL_SHELL_LOGIN).toBe('1');
+  });
+
+  it("WSL's bash.exe in System32 or Sysnative is left alone; wsl.exe and cmd.exe have no integration", () => {
+    expect(isWslBash('C:\\Windows\\System32\\bash.exe', 'win32')).toBe(true);
+    expect(isWslBash('C:\\WINDOWS\\Sysnative\\BASH.EXE', 'win32')).toBe(true);
+    expect(isWslBash('C:\\Program Files\\Git\\bin\\bash.exe', 'win32')).toBe(false);
+    expect(isWslBash('/usr/System32/bash', 'linux')).toBe(false);
+    for (const file of ['C:\\Windows\\System32\\bash.exe', 'C:\\Windows\\Sysnative\\bash.exe', 'C:\\Windows\\System32\\wsl.exe', 'C:\\Windows\\System32\\cmd.exe']) {
+      const result = shellIntegration({ file, args: [] }, { Path: 'C:\\x' }, 'C:\\si', 'win32', 'nonce');
+      expect(result, file).toEqual({ file, args: [], env: { Path: 'C:\\x' }, injected: false });
+    }
+  });
+
+  it('KEEPS_INTEGRATION lists the arguments that keep the integration, per shell', () => {
+    expect(KEEPS_INTEGRATION).toEqual({
+      zsh: ['-l', '--login', '-i', '--interactive'],
+      bash: ['-l', '--login', '-i', '--noprofile', '--norc'],
+      fish: ['-l', '--login', '-i', '--interactive'],
+      pwsh: ['-NoLogo', '-NoProfile', '-Login', '-l'],
+    });
+    const files = { zsh: '/bin/zsh', bash: '/bin/bash', fish: '/usr/bin/fish', pwsh: '/usr/bin/pwsh' };
+    for (const [kind, args] of Object.entries(KEEPS_INTEGRATION) as Array<[keyof typeof files, readonly string[]]>) {
+      expect(shellIntegration({ file: files[kind], args: [...args] }, env, dir, 'linux').injected, kind).toBe(true);
+      expect(shellIntegration({ file: files[kind], args: [...args, '--other'] }, env, dir, 'linux').injected, kind).toBe(false);
+    }
+    expect(shellIntegration({ file: '/usr/bin/pwsh', args: ['-nologo', '-NOPROFILE'] }, env, dir, 'linux').injected).toBe(true);
   });
 
   it('does not modify the given environment', () => {

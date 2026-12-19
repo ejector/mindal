@@ -143,7 +143,7 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** The path of an OSC 7 `file://host/path` URL, or null. */
+/** The path of an OSC 7 `file://host/path` URL, or null (on Windows also for a path that is not a Windows folder). */
 export function parseOsc7(data: string, platform: NodeJS.Platform = process.platform): string | null {
   const match = /^file:\/\/[^/]*(\/.*)$/.exec(data.trim());
   if (!match) return null;
@@ -153,9 +153,15 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
   } catch {
     return null;
   }
-  // Windows: `file:///C:/Users/x` → `C:/Users/x`.
-  if (platform === 'win32' && /^\/[A-Za-z]:/.test(path)) path = path.slice(1);
-  return path;
+  if (platform !== 'win32') return path;
+  // Windows: `file:///C:/Users/x` → `C:/Users/x`; Git Bash (MSYS) `/c/Users/x` and WSL
+  // `/mnt/c/Users/x` → `C:/Users/x`; a UNC path (`//server/share`) stays. Any other path (WSL's
+  // `/home/u`, MSYS's own `/usr/bin`) is no Windows folder: ignored.
+  if (/^\/[A-Za-z]:/.test(path)) return path.slice(1);
+  const drive = /^(?:\/mnt)?\/([A-Za-z])(?:\/(.*))?$/.exec(path);
+  if (drive) return `${drive[1]!.toUpperCase()}:/${drive[2] ?? ''}`;
+  if (/^\/\/[^/]/.test(path)) return path;
+  return null;
 }
 
 /**
