@@ -618,7 +618,8 @@ export class WindowBridge {
 
   /**
    * Asks whether to close session `session`'s helpers too, naming the programs that run in it and
-   * in them, then closes what the answer says. The subtree closed is the one at answer time.
+   * in them, then closes what the answer says. The subtree closed is the one at answer time. Its
+   * helpers all closed during the check: the plain close of a session without helpers.
    */
   private async closeWithHelpers(session: Session): Promise<CloseResult> {
     const ids = [session.id, ...this.core.model.descendants(session.id)];
@@ -632,6 +633,12 @@ export class WindowBridge {
     if (!this.exists(session.id)) return { closed: true };
     const helpers = this.core.model.descendants(session.id).length;
     const name = this.core.model.getSession(session.id)?.name ?? session.name;
+    // Its helpers closed meanwhile (by an agent): the plain close, asked only when its program runs.
+    if (helpers === 0) {
+      const program = running.get(session.id);
+      const question = program === undefined ? null : closeSessionQuestion(name, program);
+      return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
+    }
     const answer = await this.ask(session.id, closeHelpersQuestion(name, helpers, programs));
     if (typeof answer !== 'number') return { closed: answer === 'gone' };
     const withHelpers = answer === 0; // Close All; 1 is Close Only This Session
