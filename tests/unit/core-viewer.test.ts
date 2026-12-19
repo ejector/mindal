@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
-import type { ViewerResponse } from '../../src/core/viewer';
+import { viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -154,20 +154,21 @@ describe('view.close', () => {
 });
 
 describe('tokens, frame URLs and responses', () => {
-  it('gives a file viewer a frame URL under a random token, relative to its scope', async () => {
+  it('gives a file viewer a frame URL under a random token, with the file\'s absolute path', async () => {
     const { core, docs, session } = await setup();
     await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
     const url = core.viewerFrameUrl(session)!;
-    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/plan\.md$/);
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\//);
+    expect(url).toBe(viewerFileUrl(new URL(url).hostname, join(docs, 'plan.md')));
     const page = await core.viewerResponse(url);
     expect(page.status).toBe(200);
     expect(await bodyText(page)).toContain('<h1>Plan</h1>');
     // Files beside it and below it are served; the token never appears in the session.
     const token = new URL(url).hostname;
     expect(JSON.stringify(core.model.getSession(session))).not.toContain(token);
-    expect(head(await core.viewerResponse(`mindal-view://${token}/sub/pic.png`)).headers['Content-Type']).toBe('image/png');
-    expect(await bodyText(await core.viewerResponse(`mindal-view://${token}/notes.txt`))).toBe('notes');
-    expect(head(await core.viewerResponse(`mindal-view://${token}/../home/x`)).status).not.toBe(200);
+    expect(head(await core.viewerResponse(viewerFileUrl(token, join(docs, 'sub', 'pic.png')))).headers['Content-Type']).toBe('image/png');
+    expect(await bodyText(await core.viewerResponse(viewerFileUrl(token, join(docs, 'notes.txt'))))).toBe('notes');
+    expect(head(await core.viewerResponse(new URL('../home/x', url).href)).status).toBe(403);
   });
 
   it('serves only the file itself when it lies in the home folder', async () => {
@@ -176,10 +177,9 @@ describe('tokens, frame URLs and responses', () => {
     writeFileSync(join(home, 'secret.txt'), 'secret');
     await core.dispatch('view.open', { session, target: join(home, 'report.html') });
     const url = core.viewerFrameUrl(session)!;
-    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/report\.html$/);
+    expect(url).toBe(viewerFileUrl(new URL(url).hostname, join(home, 'report.html')));
     expect(await bodyText(await core.viewerResponse(url))).toBe('<p>home report</p>');
-    const token = new URL(url).hostname;
-    expect((await core.viewerResponse(`mindal-view://${token}/secret.txt`)).status).toBe(403);
+    expect((await core.viewerResponse(new URL('secret.txt', url).href)).status).toBe(403);
   });
 
   it('answers 404 for an unknown token and for a closed viewer', async () => {
@@ -228,24 +228,24 @@ describe('tokens, frame URLs and responses', () => {
     symlinkSync(join(elsewhere, 'plan.md'), link);
     await core.dispatch('view.open', { session, target: link });
     const url = core.viewerFrameUrl(session)!;
-    expect(new URL(url).pathname).toBe('/linked.md');
+    expect(url).toBe(viewerFileUrl(new URL(url).hostname, link));
     const response = await core.viewerResponse(url);
     expect(response.status).toBe(200);
     expect(await bodyText(response)).toContain('Linked plan');
     expect(await core.viewerPath(url)).toBe(join(elsewhere, 'plan.md'));
     // The link's folder stays the scope: the target's own folder is not served.
-    const token = new URL(url).hostname;
-    expect((await core.viewerResponse(`mindal-view://${token}/../elsewhere/secret.txt`)).status).not.toBe(200);
-    expect(await core.viewerPath(`mindal-view://${token}/sub/pic.png`)).toBe(join(docs, 'sub', 'pic.png'));
+    expect((await core.viewerResponse(new URL('../elsewhere/secret.txt', url).href)).status).toBe(403);
+    expect(await core.viewerPath(new URL('sub/pic.png', url).href)).toBe(join(docs, 'sub', 'pic.png'));
   });
 
   it('maps a viewer URL back to its file path (viewerPath)', async () => {
     const { core, docs, session } = await setup();
     await core.dispatch('view.open', { session, target: join(docs, 'plan.md') });
-    const token = new URL(core.viewerFrameUrl(session)!).hostname;
-    expect(await core.viewerPath(`mindal-view://${token}/sub/pic.png`)).toBe(join(docs, 'sub', 'pic.png'));
-    expect(await core.viewerPath(`mindal-view://${token}/missing.png`)).toBeNull();
-    expect(await core.viewerPath(`mindal-view://${'0'.repeat(32)}/plan.md`)).toBeNull();
+    const url = core.viewerFrameUrl(session)!;
+    expect(await core.viewerPath(new URL('sub/pic.png', url).href)).toBe(join(docs, 'sub', 'pic.png'));
+    expect(await core.viewerPath(new URL('missing.png', url).href)).toBeNull();
+    expect(await core.viewerPath(new URL('../home/x', url).href)).toBeNull();
+    expect(await core.viewerPath(viewerFileUrl('0'.repeat(32), join(docs, 'plan.md')))).toBeNull();
   });
 
   it('lists the open viewers (openViewers)', async () => {

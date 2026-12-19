@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { ClaudeSessionOffer, Session, SessionId, SettingsState, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -57,7 +57,7 @@ const terminals = new TerminalArea(terminalElement, {
   splitShown,
   viewerOf: (session) => state.session(session)?.viewer ?? null,
   closeViewer: (session) => void run('view.close', { session }),
-  openViewerInBrowser: (session) => void run('app.openViewer', { session }),
+  // No `openViewerInBrowser` yet: main answers `app.openViewer` from Task 6 of the viewer's plan on.
 });
 
 /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
@@ -538,6 +538,8 @@ Object.defineProperty(window, 'mindalDebug', {
     look: (session: SessionId): { fontFamily: string; fontSize: number; background: string } | null => terminals.view(session)?.look ?? null,
     /** A session's viewer as the window shows it (shown, the strip's name, the frame's src and sandbox), null without one. */
     viewer: (session: SessionId): ViewerDebug | null => terminals.viewerDebug(session),
+    /** A session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
+    knownViewer: (session: SessionId): Viewer | null => state.session(session)?.viewer ?? null,
   },
 });
 

@@ -11,8 +11,11 @@ import { frameSandbox, opensInBrowser, viewerChange, viewerLabel } from './viewe
 export interface ViewerActions {
   /** Close: the viewer goes away (`view.close`); the session stays. */
   closeViewer(session: SessionId): void;
-  /** Open in Browser: the page in the default browser. */
-  openViewerInBrowser(session: SessionId): void;
+  /**
+   * Open in Browser: the page in the default browser. Without it the strip has no Open in Browser
+   * button (main's `app.openViewer` comes with Task 6 of the viewer's plan).
+   */
+  openViewerInBrowser?(session: SessionId): void;
 }
 
 /** A viewer as diagnostics and E2E tests see it. */
@@ -36,6 +39,8 @@ export class ViewerView {
   /** Bumped by every load: an answer for an earlier one is ignored. */
   private loads = 0;
   private disposed = false;
+  /** Whether the window offers Open in Browser at all (`ViewerActions.openViewerInBrowser`). */
+  private readonly canOpenInBrowser: boolean;
 
   constructor(
     readonly session: SessionId,
@@ -55,7 +60,8 @@ export class ViewerView {
     spacer.className = 'viewer-spacer';
     this.browserButton = button('viewer-browser', 'Open in Browser');
     this.browserButton.title = 'Open the page in the default browser';
-    this.browserButton.addEventListener('click', () => actions.openViewerInBrowser(session));
+    this.browserButton.addEventListener('click', () => actions.openViewerInBrowser?.(session));
+    this.canOpenInBrowser = actions.openViewerInBrowser !== undefined;
     const close = button('viewer-close', '×');
     close.title = 'Close the viewer';
     close.setAttribute('aria-label', 'Close the viewer');
@@ -89,7 +95,7 @@ export class ViewerView {
     this.element.dataset.kind = this.viewer.kind;
     this.name.textContent = label;
     this.name.title = this.viewer.kind === 'url' ? label : `${this.viewer.target}\nShow this file again`;
-    this.browserButton.hidden = !opensInBrowser(this.viewer);
+    this.browserButton.hidden = !this.canOpenInBrowser || !opensInBrowser(this.viewer);
     this.frame.title = label;
   }
 
@@ -120,7 +126,7 @@ export class ViewerView {
   /** What the viewer shows (diagnostics and E2E tests); `shown` is whether its pane is shown. */
   debug(shown: boolean): ViewerDebug {
     return {
-      shown: shown && !this.element.hidden,
+      shown,
       label: this.name.textContent ?? '',
       src: this.frame.getAttribute('src'),
       sandbox: this.frame.getAttribute('sandbox') ?? '',

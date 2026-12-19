@@ -10,7 +10,7 @@ import { escapeHtml, markdownColors, renderMarkdown } from './markdown';
 import type { TerminalTheme } from './terminal-theme';
 import { fileExtension, isMarkdownExtension } from './viewer-target';
 
-/** The scheme of the viewer's file URLs: `mindal-view://<token>/<path relative to the scope>`. */
+/** The scheme of the viewer's file URLs: `mindal-view://<token>/<absolute path>` (`viewerFileUrl`). */
 export const VIEWER_SCHEME = 'mindal-view';
 
 export type ViewerPlatform = NodeJS.Platform;
@@ -82,20 +82,21 @@ async function isWholeFolder(realScope: string, options: ScopeOptions, platform:
   return samePath(p, realScope, realHome, platform);
 }
 
+export type RequestedFile = { path: string } | { outside: true } | { missing: true };
+
+/** Whether a URL path segment is a Windows drive (`C:`). */
+function isDriveSegment(segment: string): boolean {
+  return /^[A-Za-z]:$/.test(segment);
+}
+
 /**
- * The file a request path (`/sub/a%20b.png`, URL-encoded, relative to the scope) names, if the
- * viewer may serve it: joined under the scope, symbolic links resolved, and still the scope or
- * below it (the scope's own links resolved too). The opened `file` itself is always served (its
- * resolved path), even when it is a symbolic link to a file out of the scope. With a null scope
- * only that file; the same when the scope resolves to the file system's root, a drive's root or
- * the home folder (`options.home`), as a scope written through a symbolic link may. `{outside}`
- * for anything out of scope, `{missing}` for a file that does not exist.
+ * The absolute file a request path names: the path of a viewer URL is the file's absolute path,
+ * each part URL-encoded (`/home/u/a%20b.png`; on Windows `/C:/Users/u/a.png`, a UNC path
+ * `\\server\share\a.png` as `/UNC/server/share/a.png`). `{missing}` for a path that does not
+ * decode, `{outside}` for a Windows path with no drive or UNC root (it names no file).
  */
-export async function scopedPath(scope: string | null, file: string, requestPath: string, options: ScopeOptions = {}): Promise<ScopedPath> {
-  const platform = options.platform ?? process.platform;
-  const realpath = options.realpath ?? ((f: string) => fsp.realpath(f));
+export function requestedFile(requestPath: string, platform: ViewerPlatform = process.platform): RequestedFile {
   const p = pathOf(platform);
-  const base = scope ?? p.dirname(p.normalize(file));
   let segments: string[];
   try {
     segments = requestPath
@@ -106,8 +107,30 @@ export async function scopedPath(scope: string | null, file: string, requestPath
     return { missing: true };
   }
   if (segments.some((s) => s.includes('\0'))) return { missing: true };
-  const joined = p.join(base, ...segments);
-  if (!isInside(p, base, joined)) return { outside: true };
+  if (platform !== 'win32') return { path: p.join('/', ...segments) };
+  const [first, ...rest] = segments;
+  if (first !== undefined && isDriveSegment(first)) return { path: p.join(`${first}\\`, ...rest) };
+  const [server, share, ...below] = rest;
+  if (first === 'UNC' && server && share && !/[\\/]/.test(server + share)) return { path: p.join(`\\\\${server}\\${share}\\`, ...below) };
+  return { outside: true };
+}
+
+/**
+ * The file a request path (the absolute path, URL-encoded: `requestedFile`) names, if the viewer
+ * may serve it: the scope or below it, symbolic links resolved, and still the scope or below it
+ * (the scope's own links resolved too). The opened `file` itself is always served (its resolved
+ * path), even when it is a symbolic link to a file out of the scope. With a null scope only that
+ * file; the same when the scope resolves to the file system's root, a drive's root or the home
+ * folder (`options.home`), as a scope written through a symbolic link may. `{outside}` for
+ * anything out of scope, `{missing}` for a file that does not exist.
+ */
+export async function scopedPath(scope: string | null, file: string, requestPath: string, options: ScopeOptions = {}): Promise<ScopedPath> {
+  const platform = options.platform ?? process.platform;
+  const realpath = options.realpath ?? ((f: string) => fsp.realpath(f));
+  const p = pathOf(platform);
+  const requested = requestedFile(requestPath, platform);
+  if (!('path' in requested)) return requested;
+  const joined = requested.path;
   // The opened file itself is always served, even as a symbolic link to a file out of its folder.
   if (samePath(p, joined, file, platform)) {
     try {
@@ -116,15 +139,14 @@ export async function scopedPath(scope: string | null, file: string, requestPath
       return { missing: true };
     }
   }
-  let realScope: string | null = null;
-  if (scope !== null) {
-    try {
-      realScope = await realpath(scope);
-    } catch {
-      return { missing: true };
-    }
-    if (await isWholeFolder(realScope, options, platform, realpath)) realScope = null;
+  if (scope === null || !isInside(p, scope, joined)) return { outside: true };
+  let realScope: string | null;
+  try {
+    realScope = await realpath(scope);
+  } catch {
+    return { missing: true };
   }
+  if (await isWholeFolder(realScope, options, platform, realpath)) realScope = null;
   if (realScope === null) return { outside: true };
   let real: string;
   try {
@@ -135,11 +157,27 @@ export async function scopedPath(scope: string | null, file: string, requestPath
   return isInside(p, realScope, real) ? { path: real } : { outside: true };
 }
 
-/** A viewer's file URL: `mindal-view://<token>/<file relative to the scope>` (each part URL-encoded). */
-export function viewerFileUrl(token: string, scope: string | null, file: string, platform: ViewerPlatform = process.platform): string {
+/**
+ * A viewer's file URL: `mindal-view://<token>/<the file's absolute path>`, each part URL-encoded
+ * (`requestedFile` reads it back). The whole path, not one relative to the scope: a page's `../`
+ * link then names the real file it points at, inside the scope or not.
+ */
+export function viewerFileUrl(token: string, file: string, platform: ViewerPlatform = process.platform): string {
   const p = pathOf(platform);
-  const rel = scope === null ? p.basename(file) : p.relative(scope, file);
-  const parts = rel.split(platform === 'win32' ? /[\\/]/ : '/').map((s) => encodeURIComponent(s));
+  const normalized = p.normalize(file);
+  let parts: string[];
+  if (platform === 'win32') {
+    const root = p.parse(normalized).root;
+    const rootParts = root.split(/[\\/]/).filter((s) => s !== '');
+    const below = normalized.slice(root.length).split(/[\\/]/).filter((s) => s !== '');
+    const head = rootParts.length === 1 && isDriveSegment(rootParts[0]!) ? [rootParts[0]!] : ['UNC', ...rootParts.map((s) => encodeURIComponent(s))];
+    parts = [...head, ...below.map((s) => encodeURIComponent(s))];
+  } else {
+    parts = normalized
+      .split('/')
+      .filter((s) => s !== '')
+      .map((s) => encodeURIComponent(s));
+  }
   return `${VIEWER_SCHEME}://${token}/${parts.join('/')}`;
 }
 
@@ -363,8 +401,10 @@ function helper(status: number, theme: TerminalTheme, title: string, message: st
   return response(status, 'text/html; charset=utf-8', HELPER_CSP, Buffer.from(helperPage(theme, title, message)));
 }
 
-/** The request's path for messages: decoded where it can be. */
-function shownPath(pathname: string): string {
+/** The request's file for messages: its absolute path (`requestedFile`), else its decoded URL path. */
+function shownPath(pathname: string, platform: ViewerPlatform): string {
+  const requested = requestedFile(pathname, platform);
+  if ('path' in requested) return requested.path;
   try {
     return decodeURIComponent(pathname);
   } catch {
@@ -421,7 +461,7 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
   if (!entry || !parsed || parsed.protocol !== `${VIEWER_SCHEME}:` || parsed.hostname !== entry.token) {
     return helper(404, theme, 'Not shown', 'This page is no longer shown in the viewer.');
   }
-  const where = shownPath(parsed.pathname);
+  const where = shownPath(parsed.pathname, options.platform ?? process.platform);
   const found = await scopedPath(entry.scope, entry.file, parsed.pathname, options);
   if ('outside' in found) {
     return helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);

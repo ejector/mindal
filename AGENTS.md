@@ -269,6 +269,7 @@ tests/
                         and table, unit-tested)
   packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
                         its own playwright.config.ts
+  fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E)
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts;
                         `claudeEnv()`: the same for Claude Code's hook and status line commands
                         (temp Claude config and home, no API key)
@@ -358,7 +359,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
-  `terminalSize(session)` its cols and rows, `bar(session?)` a session bar's text (the selected
+  `terminalSize(session)` (`terminalSize(window, session)`) its cols and rows, `bar(session?)` a session bar's text (the selected
   session's by default; `barText(window, session?)`), `terminalLook(window, session)`
   (`look(session)`) its font, text size and background, `panes()` / `shownPanes(window)` the
   sessions shown side by side and `paneWidths()` their widths in CSS px); `sessionBar(window,
@@ -480,11 +481,16 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Viewer E2E (`tests/e2e/viewer.spec.ts`): pages written into a temp folder of the test's own and
   opened with `mindal view open` through the app's shim (`mindal()`'s `cwd` for a relative path);
   `viewerState(window, session)` reads `mindalDebug.viewer` (shown, the strip's name, the frame's
-  `src` and `sandbox`), `viewerFrame(window, session)` is a frame locator for the page; probes run
-  in the frame through Playwright's `Frame.evaluate` (also in a frame without scripts). A web font
-  is Playwright's codicon font copied beside the page; a URL page comes from a Node HTTP server on
-  `127.0.0.1:0`. A link outside the page's folder is `..%2F…` (the URL parser keeps it, the scope
-  check decodes it).
+  `src` and `sandbox`), `knownViewer(window, session)` reads `mindalDebug.knownViewer` (the
+  viewer in the window's state, also for a session it has not opened: wait for it before checking
+  what a `session.viewer` event did), `viewerFrame(window, session)` is a frame locator for the
+  page; probes run in the frame through Playwright's `Frame.evaluate` (also in a frame without
+  scripts). A web font is `tests/fixtures/probe.ttf` (a box for every ASCII letter) copied beside
+  the page; a URL page comes from a Node HTTP server on `127.0.0.1:0`. A link outside the page's
+  folder is a plain `../…` (the viewer URL's path is the file's absolute path) or `..%2F…` (the
+  scope check decodes it); a same-named file inside the folder proves the link never lands
+  there. On macOS the file system ignores case: never put `readme.md` and `README.md` in one
+  folder.
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must

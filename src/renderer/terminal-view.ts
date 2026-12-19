@@ -529,9 +529,19 @@ export class TerminalArea {
   }
 
   /**
+   * The shown pane whose terminal takes files dropped on an event's target: none while the pane
+   * shows a viewer (its strip, or its bar below it), so paths never go unseen into the covered
+   * terminal.
+   */
+  private dropPaneAt(target: EventTarget | null): Pane | undefined {
+    const pane = this.paneAt(target);
+    return pane?.viewer ? undefined : pane;
+  }
+
+  /**
    * Files dragged over the window: dropped on a pane, their paths are typed into its session;
-   * elsewhere nothing happens. Without this Electron would open the file in the window in place
-   * of the app.
+   * elsewhere, or on a pane that shows a viewer, nothing happens. Without this Electron would open
+   * the file in the window in place of the app.
    */
   private handleFileDrops(): void {
     const hasFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false;
@@ -542,7 +552,7 @@ export class TerminalArea {
       (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
-        event.dataTransfer!.dropEffect = this.paneAt(event.target) ? 'copy' : 'none';
+        event.dataTransfer!.dropEffect = this.dropPaneAt(event.target) ? 'copy' : 'none';
       },
       capture,
     );
@@ -551,7 +561,7 @@ export class TerminalArea {
       (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
-        const pane = this.paneAt(event.target);
+        const pane = this.dropPaneAt(event.target);
         if (!pane) return;
         const paths = [...(event.dataTransfer?.files ?? [])].map((file) => window.mindal.pathForFile(file));
         const text = droppedPathsText(paths, window.mindal.platform);

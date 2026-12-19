@@ -785,10 +785,6 @@ body.pane-resizing * {
   background: var(--terminal-bg);
 }
 
-.viewer[hidden] {
-  display: none;
-}
-
 .viewer-strip {
   flex: none;
   box-sizing: border-box;

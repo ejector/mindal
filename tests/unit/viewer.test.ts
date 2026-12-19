@@ -11,6 +11,7 @@ import {
   byteRange,
   looksLikeText,
   MAX_MARKDOWN_BYTES,
+  requestedFile,
   scopedPath,
   viewerCsp,
   viewerFileUrl,
@@ -96,42 +97,69 @@ describe('scopedPath on Windows paths', () => {
   const realpath = (f: string): Promise<string> => Promise.resolve(f);
   const opts = { platform: 'win32' as const, realpath };
 
-  it('serves files in the scope and below', async () => {
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/img/a%20b.png', opts)).toEqual({ path: 'C:\\p\\img\\a b.png' });
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/r.html', opts)).toEqual({ path: 'C:\\p\\r.html' });
+  it('serves files in the scope and below, named by their absolute path', async () => {
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/img/a%20b.png', opts)).toEqual({ path: 'C:\\p\\img\\a b.png' });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/r.html', opts)).toEqual({ path: 'C:\\p\\r.html' });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/c:/P/img/x.png', opts)).toEqual({ path: 'c:\\P\\img\\x.png' });
+    expect(await scopedPath('\\\\srv\\share\\p', '\\\\srv\\share\\p\\r.html', '/UNC/srv/share/p/x.png', opts)).toEqual({
+      path: '\\\\srv\\share\\p\\x.png',
+    });
   });
 
   it('refuses paths out of the scope', async () => {
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/..%5C..%5Cx.png', opts)).toEqual({ outside: true });
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/D:%5Cx.png', opts)).toEqual({ outside: true });
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/..%5Cp2%5Cx.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/..%5C..%5Cx.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/D:%5Cx.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/..%5Cp2%5Cx.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/x.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/D:/p/x.png', opts)).toEqual({ outside: true });
+    // A path with no drive (a `../` link that climbed past it) names no file.
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/p/x.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath('\\\\srv\\share\\p', '\\\\srv\\share\\p\\r.html', '/UNC/srv/other/p/x.png', opts)).toEqual({ outside: true });
   });
 
   it('refuses a link that resolves out of the scope', async () => {
     const linked = (f: string): Promise<string> => Promise.resolve(f === 'C:\\p\\link.png' ? 'C:\\other\\x.png' : f);
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/link.png', { platform: 'win32', realpath: linked })).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/link.png', { platform: 'win32', realpath: linked })).toEqual({ outside: true });
   });
 
   it('serves only the file when the scope resolves to the home folder or a drive root', async () => {
     const toHome = (f: string): Promise<string> => Promise.resolve(f.replace(/^C:\\Users\\u\\link/, 'C:\\Users\\u'));
     const home = { platform: 'win32' as const, realpath: toHome, home: 'c:\\users\\U' };
-    expect(await scopedPath('C:\\Users\\u\\link', 'C:\\Users\\u\\link\\r.html', '/r.html', home)).toEqual({ path: 'C:\\Users\\u\\r.html' });
-    expect(await scopedPath('C:\\Users\\u\\link', 'C:\\Users\\u\\link\\r.html', '/x.png', home)).toEqual({ outside: true });
+    expect(await scopedPath('C:\\Users\\u\\link', 'C:\\Users\\u\\link\\r.html', '/C:/Users/u/link/r.html', home)).toEqual({ path: 'C:\\Users\\u\\r.html' });
+    expect(await scopedPath('C:\\Users\\u\\link', 'C:\\Users\\u\\link\\r.html', '/C:/Users/u/link/x.png', home)).toEqual({ outside: true });
     const toRoot = (f: string): Promise<string> => Promise.resolve(f.replace(/^C:\\p/, 'D:\\'));
-    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/x.png', { platform: 'win32', realpath: toRoot })).toEqual({ outside: true });
+    expect(await scopedPath('C:\\p', 'C:\\p\\r.html', '/C:/p/x.png', { platform: 'win32', realpath: toRoot })).toEqual({ outside: true });
   });
 
   it('with a null scope serves only the file, in any case', async () => {
-    expect(await scopedPath(null, 'C:\\Users\\u\\r.html', '/R.HTML', opts)).toEqual({ path: 'C:\\Users\\u\\R.HTML' });
-    expect(await scopedPath(null, 'C:\\Users\\u\\r.html', '/x.png', opts)).toEqual({ outside: true });
+    expect(await scopedPath(null, 'C:\\Users\\u\\r.html', '/C:/Users/u/R.HTML', opts)).toEqual({ path: 'C:\\Users\\u\\R.HTML' });
+    expect(await scopedPath(null, 'C:\\Users\\u\\r.html', '/C:/Users/u/x.png', opts)).toEqual({ outside: true });
   });
 });
 
 describe('viewerFileUrl and viewerUrlToken', () => {
-  it('makes the file URL relative to the scope, each part encoded', () => {
-    expect(viewerFileUrl('t0k', '/p', '/p/sub/a b#.md', 'linux')).toBe('mindal-view://t0k/sub/a%20b%23.md');
-    expect(viewerFileUrl('t0k', null, '/home/u/r.html', 'linux')).toBe('mindal-view://t0k/r.html');
-    expect(viewerFileUrl('t0k', 'C:\\p', 'C:\\p\\sub\\r.html', 'win32')).toBe('mindal-view://t0k/sub/r.html');
+  it('puts the file’s absolute path in the URL, each part encoded', () => {
+    expect(viewerFileUrl('t0k', '/p/sub/a b#.md', 'linux')).toBe('mindal-view://t0k/p/sub/a%20b%23.md');
+    expect(viewerFileUrl('t0k', '/home/u/r.html', 'linux')).toBe('mindal-view://t0k/home/u/r.html');
+    expect(viewerFileUrl('t0k', 'C:\\p\\sub\\r.html', 'win32')).toBe('mindal-view://t0k/C:/p/sub/r.html');
+    expect(viewerFileUrl('t0k', 'C:\\p q\\%.md', 'win32')).toBe('mindal-view://t0k/C:/p%20q/%25.md');
+    expect(viewerFileUrl('t0k', '\\\\srv\\share\\p\\r.html', 'win32')).toBe('mindal-view://t0k/UNC/srv/share/p/r.html');
+  });
+
+  it('reads the path back to the file, and a `../` link to the real file above', async () => {
+    for (const [file, platform] of [
+      ['/p/sub/a b#.md', 'linux'],
+      ['C:\\p q\\sub\\%.md', 'win32'],
+      ['\\\\srv\\share\\p\\r.html', 'win32'],
+    ] as const) {
+      const { pathname } = new URL(viewerFileUrl('t0k', file, platform));
+      expect(requestedFile(pathname, platform)).toEqual({ path: file });
+    }
+    const link = new URL('../../README.md', viewerFileUrl('t0k', 'C:\\proj\\docs\\plans\\plan.md', 'win32'));
+    expect(requestedFile(link.pathname, 'win32')).toEqual({ path: 'C:\\proj\\README.md' });
+    const posix = new URL('../outside.html', viewerFileUrl('t0k', '/home/u/proj/report/r.html', 'linux'));
+    expect(requestedFile(posix.pathname, 'linux')).toEqual({ path: '/home/u/proj/outside.html' });
+    expect(requestedFile('/%E0%A4%A', 'linux')).toEqual({ missing: true });
   });
 
   it('reads the token back', () => {
@@ -160,7 +188,10 @@ describe('on the file system', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const url = (p: string, token = 'tok123'): string => `mindal-view://${token}${p}`;
+  /** A request path: `dir`'s absolute path as a viewer URL's path (`viewerFileUrl`), then `rest` as written. */
+  const at = (dir: string, rest = ''): string => new URL(viewerFileUrl('tok123', dir)).pathname + rest;
+  /** A viewer URL of a path written relative to the scope (`/img/a.png`). */
+  const url = (p: string, token = 'tok123'): string => `${viewerFileUrl(token, scope)}${p}`;
   const text = async (p: string, e: ViewerEntry | null = entry): Promise<{ status: number; type: string | undefined; body: string }> => {
     const r = await viewerResponse(e ?? undefined, url(p), DARK_THEME);
     return { status: r.status, type: r.headers['Content-Type'], body: await textOf(r) };
@@ -169,36 +200,39 @@ describe('on the file system', () => {
   describe('scopedPath', () => {
     it('finds a file in the scope and says missing for one that is not there', async () => {
       writeFileSync(join(scope, 'img', 'a.png'), 'png');
-      expect(await scopedPath(scope, file, '/img/a.png')).toEqual({ path: join(scope, 'img', 'a.png') });
-      expect(await scopedPath(scope, file, '/img/none.png')).toEqual({ missing: true });
-      expect(await scopedPath(scope, file, '/%E0%A4%A')).toEqual({ missing: true });
+      expect(await scopedPath(scope, file, at(scope, '/img/a.png'))).toEqual({ path: join(scope, 'img', 'a.png') });
+      expect(await scopedPath(scope, file, at(scope, '/img/none.png'))).toEqual({ missing: true });
+      expect(await scopedPath(scope, file, at(scope, '/%E0%A4%A'))).toEqual({ missing: true });
     });
 
     it('refuses a path that leaves the scope', async () => {
-      expect(await scopedPath(scope, file, '/../secret.png')).toEqual({ outside: true });
-      expect(await scopedPath(scope, file, '/%2E%2E/secret.png')).toEqual({ outside: true });
-      expect(await scopedPath(scope, file, '/..%2Fsecret.png')).toEqual({ outside: true });
+      expect(await scopedPath(scope, file, at(scope, '/../secret.png'))).toEqual({ outside: true });
+      expect(await scopedPath(scope, file, at(scope, '/%2E%2E/secret.png'))).toEqual({ outside: true });
+      expect(await scopedPath(scope, file, at(scope, '/..%2Fsecret.png'))).toEqual({ outside: true });
+      expect(await scopedPath(scope, file, at(join(root, 'secret.png')))).toEqual({ outside: true });
+      // A missing file outside is outside too, never "not found".
+      expect(await scopedPath(scope, file, at(join(root, 'gone.png')))).toEqual({ outside: true });
     });
 
     it.skipIf(windows)('refuses a symbolic link that points out of the scope, follows one inside it', async () => {
       symlinkSync(join(root, 'secret.png'), join(scope, 'out.png'));
       writeFileSync(join(scope, 'img', 'in.png'), 'png');
       symlinkSync(join(scope, 'img', 'in.png'), join(scope, 'in.png'));
-      expect(await scopedPath(scope, file, '/out.png')).toEqual({ outside: true });
-      expect(await scopedPath(scope, file, '/in.png')).toEqual({ path: join(scope, 'img', 'in.png') });
+      expect(await scopedPath(scope, file, at(scope, '/out.png'))).toEqual({ outside: true });
+      expect(await scopedPath(scope, file, at(scope, '/in.png'))).toEqual({ path: join(scope, 'img', 'in.png') });
     });
 
     it.skipIf(windows)('serves the opened file when it is a link to a file out of the scope', async () => {
       symlinkSync(join(root, 'secret.png'), join(scope, 'opened.png'));
-      expect(await scopedPath(scope, join(scope, 'opened.png'), '/opened.png')).toEqual({ path: join(root, 'secret.png') });
-      expect(await scopedPath(scope, join(scope, 'opened.png'), '/../secret.png')).toEqual({ outside: true });
+      expect(await scopedPath(scope, join(scope, 'opened.png'), at(scope, '/opened.png'))).toEqual({ path: join(root, 'secret.png') });
+      expect(await scopedPath(scope, join(scope, 'opened.png'), at(root, '/secret.png'))).toEqual({ outside: true });
     });
 
     it.skipIf(windows)('resolves the scope own links', async () => {
       symlinkSync(scope, join(root, 'alias'));
       const aliased = join(root, 'alias');
-      expect(await scopedPath(aliased, join(aliased, 'report.html'), '/report.html')).toEqual({ path: file });
-      expect(await scopedPath(aliased, join(aliased, 'report.html'), '/../secret.png')).toEqual({ outside: true });
+      expect(await scopedPath(aliased, join(aliased, 'report.html'), at(aliased, '/report.html'))).toEqual({ path: file });
+      expect(await scopedPath(aliased, join(aliased, 'report.html'), at(root, '/secret.png'))).toEqual({ outside: true });
     });
 
     it.skipIf(windows)('serves only the opened file when the scope is a link to the home folder or the root', async () => {
@@ -209,23 +243,23 @@ describe('on the file system', () => {
       symlinkSync(home, join(scope, 'link'));
       const linked = join(scope, 'link');
       const opts = { home };
-      expect(await scopedPath(linked, join(linked, 'plan.md'), '/plan.md', opts)).toEqual({ path: join(home, 'plan.md') });
-      expect(await scopedPath(linked, join(linked, 'plan.md'), '/id_ed25519', opts)).toEqual({ outside: true });
+      expect(await scopedPath(linked, join(linked, 'plan.md'), at(linked, '/plan.md'), opts)).toEqual({ path: join(home, 'plan.md') });
+      expect(await scopedPath(linked, join(linked, 'plan.md'), at(linked, '/id_ed25519'), opts)).toEqual({ outside: true });
       // The home folder written through a link, the scope by its physical path.
       symlinkSync(home, join(root, 'home-alias'));
-      expect(await scopedPath(home, join(home, 'plan.md'), '/id_ed25519', { home: join(root, 'home-alias') })).toEqual({ outside: true });
+      expect(await scopedPath(home, join(home, 'plan.md'), at(home, '/id_ed25519'), { home: join(root, 'home-alias') })).toEqual({ outside: true });
       // A link to the root.
       symlinkSync('/', join(scope, 'top'));
-      expect(await scopedPath(join(scope, 'top'), join(scope, 'top', 'plan.md'), '/etc/hosts')).toEqual({ outside: true });
+      expect(await scopedPath(join(scope, 'top'), join(scope, 'top', 'plan.md'), at(join(scope, 'top'), '/etc/hosts'))).toEqual({ outside: true });
       // The response refuses it too.
-      const r = await viewerResponse({ token: 'tok123', file: join(linked, 'plan.md'), scope: linked, js: true }, url('/id_ed25519'), DARK_THEME, opts);
+      const r = await viewerResponse({ token: 'tok123', file: join(linked, 'plan.md'), scope: linked, js: true }, `${viewerFileUrl('tok123', linked)}/id_ed25519`, DARK_THEME, opts);
       expect(r.status).toBe(403);
     });
 
     it('with a null scope serves only the opened file', async () => {
-      expect(await scopedPath(null, file, '/report.html')).toEqual({ path: file });
+      expect(await scopedPath(null, file, at(file))).toEqual({ path: file });
       writeFileSync(join(scope, 'other.png'), 'png');
-      expect(await scopedPath(null, file, '/other.png')).toEqual({ outside: true });
+      expect(await scopedPath(null, file, at(scope, '/other.png'))).toEqual({ outside: true });
     });
   });
 
@@ -253,9 +287,10 @@ describe('on the file system', () => {
     });
 
     it('answers a path out of scope with the outside page', async () => {
-      // The URL parser drops `..` segments (`/../secret.png` is `/secret.png`, missing here); an
-      // encoded separator is not a segment.
-      expect((await text('/../secret.png')).status).toBe(404);
+      // A `../` link reaches the real file above the folder, which is outside; so does an encoded
+      // separator and a missing file there.
+      expect((await text('/../secret.png')).status).toBe(403);
+      expect((await text('/../gone.png')).status).toBe(403);
       const r = await text('/..%2Fsecret.png');
       expect(r.status).toBe(403);
       expect(r.type).toBe('text/html; charset=utf-8');
@@ -267,7 +302,7 @@ describe('on the file system', () => {
       const r = await text('/gone.html');
       expect(r.status).toBe(404);
       expect(r.body).toContain('File not found');
-      expect(r.body).toContain('/gone.html');
+      expect(r.body).toContain(join(scope, 'gone.html'));
     });
 
     it('renders markdown in the theme colours', async () => {

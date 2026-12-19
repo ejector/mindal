@@ -195,8 +195,8 @@ export interface Core {
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
   /**
-   * The URL a session's viewer frame loads: a file viewer's `mindal-view://<token>/<file relative
-   * to its scope>`, a URL viewer's target; null when the session has no viewer.
+   * The URL a session's viewer frame loads: a file viewer's `mindal-view://<token>/<the file's
+   * absolute path>`, a URL viewer's target; null when the session has no viewer.
    */
   viewerFrameUrl(session: SessionId): string | null;
   /**
@@ -1194,7 +1194,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       if (!viewer) return null;
       if (viewer.kind === 'url') return viewer.target;
       const record = viewerRecords.get(id);
-      return record ? viewerFileUrl(record.entry.token, record.entry.scope, record.entry.file) : null;
+      return record ? viewerFileUrl(record.entry.token, record.entry.file) : null;
     },
     viewerResponse: (url, range) => viewerResponse(viewerEntryOf(url), url, terminalTheme, { home, range }),
     viewerPath: async (url) => {

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import type { Viewer } from '../../src/core/types';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
@@ -207,6 +208,8 @@ interface MindalDebug {
   look(session: string): TerminalLook | null;
   /** The session's viewer as the window shows it, null without one (or when the window has not opened the session). */
   viewer(session: string): ViewerDebug | null;
+  /** The session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
+  knownViewer(session: string): Viewer | null;
 }
 
 /** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`. */
@@ -220,6 +223,11 @@ export interface ViewerDebug {
 /** The session's viewer as the window shows it (null without one, or when the window has not opened the session). */
 export function viewerState(window: Page, session: string): Promise<ViewerDebug | null> {
   return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.viewer(id), session);
+}
+
+/** The session's viewer as the window's state knows it, shown or not (null without one). */
+export function knownViewer(window: Page, session: string): Promise<Viewer | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.knownViewer(id), session);
 }
 
 /** The frame of a session's viewer, for locators inside the page. */
@@ -252,13 +260,14 @@ export async function terminalText(window: Page, session: string): Promise<strin
   return lines === null ? '' : lines.join('\n');
 }
 
+/** The columns and rows of the session's terminal in the window (null when the window has not opened it). */
+export function terminalSize(window: Page, session: string): Promise<{ cols: number; rows: number } | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.terminalSize(id), session);
+}
+
 /** The rows of the session's terminal in the window (0 when the window has not opened it). */
 export async function terminalRows(window: Page, session: string): Promise<number> {
-  const size = await window.evaluate(
-    (id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.terminalSize(id),
-    session,
-  );
-  return size?.rows ?? 0;
+  return (await terminalSize(window, session))?.rows ?? 0;
 }
 
 /** A session's bar text as the window shows it, by default the selected session's ('' when hidden). */

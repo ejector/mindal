@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { defaultSettings } from '../../src/core/settings-table';
 import { DARK_THEME } from '../../src/core/terminal-theme';
+import { viewerFileUrl } from '../../src/core/viewer';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
@@ -413,8 +414,9 @@ describe('WindowBridge', () => {
     writeFileSync(join(docs, 'plan.md'), '# Plan\n');
     await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
     const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
-    // The file's URL under a random token of the viewer, relative to its scope (the file's folder).
-    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/plan\.md$/);
+    // The file's absolute path under a random token of the viewer.
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\//);
+    expect(url).toBe(viewerFileUrl(new URL(url).hostname, join(docs, 'plan.md')));
     // A URL viewer's frame loads its target.
     await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000' });
     expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: 'http://127.0.0.1:3000/' });
