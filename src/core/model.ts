@@ -1079,15 +1079,15 @@ export class Model {
   }
 
   /**
-   * Rewrites the lines recorded in the list of closed sessions (`rewrite`, e.g. without their
-   * `VAR=value` words); `onSavedChange` when one changed.
+   * Rewrites the lines recorded in the list of closed sessions (`rewrite`, given each line and its
+   * closed session, e.g. without their `VAR=value` words); `onSavedChange` when one changed.
    */
-  rewriteClosedLines(rewrite: (line: string) => string): void {
+  rewriteClosedLines(rewrite: (line: string, session: ClosedSession) => string): void {
     let changed: SessionId | null = null;
     for (const entry of this.closed) {
       for (const s of entry.sessions) {
         if (!s.restoreLine) continue;
-        const line = rewrite(s.restoreLine.line);
+        const line = rewrite(s.restoreLine.line, s);
         if (line === s.restoreLine.line) continue;
         s.restoreLine = { ...s.restoreLine, line };
         changed = s.id;

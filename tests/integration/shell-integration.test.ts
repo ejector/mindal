@@ -53,7 +53,7 @@ function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): Se
   lineEnds.length = 0;
   host = new SessionHost({
     backend: new NodePtyBackend(),
-    shell,
+    shellFor: () => ({ shell, notice: null }),
     shellEnv: env,
     loginEnv: sanitizedEnv(),
     socket: join(root, 'mindal.sock'),
@@ -75,7 +75,7 @@ afterEach(async () => {
 });
 
 let counter = 0;
-const shellSession = (cwd = root): SessionSpec => ({ id: `s_si${++counter}`, workspace: 'ws_test', cwd, mode: 'shell', exec: null });
+const shellSession = (cwd = root): SessionSpec => ({ id: `s_si${++counter}`, workspace: 'ws_test', cwd, mode: 'shell', exec: null, shell: null });
 
 function recorder(s: HostedSession): { text: () => string } {
   const chunks: string[] = [];

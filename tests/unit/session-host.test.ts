@@ -4,7 +4,8 @@ import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError } from '../../src/core/protocol';
-import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
+import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
+import type { ShellSpec } from '../../src/core/shell';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -58,6 +59,9 @@ class FakeBackend implements PtyBackend {
   }
 }
 
+/** A `shellFor` that starts every shell session with this shell, without a notice. */
+const fixedShell = (shell: ShellSpec) => (): ShellStart => ({ shell, notice: null });
+
 function makeHost(
   options: {
     loginEnv?: Env | Promise<Env>;
@@ -78,7 +82,7 @@ function makeHost(
   };
   const host = new SessionHost({
     backend,
-    shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] },
+    shellFor: fixedShell({ file: '/bin/bash', args: ['--noprofile', '--norc'] }),
     shellEnv: { PATH: '/usr/bin:/bin', HOME: '/home/u', CLAUDECODE: '1', MINDAL_SOCKET: '/parent.sock' },
     loginEnv: options.loginEnv ?? { PATH: '/login/bin:/usr/bin', LOGIN: 'yes', CLAUDE_CODE_SSE_PORT: '1' },
     socket: '/data/mindal.sock',
@@ -92,7 +96,7 @@ function makeHost(
   return { backend, host, events };
 }
 
-const shellSpec = (id = 's_aaaa', cwd = tmpdir()): SessionSpec => ({ id, workspace: 'ws_bbbb', cwd, mode: 'shell', exec: null });
+const shellSpec = (id = 's_aaaa', cwd = tmpdir()): SessionSpec => ({ id, workspace: 'ws_bbbb', cwd, mode: 'shell', exec: null, shell: null });
 
 describe('SessionHost (fake PTY)', () => {
   afterEach(() => {
@@ -396,7 +400,7 @@ describe('SessionHost (fake PTY)', () => {
   it('runs exec sessions with the captured login env once it is available', async () => {
     let resolveEnv!: (env: Env) => void;
     const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)), platform: 'linux' });
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: `sh -c 'exit 3'` });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: `sh -c 'exit 3'` });
     expect(s.state).toBe('starting');
     expect(backend.spawned).toHaveLength(0);
     resolveEnv({ PATH: '/login/bin', LOGIN: 'yes', CLAUDECODE: '1' });
@@ -411,7 +415,7 @@ describe('SessionHost (fake PTY)', () => {
   it('a session closed before its exec process spawned never starts and still counts as exited', async () => {
     let resolveEnv!: (env: Env) => void;
     const { backend, host, events } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'sleep 10' });
     host.close('s_eeee');
     resolveEnv({});
     await s.whenExited();
@@ -423,7 +427,7 @@ describe('SessionHost (fake PTY)', () => {
 
   it('dispose does not wait for the grace period when an exec session is still waiting for the login env', async () => {
     const { host } = makeHost({ loginEnv: Promise.resolve({}), killGraceMs: 10_000 });
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'sleep 10' });
     expect(s.state).toBe('starting');
     const started = Date.now();
     await host.dispose();
@@ -433,7 +437,7 @@ describe('SessionHost (fake PTY)', () => {
 
   it('maps cmd.exe exit 9009 to 127 with a notice on Windows', async () => {
     const { backend, host, events } = makeHost({ platform: 'win32', loginEnv: { Path: 'C:\\Windows', ComSpec: 'C:\\Windows\\cmd.exe' } });
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'nosuchprog --flag' });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'nosuchprog --flag' });
     await vi.waitFor(() => expect(backend.spawned).toHaveLength(1));
     expect(backend.last().options.file).toBe('C:\\Windows\\cmd.exe');
     backend.last().exit({ exitCode: 9009 });
@@ -472,7 +476,7 @@ describe('SessionHost (fake PTY)', () => {
       },
     });
     backend.fail = new Error('posix_spawn failed');
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'sleep 10' });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'sleep 10' });
     await s.whenExited();
     expect(s.exitCode).toBe(1);
     expect(error).toHaveBeenCalledTimes(1);
@@ -629,7 +633,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     await tick(1);
     return p;
   };
-  const execSpec = (exec = 'cat'): SessionSpec => ({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec });
+  const execSpec = (exec = 'cat'): SessionSpec => ({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec, shell: null });
   const codeOf = async (p: Promise<unknown>) => {
     try {
       await p;
@@ -688,7 +692,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
   it('an injected shell waits for its prompt mark, with a longer quiet fallback', async () => {
     vi.useFakeTimers();
     const dir = '/data/shell-integration';
-    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shell: { file: '/bin/zsh', args: ['-l'] } }, platform: 'linux' });
+    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shellFor: fixedShell({ file: '/bin/zsh', args: ['-l'] }) }, platform: 'linux' });
     const s = host.start(shellSpec());
     const p = backend.last();
     expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
@@ -703,7 +707,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
 
   it('a shell the integration does not support keeps the short quiet period', async () => {
     vi.useFakeTimers();
-    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shell: { file: '/bin/dash', args: [] } } });
+    const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shellFor: fixedShell({ file: '/bin/dash', args: [] }) } });
     const s = host.start(shellSpec());
     expect(backend.last().options.file).toBe('/bin/dash');
     expect(backend.last().options.env.MINDAL_NONCE).toBeUndefined();
@@ -892,7 +896,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
   it('press into an exec session still waiting for the login env is sent once it starts', async () => {
     let resolveEnv!: (env: Env) => void;
     const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)) });
-    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat' });
+    const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'cat' });
     const pressed = s.press('enter');
     resolveEnv({});
     await pressed;
@@ -951,7 +955,7 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
     // An exec session waits for the login environment before it spawns.
     let release!: (env: Env) => void;
     const { host: waiting } = makeHost({ loginEnv: new Promise<Env>((resolve) => (release = resolve)) });
-    const pending = waiting.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat' });
+    const pending = waiting.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'cat' });
     expect(pending.state).toBe('starting');
     expect(await pending.runningProgram()).toBeNull();
     release({});
@@ -1022,5 +1026,139 @@ describe('SessionHost restore', () => {
     expect(events.onExit).not.toHaveBeenCalled();
     host.close(s.id);
     expect(host.get(s.id)).toBeUndefined();
+  });
+});
+
+describe('SessionHost: the shell of each session (shellFor)', () => {
+  const dir = '/data/shell-integration';
+  const zsh: ShellSpec = { file: '/bin/zsh', args: ['-l'] };
+  const dash: ShellSpec = { file: '/bin/dash', args: [] };
+  const ownSpec = (id: string, shell: string | null): SessionSpec => ({ ...shellSpec(id), shell });
+
+  it('asks shellFor for every shell session and keeps its shell, kind and integration', async () => {
+    const asked: SessionSpec[] = [];
+    const shellFor = (spec: SessionSpec): ShellStart => {
+      asked.push(spec);
+      return { shell: spec.shell === 'dash' ? dash : zsh, notice: null };
+    };
+    const { backend, host } = makeHost({ platform: 'linux', extra: { shellIntegrationDir: dir, shellFor } });
+    const a = host.start(ownSpec('s_sha1', null));
+    expect(backend.last().options.file).toBe('/bin/zsh');
+    expect(backend.last().options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
+    const b = host.start(ownSpec('s_sha2', 'dash'));
+    expect(backend.last().options.file).toBe('/bin/dash');
+    expect(backend.last().options.env.ZDOTDIR).toBeUndefined();
+    expect(asked.map((s) => [s.id, s.shell])).toEqual([
+      ['s_sha1', null],
+      ['s_sha2', 'dash'],
+    ]);
+    expect([a.shell, a.shellKind, a.integrated]).toEqual([zsh, 'zsh', true]);
+    expect([b.shell, b.shellKind, b.integrated]).toEqual([dash, null, false]);
+    // An exec session runs no shell: shellFor is not asked.
+    const e = host.start({ id: 's_sha3', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', exec: 'cat', shell: null });
+    await e.whenSpawned();
+    expect(asked).toHaveLength(2);
+    expect([e.shell, e.shellKind, e.integrated]).toEqual([null, null, false]);
+    await host.dispose();
+  });
+
+  it('a shell without the integration folder is started as given and counts as not integrated', async () => {
+    const { backend, host } = makeHost({ platform: 'linux', extra: { shellFor: fixedShell(zsh) } });
+    const s = host.start(shellSpec('s_shb1'));
+    expect(backend.last().options.args).toEqual(['-l']);
+    expect([s.shellKind, s.integrated]).toEqual(['zsh', false]);
+    await host.dispose();
+  });
+
+  it("WSL's bash.exe on Windows is not injected and has no kind; Git Bash is bash", async () => {
+    const wsl: ShellSpec = { file: 'C:\\Windows\\System32\\bash.exe', args: [] };
+    const gitBash: ShellSpec = { file: 'C:\\Program Files\\Git\\bin\\bash.exe', args: ['--login', '-i'] };
+    const shellFor = (spec: SessionSpec): ShellStart => ({ shell: spec.shell === 'wsl' ? wsl : gitBash, notice: null });
+    const { backend, host } = makeHost({ platform: 'win32', extra: { shellIntegrationDir: 'C:\\data\\si', shellFor } });
+    const w = host.start(ownSpec('s_shc1', 'wsl'));
+    expect(backend.last().options.args).toEqual([]);
+    expect([w.shellKind, w.integrated]).toEqual([null, false]);
+    const g = host.start(ownSpec('s_shc2', 'git-bash'));
+    expect(backend.last().options.args).toEqual(['--rcfile', 'C:/data/si/bash/mindal.bash']);
+    expect([g.shellKind, g.integrated]).toEqual(['bash', true]);
+    await host.dispose();
+  });
+
+  it("writes shellFor's notice into the terminal before the shell's output", async () => {
+    const notice = 'mindal: shell not found: /no/fish; started the default shell\r\n';
+    const { backend, host } = makeHost({ extra: { shellFor: () => ({ shell: dash, notice }) } });
+    const s = host.start(shellSpec('s_shd1'));
+    // Text shown before the spawn: the PTY keeps it (ConPTY would clear it).
+    expect(backend.last().options.inheritCursor).toBe(true);
+    backend.last().output('$ ');
+    await s.flush();
+    expect(s.readText()).toEqual(['mindal: shell not found: /no/fish; started the default shell', '$']);
+    await host.dispose();
+  });
+
+  it('waits for a shellFor promise before the spawn; agent input waits for it too', async () => {
+    let resolve!: (start: ShellStart) => void;
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 20, shellFor: () => new Promise<ShellStart>((r) => (resolve = r)) } });
+    const s = host.start(shellSpec('s_she1'));
+    let spawned = false;
+    void s.whenSpawned().then(() => (spawned = true));
+    const written = s.write('echo hi');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(backend.spawned).toHaveLength(0);
+    expect([s.state, s.shell, s.shellKind, spawned]).toEqual(['starting', null, null, false]);
+    resolve({ shell: zsh, notice: null });
+    await vi.waitFor(() => expect(spawned).toBe(true));
+    expect(backend.last().options.file).toBe('/bin/zsh');
+    expect([s.state, s.shellKind]).toEqual(['running', 'zsh']);
+    backend.last().output('% ');
+    await written;
+    expect(backend.last().written).toEqual(['echo hi']);
+    await host.dispose();
+  });
+
+  it('a session closed while shellFor is pending never spawns; whenSpawned resolves', async () => {
+    let resolve!: (start: ShellStart) => void;
+    const { backend, host, events } = makeHost({ extra: { shellFor: () => new Promise<ShellStart>((r) => (resolve = r)) } });
+    const s = host.start(shellSpec('s_shf1'));
+    const spawned = s.whenSpawned();
+    void host.close(s.id);
+    resolve({ shell: zsh, notice: 'a notice\r\n' });
+    await spawned;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(backend.spawned).toHaveLength(0);
+    expect(s.state).toBe('exited');
+    expect(events.onExit).not.toHaveBeenCalled();
+    await host.dispose();
+  });
+
+  it('a shellFor that fails ends the session with a line saying so', async () => {
+    const { backend, host, events } = makeHost({
+      extra: {
+        shellFor: (spec) => {
+          if (spec.id === 's_shg1') throw new Error('no shell');
+          return Promise.reject(new Error('no shell later'));
+        },
+      },
+    });
+    const a = host.start(shellSpec('s_shg1'));
+    const b = host.start(shellSpec('s_shg2'));
+    await b.whenSpawned();
+    await Promise.all([a.flush(), b.flush()]);
+    expect(backend.spawned).toHaveLength(0);
+    expect(a.readText()[0]).toBe('mindal: failed to start the shell: no shell');
+    expect(b.readText()[0]).toBe('mindal: failed to start the shell: no shell later');
+    expect(events.onExit).toHaveBeenCalledWith('s_shg1', 1);
+    expect(events.onExit).toHaveBeenCalledWith('s_shg2', 1);
+    await host.dispose();
+  });
+
+  it('whenSpawned resolves at once for a running session and one restored as exited', async () => {
+    const { host } = makeHost();
+    const s = host.start(shellSpec('s_shh1'));
+    await s.whenSpawned();
+    const r = host.restoreExited(shellSpec('s_shh2'), 'old\r\n', 0);
+    await r.whenSpawned();
+    expect([s.state, r.state]).toEqual(['running', 'exited']);
+    await host.dispose();
   });
 });

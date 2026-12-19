@@ -15,7 +15,7 @@ import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { keySequence } from './keys';
 import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
-import { execPlan, shellIntegration, shellKind, type IntegratedShell, type ShellSpec } from './shell';
+import { execPlan, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 import { answerColorQueries, type TerminalColors } from './terminal-queries';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
@@ -74,10 +74,20 @@ export interface SessionHostEvents {
   onLineEnd?(id: SessionId, exitCode: number | null): void;
 }
 
+/** The shell a shell session starts, and Mindal's line written into its terminal before the spawn (null: none). */
+export interface ShellStart {
+  shell: ShellSpec;
+  notice: string | null;
+}
+
 export interface SessionHostOptions {
   backend: PtyBackend;
-  /** The shell for shell sessions (the default shell or the test override). */
-  shell: ShellSpec;
+  /**
+   * The shell of a shell session, asked when it starts: at once, or a promise (a shell looked up
+   * on the login environment's PATH), which the spawn waits for as an exec session waits for
+   * `loginEnv`. Its `notice` is written into the terminal before the spawn.
+   */
+  shellFor(spec: SessionSpec): ShellStart | Promise<ShellStart>;
   /** Base environment of shell sessions; defaults to `process.env`. Sanitized before use. */
   shellEnv?: Record<string, string | undefined>;
   /** The login environment captured once at startup; the base of exec sessions. */
@@ -110,7 +120,7 @@ export interface SessionHostOptions {
 }
 
 /** The fields of a Session the host needs to start it. */
-export type SessionSpec = Pick<Session, 'id' | 'workspace' | 'cwd' | 'mode' | 'exec'>;
+export type SessionSpec = Pick<Session, 'id' | 'workspace' | 'cwd' | 'mode' | 'exec' | 'shell'>;
 
 export type OutputListener = (data: string) => void;
 
@@ -244,6 +254,10 @@ export class HostedSession {
   readonly nonce: string = randomUUID();
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
   private inputChain: Promise<void> = Promise.resolve();
+  /** The shell this session started (null for an exec session, and before its spawn). */
+  private _shell: ShellSpec | null = null;
+  /** Its shell got Mindal's integration (see `integrated`). */
+  private _integrated = false;
 
   constructor(
     spec: SessionSpec,
@@ -433,9 +447,41 @@ export class HostedSession {
     return new MindalError('exited', `Session ${this.id} has exited`);
   }
 
-  /** The kind of shell this session runs, or null for an exec session or an unknown shell. */
+  /** The shell this session started (program and arguments as given), or null for an exec session and before its spawn. */
+  get shell(): ShellSpec | null {
+    return this._shell;
+  }
+
+  /**
+   * The kind of shell this session runs, or null for an exec session, an unknown shell (WSL's
+   * `bash.exe` included) and before its spawn.
+   */
   get shellKind(): IntegratedShell | null {
-    return this.isExec ? null : this.host.shellKind;
+    return this.isExec || this._shell === null ? null : runningShellKind(this._shell.file, this.host.platform);
+  }
+
+  /**
+   * Whether its shell got Mindal's shell integration, and so reports its prompts (OSC 133 A) and
+   * command lines: false for an exec session, a shell Mindal does not inject (an unknown shell,
+   * unknown arguments) and before the spawn.
+   */
+  get integrated(): boolean {
+    return this._integrated;
+  }
+
+  /** Called by the host right before it spawns the shell. */
+  setShell(shell: ShellSpec, integrated: boolean): void {
+    this._shell = { file: shell.file, args: [...shell.args] };
+    this._integrated = integrated;
+  }
+
+  /**
+   * Resolves once the process has started, or its start was given up (closed first, failed, or a
+   * session restored as exited); at once when that already happened.
+   */
+  whenSpawned(): Promise<void> {
+    if (this._state !== 'starting') return Promise.resolve();
+    return new Promise((resolve) => this.startWaiters.push(resolve));
   }
 
   /**
@@ -878,20 +924,6 @@ export class SessionHost {
     }
   }
 
-  /** The kind of the configured shell (null when unknown). */
-  get shellKind(): IntegratedShell | null {
-    return shellKind(this.options.shell.file);
-  }
-
-  /**
-   * Whether new shells get Mindal's shell integration, and so report their prompts (OSC 133 A)
-   * and command lines: a shell Mindal does not inject (an unknown shell, unknown arguments) does not.
-   */
-  get injectsShells(): boolean {
-    const dir = this.options.shellIntegrationDir;
-    return !!dir && shellIntegration(this.options.shell, {}, dir, this.platform).injected;
-  }
-
   get(id: SessionId): HostedSession | undefined {
     return this.sessions.get(id);
   }
@@ -918,10 +950,10 @@ export class SessionHost {
   }
 
   /**
-   * Starts a session: a shell (the configured shell with the process environment) or an exec
-   * command (with the captured login environment). A missing cwd falls back to the home folder
-   * with a notice. `options.prelude` (a restored session's history and separator) is written
-   * into the terminal before anything else.
+   * Starts a session: a shell (`shellFor`'s, with the process environment) or an exec command
+   * (with the captured login environment). A missing cwd falls back to the home folder with a
+   * notice. `options.prelude` (a restored session's history and separator) is written into the
+   * terminal before anything else.
    */
   start(spec: SessionSpec, options: { prelude?: string } = {}): HostedSession {
     const session = this.create(spec);
@@ -947,7 +979,30 @@ export class SessionHost {
         .then((base) => this.spawn(session, spec, cwd, base, command, shown))
         .catch((error: unknown) => console.error(`SessionHost: starting ${spec.id} failed:`, error));
     } else {
-      this.spawn(session, spec, cwd, this.options.shellEnv ?? process.env, null, shown);
+      const base = this.options.shellEnv ?? process.env;
+      const failed = (error: unknown): void => {
+        if (session.killed || this.sessions.get(spec.id) !== session) {
+          session.abort();
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        session.notice(`mindal: failed to start the shell: ${message}\r\n`);
+        session.finish(1);
+      };
+      let start: ShellStart | Promise<ShellStart>;
+      try {
+        start = this.options.shellFor(spec);
+      } catch (error) {
+        failed(error);
+        return session;
+      }
+      if (start instanceof Promise) {
+        void start.then((s) => this.spawn(session, spec, cwd, base, null, shown, s), failed).catch((error: unknown) => {
+          console.error(`SessionHost: starting ${spec.id} failed:`, error);
+        });
+      } else {
+        this.spawn(session, spec, cwd, base, null, shown, start);
+      }
     }
     return session;
   }
@@ -959,10 +1014,15 @@ export class SessionHost {
     base: Record<string, string | undefined>,
     command: string | null,
     inheritCursor: boolean,
+    start: ShellStart | null = null,
   ): void {
     if (session.killed || this.sessions.get(spec.id) !== session) {
       session.abort();
       return;
+    }
+    if (start?.notice) {
+      session.notice(start.notice);
+      inheritCursor = true;
     }
     const env = sessionEnv({
       base,
@@ -981,13 +1041,17 @@ export class SessionHost {
     if (plan) {
       ({ file, args } = plan);
       readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
+    } else if (start === null) {
+      throw new Error(`No shell for ${spec.id}`);
     } else if (this.options.shellIntegrationDir) {
       // The scripts send the nonce with each command line (OSC 633 E).
-      const integrated = shellIntegration(this.options.shell, env, this.options.shellIntegrationDir, this.platform, session.nonce);
+      const integrated = shellIntegration(start.shell, env, this.options.shellIntegrationDir, this.platform, session.nonce);
       ({ file, args, env: spawnEnv } = integrated);
+      session.setShell(start.shell, integrated.injected);
       readiness = { quietMs: integrated.injected ? this.integratedReadyQuietMs : this.readyQuietMs, fromStart: false };
     } else {
-      ({ file, args } = this.options.shell);
+      ({ file, args } = start.shell);
+      session.setShell(start.shell, false);
       readiness = { quietMs: this.readyQuietMs, fromStart: false };
     }
     let pty: PtyProcess;

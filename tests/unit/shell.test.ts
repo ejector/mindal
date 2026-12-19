@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  choiceSearchesPath,
   defaultShell,
   execPlan,
   findExecutable,
@@ -10,6 +11,7 @@ import {
   parseShellOverride,
   pathKey,
   resolveShell,
+  runningShellKind,
   resolveShellChoice,
   SHELL_CHOICES,
   type ShellChoiceLookup,
@@ -236,6 +238,35 @@ describe('resolveShellChoice', () => {
     expect(resolveShellChoice('/bin/sh', { platform: process.platform, env: {} })).toEqual({ file: '/bin/sh', args: ['-l'] });
     expect(resolveShellChoice('/bin', { platform: process.platform, env: {} })).toBeNull();
     expect(resolveShellChoice('sh', { platform: process.platform, env: { PATH: '/nonexistent:/bin' } })).toEqual({ file: '/bin/sh', args: ['-l'] });
+  });
+});
+
+describe('choiceSearchesPath', () => {
+  const files = new Set(['/opt/my shells/zsh', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe']);
+  const isFile = (path: string) => files.has(path);
+
+  it('is true for pwsh and a bare program name, with or without arguments', () => {
+    for (const value of ['pwsh', ' fish ', 'zsh -i', '"nu" --login']) expect(choiceSearchesPath(value, 'linux', isFile)).toBe(true);
+    expect(choiceSearchesPath('pwsh', 'win32', isFile)).toBe(true);
+    expect(choiceSearchesPath('bash.exe', 'win32', isFile)).toBe(true);
+  });
+
+  it('is false for the other named choices, a path and a whole value naming a file', () => {
+    for (const value of ['default', 'cmd', 'git-bash', 'wsl', 'powershell', '/bin/zsh -l', './zsh', '/opt/my shells/zsh', '']) {
+      expect(choiceSearchesPath(value, 'linux', isFile)).toBe(false);
+    }
+    expect(choiceSearchesPath('C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'win32', isFile)).toBe(false);
+    expect(choiceSearchesPath('"C:\\Tools\\nu.exe" -l', 'win32', isFile)).toBe(false);
+  });
+});
+
+describe('runningShellKind', () => {
+  it("is the shell's kind, null for WSL's bash.exe on Windows", () => {
+    expect(runningShellKind('/bin/zsh', 'darwin')).toBe('zsh');
+    expect(runningShellKind('/bin/sh', 'linux')).toBeNull();
+    expect(runningShellKind('C:\\Program Files\\Git\\bin\\bash.exe', 'win32')).toBe('bash');
+    expect(runningShellKind('C:\\Windows\\System32\\bash.exe', 'win32')).toBeNull();
+    expect(runningShellKind('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'win32')).toBe('pwsh');
   });
 });
 

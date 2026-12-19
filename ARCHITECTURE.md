@@ -1736,8 +1736,8 @@ its own files there too.
   does the same after the usual readiness. Nothing is typed or dropped once the shutdown has
   started (also when it starts during the wait), nothing is typed into a session closed or exited
   meanwhile (no error logged), nothing once the user turned `restore.enabled` off, nothing into a
-  shell Mindal does not inject (`SessionHost.injectsShells` false: it shows no prompt mark; the
-  line and Claude id are dropped), nothing into a session where a command started since startup
+  shell Mindal does not inject (`HostedSession.integrated` false, read once the session's shell
+  has started (`whenSpawned`): it shows no prompt mark; the line and Claude id are dropped), nothing into a session where a command started since startup
   (the user ran one first; per-session `commandStarts`: the taken line and Claude id are
   dropped), nothing, the same way, into a session the user typed into from the window after its
   shell's first prompt mark (`HostedSession.typedAtPrompt`, set by the bridge's input with

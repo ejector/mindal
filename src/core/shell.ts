@@ -275,6 +275,30 @@ export function resolveShellChoice(value: string, lookup: ShellChoiceLookup = {}
   return { file, args: shellKind(file) === 'pwsh' ? ['-NoLogo'] : [] };
 }
 
+/**
+ * Whether `resolveShellChoice` looks this choice's program up on a PATH (on macOS/Linux the login
+ * environment's first): `pwsh`, and a command line whose program is a bare name (not `default`,
+ * another named choice, a path, or a whole value naming an existing file).
+ */
+export function choiceSearchesPath(
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+  isFile: (path: string) => boolean = (path) => startableFile(path, platform),
+): boolean {
+  const choice = value.trim();
+  if (choice === 'pwsh') return true;
+  if ((SHELL_CHOICES as readonly string[]).includes(choice)) return false;
+  const windows = platform === 'win32';
+  if (choice && (windows ? win32.isAbsolute : posix.isAbsolute)(choice) && isFile(choice)) return false;
+  const program = splitCommandLine(choice)[0];
+  return program !== undefined && !(windows ? /[\\/]/ : /\//).test(program);
+}
+
+/** The kind of a shell a session runs (`shellKind`), null for WSL's `bash.exe` (see `isWslBash`). */
+export function runningShellKind(file: string, platform: NodeJS.Platform = process.platform): IntegratedShell | null {
+  return isWslBash(file, platform) ? null : shellKind(file);
+}
+
 /** The PATH key of an environment (`Path` on Windows is common). */
 export function pathKey(env: Env, platform: NodeJS.Platform = process.platform): string {
   if (platform !== 'win32') return 'PATH';
