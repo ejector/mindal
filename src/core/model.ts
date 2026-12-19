@@ -56,7 +56,7 @@ export interface ReopenLine {
  * the wire shape: the kept command line running in it and the Claude Code session id it last
  * reported (or its `claude` line named).
  */
-export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace'> & {
+export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace' | 'viewer'> & {
   restoreLine?: RestoreLine;
   claudeSession?: string;
 };
@@ -480,7 +480,7 @@ export class Model {
     for (const { restoreLine, claudeSession, ...saved } of state.sessions) {
       // A state saved before sessions had their own shell: every session follows the setting.
       const shell = saved.shell ?? null;
-      this.sessions.set(saved.id, { ...clone(saved), shell, status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null });
+      this.sessions.set(saved.id, { ...clone(saved), shell, status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null, viewer: null });
       this.reported.set(saved.id, null);
       if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
       if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
@@ -513,7 +513,7 @@ export class Model {
 
   /** A copy of a session (`s`, not shared) as it is saved, with its restore line and Claude id. */
   private savedSession(s: Session): SavedSession {
-    const { status: _status, bar: _bar, split: _split, splitPlace: _place, ...rest } = s;
+    const { status: _status, bar: _bar, split: _split, splitPlace: _place, viewer: _viewer, ...rest } = s;
     const saved: SavedSession = rest;
     const restoreLine = this.restoreLines.get(saved.id);
     const claudeSession = this.claudeSessions.get(saved.id);
@@ -767,6 +767,7 @@ export class Model {
       bar: [],
       split: null,
       splitPlace: null,
+      viewer: null,
     };
     this.sessions.set(id, session);
     this.reported.set(id, null);
@@ -1192,6 +1193,7 @@ export class Model {
         bar: [],
         split: null,
         splitPlace: null,
+        viewer: null,
       };
     });
     for (const s of reopened) {

@@ -27,6 +27,7 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   bar: [],
   split: null,
   splitPlace: null,
+  viewer: null,
   ...extra,
 });
 

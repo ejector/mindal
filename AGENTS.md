@@ -159,6 +159,11 @@ src/
                         the running background Claude sessions from `<config>/sessions/*.json`
                         (`backgroundClaudeJobs`, `Core.backgroundClaudeJobs`)
     claude-id.ts        isClaudeSessionId: a Claude session id is a UUID (no Node APIs)
+    viewer.ts           the viewer's content (`mindal view open`): target kinds, a file page's
+                        scope (`viewerScope`, `scopedPath`), the `mindal-view:` scheme's
+                        responses (`viewerResponse`: types, helper pages, CSP)
+    markdown.ts         renderMarkdown: a markdown file as an HTML page in the terminal theme's
+                        colours (markdown-it, raw HTML as text, `diff` fences coloured)
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
                         a background Claude session (`session.route`; no I/O)
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
