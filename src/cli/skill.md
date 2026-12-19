@@ -2,8 +2,8 @@
 
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
-keys, read their output, and start other Claude Code agents in them and wait for their status.
-The user sees every session and its status in the sidebar.
+keys, read their output, and start other Claude Code (or Codex) agents in them and wait for their
+status. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
 
@@ -145,6 +145,25 @@ mindal session wait "$S" --status done,blocked --timeout 540
 
 Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
 
+### A Codex agent
+
+OpenAI's Codex CLI reports the same statuses, so a child can run Codex instead: start it as
+`codex "<task>"` (as for `claude`, give the task as an argument) and wait the same way:
+
+```sh
+mindal session write "$S" 'codex "Review the changes in src/ and list the bugs you find"'
+mindal session press "$S" enter
+mindal session wait "$S" --status done,blocked --timeout 540
+```
+
+- Its statuses need `mindal setup codex` and Mindal's hooks trusted in Codex (`/hooks`). Without
+  them the wait only times out.
+- After a timed-out wait, read the session. If it shows "hooks need review", Codex's own question
+  about trusting the folder, or Codex back at its input box with its answer printed, do not wait
+  again: read the result, or tell the user which session needs them.
+- Under Codex's auto review (`--approve-for-me`) a short `blocked` can be the reviewer, not the
+  user: `session read` the child before telling the user it needs them.
+
 ## Splits: helpers side by side
 
 The window can show several sessions side by side in a split (panes left to right). Each pane is
@@ -225,7 +244,8 @@ sessions do not keep working:
 ## Statuses
 
 Statuses are `working`, `blocked`, `done`, `error` and `idle`; the sidebar shows them. Claude Code
-sessions report theirs through hooks (`mindal setup claude` installs them). Any program can set
+and Codex sessions report theirs through hooks (`mindal setup claude` and `mindal setup codex`
+install them). Any program can set
 one, with a message (an `error`'s says what went wrong). While you work, tell the user what you
 are doing: set a short message (a few words) with `working`, and change it at each step of your
 task:

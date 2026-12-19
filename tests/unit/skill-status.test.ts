@@ -1,6 +1,7 @@
 // The skill's "Statuses" section tells agents to set a short status message while they work and
 // says what the code does with it: the commands it quotes parse, the line `session list` prints is
-// the one it quotes, and `mindal skill show` prints the section. Pure: no files but the skill.
+// the one it quotes, and `mindal skill show` prints the section. Its Codex lines name the setup
+// command and how to start and wait on a Codex child. Pure: no files but the skill.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -68,5 +69,35 @@ describe("the skill's statuses section", () => {
     });
     expect(code).toBe(0);
     expect(stdout.replace(/\r\n/g, '\n')).toContain(section.trimEnd());
+  });
+});
+
+describe("the skill's Codex lines", () => {
+  const codexStart = skill.indexOf('### A Codex agent');
+  const codex = skill.slice(codexStart, skill.indexOf('\n## ', codexStart + 1));
+  const codexFlat = codex.replace(/\s+/g, ' ');
+
+  it('the statuses section names both setup commands, and both are commands', () => {
+    expect(flat).toContain('`mindal setup claude`');
+    expect(flat).toContain('`mindal setup codex`');
+    expect(parseArgs(['setup', 'codex'])).toMatchObject({ kind: 'command' });
+    expect(parseArgs(['setup', 'claude'])).toMatchObject({ kind: 'command' });
+  });
+
+  it('starts a Codex child as codex "<task>" and waits on it as on a Claude child', () => {
+    expect(codexStart).toBeGreaterThan(0);
+    expect(codexFlat).toContain('`codex "<task>"`');
+    const quoted = [...codex.matchAll(/^mindal (session .+)$/gm)].map((match) => match[1] ?? '');
+    const write = quoted.find((command) => command.startsWith('session write'));
+    expect(write).toBeDefined();
+    expect(words(write ?? '')[3]).toMatch(/^codex "/);
+    expect(quoted).toContain('session wait "$S" --status done,blocked --timeout 540');
+    for (const command of quoted) expect(parseArgs(words(command)), command).toMatchObject({ kind: 'command' });
+  });
+
+  it('names the trust step and when to stop waiting', () => {
+    for (const term of ['`mindal setup codex`', '`/hooks`', '"hooks need review"', 'trusting the folder', 'input box', '`--approve-for-me`', '`session read`']) {
+      expect(codexFlat).toContain(term);
+    }
   });
 });
