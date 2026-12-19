@@ -96,7 +96,7 @@ Each task: run `npm run typecheck` and `npm test` (and the E2E specs it adds or 
 - [x] README (the context menu item), `ARCHITECTURE.md` (Split With, the data flow of a join), `AGENTS.md` (link to this plan, module descriptions of `context-menu.ts` / `split-layout.ts`, the split E2E notes)
 
 ### Task 4: Verify
-- [ ] The full `npm run typecheck`, `npm test` and `npm run test:e2e` pass; screenshots of the new E2E cases looked at
+- [x] The full `npm run typecheck`, `npm test` and `npm run test:e2e` pass; screenshots of the new E2E cases looked at
 
 ## Decisions
 
