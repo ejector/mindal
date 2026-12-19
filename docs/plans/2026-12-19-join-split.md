@@ -88,12 +88,12 @@ Each task: run `npm run typecheck` and `npm test` (and the E2E specs it adds or 
 - [x] `ARCHITECTURE.md` CLI table and protocol list; README CLI table and Splits paragraph; `src/cli/skill.md` Splits section (when to join, the place, leaving an old split, `--json` fields)
 
 ### Task 3: Split With in the sidebar's context menu (user-facing)
-- [ ] `split-layout.ts`: `joinCandidates(sessions, splits, id)` (the workspace's other sessions in sidebar order, minus the members of the session's split) and `menuJoin(splits, a, b)` (A joins B's split when A is in none and B is in one, else B joins A's)
-- [ ] `context-menu.ts`: "Split With" submenu right after "Split Session" (`SPLIT_WITH_PREFIX`, `splitWithPick`), disabled with no candidates; `sidebar.ts` builds it and runs a pick; `main.ts` `actions.joinFromMenu(a, b)`: `session.join`, then select A and focus the terminal
-- [ ] Unit tests (`context-menu.test.ts`, `split-layout.test.ts`)
-- [ ] Existing tests that expect the old session menu updated, each keeping its purpose: label lists in `close-confirm.spec.ts` and `split.spec.ts`, the `kind: 'item'` check in `context-menu.test.ts`, the arrow-key steps in `claude-resume.spec.ts` (and `lock-status.spec.ts`, `session-tree.spec.ts` where they walk the session menu)
-- [ ] E2E in `tests/e2e/split.spec.ts` (screenshots): right-click A → Split With → B shows `[A, B]` with A selected and focused, rows in the same order, split marks; with B in `[B, C]` and A alone, A → Split With → B gives `[B, A, C]` with A focused; a CLI join of two sessions while another is selected leaves the selection and the view unchanged; a CLI join into the selected session's split shows the new pane at once; a joined split survives a relaunch
-- [ ] README (the context menu item), `ARCHITECTURE.md` (Split With, the data flow of a join), `AGENTS.md` (link to this plan, module descriptions of `context-menu.ts` / `split-layout.ts`, the split E2E notes)
+- [x] `split-layout.ts`: `joinCandidates(sessions, splits, id)` (the workspace's other sessions in sidebar order, minus the members of the session's split) and `menuJoin(splits, a, b)` (A joins B's split when A is in none and B is in one, else B joins A's)
+- [x] `context-menu.ts`: "Split With" submenu right after "Split Session" (`SPLIT_WITH_PREFIX`, `splitWithPick`), disabled with no candidates; `sidebar.ts` builds it and runs a pick; `main.ts` `actions.joinFromMenu(a, b)`: `session.join`, then select A and focus the terminal
+- [x] Unit tests (`context-menu.test.ts`, `split-layout.test.ts`)
+- [x] Existing tests that expect the old session menu updated, each keeping its purpose: label lists in `close-confirm.spec.ts` and `split.spec.ts`, the `kind: 'item'` check in `context-menu.test.ts`, the arrow-key steps in `claude-resume.spec.ts` (and `lock-status.spec.ts`, `session-tree.spec.ts` where they walk the session menu)
+- [x] E2E in `tests/e2e/split.spec.ts` (screenshots): right-click A → Split With → B shows `[A, B]` with A selected and focused, rows in the same order, split marks; with B in `[B, C]` and A alone, A → Split With → B gives `[B, A, C]` with A focused; a CLI join of two sessions while another is selected leaves the selection and the view unchanged; a CLI join into the selected session's split shows the new pane at once; a joined split survives a relaunch
+- [x] README (the context menu item), `ARCHITECTURE.md` (Split With, the data flow of a join), `AGENTS.md` (link to this plan, module descriptions of `context-menu.ts` / `split-layout.ts`, the split E2E notes)
 
 ### Task 4: Verify
 - [ ] The full `npm run typecheck`, `npm test` and `npm run test:e2e` pass; screenshots of the new E2E cases looked at
@@ -109,3 +109,4 @@ Each task: run `npm run typecheck` and `npm test` (and the E2E specs it adds or 
 - Not done: a join keeps the dragged widths of the split it joins. Why: beyond the task; widths become equal as with `--split-of`.
 - Not done: the Split With list marks candidates that are in another split (e.g. their split number). Why: beyond the task.
 - Not done: a Split With pick of a session an agent closed while the menu was open is skipped quietly (today it shows the core's not-found error). Why: beyond the task.
+- A Split With pick counts as opening the right-clicked session: it is selected and focused, and a `blocked` / `done` status on it is reset as a click on its row resets it. Why: the user picked an action on that row and is shown it at once, as VS Code focuses the anchor terminal after Join Terminals.

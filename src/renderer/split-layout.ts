@@ -1,6 +1,7 @@
 // The layout of the terminal area's panes: which sessions a selected session shows (its split's
 // sessions left to right, or itself alone) and their widths, the pane a next/previous command
 // moves to, the selection after a pane's session closes, and the widths a divider drag gives.
+// Also the sessions the sidebar's Split With submenu offers and which of two sessions it joins.
 // No DOM: unit-tested.
 import { equalSizes, normalizeSizes, type SessionId, type Split, type SplitId } from '../core/types';
 
@@ -113,4 +114,32 @@ export function splitNumbers(splits: readonly Split[]): Map<SessionId, number> {
     for (const id of split.sessions) if (!numbers.has(id)) numbers.set(id, i + 1);
   });
   return numbers;
+}
+
+/** A session the sidebar's Split With submenu offers. */
+export interface JoinCandidate {
+  id: SessionId;
+  name: string;
+}
+
+/**
+ * The sessions the Split With submenu of session `id`'s row lists: the other sessions of its
+ * workspace (`sessions`, in sidebar order), without the members of `id`'s split. Folded and exited
+ * sessions count too.
+ */
+export function joinCandidates(sessions: readonly { id: SessionId; name: string }[], splits: readonly Split[], id: SessionId): JoinCandidate[] {
+  const members = new Set(splitOf(splits, id)?.sessions ?? []);
+  members.add(id);
+  return sessions.filter((session) => !members.has(session.id)).map((session) => ({ id: session.id, name: session.name }));
+}
+
+/**
+ * Which session joins which split when `b` is picked in Split With on `a`'s row: `a` joins `b`'s
+ * split (right after `b`) when `a` is in no split and `b` is in one, so a lone session's pick never
+ * breaks up a split; otherwise `b` joins `a`'s split (right after `a`, a new split when `a` is in
+ * none). The params of `session.join`.
+ */
+export function menuJoin(splits: readonly Split[], a: SessionId, b: SessionId): { session: SessionId; splitOf: SessionId } {
+  if (!splitOf(splits, a) && splitOf(splits, b)) return { session: a, splitOf: b };
+  return { session: b, splitOf: a };
 }

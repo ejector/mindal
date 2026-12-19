@@ -103,7 +103,11 @@ split takes any number of panes, each an ordinary session with its own sidebar r
 and lock. Selecting any of them (a click, the keyboard, ⌘J, `mindal session select`) shows the
 whole split and focuses that pane; Focus Next / Previous Pane (⌥⌘→ / ⌥⌘←, Alt+Right / Alt+Left
 on Windows and Linux) or a click moves the focus, and typing, ⌘W and the title follow the
-focused pane. Drag the divider between two panes to change their widths. Move Out of Split
+focused pane. Drag the divider between two panes to change their widths. Split With (a
+session's right-click menu) lists the other sessions of its workspace: the one you pick is shown
+beside the right-clicked session, right after it in its split (or in a new split of the two),
+unless the right-clicked session is in no split and the picked one is in one, then it joins the
+picked one's split instead; the right-clicked session is then selected and focused. Move Out of Split
 (right-click menu) or `mindal session unsplit` takes a session out: it keeps running and is shown
 alone, and a split left with one session ends; closing a pane gives its width to the others. In
 the sidebar the sessions of a split carry a mark with the split's number in its workspace, and

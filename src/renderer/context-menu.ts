@@ -1,6 +1,6 @@
 // The sidebar's context menus (no DOM, unit-tested): the items of a session's (`sessionMenu`:
-// Split Session, and Move Out of Split for a session in a split) and a workspace's right-click
-// menu, the Claude Sessions submenu (`New`, then `Loading…` until main's rows arrive, then the
+// Split Session, the Split With submenu of the sessions it can be shown beside (`splitWithPick`),
+// and Move Out of Split for a session in a split) and a workspace's right-click menu, the Claude Sessions submenu (`New`, then `Loading…` until main's rows arrive, then the
 // rows) (`claudeSubmenu`, `claudeSubmenuItems`, `ago`, `CLAUDE_ITEM_PREFIX`), the helpers the
 // sidebar uses with it (`fillClaudeSubmenu`, which puts the rows into the open menu once they
 // arrive, and `claudePick`), and `PopupModel`, the state of a page-drawn popup (`popup-menu.ts`),
@@ -32,11 +32,24 @@ export const CONTEXT_ITEM = {
 
 const item = (id: string, label: string): PageMenuLeaf => ({ kind: 'item', id, label, accelerator: null, enabled: true });
 
-/** A session row's menu: Move Out of Split only for a session in a split (`inSplit`). */
-export function sessionMenu(inSplit: boolean): PageMenuItem[] {
+/** The prefix of the ids of the Split With submenu's items: `splitWith:<session id>`. */
+export const SPLIT_WITH_PREFIX = 'splitWith:';
+
+/**
+ * A session row's menu: the Split With submenu lists `splitWith` (the sessions it can be shown
+ * beside, in sidebar order; disabled when there are none), Move Out of Split only for a session in
+ * a split (`inSplit`).
+ */
+export function sessionMenu(inSplit: boolean, splitWith: readonly { id: string; name: string }[]): PageMenuItem[] {
   return [
     item(CONTEXT_ITEM.sessionRename, 'Rename…'),
     item(CONTEXT_ITEM.sessionSplit, 'Split Session'),
+    {
+      kind: 'submenu',
+      label: 'Split With',
+      enabled: splitWith.length > 0,
+      items: splitWith.map((session) => item(SPLIT_WITH_PREFIX + session.id, session.name)),
+    },
     ...(inSplit ? [item(CONTEXT_ITEM.sessionUnsplit, 'Move Out of Split')] : []),
     item(CONTEXT_ITEM.sessionClose, 'Close Session'),
   ];
@@ -48,6 +61,11 @@ export const WORKSPACE_MENU: readonly PageMenuItem[] = [
   item(CONTEXT_ITEM.workspaceRename, 'Rename…'),
   item(CONTEXT_ITEM.workspaceClose, 'Close Workspace'),
 ];
+
+/** The session of a picked Split With item (`splitWith:<id>`); null for any other pick. */
+export function splitWithPick(picked: string | null): string | null {
+  return picked?.startsWith(SPLIT_WITH_PREFIX) ? picked.slice(SPLIT_WITH_PREFIX.length) : null;
+}
 
 /** The prefix of the ids of the Claude sessions submenu's items: `claude:<uuid>`. */
 export const CLAUDE_ITEM_PREFIX = 'claude:';

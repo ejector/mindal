@@ -19,7 +19,7 @@ import { drawBadge } from './badge-image';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
-import { stepPane } from './split-layout';
+import { menuJoin, stepPane } from './split-layout';
 import { Sidebar, type ContextMenu } from './sidebar';
 import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
@@ -246,6 +246,20 @@ const actions = {
   unsplitSession(id: SessionId): void {
     void run('session.unsplit', { session: id });
   },
+  /**
+   * Split With from the sidebar: `with` is shown beside `id` (one joins the other's split,
+   * `menuJoin`), then `id` is selected and its pane focused. The split reaches the state through
+   * the join's events, and the terminal area shows the selected session's split.
+   */
+  async joinFromMenu(id: SessionId, withSession: SessionId): Promise<void> {
+    const session = state.session(id);
+    const splits = (session && state.workspace(session.workspace)?.splits) ?? [];
+    const joined = await run<Session>('session.join', menuJoin(splits, id, withSession));
+    if (!joined || !state.session(id)) return;
+    state.select(id);
+    terminals.focus();
+    markShownSeen(true);
+  },
   async newWorkspace(): Promise<void> {
     const created = await run<{ workspace: Workspace; session: Session } | null>('workspace.new');
     if (!created) return;
@@ -328,6 +342,7 @@ const sidebar = new Sidebar(
     newSession: (workspace) => void actions.newSession(workspace),
     newWorkspace: () => void actions.newWorkspace(),
     splitSession: (id) => void actions.splitSession(id),
+    joinFromMenu: (id, withSession) => void actions.joinFromMenu(id, withSession),
     contextMenu,
     async claudeSessions(target) {
       return (await api.invoke<{ rows: ClaudeSessionOffer[] }>('app.claudeSessions', target)).rows;
