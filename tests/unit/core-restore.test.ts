@@ -69,6 +69,9 @@ afterEach(async () => {
 const RESTORE_ON = 'restore:\n  enabled: true\n';
 
 /** A core over a temp data folder with `settings` (default: restore on) and its one session's fake PTY. */
+/** The folder the core keeps for a shell's `/w…`: on Windows it is a Git Bash path, drive W. */
+const folder = (path: string): string => (process.platform === 'win32' ? `W:${path.slice(2) || '/'}` : path);
+
 async function setup(settings: string = RESTORE_ON, shell = '/bin/sh'): Promise<{ core: Core; dataDir: string; pty: FakePty; id: SessionId }> {
   const root = mkdtempSync(join(tmpdir(), 'mindal-restore-'));
   roots.push(root);
@@ -119,8 +122,8 @@ describe('the restore line in the core', () => {
   it('keeps a listed line with its folder while it runs, saved in state.json; its end clears it', async () => {
     const { core, dataDir, pty, id } = await setup();
     pty.run('claude --model opus "fix; it"', '/w/p');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus "fix; it"', cwd: '/w/p' }));
-    await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus "fix; it"', cwd: '/w/p' } }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus "fix; it"', cwd: folder('/w/p') }));
+    await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus "fix; it"', cwd: folder('/w/p') } }));
     // The status line reports the Claude session id: saved too.
     await core.dispatch('session.setBar', { session: id, items: [], claudeSession: ID1 });
     await vi.waitFor(() => expect(savedFields(dataDir, id).claudeSession).toBe(ID1));
@@ -132,12 +135,12 @@ describe('the restore line in the core', () => {
   it("only the shell's own end (D with the nonce) clears the line: marks a program prints do not", async () => {
     const { core, pty, id } = await setup();
     pty.run('claude', '/w');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: '/w' }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: folder('/w') }));
     // Passed through by the program (ssh, tmux, cat of a log): a D, a D with another nonce, an A,
     // then a C without a line of the session's nonce.
     pty.output(`\x1b]133;D;0\x07\x1b]133;D;0;guess\x07\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;A\x07${pty.lineMark('ls', 'guess')}\x1b]133;C\x07`);
     await core.host.get(id)!.flush();
-    expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: '/w' });
+    expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: folder('/w') });
     // The shell's own end, also after a program's mark ended the command earlier.
     pty.output(`\x1b]133;D;0;${pty.nonce}\x07`);
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
@@ -267,7 +270,7 @@ describe('the restore line in the core', () => {
     await core.host.get(id)?.flush();
     await stopped;
     cores.splice(cores.indexOf(core), 1);
-    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude', cwd: '/w' } });
+    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude', cwd: folder('/w') } });
   });
 
   it('follows restore.commands', async () => {
@@ -277,7 +280,7 @@ describe('the restore line in the core', () => {
     expect(core.model.restoreLineOf(id)).toBeNull();
     pty.end();
     pty.run('cc --model opus', '/w');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'cc --model opus', cwd: '/w' }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'cc --model opus', cwd: folder('/w') }));
     // An alias line is no claude line: the Claude session id is not touched.
     expect(core.model.claudeSessionOf(id)).toBeNull();
   });
@@ -297,7 +300,7 @@ describe('the restore line in the core', () => {
     expect(core.model.restoreLineOf(id)).toBeNull();
     pty.end();
     pty.run('claude --model opus', '/w');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: '/w' }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: folder('/w') }));
   });
 
   it('splits a PowerShell session\'s lines with PowerShell\'s quoting', async () => {
@@ -316,7 +319,7 @@ describe('the restore line in the core', () => {
     await core.dispatch('session.setBar', { session: id, items: [], claudeSession: ID1 });
     await core.shutdown();
     cores.splice(cores.indexOf(core), 1);
-    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus', cwd: '/w/p' }, claudeSession: ID1 });
+    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus', cwd: folder('/w/p') }, claudeSession: ID1 });
   });
 
   it('an exited session keeps neither', async () => {
