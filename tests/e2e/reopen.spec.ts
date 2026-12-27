@@ -93,7 +93,10 @@ test('the shortcut reopens a session closed by the shortcut: at its row, selecte
   await expectReopened(window, a.id, 'marker');
   // The same session for the agents: its ID, name and folder.
   const listed = await mindalJson<Session[]>(launch.dataDir, ['session', 'list']);
-  expect(listed.find((s) => s.id === a.id)).toMatchObject({ name: 'a', cwd: a.cwd, status: { state: 'idle' } });
+  const again = listed.find((s) => s.id === a.id)!;
+  expect(again).toMatchObject({ name: 'a', status: { state: 'idle' } });
+  // On Windows the new shell reports its folder (OSC 7) with forward slashes.
+  expect(again.cwd.replaceAll('\\', '/')).toBe(a.cwd.replaceAll('\\', '/'));
   // The terminal has the keyboard: a typed line runs there.
   await window.keyboard.type(`echo typed-${windows ? '$(40+2)' : '$((40+2))'}`);
   await window.keyboard.press('Enter');
