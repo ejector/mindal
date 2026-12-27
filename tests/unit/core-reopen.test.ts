@@ -412,11 +412,12 @@ describe('closed sessions in the core', () => {
     const { core, ptyOf } = await start(s);
     const killed = await newSession(core, s, 'killed');
     const stopped = await newSession(core, s, 'stopped');
-    const stopCode = [...JOB_STOP_EXIT_CODES][0]!;
+    const stopCode = [...JOB_STOP_EXIT_CODES][0]; // undefined on Windows: no job control
     for (const [x, code] of [
       [killed, 137],
       [stopped, stopCode],
     ] as const) {
+      if (code === undefined) continue;
       const pty = ptyOf(x.id);
       pty.run('claude', s.proj);
       await core.host.get(x.id)!.flush();
@@ -426,10 +427,12 @@ describe('closed sessions in the core', () => {
       await core.dispatch('session.close', { session: x.id });
     }
     expect(core.model.closedEntry({ session: killed.id }).sessions[0]!.restoreLine).toBeUndefined();
+    if (stopCode === undefined) return;
     expect(core.model.closedEntry({ session: stopped.id }).sessions[0]!.restoreLine).toEqual({ line: `claude --resume ${CLAUDE_ID}`, cwd: s.proj });
   });
 
-  it('keeps the line of a claude stopped by the job control across later commands and an fg, until the resumed job ends', async () => {
+  // No job control on Windows: no exit code means "stopped".
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('keeps the line of a claude stopped by the job control across later commands and an fg, until the resumed job ends', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
     const { core, ptyOf } = await start(s);
