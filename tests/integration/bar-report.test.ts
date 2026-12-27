@@ -212,13 +212,15 @@ describe.runIf(posix)('the status line command (bar report)', () => {
 
   it("sends the status line's session_id (a valid one, a wrong one, none) without changing the bar or the CLI's surface", async () => {
     const id = await newSession('claude-id');
+    // One reading for every report: a minute that turns between two would change the reset times.
+    const limits = withLimits();
     const environment = env(id, MAX_5X);
-    const first = await statusLine(environment, { ...withLimits(), session_id: '11111111-2222-4333-8444-555555555555' });
+    const first = await statusLine(environment, { ...limits, session_id: '11111111-2222-4333-8444-555555555555' });
     expect(first).toEqual(SILENT);
     const barText = await barShow(id);
     expect(barText).not.toBe('(empty)');
-    expect(await statusLine(environment, { ...withLimits(), session_id: 'not-a-uuid' })).toEqual(SILENT);
-    expect(await statusLine(environment, { ...withLimits(), session_id: 7 })).toEqual(SILENT);
+    expect(await statusLine(environment, { ...limits, session_id: 'not-a-uuid' })).toEqual(SILENT);
+    expect(await statusLine(environment, { ...limits, session_id: 7 })).toEqual(SILENT);
     expect(await barShow(id)).toBe(barText);
     // The id is internal: no CLI help and no skill text mention it.
     const help = await core.cli(['bar', 'report', '--help']);
