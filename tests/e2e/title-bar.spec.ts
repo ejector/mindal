@@ -18,6 +18,7 @@ import {
   mindalJson,
   PROMPT,
   PROMPT_AT_END,
+  PROMPT_AT_END_WRAPPED,
   readySelectedSession,
   screenshot,
   screenshotDir,
@@ -296,7 +297,7 @@ test('the Split Session button splits the selected session; the new pane takes t
   expect(created).not.toBe(shell);
   await expect.poll(() => selectedSession(window)).toBe(created);
   await expect.poll(() => terminalFocused(window, created!)).toBe(true);
-  await expectTerminalText(window, created!, PROMPT_AT_END, windows ? 20_000 : 10_000);
+  await expectTerminalText(window, created!, PROMPT_AT_END_WRAPPED, windows ? 20_000 : 10_000);
   await expectTyped(launched, created!, 'after-split-button');
   await screenshot(window, 'title-bar-split-button-split');
 });
