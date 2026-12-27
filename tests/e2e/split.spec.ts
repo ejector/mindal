@@ -227,7 +227,8 @@ test('--split-of on the shown session shows its split side by side; each pane ha
     target.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
     target.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
   }, a.id);
-  await expect.poll(async () => (await terminalText(window, a.id)).replace(/\n/g, '')).toMatch(new RegExp(`${literal(file)}'?$`));
+  // ConPTY may pad the row with spaces after the path.
+  await expect.poll(async () => (await terminalText(window, a.id)).replace(/\n/g, '')).toMatch(new RegExp(`${literal(file)}'? *$`));
   expect(await terminalText(window, shell)).not.toContain('dropped.txt');
   // The drop focused that pane: its session is selected.
   await expect.poll(() => selectedSession(window)).toBe(a.id);

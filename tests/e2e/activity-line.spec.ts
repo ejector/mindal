@@ -11,6 +11,7 @@ import {
   launchApp,
   mindal,
   mindalJson,
+  PROMPT_READ,
   readySelectedSession,
   removeTempDir,
   screenshot,
@@ -86,9 +87,13 @@ test('the status message shows as a dim line under the name; a long one is cut o
   const longBox = await sessionRow(window, 'writer').boundingBox();
   expect(longBox!.height).toBe(shortBox!.height);
   // A row with a line is taller than one without (the line is there), and only one line taller.
-  const quietBox = await sessionRow(window, 'quiet').boundingBox();
-  expect(longBox!.height).toBeGreaterThan(quietBox!.height);
-  expect(longBox!.height).toBeLessThan(quietBox!.height + 2 * cut.height);
+  // Not on Windows: ConPTY gives every session a terminal title, so the quiet row has a second
+  // line too (the title line).
+  if (!windows) {
+    const quietBox = await sessionRow(window, 'quiet').boundingBox();
+    expect(longBox!.height).toBeGreaterThan(quietBox!.height);
+    expect(longBox!.height).toBeLessThan(quietBox!.height + 2 * cut.height);
+  }
   await screenshot(window, 'activity-line');
 
   // idle has no line, even with a message: give the row a line first, so the change is seen.
@@ -145,6 +150,11 @@ test('opening a done session clears the line; opening a blocked one hides it unt
   const finisher = await newSession(dataDir, 'finisher');
   const asker = await newSession(dataDir, 'asker');
   await expect(sessionRow(window, 'asker')).toBeVisible();
+  // An agent runs only after the shell's first prompt; pwsh takes a while to show it, and a line
+  // end it reports there would drop the message kept aside below.
+  await expect
+    .poll(async () => (await mindal(dataDir, ['session', 'read', asker.id])).stdout.trimEnd(), { timeout: windows ? 20_000 : 10_000 })
+    .toMatch(new RegExp(`${PROMPT_READ}$`));
 
   // done: opening the session resets it to idle and the message goes.
   await setStatus(dataDir, finisher.id, ['done', '--msg', 'tests passed']);
