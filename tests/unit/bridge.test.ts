@@ -471,7 +471,7 @@ describe('WindowBridge', () => {
     });
     await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
     // Its real path: a served file's path is resolved (macOS's temp folder is a link).
-    const docs = join(realpathSync(root), 'docs');
+    const docs = join(realpathSync.native(root), 'docs');
     mkdirSync(docs);
     writeFileSync(join(docs, 'report.html'), '<h1>Report</h1>');
     writeFileSync(join(docs, 'details.html'), '<h1>Details</h1>');
@@ -509,7 +509,7 @@ describe('WindowBridge', () => {
       openExternal: (url) => void opened.push(url),
       viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
     });
-    const docs = join(realpathSync(root), 'docs');
+    const docs = join(realpathSync.native(root), 'docs');
     mkdirSync(docs);
     writeFileSync(join(docs, 'report.html'), '<a href="tool.command">Tool</a>');
     writeFileSync(join(docs, 'tool.command'), '#!/bin/sh\necho ran\n');

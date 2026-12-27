@@ -192,7 +192,7 @@ describe('on the file system', () => {
   let entry: ViewerEntry;
 
   beforeEach(() => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-viewer-')));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-viewer-')));
     scope = join(root, 'proj');
     mkdirSync(join(scope, 'img'), { recursive: true });
     file = join(scope, 'report.html');

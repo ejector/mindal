@@ -52,7 +52,7 @@ interface Setup {
 
 async function setup(options: { refusedViewerOrigins?: string[] } = {}): Promise<Setup> {
   // Resolved: macOS's temp folder is behind a symbolic link, and served paths are resolved.
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-viewer-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-viewer-')));
   roots.push(root);
   const home = join(root, 'home');
   const dataDir = join(root, 'data');
