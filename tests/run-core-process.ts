@@ -22,7 +22,11 @@ export interface ProcessResult {
 export function runProcess(command: string, args: string[], env: Record<string, string>, cwd?: string, input?: string): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, cwd, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] as const });
-    if (input !== undefined) child.stdin!.end(input);
+    if (input !== undefined) {
+      // A command may end without reading its stdin: the write then fails with EPIPE, no error here.
+      child.stdin!.on('error', () => {});
+      child.stdin!.end(input);
+    }
     let stdout = '';
     let stderr = '';
     child.stdout!.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
