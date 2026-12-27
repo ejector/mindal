@@ -8,6 +8,9 @@ export default defineConfig({
           name: 'unit',
           include: ['tests/unit/**/*.test.ts'],
           environment: 'node',
+          // The Windows CI runners are slow with many small files; a test that times out goes on
+          // running and spoils the ones after it.
+          testTimeout: process.platform === 'win32' ? 20_000 : 5_000,
         },
       },
       {
