@@ -707,7 +707,7 @@ describe.runIf(posix)('mindal session reopen against run-core', () => {
     expect(await run(['session', 'reopen'])).toBe(s.id);
     const back = (await runJson<Session[]>(['session', 'list', '--workspace', ws.id])).find((x) => x.id === s.id);
     expect(back).toMatchObject({ name: 'worker', cwd: proj, state: 'running', parent: null });
-    const text = await readUntil(s.id, /── reopened · \d{4}-\d\d-\d\d \d\d:\d\d ──\n(.*\n)*\$/);
+    const text = await readUntil(s.id, /── reopened · \d{4}-\d\d-\d\d \d\d:\d\d ──\n(.*\n)*.*\$/);
     expect(text.indexOf('before-42')).toBeLessThan(text.indexOf('── reopened ·'));
     // A new shell: it runs commands again.
     await runIn(s.id, 'echo after-$((6*8))', /^after-48$/m);
