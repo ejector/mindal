@@ -58,6 +58,7 @@ const terminals = new TerminalArea(terminalElement, {
   viewerOf: (session) => state.session(session)?.viewer ?? null,
   closeViewer: (session) => void closeViewer(session),
   openViewerInBrowser: (session) => void run('app.openViewer', { session }),
+  windowFocused: () => hasFocus(),
 });
 
 /**
@@ -550,6 +551,8 @@ api.onWindowState((message) => {
   windowStateKnown = true;
   titleBar.setFullScreen(message.fullScreen);
   setWindowFocused(message.focused);
+  // A viewer whose page loaded while the window was behind may have lost the keyboard to this page.
+  if (message.focused && message.viewerFocused === false) terminals.refocusViewer();
 });
 void run<WindowStateMessage>('app.windowState').then((message) => {
   if (!message || windowStateKnown) return;

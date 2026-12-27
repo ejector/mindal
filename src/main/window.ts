@@ -81,7 +81,11 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // the window comes back to the front.
   const sendWindowState = () => {
     if (win.isDestroyed()) return;
-    const message: WindowStateMessage = { fullScreen: win.isFullScreen(), focused: win.isFocused() };
+    const message: WindowStateMessage = {
+      fullScreen: win.isFullScreen(),
+      focused: win.isFocused(),
+      viewerFocused: viewerFocused(win.webContents),
+    };
     win.webContents.send(WINDOW_STATE_CHANNEL, message);
   };
   win.on('enter-full-screen', sendWindowState);

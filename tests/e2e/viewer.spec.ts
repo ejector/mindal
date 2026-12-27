@@ -1026,6 +1026,10 @@ test('a viewer opened while another window has the focus has the keyboard once t
   writeFiles(dir, { 'page.md': '# Page\n' });
   await viewOpen(dataDir, shell, join(dir, 'page.md'));
   await expect(viewerFrame(window, shell).locator('h1')).toHaveText('Page');
+  // The keyboard goes back to the app's page while the frame stays its active element, as a page
+  // load in a new frame process may leave it.
+  await window.evaluate(() => globalThis.focus());
+  expect(await window.evaluate(() => document.activeElement?.className)).toBe('viewer-frame');
 
   await app.evaluate(() => {
     const scope = globalThis as unknown as { mindalTestOther: Electron.BrowserWindow; mindalTestMain: Electron.BrowserWindow };

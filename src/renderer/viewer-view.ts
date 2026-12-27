@@ -21,6 +21,8 @@ export interface ViewerActions {
    * button.
    */
   openViewerInBrowser?(session: SessionId): void;
+  /** Whether the user works in this window (main may know before the page does). */
+  windowFocused(): boolean;
 }
 
 /** A viewer as diagnostics and E2E tests see it. */
@@ -57,7 +59,7 @@ export class ViewerView {
   constructor(
     readonly session: SessionId,
     viewer: Viewer,
-    actions: ViewerActions,
+    private readonly actions: ViewerActions,
   ) {
     this.viewer = viewer;
     this.element = document.createElement('div');
@@ -108,6 +110,11 @@ export class ViewerView {
       return;
     }
     focusFrame(this.frame);
+  }
+
+  /** The window has the focus and no viewer's frame the keyboard: a frame focused in the app's page takes it. */
+  refocus(): void {
+    if (document.activeElement === this.frame) this.frame.contentWindow?.focus();
   }
 
   /** Whether the keyboard focus is in the viewer: its frame, its strip or its error panel. */
@@ -220,9 +227,10 @@ export class ViewerView {
     // Main reads it once, at the frame's first navigation, to tell the frame's session; never a secret.
     frame.name = viewerFrameName(this.session);
     // A new page may come in a new frame process, which drops the keyboard focus the frame had:
-    // a frame focused in the app's page takes it again once its page has loaded.
+    // a frame focused in the app's page takes it again once its page has loaded; while the window is
+    // behind another one, when the window comes back (`refocus`).
     frame.addEventListener('load', () => {
-      if (document.activeElement === frame && document.hasFocus()) frame.contentWindow?.focus();
+      if (document.activeElement === frame && this.actions.windowFocused()) frame.contentWindow?.focus();
     });
     return frame;
   }

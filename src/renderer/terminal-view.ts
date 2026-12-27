@@ -781,6 +781,11 @@ export class TerminalArea {
     if (this.focused !== null) this.panes.get(this.focused)?.focus();
   }
 
+  /** Gives a shown viewer's frame the keyboard back when it is the page's active element (`ViewerView.refocus`). */
+  refocusViewer(): void {
+    for (const pane of this.shownPanes()) pane.viewer?.refocus();
+  }
+
   /** Whether the focused pane shows a viewer (Close Session closes it then, not the session). */
   focusedViewer(): SessionId | null {
     const pane = this.focused === null ? undefined : this.panes.get(this.focused);

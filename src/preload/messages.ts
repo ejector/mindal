@@ -152,6 +152,12 @@ export interface WindowStateMessage {
    * front: the page re-checks what the user sees on this message.
    */
   focused: boolean;
+  /**
+   * Whether a viewer's frame (or a frame nested in it) has the keyboard focus: a frame that is the
+   * page's active element without it takes it back when the window gets the focus. Only in
+   * `WINDOW_STATE_CHANNEL`'s messages.
+   */
+  viewerFocused?: boolean;
 }
 
 /**
