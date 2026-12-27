@@ -150,13 +150,14 @@ describe('SessionHost (fake PTY)', () => {
     const s = host.start(shellSpec());
     const chunks: string[] = [];
     s.onOutput((d) => chunks.push(d));
-    backend.last().output('hello\r\n\x1b]0;first\x07\x1b]2;second\x07\x1b]7;file://host/tmp/a%20b\x07world\r\n');
+    backend.last().output('hello\r\n\x1b]0;first\x07\x1b]2;second\x07\x1b]7;file://host/c/tmp/a%20b\x07world\r\n');
     await s.flush();
     expect(chunks.join('')).toContain('hello');
     expect(s.readText()).toEqual(['hello', 'world']);
     expect(events.onTitle).toHaveBeenNthCalledWith(1, 's_aaaa', 'first');
     expect(events.onTitle).toHaveBeenNthCalledWith(2, 's_aaaa', 'second');
-    expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', '/tmp/a b');
+    // On Windows a Git Bash path becomes a Windows one.
+    expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', process.platform === 'win32' ? 'C:/tmp/a b' : '/c/tmp/a b');
     expect(s.serialize()).toContain('hello');
   });
 
@@ -457,7 +458,7 @@ describe('SessionHost (fake PTY)', () => {
     };
     const { backend, host } = makeHost({ events: { onTitle: boom, onCwd: boom, onExit: boom } });
     const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
-    backend.last().output('\x1b]0;title\x07\x1b]7;file:///tmp\x07after\r\n');
+    backend.last().output('\x1b]0;title\x07\x1b]7;file:///c/tmp\x07after\r\n');
     await s.flush();
     expect(s.readText()).toContain('after');
     backend.last().exit({ exitCode: 0 });
