@@ -443,7 +443,7 @@ test('covers only its pane in a split: the other pane takes typed text', async (
   await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
   await expect.poll(() => selectedSession(window)).toBe(second.id);
   await typeCommand(launched, 'echo typed-beside-the-viewer');
-  await expectTerminalText(window, second.id, /typed-beside-the-viewer\n[^\n]*typed-beside-the-viewer/);
+  await expectTerminalText(window, second.id, /typed-beside-the-viewer *\n[^\n]*typed-beside-the-viewer/);
   expect(await viewerState(window, first)).toMatchObject({ shown: true, label: 'notes.md' });
   await screenshot(window, 'viewer-split');
 });
@@ -572,7 +572,7 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   // Text typed into the terminal reaches it in order: once this echo shows, any `zz` typed above
   // while the viewer had the keyboard would show before it.
   await typeCommand(launched, 'echo typed-after-close');
-  await expectTerminalText(window, id, /typed-after-close\n[^\n]*typed-after-close/);
+  await expectTerminalText(window, id, /typed-after-close *\n[^\n]*typed-after-close/);
   expect(await terminalText(window, id)).not.toMatch(/zz/);
   expect(await terminalSize(window, id)).toEqual(size);
 
@@ -584,7 +584,7 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   await expect.poll(() => viewerState(window, id)).toBeNull();
   await expect.poll(() => terminalFocused(window, id)).toBe(true);
   await typeCommand(launched, 'echo typed-after-button');
-  await expectTerminalText(window, id, /typed-after-button\n[^\n]*typed-after-button/);
+  await expectTerminalText(window, id, /typed-after-button *\n[^\n]*typed-after-button/);
 });
 
 test('web links and Open in Browser go to the default browser; a local target="_blank" link opens in the viewer', async () => {
@@ -672,7 +672,7 @@ test('a page’s own navigation or popup opens nothing, even right after a click
   // several more times right after the keys.
   await typeCommand(launched, 'echo typed-beside-a-restless-page');
   const typed = await navigations(app);
-  await expectTerminalText(window, second.id, /typed-beside-a-restless-page\n[^\n]*typed-beside-a-restless-page/);
+  await expectTerminalText(window, second.id, /typed-beside-a-restless-page *\n[^\n]*typed-beside-a-restless-page/);
   await expect.poll(() => navigations(app)).toBeGreaterThanOrEqual(typed + 3);
   expect(await externalOpens(app)).toEqual([]);
   await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
@@ -879,6 +879,8 @@ test('the shown session is marked seen when the window comes back to the front w
   });
   const mainFocused = () => app.evaluate(() => (globalThis as unknown as { mindalTestMain: Electron.BrowserWindow }).mindalTestMain.isFocused());
   await expect.poll(mainFocused).toBe(true);
+  // The page hears of the focus after the window does (X11).
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
   const dir = folder();
   writeFiles(dir, { 'page.md': '# Page\n' });
   await viewOpen(dataDir, shell, join(dir, 'page.md'));
@@ -1003,4 +1005,40 @@ test('keeps the scroll position when its file changes: markdown rewritten, HTML 
     expect(src).not.toContain('?r=');
   }
   await screenshot(window, 'viewer-scroll-kept');
+});
+
+test('a viewer opened while another window has the focus has the keyboard once the window comes back', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  // The page's focus as the system gives it: Playwright otherwise keeps the page focused always.
+  const cdp = await window.context().newCDPSession(window);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    const scope = globalThis as unknown as { mindalTestOther: Electron.BrowserWindow; mindalTestMain: Electron.BrowserWindow };
+    scope.mindalTestMain = BrowserWindow.getAllWindows()[0]!;
+    if (process.platform === 'darwin') electronApp.focus({ steal: true });
+    scope.mindalTestOther = new BrowserWindow({ width: 300, height: 200, show: true });
+    scope.mindalTestOther.focus();
+  });
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(false);
+  const dir = folder();
+  writeFiles(dir, { 'page.md': '# Page\n' });
+  await viewOpen(dataDir, shell, join(dir, 'page.md'));
+  await expect(viewerFrame(window, shell).locator('h1')).toHaveText('Page');
+
+  await app.evaluate(() => {
+    const scope = globalThis as unknown as { mindalTestOther: Electron.BrowserWindow; mindalTestMain: Electron.BrowserWindow };
+    scope.mindalTestOther.destroy();
+    scope.mindalTestMain.focus();
+  });
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+  await expect
+    .poll(() =>
+      app.evaluate(() => {
+        const frame = (globalThis as unknown as { mindalTestMain: Electron.BrowserWindow }).mindalTestMain.webContents.focusedFrame;
+        return frame !== null && frame.parent !== null;
+      }),
+    )
+    .toBe(true);
 });
