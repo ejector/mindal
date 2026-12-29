@@ -15,7 +15,7 @@
     "build": "electron-vite build && node scripts/build-cli.mjs",
     "start": "npm run build && electron .",
     "dev": "electron-vite dev",
-    "typecheck": "tsc -p tsconfig.json && tsc -p src/renderer/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p src/renderer/tsconfig.json && tsc -p src/viewer-page/tsconfig.json",
     "test": "vitest run --project unit --project integration",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
@@ -46,6 +46,7 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "esbuild": "^0.28.2",
+    "highlight.js": "11.13.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"

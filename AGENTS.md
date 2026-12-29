@@ -60,6 +60,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Accurate statuses (statuses that Claude Code and Codex state themselves: the Program Status
   Protocol, OSC 7501) plan and decisions:
   [`docs/plans/2026-12-29-accurate-statuses.md`](docs/plans/2026-12-29-accurate-statuses.md)
+- Code and logs in the viewer (a text file as a page of Mindal's own: line numbers, highlighting,
+  following a log, search; in progress, nothing opens the page yet) plan and decisions:
+  [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -127,7 +130,7 @@ Tests must never touch the real user setup:
 | `npm start` | build everything and launch the app |
 | `npm run dev` | `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
 | `npm run build` | `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
-| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
+| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`), for the renderer (`src/renderer/tsconfig.json`) and for the viewer's text page (`src/viewer-page/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing and the stated statuses against the real `claude` (`tests/real-claude/`, real login, five Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
@@ -225,6 +228,7 @@ src/
                         settingsProblems (problems by setting), themeNames
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
+    page-script.d.ts    types `?page-script` imports (a page's bundled script as a string)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
                         app-page.ts (the app's pages, the main window's and the settings
                         window's, and the web permissions they are granted, no Electron),
@@ -308,6 +312,13 @@ src/
                         viewer-view.ts (a viewer over a pane's terminal: the strip and the
                         sandboxed frame), keyboard-hold.ts (keeps the keyboard in a viewer's
                         frame while its page loads, no DOM), styles.css (own tsconfig with DOM types)
+  viewer-page/          the script of the viewer's text page (own tsconfig with DOM types; bundled
+                        with highlight.js into one string by `?page-script`): text-page.ts (the
+                        entry), text-names.ts (log names, a file's language), text-rows.ts
+                        (`TextRows`: the held UTF-8 bytes and the index of their rows, wrapping,
+                        copying), text-file.ts (`TextFile`: which part of a file is held, following
+                        it), text-search.ts (`TextSearch`), text-highlight.ts (highlight.js's markup
+                        as runs, `PacedWork`); all but text-page.ts without DOM
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -320,7 +331,8 @@ src/
                         bundled with `?raw`), bar-template-file.ts (`<dataDir>/bar.txt` or the
                         default; `bar customize` copies the default there)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
-scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
+scripts/                build-cli.mjs (esbuild), page-script.mjs (`?page-script` for esbuild and Vite),
+                        postinstall.mjs, make-icons.mjs
 .github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
                         (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
                         verified by hand); release.yml: installers per OS, packaged smoke
@@ -366,6 +378,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `scripts/build-cli.mjs`); `src/core/shell-integration/raw.d.ts` types them. Check script
   syntax with `bash -n` / `zsh -n` after editing; the bash script must keep working with
   macOS's bash 3.2.
+- `import script from '….ts?page-script'` gives a page's entry bundled by esbuild into one string,
+  escaped to stand inside an inline `<script>`, with highlight.js's licence at its top
+  (`scripts/page-script.mjs`: the plugins for `build-cli.mjs`, electron-vite's main and every
+  vitest project). highlight.js is a dev dependency for that reason: nothing loads it at run time.
+  The CLI must not import the page (`cli.test.ts` checks the bundle). The page's modules without
+  DOM are type-checked for Node through their unit tests (`tests/unit/text-*.test.ts`), so a DOM type
+  in them fails `npm run typecheck`; `text-file.test.ts` runs `TextFile` against a fake file that
+  answers as main does, with small limits passed in.
 - Core-level tests call `startCore()` with a temp data folder, a temp `home`, the shell override
   `/bin/bash --noprofile --norc` and `loginEnv: sanitizedEnv()`; tests that need a separate
   process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses

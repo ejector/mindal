@@ -1,0 +1,469 @@
+// Which part of a file a text page holds, and how it follows the file: read whole up to the limits,
+// else its first part, its last part or the part around a line; appended bytes added, everything
+// else read again. The requests to main are passed in. No DOM.
+import { TextRows } from './text-rows';
+
+/** The most text the page holds. */
+export const MAX_TEXT_BYTES = 50 * 1024 * 1024;
+export const MAX_TEXT_LINES = 500_000;
+
+/** How many bytes one request asks for. */
+const PIECE_BYTES = 4 * 1024 * 1024;
+
+/** A file up to this size is read again whole at every change, so no rewrite of it is missed. */
+const WHOLE_CHECK_BYTES = 1024 * 1024;
+
+/** Of a larger file, how many bytes before the held end must be the same for it to have only grown. */
+const TAIL_CHECK_BYTES = 4096;
+
+export type TextEncodingName = 'utf-8' | 'utf-16le' | 'utf-16be';
+
+/** The file as main sees it now. */
+export interface FileInfo {
+  size: number;
+  mtimeMs: number;
+  /** The file's identity (its inode): another one is another file under the same name. */
+  ino: string;
+  /** Told by a byte order mark; `utf-8` without one. */
+  encoding: TextEncodingName;
+}
+
+/** What the page asks main for. A request that fails may throw: the next poll tries again. */
+export interface TextRequests {
+  /** Null while the file is missing, `closed` once the viewer is closed. */
+  info(): Promise<FileInfo | null | 'closed'>;
+  /** The bytes `from <= at < to`, fewer when the file ends before `to`; null when it is missing. */
+  bytes(from: number, to: number): Promise<Uint8Array | null>;
+  /** The number of line breaks before a byte; null when it is not known. */
+  lineAt(byte: number): Promise<number | null>;
+  /** Where a line (counted from 1) starts; past the end, the last line and its start. */
+  offsetOf(line: number): Promise<{ line: number; offset: number } | null>;
+}
+
+export type TextChange =
+  /** `rows` is a new object with other text. */
+  | { kind: 'replaced' }
+  /** Text was appended: `line` is the first line that is new or goes on; `dropped` rows left the top. */
+  | { kind: 'grown'; line: number; dropped: number }
+  /** Only what the page says about the file changed: numbers, following, missing, more. */
+  | { kind: 'state' };
+
+export interface TextFileOptions {
+  requests: TextRequests;
+  /** Whether the file is a log: without a line it opens at its end and is followed. */
+  log: boolean;
+  /** The line to open at, counted from 1. */
+  line: number | null;
+  changed(change: TextChange): void;
+  maxBytes?: number;
+  maxLines?: number;
+  pieceBytes?: number;
+}
+
+/** Turns a file's bytes into UTF-8 as they arrive, without the byte order mark at its start. */
+class Utf8Stream {
+  private readonly decoder: TextDecoder | null;
+  private readonly encoder = new TextEncoder();
+  private atStart: boolean;
+
+  constructor(encoding: TextEncodingName, atStart: boolean) {
+    this.decoder = encoding === 'utf-8' ? null : new TextDecoder(encoding);
+    this.atStart = atStart;
+  }
+
+  push(raw: Uint8Array): Uint8Array {
+    if (this.decoder) return this.encoder.encode(this.decoder.decode(raw, { stream: true }));
+    const mark = this.atStart && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
+    if (raw.length > 0) this.atStart = false;
+    return mark ? raw.subarray(3) : raw;
+  }
+}
+
+/** The bytes of one character unit. */
+function unitOf(encoding: TextEncodingName): number {
+  return encoding === 'utf-8' ? 1 : 2;
+}
+
+/**
+ * How many of the bytes to take so that they hold at most `lines` line breaks, and with
+ * `wholeLines` end after the last one (all of them when there is none).
+ */
+function clip(raw: Uint8Array, encoding: TextEncodingName, lines: number, wholeLines: boolean): number {
+  const unit = unitOf(encoding);
+  const low = encoding === 'utf-16be' ? 1 : 0;
+  let last = 0;
+  for (let at = 0, count = 0; at + unit <= raw.length; at += unit) {
+    if (raw[at + low] !== 10 || (unit === 2 && raw[at + 1 - low] !== 0)) continue;
+    last = at + unit;
+    if (++count === lines) return last;
+  }
+  return wholeLines && last > 0 ? last : raw.length;
+}
+
+/** A part of the file: the bytes `from <= at < to`, of which the top lines may be dropped again. */
+class Part {
+  readonly rows: TextRows;
+  to: number;
+  /**
+   * The number (from 1) of the row index's line 0; null while main counts the lines before it.
+   * Dropped lines do not change it.
+   */
+  firstNumber: number | null;
+  /** The bytes before `to`, all of a small file's: a changed file that still has them has grown. */
+  private kept: Uint8Array = new Uint8Array(0);
+  private readonly stream: Utf8Stream;
+
+  constructor(
+    readonly from: number,
+    readonly encoding: TextEncodingName,
+    wrap: number | null,
+  ) {
+    this.rows = new TextRows(wrap);
+    this.to = from;
+    this.firstNumber = from === 0 ? 1 : null;
+    this.stream = new Utf8Stream(encoding, from === 0);
+  }
+
+  add(raw: Uint8Array): void {
+    this.rows.append(this.stream.push(raw));
+    this.to += raw.length;
+    const all = this.from === 0 && this.to <= WHOLE_CHECK_BYTES;
+    const size = all ? this.to : Math.min(this.kept.length + raw.length, TAIL_CHECK_BYTES);
+    const kept = new Uint8Array(size);
+    const fresh = raw.subarray(Math.max(0, raw.length - size));
+    kept.set(this.kept.subarray(this.kept.length - (size - fresh.length)));
+    kept.set(fresh, size - fresh.length);
+    this.kept = kept;
+  }
+
+  /** Whether `kept` is everything from the file's start. */
+  get keepsAll(): boolean {
+    return this.kept.length === this.to;
+  }
+
+  /** Whether the file still has the bytes before `to`. */
+  async unchanged(requests: TextRequests): Promise<boolean> {
+    const { kept, to } = this;
+    if (kept.length === 0) return true;
+    const now = await requests.bytes(to - kept.length, to);
+    return now !== null && now.length === kept.length && now.every((byte, i) => byte === kept[i]);
+  }
+}
+
+interface Limits {
+  bytes: number;
+  lines: number;
+}
+
+/** How reading ended: at the asked byte, at a limit, or because the file got shorter or went away. */
+type Filled = 'done' | 'full' | 'short';
+
+export class TextFile {
+  private readonly requests: TextRequests;
+  private readonly changed: (change: TextChange) => void;
+  private readonly limits: Limits;
+  private readonly pieceBytes: number;
+
+  private part = new Part(0, 'utf-8', null);
+  /** The file as it was when the part was read up to date; null when the part must be read again. */
+  private info: FileInfo | null = null;
+  /** The file's size up to which the part is known to be up to date (whole character units). */
+  private size = 0;
+
+  /** Which part of a file over the limits is read. */
+  private hold: 'start' | 'end' | 'around';
+  private readonly line: number;
+  private follows: boolean;
+  private gone = false;
+  private stopped = false;
+  /** Whether the part ended at the file's end until the file outgrew the limits while paused. */
+  private full = false;
+  /** The line after the last one when following paused. */
+  private pausedAt = 0;
+  private counting: Part | null = null;
+
+  /** One chain of requests at a time. */
+  private chain: Promise<void> = Promise.resolve();
+  private jobs = 0;
+
+  constructor(options: TextFileOptions) {
+    this.requests = options.requests;
+    this.changed = options.changed;
+    this.limits = { bytes: options.maxBytes ?? MAX_TEXT_BYTES, lines: options.maxLines ?? MAX_TEXT_LINES };
+    this.pieceBytes = options.pieceBytes ?? PIECE_BYTES;
+    this.line = options.line ?? 1;
+    this.follows = options.log && options.line === null;
+    this.hold = options.line !== null ? 'around' : options.log ? 'end' : 'start';
+  }
+
+  get rows(): TextRows {
+    return this.part.rows;
+  }
+
+  /** Whether the page stays at the file's end. */
+  get following(): boolean {
+    return this.follows;
+  }
+
+  /** Whether the file is not there now (the text last read stays). */
+  get missing(): boolean {
+    return this.gone;
+  }
+
+  /** Whether the viewer is closed: nothing is asked any more. */
+  get closed(): boolean {
+    return this.stopped;
+  }
+
+  /** Whether the held text begins at the file's start. */
+  get holdsStart(): boolean {
+    return this.part.from === 0 && this.rows.firstLine === 0 && (this.rows.length === 0 || this.rows.columnOf(0) === 0);
+  }
+
+  /** Whether the held text ends at the file's end. */
+  get holdsEnd(): boolean {
+    return this.part.to >= this.size;
+  }
+
+  /**
+   * Whether the held text ended at the file's end until the file outgrew the limits: the page is
+   * paused and there is more. False for a part that never reached the end.
+   */
+  get pausedAtLimit(): boolean {
+    return this.full;
+  }
+
+  /** How many lines came since following paused (while `pausedAtLimit`, those read before it). */
+  get newLines(): number {
+    return this.follows ? 0 : Math.max(0, this.rows.nextLine - this.pausedAt);
+  }
+
+  /** The number of a line of `rows`, from 1; null while the lines before the part are counted. */
+  numberOf(line: number): number | null {
+    return this.part.firstNumber === null ? null : this.part.firstNumber + line;
+  }
+
+  /**
+   * The line of `rows` with a number: the last line, not `exact`, for a number past the file's
+   * end; null when the line is outside the held part or the numbers are not known yet.
+   */
+  findLine(number: number): { line: number; exact: boolean } | null {
+    const { firstNumber, rows } = this.part;
+    if (firstNumber === null || rows.length === 0) return null;
+    const line = number - firstNumber;
+    if (line < rows.firstLine) return null;
+    if (line < rows.nextLine) return { line, exact: true };
+    return this.holdsEnd ? { line: rows.nextLine - 1, exact: false } : null;
+  }
+
+  /**
+   * Asks whether the file changed and takes the change in; the first call reads it. Returns at once
+   * while earlier requests are under way, so slow answers never pile up.
+   */
+  async poll(): Promise<void> {
+    if (this.jobs === 0) await this.run(() => this.refresh());
+  }
+
+  /** The user went up from the end, or to a match of the search: the text stays where it is. */
+  pause(): void {
+    if (!this.follows) return;
+    this.follows = false;
+    this.pausedAt = this.rows.nextLine;
+    this.changed({ kind: 'state' });
+  }
+
+  /**
+   * The user scrolled to the end of the held text. That follows the file when the text ends at the
+   * file's end, or did until the limit; at the end of another part it does nothing.
+   */
+  async reachedEnd(): Promise<void> {
+    if (this.holdsEnd || this.full) await this.goToEnd();
+  }
+
+  /** Follows the file from its real end, reading its last part when that is not held. */
+  async goToEnd(): Promise<void> {
+    if (this.stopped) return;
+    this.hold = 'end';
+    if (!this.follows) {
+      this.follows = true;
+      this.changed({ kind: 'state' });
+    }
+    if (this.holdsEnd) return;
+    await this.run(async () => {
+      if (!this.follows || this.holdsEnd) return;
+      const info = await this.look();
+      if (info) await this.load(info);
+    });
+  }
+
+  /** Runs a job after the earlier ones; one that fails leaves the rest to the next poll. */
+  private run(job: () => Promise<void>): Promise<void> {
+    this.jobs++;
+    this.chain = this.chain
+      .then(() => (this.stopped ? undefined : job()))
+      .catch(() => undefined)
+      .finally(() => this.jobs--);
+    return this.chain;
+  }
+
+  /** The file as it is now; null when it is missing or the viewer closed. */
+  private async look(): Promise<FileInfo | null> {
+    const info = await this.requests.info();
+    const closed = info === 'closed';
+    const gone = info === null;
+    if (closed || gone !== this.gone) {
+      this.stopped = closed;
+      this.gone = gone;
+      this.changed({ kind: 'state' });
+    }
+    return closed ? null : info;
+  }
+
+  private async refresh(): Promise<void> {
+    const info = await this.look();
+    if (!info) return;
+    const { part, info: was } = this;
+    if (was && info.ino === was.ino && info.encoding === was.encoding) {
+      if (info.size === was.size && info.mtimeMs === was.mtimeMs) {
+        this.countLines();
+        return;
+      }
+      // Of a large file whose size stayed, the last bytes alone do not tell what was rewritten.
+      const comparable = info.size > was.size || part.keepsAll || (info.size < was.size && info.size >= part.to);
+      if (comparable && info.size >= part.to && (await part.unchanged(this.requests))) {
+        await this.grow(info);
+        return;
+      }
+    }
+    await this.load(info);
+  }
+
+  /** The file is the held one, longer or not: takes what was appended when the end is held. */
+  private async grow(info: FileInfo): Promise<void> {
+    const { part } = this;
+    const size = info.size - (info.size % unitOf(part.encoding));
+    if (this.holdsEnd) {
+      if (this.follows && size - part.to > this.limits.bytes) return this.load(info);
+      this.info = null;
+      const filled = await this.fill(part, size, this.limits, () => this.follows, this.changed);
+      if (filled === 'short') return;
+      this.full = filled === 'full';
+    }
+    this.info = info;
+    this.size = size;
+    if (this.holdsEnd) this.full = false;
+    this.changed({ kind: 'state' });
+  }
+
+  /** Reads the part again, beside the held one, and puts it in its place. */
+  private async load(info: FileInfo): Promise<void> {
+    this.info = null;
+    const size = info.size - (info.size % unitOf(info.encoding));
+    const part = await this.read(info.encoding, size);
+    if (!part || this.stopped) return;
+    part.rows.setWrap(this.rows.wrap);
+    this.part = part;
+    this.info = info;
+    this.size = size;
+    this.full = false;
+    this.pausedAt = part.rows.nextLine;
+    this.changed({ kind: 'replaced' });
+    this.countLines();
+  }
+
+  /** The part to hold of a file; null when it changed under the reading (the next poll reads it). */
+  private async read(encoding: TextEncodingName, size: number): Promise<Part | null> {
+    if (this.hold === 'end') return this.readEnd(encoding, size);
+    if (this.hold === 'around') {
+      // A small file may still have too many lines to be held whole.
+      const part = size <= this.limits.bytes ? await this.readStart(encoding, size) : null;
+      if (!part || (part.to < size && part.rows.nextLine < this.line)) return this.readAround(encoding, size);
+      return part;
+    }
+    return this.readStart(encoding, size);
+  }
+
+  private async readStart(encoding: TextEncodingName, size: number): Promise<Part | null> {
+    const part = new Part(0, encoding, this.rows.wrap);
+    part.rows.reserve(Math.min(size, this.limits.bytes));
+    return (await this.fill(part, size, this.limits, () => false)) === 'short' ? null : part;
+  }
+
+  private async readEnd(encoding: TextEncodingName, size: number): Promise<Part | null> {
+    const from = Math.max(0, size - this.limits.bytes);
+    const part = new Part(from + (from % unitOf(encoding)), encoding, this.rows.wrap);
+    part.rows.reserve(size - part.from);
+    if ((await this.fill(part, size, this.limits, () => true)) === 'short') return null;
+    this.dropCutLine(part);
+    return part;
+  }
+
+  /** The part with the asked line in its middle, or so near it as the file's end lets it. */
+  private async readAround(encoding: TextEncodingName, size: number): Promise<Part | null> {
+    const target = await this.requests.offsetOf(this.line);
+    if (!target || target.offset > size) return null;
+    const { bytes, lines } = this.limits;
+    const from = Math.max(0, Math.min(target.offset - Math.floor(bytes / 2), size - bytes));
+    const part = new Part(from - (from % unitOf(encoding)), encoding, this.rows.wrap);
+    part.rows.reserve(Math.min(size - part.from, bytes));
+    const before = await this.fill(part, target.offset, { bytes, lines: Math.floor(lines / 2) }, () => true);
+    if (before === 'short') return null;
+    part.firstNumber = target.line - part.rows.nextLine;
+    if ((await this.fill(part, size, this.limits, () => false)) === 'short') return null;
+    this.dropCutLine(part);
+    return part;
+  }
+
+  /** A part that starts inside a line starts at the next one, unless that line is all it holds. */
+  private dropCutLine(part: Part): void {
+    if (part.from > 0 && part.rows.firstLine === 0 && part.rows.lineCount > 1) part.rows.dropLines(1);
+  }
+
+  /**
+   * Reads up to the byte `until`. With `keepEnd` the top is dropped to stay within the limits,
+   * else reading stops at them, after a line break when there is one.
+   */
+  private async fill(part: Part, until: number, limits: Limits, keepEnd: () => boolean, changed?: (change: TextChange) => void): Promise<Filled> {
+    const unit = unitOf(part.encoding);
+    const { rows } = part;
+    while (part.to < until) {
+      let want = Math.max(unit, this.pieceBytes - (this.pieceBytes % unit));
+      let atLimit = false;
+      const toEnd = keepEnd();
+      const lines = limits.lines - (rows.lineCount - (rows.lastLineOpen ? 1 : 0));
+      if (!toEnd) {
+        const room = limits.bytes - rows.byteLength;
+        if (room < unit || lines <= 0) return 'full';
+        atLimit = room - (room % unit) <= want;
+        if (atLimit) want = room - (room % unit);
+      }
+      const end = Math.min(until, part.to + want);
+      const raw = await this.requests.bytes(part.to, end);
+      if (this.stopped || !raw || raw.length < end - part.to) return 'short';
+      const taken = toEnd ? raw.length : clip(raw, part.encoding, lines, atLimit && end < until);
+      const line = rows.lastLineOpen ? rows.nextLine - 1 : rows.nextLine;
+      part.add(raw.subarray(0, taken));
+      // Following may have paused while the bytes were on their way: then nothing leaves the top.
+      const dropped = toEnd && keepEnd() ? rows.dropTo(limits.bytes, limits.lines) : 0;
+      changed?.({ kind: 'grown', line, dropped });
+      if (taken < raw.length || (atLimit && end < until)) return 'full';
+    }
+    return 'done';
+  }
+
+  /** Has main count the lines before a part that does not begin at the file's start. */
+  private countLines(): void {
+    const { part } = this;
+    if (part.firstNumber !== null || this.counting === part) return;
+    this.counting = part;
+    void this.requests
+      .lineAt(part.from)
+      .catch(() => null)
+      .then((lines) => {
+        if (this.counting === part) this.counting = null;
+        if (lines === null || this.part !== part || this.stopped) return;
+        part.firstNumber = lines + 1;
+        this.changed({ kind: 'state' });
+      });
+  }
+}
