@@ -486,10 +486,19 @@ const MEDIA_TYPE = /^(?:image|audio|video)\//;
 const TEXT_TYPE = /^(?:text\/|application\/json\b)/;
 
 /**
+ * The size up to which a `file` viewer follows its file: none for pictures, sound and video (by
+ * the extension, as `viewerContentType` tells them), `MAX_CLICKED_TEXT_BYTES` for any other file.
+ */
+export function followedFileLimit(file: string): number {
+  return MEDIA_TYPE.test(CONTENT_TYPES[fileExtension(file)] ?? '') ? Infinity : MAX_CLICKED_TEXT_BYTES;
+}
+
+/**
  * What the viewer opens a clicked file as, or null when it cannot show it (the window then shows
  * the file in its folder): not a regular file or not readable, markdown over `MAX_MARKDOWN_BYTES`,
- * text over `MAX_CLICKED_TEXT_BYTES` (HTML has no limit, as in `mindal view open`), or a type that a frame does not draw (a font, wasm, an
- * unknown binary). The type is the one the scheme serves it with (`viewerContentType`).
+ * text over `MAX_CLICKED_TEXT_BYTES` (HTML has no limit, as in `mindal view open`), or a type that
+ * a frame does not draw (a font, wasm, an unknown binary). The type is the one the scheme serves
+ * it with (`viewerContentType`).
  */
 export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
   let handle: FileHandle | null = null;

@@ -723,8 +723,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
 - Paths printed in a terminal (not in `dispatch`, so not in the agent API):
   `findPaths(session, texts)` → `file`, `folder` or null for each, looked up with
   `terminalPathContext` (the session's current folder, the workspace's folder, the host's
-  platform, whether its shell runs in WSL: `HostedSession.inWsl`); `openPath(session, text,
-  {line, column})` looks the path up again (`not_found` when it has gone) and opens a file that
+  platform, whether its shell runs in WSL: `HostedSession.inWsl`, for a session that never spawned
+  here the shell it would start now); `openPath(session, text, {line, column})` looks the path up again (`not_found` when it has gone) and opens a file that
   `clickedFileKind` allows through `Model.openViewer` (HTML scripts off) → `{shown: 'viewer',
   path}`, else `{shown: 'folder', path}`: the caller shows it in the file manager.
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
@@ -857,15 +857,16 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
 - **Viewer:** `mindal view open <s> report.html` → the CLI checks the target (`viewTarget`: its
   kind, the file exists, `--js` with an HTML file only) → `view.open {session, target, js}` →
   the core checks again, `Model.openViewer` → `session.viewer` (the session with `{kind, target,
-  js, revision}`); the core keeps the file viewer's token, scope and watcher → the bridge forwards
-  the event → the renderer's state → `TerminalArea.setViewer` → the pane's `ViewerView` asks
+  js, revision, line, column}`); the core keeps the file viewer's token, scope and watcher → the
+  bridge forwards the event → the renderer's state → `TerminalArea.setViewer` → the pane's `ViewerView` asks
   `app.viewerFrame` → `{url: 'mindal-view://<token>/<the file's absolute path>'}` (a URL viewer's
   target itself) → its sandboxed iframe loads it → main's `protocol.handle('mindal-view')` →
   `core.viewerResponse(url, Range)` (token, scope, type, CSP). The file changes → the watcher
-  (`fs.watchFile`, 500 ms) → `bumpViewer` → `session.viewer` with a new revision → the window
-  asks `app.reloadViewer`: main reloads the frame that shows the opened file, keeping its scroll
-  position (`viewer-scroll.ts`), else the window sets the frame's `src` to the opened file's URL
-  with `?r=<revision>`. `view close`, the strip's Close or Close Session on the focused pane →
+  (`fs.watchFile`, 500 ms; a clicked text over `MAX_CLICKED_TEXT_BYTES` is not followed until it is
+  under it again: `followedFileLimit`) → `bumpViewer` → `session.viewer` with a new revision → the
+  window asks `app.reloadViewer`: main reloads the frame that shows the opened file, keeping its
+  scroll position (`viewer-scroll.ts`), else the window sets the frame's `src` to the opened
+  file's URL with `?r=<revision>`. `view close`, the strip's Close or Close Session on the focused pane →
   `view.close` → `Model.closeViewer` → `session.viewer` with `viewer: null`; the core forgets the
   token (its URLs answer 404) and stops the watcher; closing the session does the same.
 
@@ -1754,7 +1755,7 @@ Mindal is not running.
 | `workspace new <name> [--cwd dir]` | `workspace.create` (cwd resolved against the CLI's folder, default the CLI's folder) | the ID |
 | `workspace rename <W> <name>` / `close <W>` | `workspace.rename` / `workspace.close` | nothing |
 | `workspace move <W> (--to N\|last \| --before X \| --after X)` | `workspace.move` (exactly one of the three, checked before connecting: none, several, `--to` 0, negative or not a number exit 2; `to` is the final 1-based position) | nothing; `--json` the moved workspace with its `position`, also when nothing moved |
-| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty); `--json` adds a 1-based `position` to each session (within its workspace) and carries `split` (`sp_…` or null), `splitPlace` (1-based, left to right, or null), `shell` (the session's own shell, null when it follows `terminal.shell`) and `viewer` (`{kind, target, js, revision}` of the page shown over it, or null) |
+| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty); `--json` adds a 1-based `position` to each session (within its workspace) and carries `split` (`sp_…` or null), `splitPlace` (1-based, left to right, or null), `shell` (the session's own shell, null when it follows `terminal.shell`) and `viewer` (`{kind, target, js, revision, line, column}` of the page shown over it, or null) |
 | `session new --workspace W [--name] [--cwd] [--exec \| --shell] [--parent s \| --top] [--split-of s]` | `session.create` with `owner = MINDAL_SESSION_ID` (cwd resolved against the CLI's folder) and `parent` = `--parent` resolved in `--workspace` (`session.get` first: unknown or another workspace's exit 3), else `MINDAL_SESSION_ID` (top-level when that session is in another workspace); `--top` sends `top: true`; `--parent` with `--top` exits 2 before connecting; `--split-of` sends `splitOf` as given (the Model resolves a name in `--workspace`; another workspace's ID exits 2 `--split-of names a session of another workspace`, an unknown one exit 3); with `--split-of` and neither `--parent` nor `--top` no `parent` is sent (not `MINDAL_SESSION_ID`), so the Model places it as the window's split of that session (its parent, right after its block) and owns it by that parent or the user; `--shell` sends `shell` as given (`--exec` with `--shell`, or an empty `--shell`, exits 2 before connecting; the core answers a shell it cannot find with `invalid_params` `Shell not found: <value>`, exit 2, and makes no session; without `--shell` a `--split-of` session gets the own `shell` of the session it splits) | the ID; `--json` the session with its `split`, `splitPlace` and `shell` (the own shell, null when it follows `terminal.shell`) |
 | `session read <s> [--lines N]` | `session.read` | the text (nothing when empty) |
 | `session write <s> <text> [--timeout sec]` | `session.write` (never presses Enter) | nothing |
@@ -1773,7 +1774,7 @@ Mindal is not running.
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
 | `bar report` | — without `MINDAL_SESSION_ID` and `CLAUDE_JOB_DIR`, for a nested `claude`, a stale `MINDAL_RUN_ID` or a background Claude session attached nowhere; else, per session (`$MINDAL_SESSION_ID` with the internal `runId: $MINDAL_RUN_ID`, dropped by the core when stale; or the `claude attach` sessions `session.route` gives for a background Claude session, with `background: true` and the job's `jobId`), `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` with `memo: {limits}`, the status line's `session_id` as `claudeSession` (internal; not for a background report) and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
-| `view open <s> <target> [--workspace W] [--js]` | `view.open` with `target` (a `<scheme>://…` target as given, else the path made absolute against the CLI's folder) and `js`; checked before connecting (`viewTarget`, with `viewer-target.ts`'s `viewerKind`): a kind other than markdown (`.md`, `.markdown`), HTML (`.html`, `.htm`) or an http(s) URL, a missing file or a folder, `--js` with anything but an HTML file exit 2; the core checks again (also a refused origin, exit 2); an unknown session exit 3 | `<kind> <target>` (a URL as the core normalized it); `--json` the viewer `{kind, target, js, revision}` (never its token; `js` is true only for an HTML file opened with `--js`; a URL page runs its scripts all the same) |
+| `view open <s> <target> [--workspace W] [--js]` | `view.open` with `target` (a `<scheme>://…` target as given, else the path made absolute against the CLI's folder) and `js`; checked before connecting (`viewTarget`, with `viewer-target.ts`'s `viewerKind`): a kind other than markdown (`.md`, `.markdown`), HTML (`.html`, `.htm`) or an http(s) URL, a missing file or a folder, `--js` with anything but an HTML file exit 2; the core checks again (also a refused origin, exit 2); an unknown session exit 3 | `<kind> <target>` (a URL as the core normalized it); `--json` the viewer `{kind, target, js, revision, line, column}` (never its token; `line` and `column` are null here; `js` is true only for an HTML file opened with `--js`; a URL page runs its scripts all the same) |
 | `view close <s> [--workspace W]` | `view.close` (succeeds without a viewer) | nothing; `--json` the viewer after the close: `null` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |

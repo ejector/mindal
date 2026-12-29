@@ -1,7 +1,7 @@
 // Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
 // URL, the scheme's answers through the core, the file watcher and a theme change. Over a core with
 // a fake PTY backend.
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { promises as fsp, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
-import { viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
+import { MAX_CLICKED_TEXT_BYTES, viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -355,6 +355,38 @@ describe('following the file', () => {
     expect(revision(core, session)).toBe(1);
   });
 
+  it('leaves out the changes of a clicked text while it is over the limit; a picture has none', async () => {
+    const { core, docs, session } = await setup();
+    const none = { line: null, column: null };
+    const log = join(docs, 'run.log');
+    const picture = join(docs, 'sub', 'pic.png');
+    writeFileSync(log, 'line 1\n');
+    const workspace = core.model.listWorkspaces()[0]!.id;
+    const [html, pic] = [core.model.createSession({ workspace }).id, core.model.createSession({ workspace }).id];
+    expect(await core.openPath(session, log, none)).toEqual({ shown: 'viewer', path: log });
+    expect(await core.openPath(pic, picture, none)).toEqual({ shown: 'viewer', path: picture });
+    // A viewer of another kind on the same file is always bumped: it shows that the file's poll saw
+    // the change (Node polls one file with one watcher, its listeners called in order).
+    core.model.openViewer({ session: html, kind: 'html', target: log });
+    await watchersStarted();
+
+    truncateSync(log, MAX_CLICKED_TEXT_BYTES);
+    await vi.waitFor(() => expect(revision(core, html)).toBe(2), { timeout: 5000 });
+    expect(revision(core, session)).toBe(2);
+    truncateSync(log, MAX_CLICKED_TEXT_BYTES + 1);
+    truncateSync(picture, MAX_CLICKED_TEXT_BYTES + 1);
+    await vi.waitFor(() => expect(revision(core, html)).toBe(3), { timeout: 5000 });
+    truncateSync(log, MAX_CLICKED_TEXT_BYTES + 2);
+    await vi.waitFor(() => expect(revision(core, html)).toBe(4), { timeout: 5000 });
+    expect(core.model.getSession(session)!.viewer).toMatchObject({ kind: 'file', target: log, revision: 2 });
+    await vi.waitFor(() => expect(revision(core, pic)).toBe(2), { timeout: 5000 });
+
+    // Rotated: followed again.
+    writeFileSync(log, 'line 1 of a new log\n');
+    await vi.waitFor(() => expect(revision(core, session)).toBe(3), { timeout: 5000 });
+    expect(await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!))).toBe('line 1 of a new log\n');
+  });
+
   it('renders markdown in a new terminal theme without bumping any viewer (the window reloads its frames)', async () => {
     const { core, dataDir, docs, session } = await setup();
     const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
@@ -434,5 +466,44 @@ describe('paths clicked in a terminal', () => {
     unlinkSync(join(repo, 'src', 'main.ts'));
     await expectRejects(core.openPath(id, 'main.ts', { line: 1, column: null }), 'not_found', 'File not found: main.ts');
     expect(core.model.getSession(id)!.viewer).toBeNull();
+  });
+
+  it("a restored exited session's ~/ paths: none when its shell, own or terminal.shell, runs in WSL", async () => {
+    const { core, dataDir, docs } = await setup();
+    // An existing file, so the choice is found on every OS.
+    const wsl = join(docs, 'wsl.exe');
+    writeFileSync(wsl, '');
+    const workspace = core.model.listWorkspaces()[0]!.id;
+    const own = core.model.createSession({ workspace, shell: wsl }).id;
+    const following = core.model.createSession({ workspace }).id;
+    for (const id of [own, following]) core.model.setExited(id, 0);
+    await core.shutdown();
+
+    const home = 'C:\\Users\\me';
+    const realStat = fsp.stat;
+    const stat = vi.spyOn(fsp, 'stat').mockImplementation(((file: string, ...rest: []) => realStat(file === `${home}\\note.md` ? wsl : file, ...rest)) as typeof fsp.stat);
+    /** What `~/note.md` is in each session after a restart on Windows with this default shell. */
+    const afterRestart = async (defaultShell: string): Promise<unknown[]> => {
+      const restarted = await startCore({
+        dataDir,
+        home,
+        backend: { spawn: () => new FakePty() },
+        shellOverride: { file: defaultShell, args: [] },
+        shellEnv: {},
+        loginEnv: {},
+        host: { killGraceMs: 10, platform: 'win32' },
+      });
+      cores.push(restarted);
+      expect([own, following].map((id) => restarted.model.getSession(id)!.state)).toEqual(['exited', 'exited']);
+      const found = [await restarted.findPaths(own, ['~/note.md']), await restarted.findPaths(following, ['~/note.md'])];
+      await restarted.shutdown();
+      return found.flat();
+    };
+    try {
+      expect(await afterRestart('C:\\Windows\\System32\\cmd.exe')).toEqual([null, 'file']);
+      expect(await afterRestart('C:\\Windows\\System32\\wsl.exe')).toEqual([null, null]);
+    } finally {
+      stat.mockRestore();
+    }
   });
 });

@@ -17,7 +17,7 @@ import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
-import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
+import { choiceSearchesPath, defaultShellChoice, isWslShell, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
@@ -31,7 +31,7 @@ import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, sett
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 import type { PathKind } from './terminal-links';
 import { findTerminalPath, terminalPathContext, type TerminalPathContext } from './terminal-paths';
-import { clickedFileKind, scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
+import { clickedFileKind, followedFileLimit, scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
 import { viewerKind, viewerKindError } from './viewer-target';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -773,11 +773,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /**
    * Watches a viewer's file (polling, so a rename over it, a delete and a re-create are seen as
-   * well as a write): a change loads the page again (`bumpViewer`). Returns the stop.
+   * well as a write): a change loads the page again (`bumpViewer`). While a `file` viewer's text is
+   * over the size a click opens (`followedFileLimit`: a log that grew), its changes are left out and
+   * the page keeps what it shows; the change that brings it back under the limit (a rotated log)
+   * loads it. Returns the stop.
    */
-  const watchViewerFile = (id: SessionId, file: string): (() => void) => {
+  const watchViewerFile = (id: SessionId, kind: ViewerKind, file: string): (() => void) => {
+    const limit = kind === 'file' ? followedFileLimit(file) : Infinity;
     const listener = (curr: Stats, prev: Stats): void => {
       if (curr.mtimeMs === prev.mtimeMs && curr.ctimeMs === prev.ctimeMs && curr.size === prev.size && curr.ino === prev.ino) return;
+      if (curr.size > limit) return;
       model.bumpViewer(id, file);
     };
     watchFile(file, { interval: viewerWatchIntervalMs, persistent: false }, listener);
@@ -796,7 +801,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (!viewer || viewer.kind === 'url') return;
     const token = randomBytes(16).toString('hex');
     const entry: ViewerEntry = { token, file: viewer.target, scope: viewerScope(viewer.target, home), js: viewer.js };
-    viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.target) });
+    viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.kind, viewer.target) });
     viewerTokens.set(token, session.id);
   };
   /** The open file viewer whose token is a viewer URL's host. */
@@ -840,6 +845,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return model.openViewer({ session: params?.session, workspace: params?.workspace, kind, target, js });
   };
 
+  /**
+   * Whether a session's shell runs in WSL. One that never spawned here (an exited session of the
+   * last run) is judged by the shell it would start now: its own, else `terminal.shell`.
+   */
+  const inWsl = (session: Session): boolean => {
+    const hosted = host.get(session.id);
+    if (host.platform !== 'win32' || session.mode === 'exec' || hosted?.shell) return hosted?.inWsl ?? false;
+    return isWslShell(shellStart(session.shell ?? model.getSettings().values.terminal.shell).shell.file, host.platform);
+  };
   /** Where the paths printed in a session's terminal are looked up. */
   const pathContext = (id: SessionId): Promise<TerminalPathContext> => {
     const session = model.resolveSession({ session: id });
@@ -849,7 +863,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       hostname: hostname(),
       cwd: session.cwd || null,
       workspaceFolder: model.resolveWorkspace(session.workspace).cwd,
-      wsl: host.get(id)?.inWsl ?? false,
+      wsl: inWsl(session),
     });
   };
   const findPaths: Core['findPaths'] = async (id, texts) => {
