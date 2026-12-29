@@ -349,7 +349,6 @@ describe('ProgramStatus: ends and stopped jobs', () => {
     // Nothing is stated now: hooks apply, and other lines end without a word.
     expect(status.hook('done')).toBe(true);
     expect(status.lineEnded('ended')).toBeNull();
-    expect(status.lineEnded('kept')).toBeNull();
     expect(status.resumed()).toEqual(set('working'));
     expect(states('done')).toEqual([set('done')]);
   });
@@ -380,17 +379,26 @@ describe('ProgramStatus: ends and stopped jobs', () => {
     expect(status.resumed()).toBeNull();
   });
 
-  it('`fg` for no such job leaves the stopped one aside', () => {
+  it('`fg` for no such job leaves the stopped one aside, and the status it set', () => {
     const { status, states } = session();
-    states('working');
-    status.lineEnded('stopped');
-    status.resumed();
-    expect(status.lineEnded('kept')).toBeNull();
+    expect(states('working')).toEqual([set('working')]);
+    expect(status.lineEnded('stopped')).toBeNull();
+    // Set before the shell says that there is no such job, and not taken back.
     expect(status.resumed()).toEqual(set('working'));
-    // A job that stated something was there: `kept` is its end.
-    states('blocked');
-    expect(status.lineEnded('kept')).toEqual(set('idle'));
+    expect(status.lineEnded('noJob')).toBeNull();
+    expect(status.resumed()).toEqual(set('working'));
+    // A job that stated something was there: `noJob` is its end.
+    expect(states('blocked')).toEqual([set('blocked')]);
+    expect(status.lineEnded('noJob')).toEqual(set('idle'));
     expect(status.resumed()).toBeNull();
+  });
+
+  it('`fg` for no such job changes nothing when no job was put aside', () => {
+    const { status, states } = session();
+    expect(status.resumed()).toBeNull();
+    expect(status.lineEnded('noJob')).toBeNull();
+    expect(status.hook('done')).toBe(true);
+    expect(states('working')).toEqual([set('working')]);
   });
 
   it('a later job stop replaces what was put aside, and the exit of the session drops it', () => {
@@ -419,12 +427,23 @@ describe('ProgramStatus: what the agents send', () => {
     expect(status.lineEnded('ended')).toBeNull();
   });
 
-  it('Claude Code: a background subagent, and Esc with a queued prompt', () => {
+  it('Claude Code: a background subagent', () => {
     const { status, states } = session();
     expect(states('idle', 'working', 'working:id=a8142c482343ecaf3')).toEqual([null, set('working'), null]);
     // Stop, with the subagent in `background_tasks`; the Interrupt hook is not installed.
     expect(status.hook('done', false)).toBe(false);
     expect(states('clear:id=a8142c482343ecaf3', 'done')).toEqual([null, set('done')]);
+  });
+
+  it('Claude Code: Esc with a queued prompt', () => {
+    const { status, states } = session();
+    expect(states('idle', 'working')).toEqual([null, set('working')]);
+    expect(status.hook('working')).toBe(true);
+    // Esc: the queued prompt goes on at once, so `working` stays stated (the Interrupt hook is not
+    // installed), and its UserPromptSubmit hook applies.
+    expect(status.hook('working')).toBe(true);
+    expect(status.hook('done', false)).toBe(false);
+    expect(states('done')).toEqual([set('done')]);
   });
 
   it('Claude Code: a background shell, its end, and Esc in between', () => {

@@ -60,10 +60,11 @@ export type Effect = { set: StatusState } | { settle: true } | null;
 export type ProgramEnds = 'line' | 'exec' | 'unknown';
 
 /**
- * How a command line ended: `stopped` by the job control (Ctrl+Z), `kept` (`jobs`, `bg`, or `fg`
- * for no such job: a stopped job is still there), or `ended`.
+ * How a command line ended: `stopped` by the job control (Ctrl+Z), `noJob` (an `fg` that ended with
+ * exit code 1: no such job, unless the job stated something since), or `ended`. The end of a `jobs`
+ * or `bg` line is not told: no program at the terminal ended.
  */
-export type LineEnd = 'stopped' | 'kept' | 'ended';
+export type LineEnd = 'stopped' | 'noJob' | 'ended';
 
 type App = 'claude-code' | 'codex';
 
@@ -124,8 +125,11 @@ export class ProgramStatus {
   }
 
   /**
-   * Whether a hook's report applies: always while nothing is stated, else unless it contradicts the
-   * stated state. `shellsLeft`: a Stop hook that names background shells and nothing else.
+   * Whether a hook's report applies. Always while nothing is stated. Else `working` and `blocked`
+   * only when they are stated, and `idle` unless one of them is: a hook arrives later than the
+   * statement. `error` always: whether Claude Code states a failed turn is not known. `done` never:
+   * the agent states its own, after all Stop hooks (another one may make the turn go on).
+   * `shellsLeft`: a Stop hook that names background shells and nothing else.
    */
   hook(state: StatusState, shellsLeft = false): boolean {
     const stated = statedBy(this.now.records);
@@ -145,7 +149,10 @@ export class ProgramStatus {
     return true;
   }
 
-  /** The shell runs `fg` or `%…`: the stopped job goes on. */
+  /**
+   * The shell runs `fg` or `%…`: the stopped job goes on. Whether the job exists shows only at the
+   * line's end; when it does not, a status set here stays.
+   */
   resumed(): Effect {
     if (!this.stopped) return null;
     this.now = this.stopped;
@@ -156,9 +163,9 @@ export class ProgramStatus {
     return open && (stated === 'working' || stated === 'blocked') ? { set: stated } : null;
   }
 
-  /** The shell's command line ended. An `fg` that ended as `kept` had a job after all if one stated something since. */
+  /** The shell's command line ended. An `fg` that ended as `noJob` had a job after all if one stated something since. */
   lineEnded(how: LineEnd): Effect {
-    if (how === 'stopped' || (how === 'kept' && this.resuming)) {
+    if (how === 'stopped' || (how === 'noJob' && this.resuming)) {
       this.stopped = this.now;
       this.now = nothingStated();
       this.resuming = false;
@@ -180,7 +187,10 @@ export class ProgramStatus {
     return open ? { set: 'idle' } : null;
   }
 
-  /** The app of the nearest record above `id` (the root record is above every other). */
+  /**
+   * The app of the nearest record above `id` (the root record is above every other). Reports of
+   * other apps leave no record, so a program of another app in between is skipped.
+   */
   private inheritedApp(id: string): App | null {
     let path = id;
     while (path !== '') {
@@ -218,6 +228,8 @@ export class ProgramStatus {
   private became(state: StatusState | null, before: StatusState | null): Effect {
     const { turn } = this.now;
     this.now.shellsLeft = false;
+    // Only a report gets here with null (a `clear` has its own rules): the records left state
+    // nothing together, e.g. children that are `idle`. The status stays.
     if (state === null) return null;
     if (state === 'working') {
       this.now.turn = 'running';
