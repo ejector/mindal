@@ -47,6 +47,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   decisions: [`docs/plans/2026-12-19-viewer.md`](docs/plans/2026-12-19-viewer.md)
 - Split-of placement (a session an agent opens with `--split-of` lands and is owned as the window's Split Session places it) plan and decisions: [`docs/plans/2026-12-17-split-of-placement.md`](docs/plans/2026-12-17-split-of-placement.md)
 - Split Session button (the title bar's icon button) plan and decisions: [`docs/plans/2026-12-18-split-button.md`](docs/plans/2026-12-18-split-button.md)
+- Settings window (Settings…, Cmd/Ctrl+,) plan and decisions: [`docs/plans/2026-12-18-settings-window.md`](docs/plans/2026-12-18-settings-window.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -184,15 +185,19 @@ src/
     atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
                         folder fsync (state, shims, setup claude; history snapshots async)
     local-time.ts       local date/time parts for the restart separator and file names
-    settings-table.ts   the SETTINGS table (key, default, check, comment) and
-                        defaultSettings() (no Node APIs, no YAML: the Model imports it)
+    settings-table.ts   the SETTINGS table (key, default, check, comment),
+                        defaultSettings() and the messages about the whole file or a
+                        section, built and recognised (no Node APIs, no YAML: the Model
+                        and the settings window import it)
     settings.ts         app settings in `<dataDir>/settings.yaml` (the `yaml` package):
-                        parseSettings, the default file, setSettingInText
+                        parseSettings, the default file, setSettingInText,
+                        writeSetting (the CLI's and the settings window's one writer),
+                        settingsProblems (problems by setting), themeNames
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
-                        app-page.ts (the window's only page and the web permissions it is
-                        granted, no Electron),
+                        app-page.ts (the app's pages, the main window's and the settings
+                        window's, and the web permissions they are granted, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
@@ -202,6 +207,8 @@ src/
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
                         resources.ts (paths of the icons in `resources/`),
+                        settings-window.ts (the settings window: one BrowserWindow
+                        showing settings.html),
                         viewer-protocol.ts (the viewer scheme's privileges, the viewer
                         frames' navigation/redirect/popup rules, `ExternalOpens`,
                         where a press moved the focus (`FrameFocusWatch`),
@@ -220,6 +227,10 @@ src/
                         per-OS shortcut table and the key matcher `commandFor` (shared
                         with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
+                        settings.html, settings-page.ts (the settings window's page, its
+                        DOM), settings-form.ts (its groups and fields, a field's text and
+                        the value it sends, problems by key, theme choices; no DOM),
+                        settings.css (its styles),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
@@ -360,7 +371,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`, `viewer.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `viewer.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -400,6 +411,19 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`
   (skipped on Windows).
+- Settings window E2E (`tests/e2e/settings-window.spec.ts`): the window is found by its page's URL
+  (`/settings.html`) and in main by its title `Settings`; `app.openSettings` is invoked from the
+  main page, or Cmd+, / Ctrl+, pressed in it (the pages catch the key themselves: Playwright's keys
+  never reach menu accelerators), Settings… is clicked from main through
+  `Menu.getApplicationMenu().getMenuItemById('settings.open')`. The page follows a file written by
+  hand through the watcher's `settings.changed` (window focus re-reads the Model, which only the
+  watcher updates), so tests poll for it. Cmd+W (macOS only) closes
+  the window before the key is released, so the press throws "Target page… has been closed":
+  catch it and check the window count. Paste: on macOS the paste role is run from main on the
+  focused window (`webContents.paste()`; `MenuItem.click()` runs no role there), off macOS Ctrl+V
+  is pressed in the page (the settings window has no menu); the clipboard is saved and restored.
+  `shell.openPath` / `shell.showItemInFolder` are replaced in main through `app.evaluate`, so
+  nothing opens (Linux CI would run xdg-open).
 - E2E on Windows (CI only): `testShell()` is `pwsh -NoLogo -NoProfile` (PowerShell 7, the shell
   Mindal picks there), `USERPROFILE` is the temp home as well (`os.homedir()` reads it), and
   `mindal()` runs what `mindal.cmd` runs (Node starts a `.cmd` only through cmd.exe). Match the

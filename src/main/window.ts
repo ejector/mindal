@@ -48,6 +48,23 @@ export interface MainWindowOptions {
   splitShown: () => boolean;
 }
 
+/**
+ * Keeps a window's contents on its page: navigation a page starts (a dropped file the renderer
+ * did not cancel, a link) is cancelled, in every frame, unless it goes to that page itself (which
+ * reloads it), and no other window opens. Loads from main and reloads do not emit these events.
+ * The settings window uses it; the main window has its own rules, which let its viewers' frames
+ * navigate.
+ */
+export function keepToPage(contents: WebContents, page: AppPage): void {
+  contents.on('will-navigate', (event) => {
+    if (!isAppPage(page, event.url)) event.preventDefault();
+  });
+  contents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame || !isAppPage(page, event.url)) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   const win = new BrowserWindow({
     title: 'Mindal',

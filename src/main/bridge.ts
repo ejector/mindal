@@ -27,6 +27,11 @@
 //   reloads a file viewer's frame that shows its opened file (its file changed), `app.openViewer`
 //   opens the page a viewer shows in the default browser (Open in Browser) and `app.splitShown`
 //   tells main whether a split is shown (the pane keys of a viewer frame's `before-input-event`).
+//   For the settings window: `app.settings` (the file's path, the settings in use, their problems
+//   by setting and the theme files), `app.setSetting` (writes one setting as `mindal settings set`
+//   does; the core's watcher then sends `settings.changed`), `app.openSettingsFile` (opens
+//   `settings.yaml` in the default app, else shows it in its folder) and `app.openSettings`
+//   (opens the settings window).
 // - Events: every Model event is forwarded as it happens (`settings.changed` too; a new terminal
 //   theme first reloads the file viewers' frames in place, `reloadForTheme`).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
@@ -43,6 +48,7 @@ import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Core } from '../core/core';
+import { ensureSettingsFile, settingsPath, settingsProblems, themeNames, writeSetting } from '../core/settings';
 import { isClaudeSessionId } from '../core/claude-id';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
@@ -50,6 +56,7 @@ import {
   MindalError,
   type ClaudeSessionOffer,
   type EventMessage,
+  type EventName,
   type Session,
   type SessionId,
   type Workspace,
@@ -72,6 +79,7 @@ import {
   UNLOCK_KEY,
   type OutputMessage,
   type PageMenu,
+  type SettingsPageState,
   type SnapshotResult,
   type WindowState,
   type WindowStateMessage,
@@ -93,10 +101,12 @@ export const MAX_UNACKED_CHARS = 1024 * 1024;
 export interface BridgeOptions {
   core: Pick<
     Core,
-    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath'
+    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath' | 'dataDir'
   >;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
+  /** The Model events the window gets (the settings window: `settings.changed`); every event when absent. */
+  events?: readonly EventName[];
   /** Output batches and resyncs to the window. */
   sendOutput: (message: OutputMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
@@ -105,6 +115,12 @@ export interface BridgeOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** The app's notice for the window (shared by every window), if any. */
   notice?: AppNotice;
+  /** Opens the settings window, or brings it forward (`app.openSettings`). */
+  openSettings?: () => void;
+  /** Opens a file in its default app (Electron's `shell.openPath`): an error message, or '' when it opened. */
+  openPath?: (path: string) => Promise<string> | string;
+  /** Shows a file in its folder (Electron's `shell.showItemInFolder`). */
+  showItemInFolder?: (path: string) => void;
   /** The app menu as the page draws it, or null when the page draws no menu (macOS). */
   appMenu?: () => PageMenu | null;
   /** Runs the app menu item with a page id; false when there is no such item. */
@@ -348,6 +364,16 @@ export class WindowBridge {
         return this.openViewer(params);
       case 'app.splitShown':
         return this.splitShown(params);
+      case 'app.settings':
+        return this.settings();
+      case 'app.setSetting':
+        return this.setSetting(params);
+      case 'app.openSettingsFile':
+        return this.openSettingsFile();
+      case 'app.openSettings':
+        if (!this.options.openSettings) throw new MindalError('internal', 'The settings window cannot be opened here');
+        this.options.openSettings();
+        return { ok: true };
       default:
         return this.core.dispatch(method, params);
     }
@@ -584,6 +610,45 @@ export class WindowBridge {
     if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
     // The parsed form, the one the check saw: the raw text may hold characters URL parsing drops.
     await this.options.openExternal(new URL(url).href);
+    return { ok: true };
+  }
+
+  /** What the settings window shows: the file, the settings in use, their problems and the theme files. */
+  private settings(): SettingsPageState {
+    const dataDir = this.core.dataDir;
+    const state = this.core.model.getSettings();
+    return { path: settingsPath(dataDir), state, problems: settingsProblems(state), themes: themeNames(dataDir) };
+  }
+
+  /**
+   * One setting from the settings window, written as `mindal settings set` writes it: a wrong key
+   * or value, or a file that does not parse, is refused (`invalid_params`) and the file is left.
+   * The core's watcher applies the new file and sends `settings.changed`.
+   */
+  private setSetting(params: Params): { ok: true } {
+    const key = params?.key;
+    const value = params?.value;
+    if (typeof key !== 'string' || typeof value !== 'string') throw new MindalError('invalid_params', 'key and value must be strings');
+    writeSetting(this.core.dataDir, key, value);
+    return { ok: true };
+  }
+
+  /**
+   * Opens `settings.yaml` (written with the defaults when missing) in the default app. When no
+   * app opens it (`.yaml` often has none on macOS and Windows), the file is shown in its folder
+   * and the request fails with the reason, which the window shows.
+   */
+  private async openSettingsFile(): Promise<{ ok: true }> {
+    const dataDir = this.core.dataDir;
+    const { openPath, showItemInFolder } = this.options;
+    if (!openPath) throw new MindalError('internal', 'Files cannot be opened here');
+    ensureSettingsFile(dataDir);
+    const path = settingsPath(dataDir);
+    const error = await openPath(path);
+    if (error) {
+      showItemInFolder?.(path);
+      throw new MindalError('internal', showItemInFolder ? `${error}; the file is shown in its folder instead` : error);
+    }
     return { ok: true };
   }
 
@@ -926,7 +991,8 @@ export class WindowBridge {
       }
     }
     if (message.event === 'settings.changed') this.reloadForTheme(message.data.terminalTheme);
-    this.options.sendEvent(message);
+    const events = this.options.events;
+    if (!events || events.includes(message.event)) this.options.sendEvent(message);
   }
 
   private onOutput(a: Attachment, data: string): void {
