@@ -318,7 +318,7 @@ describe('AppState splits', () => {
 
 describe('AppState during a move to another workspace', () => {
   /**
-   * A Model with the workspaces A and B and sessions made by `build` (workspace, name, extra
+   * A Model with the workspaces A, B and C and sessions made by `build` (workspace, name, extra
    * params), and an AppState loaded from it. `move` runs a move and applies the Model's events one
    * by one, checking after each that every session is listed exactly once and that the selected
    * session stays; it returns the shown panes after each event.
@@ -327,6 +327,7 @@ describe('AppState during a move to another workspace', () => {
     const model = new Model({ defaultCwd: '/home/u', now: () => 1000 });
     const a = model.createWorkspace({ name: 'A', cwd: '/a' }).id;
     const b = model.createWorkspace({ name: 'B', cwd: '/b' }).id;
+    const c = model.createWorkspace({ name: 'C', cwd: '/c' }).id;
     build((workspace, name, extra = {}) => model.createSession({ workspace, name, ...extra }).id);
     const state = new AppState();
     state.load({ workspaces: model.listWorkspaces(), sessions: model.listSessions() });
@@ -348,7 +349,7 @@ describe('AppState during a move to another workspace', () => {
       expect(state.flat()).toEqual(model.listSessions());
       expect(state.workspaceList()).toEqual(model.listWorkspaces());
     };
-    return { state, a, b, id, move, settled };
+    return { state, a, b, c, id, move, settled };
   }
 
   it('shows every row once after each event; the selected workspace follows the selected session', () => {
@@ -383,6 +384,19 @@ describe('AppState during a move to another workspace', () => {
     state.selectWorkspace(b);
     move('other', { toWorkspace: 'A', to: 1 });
     expect(state.selectedWorkspace).toBe(b);
+    settled();
+  });
+
+  it('a third workspace picked in the sidebar stays picked when the selected session moves away', () => {
+    const { state, b, c, id, move, settled } = fed((make) => {
+      make('A', 's');
+      make('B', 'x');
+    });
+    state.select(id('s'));
+    state.selectWorkspace(c);
+    move('s', { toWorkspace: 'B' });
+    expect(state.session(id('s'))!.workspace).toBe(b);
+    expect(state.selectedWorkspace).toBe(c);
     settled();
   });
 

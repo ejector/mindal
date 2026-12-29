@@ -385,6 +385,32 @@ describe('app.resumeClaude', () => {
     expect(core.model.listSessions({}).length).toBe(sessions - 1);
   });
 
+  it.each([
+    ['app.resumeClaude', `claude --resume ${A}\r`, false],
+    ['app.newClaude', 'claude\r', false],
+    ['app.newClaude', 'claude\r', true], // the old workspace closes too
+  ])('%s: a target moved to another workspace while the programs are looked up gets the new session there (%#)', async (method, line, closes) => {
+    const { core, backend, bridge, workspace, session, cwd } = await setup();
+    const other = core.model.createWorkspace({ name: 'other', cwd: join(cwd, '..') });
+    const pty = backend.spawned.at(-1)!;
+    pty.foregroundName = 'sleep';
+    let moved = false;
+    pty.onForeground = () => {
+      if (moved) return;
+      moved = true;
+      core.model.moveSession({ session: session.id, toWorkspace: other.id });
+      if (closes) core.model.closeWorkspace({ workspace: workspace.id });
+    };
+    const result = (await bridge.invoke(method, { session: session.id, claude: A })) as { session: string };
+    expect(moved).toBe(true);
+    expect(result.session).not.toBe(session.id);
+    expect(core.model.listSessions({ workspace: other.id }).map((s) => s.id)).toEqual([session.id, result.session]);
+    expect(typed(pty)).toBe('');
+    // Still the session's folder, not the new workspace's.
+    expect(backend.spawned.at(-1)!.options.cwd).toBe(cwd);
+    await typedAll(backend.spawned.at(-1)!, line);
+  });
+
   it('two sessions hold the id: the one that still runs it is open, not the newest', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
     const older = backend.spawned.at(-1)!;

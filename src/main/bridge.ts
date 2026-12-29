@@ -806,7 +806,8 @@ export class WindowBridge {
 
   /**
    * Where a Claude command runs: a workspace's menu gets a new session; a session's menu reuses an
-   * idle unlocked shell (its line is cleared first), else a new session with the session's folder.
+   * idle unlocked shell (its line is cleared first), else a new session with the session's folder,
+   * in the workspace the session is in by then (it may be moved while the programs are looked up).
    */
   private async claudePlacement(workspace: Workspace, session: Session | null, cwd: string): Promise<{ target: SessionId; clear: boolean }> {
     if (session === null) return { target: this.core.model.createSession({ workspace: workspace.id }).id, clear: false };
@@ -816,7 +817,7 @@ export class WindowBridge {
     if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
     // A locked session belongs to an agent: never typed into, a new session opens beside it.
     if (running.has(session.id) || current.state !== 'running' || current.userInput === 'locked') {
-      return { target: this.core.model.createSession({ workspace: workspace.id, cwd }).id, clear: false };
+      return { target: this.core.model.createSession({ workspace: current.workspace, cwd }).id, clear: false };
     }
     return { target: session.id, clear: true };
   }

@@ -62,7 +62,7 @@ Why the target's `workspace.updated` comes first: with the window's rule below, 
 `findSession`: the `not_found` for an ID with a workspace it is not in names the current one: `Session s_x is not in workspace A: it is in B (ws_b)`.
 
 ### API
-`session.move {session, workspace?, toWorkspace?, to? | before? | after?}`; the handler in `core.ts` passes params on already. `events` and its filter in `api-server.ts` need no change; nor do `persistence.ts` (every event schedules a save), `session-host.ts`, `attention.ts` and `bridge.ts` (all go by session ID and read the workspace when they need it).
+`session.move {session, workspace?, toWorkspace?, to? | before? | after?}`; the handler in `core.ts` passes params on already. `events` and its filter in `api-server.ts` need no change; nor do `persistence.ts` (every event schedules a save), `session-host.ts` and `attention.ts` (they go by session ID and read the workspace when they need it). `bridge.ts`: a session menu's Claude command (`claudePlacement`) looks up the running programs first, so it creates its new session in the workspace the session is in after that lookup; the folder stays the one read at the start.
 
 ### Window
 - `state.ts`: `sessionsOf(ws)` leaves out a listed session whose `workspace` is another one; a pane counts as known when its session is known in any workspace (so a split that moves whole never shrinks to one pane between events); `session.updated` that gives the selected session another workspace makes that one the selected workspace when the old one was.
@@ -79,7 +79,7 @@ Why the target's `workspace.updated` comes first: with the window's rule below, 
 Drop / menu pick / CLI → `session.move` → `Model.moveSession` → events → the window's state, state save, event subscribers. The PTY and the terminal attachment are keyed by session ID and see nothing of it.
 
 ### Files
-Changed: `src/core/model.ts`, `src/cli/main.ts`, `src/cli/skill.md`, `src/renderer/{state,drag-order,sidebar,context-menu,main}.ts`, `src/renderer/styles.css`, their unit tests, `tests/integration/{cli,api-server}.test.ts`, `tests/e2e/{reorder,close-confirm,split}.spec.ts`, README, ARCHITECTURE, AGENTS. New: `tests/unit/model-move.test.ts`, `tests/e2e/move-workspace.spec.ts`.
+Changed: `src/core/model.ts`, `src/cli/main.ts`, `src/cli/skill.md`, `src/main/bridge.ts`, `src/renderer/{state,drag-order,sidebar,context-menu,main}.ts`, `src/renderer/styles.css`, their unit tests, `tests/integration/{cli,api-server}.test.ts`, `tests/e2e/{reorder,close-confirm,split}.spec.ts`, README, ARCHITECTURE, AGENTS. New: `tests/unit/model-move.test.ts`, `tests/e2e/move-workspace.spec.ts`.
 
 ### Likely conflicts
 - PR #44 (`viewer-keyboard`, the viewer's keyboard focus): none left, `main` (6e869d0) with it is this branch's base.

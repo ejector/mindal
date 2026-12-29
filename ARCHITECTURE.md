@@ -1714,7 +1714,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     be read it is open nowhere) → `{session}` of that one, nothing typed; a workspace target → a new session (owned by the
     user, input unlocked), then type; a session target → nothing runs there → type into it, else
     (a program runs, or the session exited, or an agent locked its input) → a new session in the
-    same workspace with that session's folder, then type. It returns `{session}` as soon as the
+    workspace that session is in after this check, with that session's folder, then type. It returns `{session}` as soon as the
     target is chosen; the typing goes on in the background (an error is logged): wait until the
     shell is ready, clear the line of an idle shell (Ctrl+E then Ctrl+U for bash, zsh, fish and
     PowerShell outside Windows; Esc alone, then the text after 50 ms, for PowerShell on Windows;
