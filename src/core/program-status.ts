@@ -102,8 +102,8 @@ export class ProgramStatus {
   private stoppedJobs = 0;
   /** What the stopped job had stated while there is exactly one: with more the shell does not say which one an `fg` resumes. */
   private aside: Stated | null = null;
-  /** An `fg` resumed a job, and nothing was stated since: the job may not exist. Holds `aside` as it was before. */
-  private resuming: { aside: Stated | null } | null = null;
+  /** An `fg` resumed a job, and nothing was stated since: the job may not exist. Holds the count and `aside` as they were before. */
+  private resuming: { stoppedJobs: number; aside: Stated | null } | null = null;
 
   /** The state stated now, or null. */
   get stated(): StatusState | null {
@@ -158,13 +158,13 @@ export class ProgramStatus {
   }
 
   /**
-   * The shell runs `fg` or `%…`: a stopped job goes on. Whether it exists shows only at the line's
-   * end; when it does not, a status set here stays.
+   * The shell runs `fg` or `%…`: a stopped job goes on, maybe one that was not counted (`claude; ls`
+   * ends as its last command does). Whether it exists shows only at the line's end; when it does
+   * not, a status set here stays.
    */
   resumed(): Effect {
-    if (this.stoppedJobs === 0) return null;
-    this.stoppedJobs--;
-    this.resuming = { aside: this.aside };
+    this.resuming = { stoppedJobs: this.stoppedJobs, aside: this.aside };
+    this.stoppedJobs = Math.max(this.stoppedJobs - 1, 0);
     this.now = this.aside ?? { ...nothingStated(), turn: 'unknown' };
     this.aside = null;
     const stated = statedBy(this.now.records);
@@ -178,8 +178,7 @@ export class ProgramStatus {
       this.stoppedJobs++;
       this.aside = this.stoppedJobs === 1 ? this.now : null;
     } else if (how === 'noJob' && this.resuming) {
-      this.stoppedJobs++;
-      this.aside = this.resuming.aside;
+      ({ stoppedJobs: this.stoppedJobs, aside: this.aside } = this.resuming);
     } else {
       return this.programEnded();
     }

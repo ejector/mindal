@@ -422,7 +422,7 @@ describe('ProgramStatus: ends and stopped jobs', () => {
       for (let i = 0; i < jobs; i++) status.lineEnded('stopped');
       expect(status.exited()).toBeNull();
       expect(status.resumed()).toBeNull();
-      expect(states('done')).toEqual([null]);
+      expect(status.stated).toBeNull();
       status.lineEnded('ended');
     }
   });
@@ -506,9 +506,33 @@ describe('ProgramStatus: several stopped jobs', () => {
       expect(states('idle')).toEqual([set('idle')]);
       status.lineEnded('ended');
     }
-    // Both ended.
+  });
+
+  it('an agent whose stop was not counted counts by its next statement', () => {
+    // `claude; ls`: the line ends as `ls` does.
+    const chained = session();
+    chained.states('working');
+    expect(chained.status.lineEnded('ended')).toEqual(set('idle'));
+    expect(chained.status.resumed()).toBeNull();
+    expect(chained.status.hook('working')).toBe(true);
+    expect(chained.states('done')).toEqual([set('done')]);
+    // `npm run dev &`, the agent stopped, `fg %1` for the server: it used the count up.
+    const { status, states } = session();
+    states('working');
+    status.lineEnded('stopped');
     status.resumed();
-    expect(states('idle')).toEqual([null]);
+    status.lineEnded('ended');
+    expect(status.resumed()).toBeNull();
+    expect(states('idle')).toEqual([set('idle')]);
+  });
+
+  it('`fg` without any stopped job is undone too', () => {
+    const { status, states } = session();
+    expect(status.resumed()).toBeNull();
+    expect(status.lineEnded('noJob')).toBeNull();
+    expect(states('idle', 'working')).toEqual([null, set('working')]);
+    status.lineEnded('stopped');
+    expect(status.resumed()).toEqual(set('working'));
   });
 
   it('once all have ended, a job stopped alone keeps its records', () => {
