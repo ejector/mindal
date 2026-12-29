@@ -45,6 +45,8 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   over a session's terminal in a sandboxed frame, the `mindal-view:` scheme with its tokens and
   scopes, the frame rules in main, the keys and focus, following the file's changes) plan and
   decisions: [`docs/plans/2026-12-19-viewer.md`](docs/plans/2026-12-19-viewer.md)
+- Split-of placement (a session an agent opens with `--split-of` lands and is owned as the window's Split Session places it) plan and decisions: [`docs/plans/2026-12-17-split-of-placement.md`](docs/plans/2026-12-17-split-of-placement.md)
+- Split Session button (the title bar's icon button) plan and decisions: [`docs/plans/2026-12-18-split-button.md`](docs/plans/2026-12-18-split-button.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -224,7 +226,8 @@ src/
                         drop.ts (dropped files' paths quoted for the shell, no DOM),
                         badge-image.ts (the Windows taskbar badge drawn on a canvas),
                         wheel.ts (wheel movement into rows for programs that track the
-                        mouse, no DOM), title.ts (bar and OS window titles, no DOM),
+                        mouse, no DOM), title.ts (bar and OS window titles, the Split
+                        Session button's tooltip: a shortcut as the OS shows it, no DOM),
                         activity.ts (the sidebar's activity line: a session's status
                         message on one line, no DOM),
                         menu-model.ts (the page menu's state, no DOM),
@@ -246,8 +249,8 @@ src/
                         no DOM), sidebar-sash.ts (the sidebar's drag handle, its width
                         kept in localStorage), column-pacer.ts (the terminals' column
                         changes paced during a sidebar or divider drag, no DOM), title-bar.ts (the
-                        title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
-                        lock-line.ts, session-bar.ts (a pane's session bar under its
+                        title bar, its Split Session button and the page menu's DOM), sidebar.ts,
+                        terminal-view.ts, lock-line.ts, session-bar.ts (a pane's session bar under its
                         terminal), split-sash.ts (the divider between two panes),
                         viewer.ts (a viewer's strip name, Open in Browser, the frame's
                         sandbox, what a viewer change does to the frame; no DOM),
