@@ -526,6 +526,29 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onExit).not.toHaveBeenCalled();
   });
 
+  it('close with history resolves the snapshot of the output before the kill, without the exit line or later output', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 30 });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b[?1049hfull screen\x1b[?1049l$ echo before\r\nbefore\r\n$ ');
+    const history = host.close('s_aaaa', { history: true });
+    // Printed after the kill (a SIGHUP handler), then the exit line: neither is in the history.
+    p.output('after the kill\r\n');
+    p.exit({ exitCode: 0, signal: 1 });
+    const text = await history;
+    expect(text).toContain('before');
+    expect(text).not.toContain('after the kill');
+    expect(text).not.toContain('Session exited');
+    // Modes and the alternate screen stay out, as in a history snapshot.
+    expect(text).not.toContain('full screen');
+    expect(text).not.toContain('\x1b[?1049h');
+    expect(s.state).toBe('exited');
+    // Without the option, nothing is taken.
+    host.start(shellSpec('s_bbbb'));
+    expect(await host.close('s_bbbb')).toBeNull();
+    expect(await host.close('s_unknown', { history: true })).toBeNull();
+  });
+
   it('dispose kills all sessions, sends SIGKILL to their trees once they are gone and resolves', async () => {
     const { backend, host } = makeHost({ killGraceMs: 10_000 });
     host.start(shellSpec('s_a001'));

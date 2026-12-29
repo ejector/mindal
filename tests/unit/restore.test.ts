@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, jobControlLine, keptLine, programOf } from '../../src/core/restore';
+import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments } from '../../src/core/restore';
 
 const ID = '0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f';
 const OTHER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -274,5 +274,18 @@ describe('PowerShell lines', () => {
     expect(keptLine('FOO=1 claude', ['claude'], 'pwsh')).toBeNull();
     expect(jobControlLine('%1', 'pwsh')).toBeNull();
     expect(jobControlLine('fg', 'pwsh')).toBeNull();
+  });
+});
+
+describe('withoutAssignments', () => {
+  it('drops the leading VAR=value words of a POSIX line', () => {
+    expect(withoutAssignments('  API_KEY=sk-1 FOO="a b" claude --model opus --resume x ')).toBe('claude --model opus --resume x');
+    expect(withoutAssignments("claude 'a b'")).toBe("claude 'a b'");
+    expect(withoutAssignments('claude attach 3f2a9c')).toBe('claude attach 3f2a9c');
+    expect(withoutAssignments('FOO=1')).toBe('FOO=1');
+  });
+
+  it('leaves a PowerShell line as it is', () => {
+    expect(withoutAssignments('claude --resume x', 'pwsh')).toBe('claude --resume x');
   });
 });

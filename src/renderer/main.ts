@@ -258,6 +258,18 @@ const actions = {
   closeSession(id: SessionId | null = state.selected): void {
     if (id !== null) void closeAsking('app.closeSession', { session: id });
   },
+  /**
+   * Reopen Closed Session: the newest session closed from the window comes back under its ID, at
+   * its place; it is selected (its folded parents unfold) and its terminal focused. Nothing
+   * happens when there is nothing to reopen.
+   */
+  async reopenSession(): Promise<void> {
+    const session = await run<Session | null>('app.reopenSession');
+    if (!session) return;
+    state.upsertSession(session);
+    actions.reveal(session.id);
+    actions.selectSession(session.id);
+  },
   /** Closes a workspace; main always asks first. */
   closeWorkspace(id: WorkspaceId): void {
     void closeAsking('app.closeWorkspace', { workspace: id });
@@ -379,6 +391,9 @@ function runCommand(command: AppCommand): void {
       break;
     case 'session.close':
       actions.closeSession();
+      break;
+    case 'session.reopen':
+      void actions.reopenSession();
       break;
     case 'workspace.new':
       void actions.newWorkspace();

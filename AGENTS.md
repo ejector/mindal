@@ -30,6 +30,7 @@ read them and wait for their statuses, which the sidebar shows.
 - Claude sessions menu loading (`Loading…` in the submenu, grown session files read from where the last read stopped) plan and decisions: [`docs/plans/2026-12-17-claude-menu-loading.md`](docs/plans/2026-12-17-claude-menu-loading.md)
 - Activity line (a session's status message as a dim line under its name in the sidebar; hooks keep the message) plan and decisions: [`docs/plans/2026-12-19-activity-line.md`](docs/plans/2026-12-19-activity-line.md)
 - Close with helpers (closing a session with its child sessions: the window's three-button question, `session close --with-helpers`) plan and decisions: [`docs/plans/2026-12-19-close-with-helpers.md`](docs/plans/2026-12-19-close-with-helpers.md)
+- Reopen a closed session (Reopen Closed Session, ⌘⇧T / Ctrl+Alt+Shift+T, `mindal session reopen`: the list of closes, histories kept at a close, the Claude resume) plan and decisions: [`docs/plans/2026-12-19-reopen-session.md`](docs/plans/2026-12-19-reopen-session.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -378,6 +379,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   match what the terminal shows below the last `── restarted` separator (the snapshot above it
   holds the first run). Unit tests over a fake PTY: `tests/unit/core-restore.test.ts` (the saved
   line) and `tests/unit/restore-typing.test.ts` (what a restart types).
+- Reopen E2E (`tests/e2e/reopen.spec.ts`): closes by the window's shortcut (`MINDAL_TEST_AUTO_CONFIRM=1`
+  answers the helpers question with Close All), reopens by ⌘⇧T / Ctrl+Alt+Shift+T (the page's own
+  key handler) or the page menu's File item (`MINDAL_TEST_PAGE_MENU=1`); an agent's close is
+  `mindal session close`. The reopened terminal is matched for the old output, then the
+  `── reopened ·` separator, then a prompt. Model, core and CLI cases are unit and integration
+  tests (`model-reopen.test.ts`, `core-reopen.test.ts`, `cli.test.ts`).
 - Notifications E2E (`tests/e2e/notifications.spec.ts`): `launchApp()` sets
   `MINDAL_TEST_NOTIFICATIONS=1`, so no test shows a real notification; read
   `globalThis.mindalTestNotifications` and `globalThis.mindalTestBadge` and click with

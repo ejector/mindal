@@ -20,7 +20,9 @@
 //   workspaces through `app.closeSession` / `app.closeWorkspace`, which ask the user first
 //   (`confirmClose`): a session with helpers (child sessions) always, whether to close them too;
 //   another session when a program runs in it; a workspace always. The agent API's
-//   `session.close` / `workspace.close` never ask.
+//   `session.close` / `workspace.close` never ask. The window's closes are recorded as `window`
+//   closes (`Model.closeSession(params, 'window')`); `app.reopenSession` brings back the newest
+//   of them (`session.reopen` with `by: window`), null when there is none.
 // - Events: every Model event is forwarded as it happens (`settings.changed` too).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
@@ -283,6 +285,8 @@ export class WindowBridge {
         return this.closeSession(params);
       case 'app.closeWorkspace':
         return this.closeWorkspace(params);
+      case 'app.reopenSession':
+        return this.reopenSession();
       default:
         return this.core.dispatch(method, params);
     }
@@ -613,7 +617,28 @@ export class WindowBridge {
     const running = await this.core.runningPrograms([session.id]);
     const program = running.get(session.id);
     const question = program === undefined ? null : closeSessionQuestion(session.name, program);
-    return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
+    return this.closeAfter(session.id, question, () => this.closeFromWindow({ session: session.id }));
+  }
+
+  /**
+   * Closes a session as the window's close: through the Model with `window`, so `Reopen Closed
+   * Session` brings it back (the agent API's `session.close` always records `agent`).
+   */
+  private async closeFromWindow(params: Params): Promise<unknown> {
+    return this.core.model.closeSession(params, 'window');
+  }
+
+  /**
+   * The window's `Reopen Closed Session`: the newest close made from the window comes back
+   * (`session.reopen` with `by: window`), or null when there is none.
+   */
+  private async reopenSession(): Promise<Session | null> {
+    try {
+      return (await this.core.dispatch('session.reopen', { by: 'window' })) as Session;
+    } catch (error) {
+      if (error instanceof MindalError && error.code === 'not_found') return null;
+      throw error;
+    }
   }
 
   /**
@@ -637,14 +662,12 @@ export class WindowBridge {
     if (helpers === 0) {
       const program = running.get(session.id);
       const question = program === undefined ? null : closeSessionQuestion(name, program);
-      return this.closeAfter(session.id, question, () => this.core.dispatch('session.close', { session: session.id }));
+      return this.closeAfter(session.id, question, () => this.closeFromWindow({ session: session.id }));
     }
     const answer = await this.ask(session.id, closeHelpersQuestion(name, helpers, programs));
     if (typeof answer !== 'number') return { closed: answer === 'gone' };
     const withHelpers = answer === 0; // Close All; 1 is Close Only This Session
-    return this.close(() =>
-      this.core.dispatch('session.close', withHelpers ? { session: session.id, withHelpers: true } : { session: session.id }),
-    );
+    return this.close(() => this.closeFromWindow(withHelpers ? { session: session.id, withHelpers: true } : { session: session.id }));
   }
 
   /**
