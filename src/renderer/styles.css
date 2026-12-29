@@ -942,6 +942,12 @@ body.pane-resizing * {
   background: #fff;
 }
 
+/* A clicked text file sets no colours: Chromium draws it in its frame's colour scheme, on the
+   frame's background. */
+.viewer[data-kind='file'] .viewer-frame {
+  color-scheme: var(--terminal-color-scheme, dark);
+}
+
 /* A pane's session bar: its session's items in one line under its terminal, left-aligned and
    drawn back to back, on the sidebar's background; no height when the session has none. The
    line fills the height under the border, so the text sits in the middle. */

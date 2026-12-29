@@ -112,13 +112,13 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - [x] `ARCHITECTURE.md`: the methods, the viewer's fields and kind
 
 ### Task 3: Cmd+click in the terminal (user-facing)
-- [ ] `src/renderer/terminal-links.ts`: provider, modifier, click, OSC 8 `file:` links; used by `TerminalView`; the modifier tracked once per page
-- [ ] The `mousedown` with the modifier over a link kept from the program and the selection, focus and pane activation kept
-- [ ] `viewerLabel` with the position, kept right when the same file is opened again with another position or none; the frame's background and `color-scheme` for `file` viewers after the terminal theme; no Open in Browser; `mindalDebug.link`
-- [ ] E2E `tests/e2e/terminal-links.spec.ts` for every E2E acceptance criterion, plus: pressing and releasing the modifier over a still pointer, a missing name that becomes a link after its file is created (hovered, over 2 s, created, another row and back once), an OSC 8 `file:` link, a click in the unfocused pane of a split; `shell` functions replaced in main; screenshots of an underlined link and of an opened source file (dark and light theme, the frame's computed `color-scheme` checked)
-- [ ] README (a section on links in the terminal, the shortcuts table, Showing pages), `src/cli/skill.md` (paths and URLs an agent prints are clickable, absolute paths are safest; the viewer's `kind` `file`, `line` and `column`), `ARCHITECTURE.md`, `AGENTS.md` (E2E notes, source layout)
-- [ ] README's "Not verified yet" list and this plan name what stays unverified on Linux and Windows (Architecture, Unverified)
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e`
+- [x] `src/renderer/terminal-links.ts`: provider, modifier, click, OSC 8 `file:` links; used by `TerminalView`; the modifier tracked once per page
+- [x] The `mousedown` with the modifier over a link kept from the program and the selection, focus and pane activation kept
+- [x] `viewerLabel` with the position, kept right when the same file is opened again with another position or none; the frame's background and `color-scheme` for `file` viewers after the terminal theme; no Open in Browser; `mindalDebug.link`
+- [x] E2E `tests/e2e/terminal-links.spec.ts` for every E2E acceptance criterion, plus: pressing and releasing the modifier over a still pointer, a missing name that becomes a link after its file is created (hovered, over 2 s, created, another row and back once), an OSC 8 `file:` link, a click in the unfocused pane of a split; `shell` functions replaced in main; screenshots of an underlined link and of an opened source file (dark and light theme, the frame's computed `color-scheme` checked)
+- [x] README (a section on links in the terminal, the shortcuts table, Showing pages), `src/cli/skill.md` (paths and URLs an agent prints are clickable, absolute paths are safest; the viewer's `kind` `file`, `line` and `column`), `ARCHITECTURE.md`, `AGENTS.md` (E2E notes, source layout)
+- [x] README's "Not verified yet" list and this plan name what stays unverified on Linux and Windows (Architecture, Unverified)
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e`
 
 ## Decisions
 
@@ -154,3 +154,6 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - A separator right after a closing `>`, bracket or quote starts no path (`<dir>/bin`, `${HOME}/bin`, `"$DIR"/bin`), nor does the text before an opening bracket or `<` end one at a separator (`src/{a,b}.ts`). Why: it is a part of a path whose rest is unknown, and `/bin` would be a wrong link.
 - A link that touches the edge of a cut text (a line over `MAX_LINK_TEXT`, or one whose start left the scrollback) is dropped. Why: it may be half of another path or URL.
 - On Windows names of devices (`NUL`, `COM1`) and of file streams (`a.ts:x`) are no paths. Why: they name no regular file, and opening a device can have effects.
+- When main's answer changes a row's links, xterm.js's linkifier is made to ask again through its internals (as the wheel uses its mouse internals; xterm.js is pinned), instead of calling the `provideLinks` callback a second time. Why: a second call checks the pointer's place at the first one and leaves a link that is shown already, so a pointer that moved on while main answered, or a link that has gone, stayed wrong.
+- The same is done when the modifier is pressed over a still pointer, when the pointer comes back to the terminal, and when a row without a link under the pointer was drawn anew. Why: xterm.js keeps a row's links while the pointer stays on it, so text printed there later would be no link until the pointer has been on another row.
+- A click opens a link only when the modifier was already held at the press. Why: otherwise the program has got the press, or a selection has started.

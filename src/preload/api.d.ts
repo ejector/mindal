@@ -9,8 +9,8 @@ export interface MindalApi {
   readonly terminalBackground: string | null;
   /**
    * Runs a method in main: the core's methods (as the agent API) and the window's own
-   * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
-   * `app.windowState`, `app.viewState`, `app.badgeImage`, `app.closeSession`, `app.closeWorkspace`,
+   * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.findPaths`, `app.openPath`,
+   * `app.menu`, `app.runMenuItem`, `app.windowState`, `app.viewState`, `app.badgeImage`, `app.closeSession`, `app.closeWorkspace`,
    * `app.reopenSession`, `app.claudeSessions`, `app.resumeClaude`, `app.newClaude`, `app.splitSession`,
    * `app.viewerFrame`, `app.reloadViewer`, `app.openViewer`, `app.splitShown`,
    * `session.snapshot`, `session.resize`, `session.input`, `workspace.new`; for the settings window `app.settings`,

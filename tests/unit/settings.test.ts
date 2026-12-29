@@ -759,7 +759,10 @@ describe('the window applies the settings', () => {
       ['--session-bar-color', '#ffffff'],
       ['--terminal-font', 'Fira Code'],
       ['--terminal-bg', '#ffffff'],
+      ['--terminal-color-scheme', 'light'],
     ]);
+    const dark = settingsProperties({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+    expect(dark).toContainEqual(['--terminal-color-scheme', 'dark']);
     expect(settingsMessage({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME })).toBeNull();
     expect(settingsMessage({ values: DEFAULTS, errors: ['a', 'b'], terminalTheme: DARK_THEME })).toBe('a\nb');
   });

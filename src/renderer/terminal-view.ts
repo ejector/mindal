@@ -8,7 +8,7 @@
 // shortcuts pass through to the menu, and Shift+Enter sends ESC CR (a new line in Claude Code's
 // prompt). Files dropped on a pane type their quoted paths into its session, like typed input; a
 // file dropped elsewhere in the window does nothing (the window never opens it). Cmd+click
-// (Ctrl+click elsewhere) on a terminal hyperlink (OSC 8) opens it through main. The wheel over a
+// (Ctrl+click elsewhere) on a link opens it through main (`TerminalLinks`). The wheel over a
 // program that tracks the mouse sends one wheel report per two rows scrolled (`WheelRows`). While
 // the sidebar or a divider is dragged, column changes are paced (`ColumnPacer`): at most one per
 // 100 ms, the final size at once when the drag ends. Every view takes the terminal's look (font,
@@ -31,6 +31,7 @@ import { OutputGate, type OutputBatch } from './output-gate';
 import { SessionBar } from './session-bar';
 import { dragSizes, type PaneLayout } from './split-layout';
 import { SplitSash } from './split-sash';
+import { LinkModifier, TerminalLinks } from './terminal-links';
 import { ViewerView, type ViewerActions, type ViewerDebug } from './viewer-view';
 import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
@@ -43,6 +44,8 @@ export interface TerminalOptions {
   isLocked(session: SessionId): boolean;
   /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
   splitShown(): boolean;
+  /** A clicked link could not be opened. */
+  linkFailed(error: unknown): void;
 }
 
 export interface AreaOptions extends TerminalOptions, ViewerActions {
@@ -107,6 +110,7 @@ export class TerminalView {
   private readonly gate = new OutputGate();
   private readonly wheelRows = new WheelRows(WHEEL_SCALE);
   private readonly lockLine: LockLine;
+  readonly links: TerminalLinks;
   private disposed = false;
   /** Bumped by every attach: a late snapshot of an earlier attach is ignored. */
   private attachRun = 0;
@@ -123,6 +127,7 @@ export class TerminalView {
     readonly session: SessionId,
     container: HTMLElement,
     private readonly options: TerminalOptions,
+    modifier: LinkModifier,
     /** Whether the columns may change now (false while a sidebar drag holds them back). */
     private readonly mayChangeColumns: () => boolean = () => true,
     look: TerminalLook = DEFAULT_LOOK,
@@ -142,21 +147,12 @@ export class TerminalView {
       scrollback: 10_000,
       allowProposedApi: true,
       theme: { ...look.theme },
-      // OSC 8 hyperlinks open with Cmd+click (Ctrl+click elsewhere), as in VS Code; main opens
-      // http(s) and mailto links only. Without a handler xterm.js asks with `confirm()` and the
-      // window denies the new window anyway.
-      linkHandler: {
-        allowNonHttpProtocols: true,
-        activate: (event, url) => {
-          if (!(window.mindal.platform === 'darwin' ? event.metaKey : event.ctrlKey)) return;
-          void window.mindal.invoke('app.openLink', { url }).catch(() => {});
-        },
-      },
     });
     // Main's terminal answers the program's queries, shown or not, locked or not: this one answers none.
     swallowQueries(this.terminal.parser);
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.open(host);
+    this.links = new TerminalLinks(this.terminal, { session, modifier, failed: (error) => options.linkFailed(error) });
     this.loadWebgl();
     this.lockLine = new LockLine(this.element);
     this.setLocked(options.isLocked(session));
@@ -380,6 +376,7 @@ export class TerminalView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.links.dispose();
     this.terminal.dispose();
     this.element.remove();
   }
@@ -402,6 +399,7 @@ class Pane {
     session: SessionId,
     container: HTMLElement,
     options: TerminalOptions,
+    private readonly modifier: LinkModifier,
     mayChangeColumns: () => boolean,
     look: TerminalLook,
     onBarShownChange: () => void,
@@ -411,7 +409,7 @@ class Pane {
     this.element.dataset.session = session;
     container.appendChild(this.element);
     // Shown at once (it is made to be shown): xterm.js measures its cells when it opens.
-    this.view = new TerminalView(session, this.element, options, mayChangeColumns, look);
+    this.view = new TerminalView(session, this.element, options, modifier, mayChangeColumns, look);
     const bar = document.createElement('footer');
     bar.className = 'session-bar';
     this.element.appendChild(bar);
@@ -443,6 +441,7 @@ class Pane {
       // After the terminal in the DOM (the Tab order), laid over it by the pane's grid.
       this.view.element.after(this.viewer.element);
       this.view.element.inert = true;
+      this.modifier.clear();
       if (terminalHadFocus) this.viewer.focus();
     } else {
       this.viewer.update(viewer);
@@ -499,6 +498,7 @@ export class TerminalArea {
   private override: SizesOverride | null = null;
   /** The font, size and theme every view takes (new views too). */
   private look: TerminalLook = DEFAULT_LOOK;
+  private readonly modifier = new LinkModifier();
   private readonly empty: HTMLDivElement;
   /** Refits the shown terminals once per frame after a size change. */
   private readonly resizes: ResizeObserver;
@@ -597,7 +597,7 @@ export class TerminalArea {
   }
 
   private createPane(session: SessionId): Pane {
-    const pane = new Pane(session, this.container, this.options, () => this.columns.mayChangeColumns(), this.look, () => this.updateBarClass());
+    const pane = new Pane(session, this.container, this.options, this.modifier, () => this.columns.mayChangeColumns(), this.look, () => this.updateBarClass());
     // A click or the focus in a pane (its terminal, its bar) makes it the focused pane.
     // A press outside the terminal (its bar, which keeps the DOM focus where it is) gives the
     // pane's terminal the keyboard too: a press in the terminal focuses it already.

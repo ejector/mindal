@@ -3,7 +3,7 @@
 // in the terminal theme's colours. The result is a full HTML document that the viewer's scheme
 // serves (`viewer.ts`); its CSP runs no scripts. No Node APIs.
 import MarkdownIt from 'markdown-it';
-import { ansiColor, relativeLuminance, type TerminalTheme } from './terminal-theme';
+import { ansiColor, isLightTheme, type TerminalTheme } from './terminal-theme';
 
 const md = new MarkdownIt('commonmark', {
   html: false,
@@ -101,11 +101,6 @@ function mix(a: string, b: string, part: number): string {
       .padStart(2, '0');
   };
   return `#${channel(16)}${channel(8)}${channel(0)}`;
-}
-
-/** Whether the theme's background is light (WCAG relative luminance above 0.5). */
-export function isLightTheme(theme: TerminalTheme): boolean {
-  return relativeLuminance(theme.background) > 0.5;
 }
 
 /** The page's colours from the terminal theme: the bright ANSI colours on a dark background. */

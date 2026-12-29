@@ -13,14 +13,21 @@ describe('viewerLabel', () => {
     expect(viewerLabel(viewer({ kind: 'html', target: '\\\\server\\share\\out\\index.htm' }))).toBe('index.htm');
   });
 
+  it('adds the clicked line', () => {
+    expect(viewerLabel(viewer({ kind: 'file', target: '/r/src/main.ts', line: 42, column: 7 }))).toBe('main.ts:42');
+    expect(viewerLabel(viewer({ line: 3 }))).toBe('plan.md:3');
+    expect(viewerLabel(viewer({ kind: 'file', target: '/r/Makefile' }))).toBe('Makefile');
+  });
+
   it('names a URL viewer by its URL', () => {
     expect(viewerLabel(viewer({ kind: 'url', target: 'http://127.0.0.1:3000/' }))).toBe('http://127.0.0.1:3000/');
   });
 });
 
 describe('opensInBrowser', () => {
-  it('offers Open in Browser for HTML files and URLs, not for markdown', () => {
+  it('offers Open in Browser for HTML files and URLs, not for markdown and other files', () => {
     expect(opensInBrowser(viewer())).toBe(false);
+    expect(opensInBrowser(viewer({ kind: 'file', target: '/run.sh' }))).toBe(false);
     expect(opensInBrowser(viewer({ kind: 'html', target: '/r.html' }))).toBe(true);
     expect(opensInBrowser(viewer({ kind: 'url', target: 'https://example.com/' }))).toBe(true);
   });

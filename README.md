@@ -143,6 +143,31 @@ A conversation that runs in the background (under Claude Code's background super
 and the click switches there; where none runs, the click types `claude attach <job id>` instead
 of `claude --resume` (which Claude Code refuses for a session running in the background).
 
+## Links in the terminal
+
+Hold ⌘ (Ctrl on Windows and Linux) and click a web address or a file's path printed in a
+terminal; it is underlined while the key is held and the pointer is over it. Without the key a
+click does what it always did.
+
+- An `http://` or `https://` address opens in your default browser.
+- A path opens in a viewer over that session (see
+  [Showing pages over a session](#showing-pages-over-a-session)): markdown rendered, an HTML page
+  (without its scripts), text (source code, logs, settings), pictures, sound and video. Any other
+  file, text over 10 MB and folders are only shown in Finder (or your system's file manager),
+  never opened or run.
+- Only paths of files and folders that exist are links. Absolute, `~/…` and relative paths and
+  bare file names work; a relative one is looked up in the session's current folder, then in the
+  root of its git repository, then in the workspace's folder. A folder needs a separator (`src/`).
+- A position after the path is part of the link (`src/main.ts:42:7`, `main.ts(42,7)`,
+  `"main.py", line 42`); the viewer names the line at its top (`main.ts:42`) but does not scroll
+  to it yet.
+- A link wrapped over several rows is one link; a program's own line break ends it.
+- It works in programs that use the mouse too (Claude Code's fullscreen mode, vim): they do not
+  get the click that opens a link.
+- Hyperlinks a program makes itself (OSC 8, such as `ls --hyperlink`) open the same way.
+- On Windows a path on a network server is a link only when the workspace's folder is on that
+  server; in a WSL session a Linux path is one only under `/mnt/<drive>/`.
+
 ## The `mindal` CLI
 
 Every session gets the `mindal` command on its `PATH`: Mindal writes a small shim to
@@ -203,12 +228,15 @@ not found or ambiguous, `4` Mindal is not running.
 ## Showing pages over a session
 
 An agent can show you a page over a session's terminal with `mindal view open <s> <file|url>`: a
-report, a plan or a diff it wrote for you, or the page of a dev server it started.
+report, a plan or a diff it wrote for you, or the page of a dev server it started. A click on a
+file's path in the terminal opens it here too (see
+[Links in the terminal](#links-in-the-terminal)).
 
 - What shows: a markdown file (`.md`, `.markdown`) rendered in the terminal theme's colours
   (tables, code blocks, pictures; raw HTML in the file shows as text, and a fenced `diff` block
   colours its added and removed lines); an HTML file (`.html`, `.htm`) as it is authored; an
-  `http://` or `https://` URL as a web page. Other files are refused.
+  `http://` or `https://` URL as a web page. `mindal view open` refuses other files; a path
+  clicked in the terminal also shows text, pictures, sound and video.
 - The viewer covers the session's terminal; the session bar under it stays. The terminal keeps
   running and keeps its size underneath. In a split it covers only that session's pane: the
   other panes stay usable. A viewer opened on a session you are not looking at shows when you
@@ -564,6 +592,7 @@ The OS decides whether the notifications show. Allow them in:
 | Focus next / previous pane of a split | ⌥⌘→ / ⌥⌘← | Alt+Right / Alt+Left (only while a split is shown) |
 | Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
+| Open the link under the pointer | ⌘-click | Ctrl+click |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Settings… | ⌘, | Ctrl+, |
 | Quit | ⌘Q | Ctrl+Shift+Q |
@@ -637,6 +666,8 @@ have not been run:
 - `cmd`, Git Bash and WSL sessions (`terminal.shell`, `--shell`) outside CI's Windows E2E (WSL
   not at all);
 - restarting programs (`restore.enabled`) on Windows;
+- links in the terminal on Linux and Windows: Ctrl+click, showing a file in the file manager,
+  links in rows that Windows' console wraps, and Git Bash, WSL, Cygwin and network paths;
 - the Windows named pipe's access rules.
 
 ## License

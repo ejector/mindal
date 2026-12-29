@@ -4,13 +4,14 @@
 import type { Viewer } from '../core/types';
 
 /**
- * The strip's name: a file's base name (POSIX or Windows separators), or the URL. Never the
- * frame's own URL, whose host is the viewer's secret token.
+ * The strip's name: a file's base name (POSIX or Windows separators) with the clicked line
+ * (`main.ts:42`), or the URL. Never the frame's own URL, whose host is the viewer's secret token.
  */
 export function viewerLabel(viewer: Viewer): string {
   if (viewer.kind === 'url') return viewer.target;
   const parts = viewer.target.split(/[\\/]/).filter((part) => part !== '');
-  return parts[parts.length - 1] ?? viewer.target;
+  const name = parts[parts.length - 1] ?? viewer.target;
+  return viewer.line === null ? name : `${name}:${viewer.line}`;
 }
 
 /** Whether the strip offers Open in Browser: HTML files and URLs (a browser shows markdown as text). */

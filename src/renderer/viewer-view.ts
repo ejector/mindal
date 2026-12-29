@@ -188,9 +188,11 @@ export class ViewerView {
       this.applyLook();
       if (hadFocus) focusFrame(this.frame);
       void this.load();
-    } else if (change === 'reload') {
-      void this.reload();
+      return;
     }
+    // The same file clicked again may name another line, or none.
+    this.applyLook();
+    if (change === 'reload') void this.reload();
   }
 
   /**
