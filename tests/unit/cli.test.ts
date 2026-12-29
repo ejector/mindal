@@ -268,10 +268,20 @@ describe("session new's workspace", () => {
     expect(await run(['--workspace', 'ws_old'], inside, {})).toMatchObject({ created: { workspace: 'ws_old' }, warned: [] });
   });
 
+  it('gives no advice to leave out --workspace with a session given by name', async () => {
+    const note = 'Note: created in "old"; this session is now in "new"';
+    // The fake Mindal finds a session by the key of `sessions`, here the name `lead`.
+    const sessions = { ...homes, lead: 'ws_old' };
+    expect(await run(['--workspace', 'ws_old', '--split-of', 'lead'], inside, sessions)).toMatchObject({ created: { workspace: 'ws_old', splitOf: 'lead' }, warned: [note] });
+    expect(await run(['--workspace', 'ws_old', '--parent', 'lead'], inside, sessions)).toMatchObject({ created: { workspace: 'ws_old', parent: 'lead' }, warned: [note] });
+  });
+
   it("adds where the calling session is to the not_found of the variable's closed workspace only", async () => {
     const hint = 'Workspace not found: ws_old; this session is now in "new" (leave out --workspace to create it there)';
     await expect(run(['--workspace', 'ws_old'], inside, homes, ['new', 'far'])).rejects.toThrow(hint);
-    await expect(run(['--workspace', 'ws_old', '--parent', 'lead'], inside, homes, ['new', 'far'])).rejects.toMatchObject({ payload: { code: 'not_found', message: hint } });
+    await expect(run(['--workspace', 'ws_old', '--parent', 'lead'], inside, homes, ['new', 'far'])).rejects.toMatchObject({
+      payload: { code: 'not_found', message: 'Workspace not found: ws_old; this session is now in "new"' },
+    });
     await expect(run(['--workspace', 'ws_gone'], inside)).rejects.toMatchObject({ message: 'Workspace not found: ws_gone' });
     await expect(run(['--workspace', 'ws_old', '--parent', 'lead'], inside)).rejects.toMatchObject({ message: 'Session not found: lead' });
   });

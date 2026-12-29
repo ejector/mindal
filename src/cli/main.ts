@@ -158,7 +158,7 @@ interface NewSessionWorkspace {
   /**
    * Set when `workspace` is the calling session's old one: it was given as `$MINDAL_WORKSPACE_ID`,
    * and the session has moved since. `from` is that workspace's name (undefined once it is closed),
-   * `hint` says where the session is now.
+   * `hint` says where the session is now, and without `--split-of` and `--parent` how to create it there.
    */
   left?: { from: string | undefined; hint: string };
 }
@@ -187,7 +187,9 @@ async function newSessionWorkspace(ctx: Context, splitOf: string | undefined, pa
   const workspaces = (await ctx.call('workspace.list')) as Workspace[];
   const nameOf = (id: string): string | undefined => workspaces.find((ws) => ws.id === id)?.name;
   const now = nameOf(calling.workspace) ?? calling.workspace;
-  return { workspace: given, left: { from: nameOf(given), hint: `this session is now in "${now}" (leave out --workspace to create it there)` } };
+  // A session given by name is looked up in the workspace: without --workspace it would be another one, or none.
+  const advice = splitOf === undefined && parent === undefined ? ' (leave out --workspace to create it there)' : '';
+  return { workspace: given, left: { from: nameOf(given), hint: `this session is now in "${now}"${advice}` } };
 }
 
 /** `{session, workspace?}` for the request. */

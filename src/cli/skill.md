@@ -111,7 +111,8 @@ it: the user arranges the rest of the sidebar.
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,
 which is shown beside the session it splits (see Splits below). `--parent <s>` shows it
-under another session of `--workspace`, `--top` makes it top-level (not both). `session move`
+under another session of that workspace (given by ID, `--workspace` can be left out), `--top` makes
+it top-level (not both). `session move`
 moves a session with its children among its siblings (the sessions with the same parent):
 `--before`/`--after` must name a sibling, and `--to N` is always the place among the session's
 siblings (the top-level sessions for a top-level session), not its `position`: the two are equal
