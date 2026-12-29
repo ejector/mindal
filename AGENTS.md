@@ -518,7 +518,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`webContents.send` through `app.evaluate`) with the number of the window's last search, which
   `recordUpdates()` / `latestUpdate()` read; other numbers are ignored. An opening is held back with
   `MINDAL_TEST_CLAUDE_SESSIONS_GATE`. Playwright's presses reach the page on a drag region too, the
-  user's do not: check `-webkit-app-region` (`titleDrags()`). Unit tests:
+  user's do not: check `-webkit-app-region` (`titleDrags()`). The window losing the focus is a second
+  `BrowserWindow` with the focus emulation off, as in the viewer E2E. Unit tests:
   `tests/unit/claude-search-query.test.ts`, `claude-search.test.ts` (generated files in a temp
   folder), `claude-search-model.test.ts`, `claude-workspace.test.ts`, and `app.searchClaude` /
   `app.openClaude` in `bridge-claude.test.ts`.

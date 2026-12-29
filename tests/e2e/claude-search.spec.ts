@@ -593,6 +593,55 @@ test('opened from a viewer’s page it takes the keyboard and keeps it; Escape g
   await expect.poll(() => frameFocused(app)).toBe(true);
 });
 
+test('stays open while another window has the focus, and has the keyboard when the window comes back', async () => {
+  const { app, window } = await prepare();
+  const shell = (await selectedSession(window))!;
+  type Scope = typeof globalThis & { mindalTestMain: Electron.BrowserWindow; mindalTestOther: Electron.BrowserWindow };
+  // The page's focus as the system gives it: Playwright otherwise keeps the page focused always.
+  const cdp = await window.context().newCDPSession(window);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows()[0]!;
+    (globalThis as Scope).mindalTestMain = main;
+    if (process.platform === 'darwin') electronApp.focus({ steal: true });
+    main.focus();
+  });
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+  await openSearch(window);
+  await search(window, 'lantern', '2 conversations');
+
+  // Set once the search has dealt with the lost focus: its own listener was added before this one.
+  type Lost = Window & { mindalTestLost?: boolean };
+  await window.evaluate(() => {
+    globalThis.addEventListener('blur', () => setTimeout(() => ((globalThis as unknown as Lost).mindalTestLost = true), 0), { once: true });
+  });
+  await app.evaluate(({ BrowserWindow }) => {
+    const other = new BrowserWindow({ width: 300, height: 200, show: true });
+    (globalThis as Scope).mindalTestOther = other;
+    other.focus();
+  });
+  await expect.poll(() => window.evaluate(() => (globalThis as unknown as Lost).mindalTestLost ?? false)).toBe(true);
+  expect(await window.evaluate(() => document.hasFocus())).toBe(false);
+  await expect(panel(window)).toBeVisible();
+  await expect(rows(window)).toHaveCount(2);
+
+  await app.evaluate(() => {
+    const scope = globalThis as Scope;
+    scope.mindalTestOther.destroy();
+    scope.mindalTestMain.focus();
+  });
+  await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+  await expect(panel(window)).toBeVisible();
+  await expect(field(window)).toBeFocused();
+  await window.keyboard.type(' room');
+  await expect(field(window)).toHaveValue('lantern room');
+  await settled(window);
+  await expect(status(window)).toHaveText('1 conversation');
+  await window.keyboard.press('Escape');
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+  expect(await terminalText(window, shell)).not.toMatch(/lantern|room/);
+});
+
 test('a long list scrolls with the active row, and a narrow window keeps the found words in sight', async () => {
   const id = (n: number): string => `eeeeeeee-5555-4555-8555-${String(n).padStart(12, '0')}`;
   const { app, window } = await prepare((configDir, harbour) => {

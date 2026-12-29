@@ -36,6 +36,8 @@ const SNIPPET_TRAIL = 20;
 const GROUP_MAX = SNIPPET_LENGTH - SNIPPET_LEAD - SNIPPET_TRAIL;
 /** … or, however long they are themselves, when there is at most about this much other text between them. */
 const GROUP_GAP = 50;
+/** At most twice this many matches are looked at for the closest ones: single letters match everywhere in a long message. */
+export const GROUP_MATCHES_MAX = 10_000;
 /** A snippet is cut at a space at most this far from where it would be cut without one, else inside the word. */
 const WORD_MAX = 25;
 /** How far around the found words the text is read (its whitespace is collapsed before it is cut). */
@@ -98,14 +100,25 @@ function find(term: SearchTerm, text: string, from: number): Span | null {
   return match && { start: match.index, end: match.index + match[0].length };
 }
 
-/** The closest matches of as many of the terms as fit in one snippet (the first such place); every term occurs in `text`. */
+/**
+ * The closest matches of as many of the terms as fit in one snippet (the first such place); every
+ * term occurs in `text`. After `GROUP_MATCHES_MAX` matches it goes on once, from just before the
+ * first place where all the terms have occurred, for as many more; then the best so far is taken.
+ */
 function closestGroup(text: string, terms: readonly SearchTerm[]): Span {
   // The matches of all the terms are passed in the order of the text: `next` holds each term's match
   // to come, `passed` the latest one passed of each term, the last one first.
   const next = terms.map((term) => find(term, text, 0));
   let passed: (Span & { term: number })[] = [];
   let best = { start: 0, end: 0, count: 0 };
-  for (;;) {
+  // No group before this has all the terms.
+  const late = Math.max(...next.map((match) => match?.start ?? 0)) - CONTEXT;
+  for (let looked = 0; looked < 2 * GROUP_MATCHES_MAX; looked++) {
+    if (looked === GROUP_MATCHES_MAX) {
+      next.forEach((match, k) => {
+        if (match && match.start < late) next[k] = find(terms[k]!, text, late);
+      });
+    }
     let i = -1;
     next.forEach((match, k) => {
       if (match && (i < 0 || match.start < next[i]!.start)) i = k;
@@ -128,6 +141,7 @@ function closestGroup(text: string, terms: readonly SearchTerm[]): Span {
     // All of them side by side: no later place is closer.
     if (group.count === terms.length && size < group.letters + group.count) return best;
   }
+  return best;
 }
 
 function snippetOf(text: string, terms: readonly SearchTerm[]): SearchSnippet {

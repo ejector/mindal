@@ -1764,14 +1764,15 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     those queued while Claude worked, a slash command's name and arguments, `!` commands; the tags
     Claude Code wraps them in dropped) and Claude's text answers. Titles, tool input and output,
     thinking, meta and sidechain entries, notifications, other agents' messages, command output,
-    system reminders, compaction summaries, API errors, Claude Code's own (`<synthetic>`) messages
-    and its `[Request interrupted by user]` do not count.
+    system reminders, blocks an IDE, a teammate or a hook put before a prompt, compaction summaries,
+    API errors, Claude Code's own (`<synthetic>`) messages and its `[Request interrupted by user]` do
+    not count.
   - Words (`parseSearch`): split at whitespace, a `"…"` that starts a word is a phrase (any
     whitespace matches its spaces), letter case ignored, `е` and `ё` the same, everything else plain
     text; the first 30 terms of the first 1000 characters. All of them must occur in the
     conversation, each also inside a longer word. The row's text comes from the newest message with
     all the words, else the newest with the most of them: about 200 characters where they stand
-    closest, the found words as `marks`.
+    closest (looked for among at most 20,000 matches), the found words as `marks`.
   - Reading (`ClaudeSearch`, one per core): the files are listed for every search and read newest
     first, in main, as the submenu's are (`readSessionFile` of `claude-sessions.ts`: 64 KiB chunks,
     a grown file from where the last read stopped; tool results and service entries are not parsed).
@@ -1779,8 +1780,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     a file is gone, and at the core's shutdown; nothing is written, and neither a query nor a text is
     logged. Matching texts in memory gives the event loop a turn every 8 ms. Measured on generated
     data (240 files, 907 MB, warm file cache): first rows after 10 ms, a first search 1.2–1.8 s, a
-    later one 3–9 ms, the longest event-loop delay 6 ms, 15 MB of heap; not measured with a cold
-    file cache or in Electron's main process.
+    later one 3–9 ms, the longest event-loop delay 6 ms, 15 MB of heap. In the app, seen from the
+    page: first rows 96 ms after typing (80 ms of it the typing pause), a first search 1.6 s, main's
+    longest event-loop delay 5.6 ms. Not measured with a cold file cache.
   - Results (`ClaudeSearchUpdate`): updates with all the rows so far, at once with the first row,
     100 ms after the start at the latest, then at most every 100 ms, and at the end; conversations
     with all the words in one message first, each group newest first, at most 200 rows (`found`

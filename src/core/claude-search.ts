@@ -49,10 +49,13 @@ function inner(text: string, tag: string): string | null {
   return text.slice(from, end < from ? undefined : end);
 }
 
+/** What an IDE, a teammate or a hook put before the user's own words, blocks of these tags (an unclosed one runs to the end). */
+const ADDED_BLOCKS = /^(?:\s*<(ide_opened_file|ide_selection|ide_diagnostics|teammate-message|user-prompt-submit-hook)(?=[\s>])[^>]*>[\s\S]*?(?:<\/\1>|$))+\s*/;
+
 /** What the user typed in a text of theirs, out of the tags Claude Code wraps some of it in; '' for one they did not type. */
 function typed(text: string): string {
-  const own = text.replace(/<\/?pasted_content\b[^>]*>/g, '');
-  const tag = /^\s*<([a-z][a-z-]*)/.exec(own)?.[1] ?? '';
+  const own = text.replace(ADDED_BLOCKS, '').replace(/<\/?pasted_content\b[^>]*>/g, '');
+  const tag = /^\s*<([a-z][a-z_-]*)/.exec(own)?.[1] ?? '';
   if (tag === 'command-name' || tag === 'command-message') {
     return `${inner(own, 'command-name') ?? inner(own, 'command-message') ?? ''} ${inner(own, 'command-args') ?? ''}`.trim();
   }

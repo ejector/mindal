@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  GROUP_MATCHES_MAX,
   SEARCH_LENGTH_MAX,
   SEARCH_TERMS_MAX,
   SNIPPET_LEAD,
@@ -172,6 +173,34 @@ describe('the snippet', () => {
     const text = `red ${filler(100)} blue x green ${filler(100)}`;
     expect(marked('red blue green', text)).toEqual(['blue', 'green']);
     expect(marked('red green', `red ${filler(100)} green`)).toEqual(['red']);
+  });
+
+  it('looks at a limited number of matches in a long message, and still shows a word that comes late', () => {
+    const looks = (query: string, text: string) => {
+      const terms = parseSearch(query);
+      let count = 0;
+      for (const term of terms) {
+        term.exec = (searched) => {
+          count++;
+          return RegExp.prototype.exec.call(term, searched);
+        };
+      }
+      const { text: piece, marks } = matchConversation(said(text), terms)!.snippet;
+      return { count, found: new Set(marks.map(([start, end]) => piece.slice(start, end))) };
+    };
+    const letters = 'a b c d e f g h i j k l m n o p q r s t u v w x y z';
+    // Every letter apart from the others by dots: the whole alphabet never fits in one piece.
+    const text = `${letters.replaceAll(' ', '.'.repeat(9))}${'.'.repeat(9)}`.repeat(1000);
+    expect(text.length / 10).toBeGreaterThan(2 * GROUP_MATCHES_MAX);
+    // Besides the limit: the first matches, those after the jump and the marks of the piece.
+    const { count, found } = looks(letters, text);
+    expect(count).toBeGreaterThan(GROUP_MATCHES_MAX);
+    expect(count).toBeLessThan(2 * GROUP_MATCHES_MAX + 1000);
+    expect(found.size).toBeGreaterThan(5);
+
+    const late = looks('a needle', `${'a '.repeat(5 * GROUP_MATCHES_MAX)}needle ${'a '.repeat(5 * GROUP_MATCHES_MAX)}`);
+    expect(late.found).toEqual(new Set(['a', 'needle']));
+    expect(late.count).toBeLessThan(2 * GROUP_MATCHES_MAX + 1000);
   });
 
   it('shows a long phrase together with the words beside it', () => {

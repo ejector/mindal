@@ -97,6 +97,17 @@ describe('saidIn', () => {
     expect(text(user('see <pasted_content id="1">the log</pasted_content> there'))).toBe('see the log there');
   });
 
+  it('gives the prompt after what an IDE, a teammate or a hook put before it', () => {
+    expect(text(user('<ide_opened_file>The user opened /a/b.ts.</ide_opened_file>\nfix the tree'))).toBe('fix the tree');
+    expect(text(user('<ide_selection>\nx < 1\n</ide_selection> <ide_diagnostics>[]</ide_diagnostics>\n<div>mine</div>'))).toBe('<div>mine</div>');
+    expect(text(user('<ide_opened_file>x</ide_opened_file><command-name>/plan</command-name><command-args>the tree</command-args>'))).toBe('/plan the tree');
+    expect(text(user([{ type: 'text', text: '<ide_opened_file>x</ide_opened_file>' }, { type: 'text', text: 'mine' }]))).toBe('mine');
+    // Only at the start, and only these tags.
+    for (const own of ['why is <ide_selection>x</ide_selection> here', '<ide_other>mine</ide_other>', '<ide>mine</ide>', '<system-reminder_x>mine']) {
+      expect(text(user(own))).toBe(own);
+    }
+  });
+
   it('gives nothing for texts nobody in the conversation wrote', () => {
     for (const entry of [
       user('meta', { isMeta: true }),
@@ -112,6 +123,12 @@ describe('saidIn', () => {
       user('<bash-stderr>x</bash-stderr>'),
       user('<task-notification>x</task-notification>'),
       user([{ type: 'text', text: '<system-reminder>x</system-reminder>' }]),
+      user('<ide_opened_file>x</ide_opened_file>'),
+      user('<ide_selection>x</ide_selection>\n'),
+      user('<ide_diagnostics>x</ide_diagnostics>'),
+      user('<ide_selection>not closed'),
+      user('<teammate-message teammate_id="lead" color="blue">\nx\n</teammate-message>\n\n<teammate-message teammate_id="dev">y</teammate-message>'),
+      user('<user-prompt-submit-hook>x</user-prompt-submit-hook>'),
       user('[Request interrupted by user]'),
       user([{ type: 'text', text: '[Request interrupted by user for tool use]' }]),
       user('  \n'),
