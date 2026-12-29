@@ -147,10 +147,13 @@ export function isMindalHandler(handler: unknown): boolean {
  * The `SKILL.md` text. Claude Code's `!`command`` injection would run `mindal skill show` when the
  * skill loads, but a command that fails (outside a Mindal session) or is not allowed by the
  * permission rules aborts the whole skill, so the skill tells the agent to run it instead; both
- * forms of that command (inside a session and by the shim's path) are pre-approved.
+ * forms of that command (inside a session and by the shim's path) are pre-approved, and so is
+ * `status set` in both forms: the skill asks for a status message at each step, which must not
+ * raise a permission prompt (that would mark the session `blocked`).
  */
 export function skillFile(shim: string): string {
   const showOutside = `${shQuote(shim)} skill show`;
+  const statusOutside = `${shQuote(shim)} status set`;
   return [
     '---',
     `name: ${SKILL_NAME}`,
@@ -158,6 +161,8 @@ export function skillFile(shim: string): string {
     'allowed-tools:',
     '  - Bash(mindal skill show)',
     `  - ${JSON.stringify(`Bash(${showOutside})`)}`,
+    '  - Bash(mindal status set:*)',
+    `  - ${JSON.stringify(`Bash(${statusOutside}:*)`)}`,
     '---',
     '',
     '# Mindal',

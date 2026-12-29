@@ -332,3 +332,76 @@ describe('the restore line in the core', () => {
     await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({}));
   });
 });
+
+describe('the kept status message in the core', () => {
+  it("the shell's own end of the line drops it: a claude killed without its idle hook leaves no message", async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+    await core.dispatch('session.markSeen', { session: id });
+    // A D a program prints (no nonce) is no end of the line: the message stays kept.
+    pty.output('\x1b]133;D;0\x07');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+    await core.dispatch('session.markSeen', { session: id });
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', keepMsg: true });
+    await core.dispatch('session.markSeen', { session: id });
+    // claude is killed: the shell ends the line, no hook runs.
+    pty.end(137);
+    await core.host.get(id)!.flush();
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBeNull();
+  });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('a job-control stop keeps it: Ctrl+Z, then fg brings the same claude back', async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+    await core.dispatch('session.markSeen', { session: id });
+    // Ctrl+Z: the shell ends the line with 128 + SIGTSTP, the program is still alive.
+    pty.end([...JOB_STOP_EXIT_CODES][0]);
+    await core.host.get(id)!.flush();
+    pty.run('fg', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+  });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('jobs, bg and fg for no such job keep it while the stopped claude lives; its end drops it', async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    const keepAside = async (): Promise<void> => {
+      await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+      await core.dispatch('session.markSeen', { session: id });
+    };
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await keepAside();
+    pty.end([...JOB_STOP_EXIT_CODES][0]);
+    await core.host.get(id)!.flush();
+    for (const line of ['jobs', 'bg']) {
+      pty.run(line, '/w');
+      pty.end();
+      await core.host.get(id)!.flush();
+    }
+    // The shell's "no such job" (1): the stopped claude is still alive.
+    pty.run('fg %9', '/w');
+    pty.end(1);
+    await core.host.get(id)!.flush();
+    pty.run('fg', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+    // The resumed claude ends: the message goes.
+    await keepAside();
+    pty.end(0);
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBeNull();
+  });
+});

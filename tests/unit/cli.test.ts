@@ -13,6 +13,8 @@ import {
   formatSessions,
   formatTable,
   formatWorkspaces,
+  hookObject,
+  isPromptSubmit,
   parseArgs,
   parseItemsOption,
   parseStatusList,
@@ -552,12 +554,22 @@ describe('runCli without a server', () => {
 
 describe('sessionEndKeepsBar', () => {
   it('keeps the bar only for reason "clear"', () => {
-    expect(sessionEndKeepsBar('{"hook_event_name":"SessionEnd","reason":"clear"}')).toBe(true);
-    expect(sessionEndKeepsBar('{"reason":"logout"}')).toBe(false);
-    expect(sessionEndKeepsBar('{"reason":"prompt_input_exit"}')).toBe(false);
-    expect(sessionEndKeepsBar('')).toBe(false);
-    expect(sessionEndKeepsBar('{"reason":"clear"')).toBe(false);
-    expect(sessionEndKeepsBar('"clear"')).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"hook_event_name":"SessionEnd","reason":"clear"}'))).toBe(true);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"logout"}'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"prompt_input_exit"}'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject(''))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"clear"'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('"clear"'))).toBe(false);
+  });
+});
+
+describe('isPromptSubmit', () => {
+  it('is true only for the UserPromptSubmit hook\'s JSON', () => {
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit","prompt":"hi"}'))).toBe(true);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
+    expect(isPromptSubmit(hookObject(''))).toBe(false);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit"'))).toBe(false);
+    expect(isPromptSubmit(hookObject('"UserPromptSubmit"'))).toBe(false);
   });
 });
 
@@ -707,10 +719,47 @@ describe('routed background reports (status set --hook, bar report)', () => {
     await expect(other.run).rejects.toThrow('boom');
   });
 
-  it('status set --hook reads stdin only under the background supervisor or for idle', async () => {
-    const reads = async (state: string, hookEnv: Record<string, string | undefined>): Promise<number> => {
+  it('status set --hook sends keepMsg to every routed session without --msg, and the message with it', async () => {
+    const input = JSON.stringify({ session_id: UUID });
+    const kept = await runRouted(['status', 'set', 's_named', 'working', '--hook'], input, {});
+    await kept.run;
+    const keptCalls = kept.calls.filter(([method]) => method === 'session.setStatus');
+    expect(keptCalls).toHaveLength(3);
+    for (const [, params] of keptCalls) {
+      expect(params).toMatchObject({ state: 'working', keepMsg: true, background: true, jobId: '9cb27d19' });
+      expect(params).not.toHaveProperty('msg');
+    }
+    const given = await runRouted(['status', 'set', 's_named', 'working', '--hook', '--msg', 'testing'], input, {});
+    await given.run;
+    const givenCalls = given.calls.filter(([method]) => method === 'session.setStatus');
+    expect(givenCalls).toHaveLength(3);
+    for (const [, params] of givenCalls) {
+      expect(params).toMatchObject({ state: 'working', msg: 'testing' });
+      expect(params).not.toHaveProperty('keepMsg');
+    }
+  });
+
+  it('status set working --hook from UserPromptSubmit sends neither keepMsg nor a message (a new turn)', async () => {
+    const prompt = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit' }), {});
+    await prompt.run;
+    const promptCalls = prompt.calls.filter(([method]) => method === 'session.setStatus');
+    expect(promptCalls).toHaveLength(3);
+    for (const [, params] of promptCalls) {
+      expect(params).toMatchObject({ state: 'working', background: true, jobId: '9cb27d19' });
+      expect(params).not.toHaveProperty('keepMsg');
+      expect(params).not.toHaveProperty('msg');
+    }
+    const tool = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, hook_event_name: 'PostToolUse' }), {});
+    await tool.run;
+    for (const [, params] of tool.calls.filter(([method]) => method === 'session.setStatus')) {
+      expect(params).toMatchObject({ state: 'working', keepMsg: true });
+    }
+  });
+
+  it('status set --hook reads stdin only under the background supervisor, for idle or for working without --msg', async () => {
+    const reads = async (state: string, hookEnv: Record<string, string | undefined>, extra: string[] = []): Promise<number> => {
       let count = 0;
-      const parsed = command(['status', 'set', 's_named', state, '--hook']);
+      const parsed = command(['status', 'set', 's_named', state, '--hook', ...extra]);
       await parsed.command
         .run({
           args: parsed.args,
@@ -732,7 +781,10 @@ describe('routed background reports (status set --hook, bar report)', () => {
       return count;
     };
     const plain = { ...env, CLAUDE_JOB_DIR: undefined };
-    expect(await reads('working', plain)).toBe(0);
+    expect(await reads('blocked', plain)).toBe(0);
+    expect(await reads('done', plain)).toBe(0);
+    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(0);
+    expect(await reads('working', plain)).toBe(1);
     expect(await reads('idle', plain)).toBe(1);
     expect(await reads('working', env)).toBe(1);
   });

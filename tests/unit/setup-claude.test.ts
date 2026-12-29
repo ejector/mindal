@@ -127,7 +127,9 @@ describe('setupClaude', () => {
     expect(skill).toBe(skillFile(first.shim));
     expect(skill).toMatch(/^---\nname: mindal\ndescription: .+\n/);
     expect(skill).toContain('mindal skill show');
-    expect(skill).toContain(`allowed-tools:\n  - Bash(mindal skill show)\n  - "Bash('${first.shim}' skill show)"\n`);
+    expect(skill).toContain(
+      `allowed-tools:\n  - Bash(mindal skill show)\n  - "Bash('${first.shim}' skill show)"\n  - Bash(mindal status set:*)\n  - "Bash('${first.shim}' status set:*)"\n---\n`,
+    );
     expect(skill).toContain(`run \`'${first.shim}' skill show\``);
     const settings = readSettings(dir);
     expect(Object.keys(settings.hooks)).toHaveLength(6);

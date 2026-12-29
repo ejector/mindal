@@ -339,7 +339,8 @@ body {
 
 .workspace-name,
 .session-name,
-.session-title {
+.session-title,
+.session-activity {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -377,12 +378,19 @@ body {
   flex-direction: column;
 }
 
-.session-title {
+.session-title,
+.session-activity {
   font-size: 11px;
   color: var(--text-dim);
 }
 
-.session-title:empty {
+.session-title:empty,
+.session-activity:empty {
+  display: none;
+}
+
+/* The activity line (the status message) takes the title's place: a row keeps two lines at most. */
+.session.has-activity .session-title {
   display: none;
 }
 

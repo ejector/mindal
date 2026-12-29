@@ -1,5 +1,6 @@
 // Sidebar: workspaces (name, add-session and close buttons) and their sessions (name, title as
-// secondary text, status indicator, close button; exited sessions dimmed). Click selects;
+// secondary text or, while the session has a status message, that message in its place
+// (`activity.ts`), status indicator, close button; exited sessions dimmed). Click selects;
 // double-click renames inline (Enter or leaving the field saves, Esc cancels). Right-click opens
 // a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
 // without selecting the row or moving the focus; the row is outlined while the menu is open. The
@@ -36,6 +37,7 @@
 // cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
 import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
+import { activityText } from './activity';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
 import {
   CONTEXT_ITEM,
@@ -136,6 +138,8 @@ interface SessionItem {
   fold: HTMLButtonElement;
   name: HTMLSpanElement;
   title: HTMLSpanElement;
+  /** The activity line: the session's own status message, in the place of the title while shown. */
+  activity: HTMLSpanElement;
   /** The split mark: the number of the session's split in its workspace (hidden outside a split). */
   split: HTMLSpanElement;
   status: HTMLSpanElement;
@@ -523,7 +527,9 @@ export class Sidebar {
       name.className = 'session-name';
       const title = document.createElement('span');
       title.className = 'session-title';
-      text.append(name, title);
+      const activity = document.createElement('span');
+      activity.className = 'session-activity';
+      text.append(name, title, activity);
       const splitMark = document.createElement('span');
       splitMark.className = 'split-mark';
       // A role, so screen readers read its label ("Split n") rather than the bare number.
@@ -544,10 +550,10 @@ export class Sidebar {
       });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
       this.listenForContextMenu(row, 'session', session.id);
-      item = { row, fold, name, title, split: splitMark, status };
+      item = { row, fold, name, title, activity, split: splitMark, status };
       this.sessionItems.set(session.id, item);
     }
-    const { row, fold, name, title } = item;
+    const { row, fold, name, title, activity } = item;
     this.renderStatus(item, tree.status);
     if (row.hidden !== tree.hidden) row.hidden = tree.hidden;
     const depth = String(tree.depth);
@@ -572,6 +578,10 @@ export class Sidebar {
     else row.removeAttribute('aria-current');
     if (name.textContent !== session.name) name.textContent = session.name;
     if (title.textContent !== session.title) title.textContent = session.title;
+    // The session's own message, never a folded row's hidden descendant's (the badge shows that).
+    const doing = activityText(session.status);
+    if (activity.textContent !== doing) activity.textContent = doing;
+    row.classList.toggle('has-activity', doing !== '');
     const tooltip = session.title ? `${session.name} — ${session.title}` : session.name;
     if (row.title !== tooltip) row.title = tooltip;
     return row;
