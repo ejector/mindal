@@ -140,11 +140,11 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 - [x] Cases in `tests/unit/bridge-claude.test.ts`: updates carry their search number, a new search ends the old one, an empty query, a failure, open already, resumed in the conversation's folder and the right workspace, attached when in the background, deleted folder, conversation gone, no workspace
 
 ### Task 4: The search window (user-facing)
-- [ ] `claude.search` in `src/preload/commands.ts` and the Edit menu, with cases in `shortcuts.test.ts` and `menu.test.ts`
-- [ ] `src/renderer/claude-search-model.ts` with `tests/unit/claude-search-model.test.ts`: numbers, the active row kept by id, stale rows of an older query not opened and gone with the first update of the new one, also when it has no rows, wrapping and pages, every status text
-- [ ] `src/renderer/claude-search-view.ts`, its styles and its wiring in `src/renderer/main.ts` (focus rules, Close Session, `mindalDebug.claudeSearch`)
-- [ ] `tests/e2e/claude-search.spec.ts`: acceptance criteria 5, 6, 7 and 9; opened from a viewer's frame and from the sidebar; an agent's `session new` and `session select` while it is open leave the keyboard in the field; Close Session closes only the search; the keyboard after a press on the title bar and after Escape when an agent selected another session meanwhile; the last words on opening again; screenshots of the results, the empty state and nothing found
-- [ ] Look at the screenshots and fix what looks wrong
+- [x] `claude.search` in `src/preload/commands.ts` and the Edit menu, with cases in `shortcuts.test.ts` and `menu.test.ts`
+- [x] `src/renderer/claude-search-model.ts` with `tests/unit/claude-search-model.test.ts`: numbers, the active row kept by id, stale rows of an older query not opened and gone with the first update of the new one, also when it has no rows, wrapping and pages, every status text
+- [x] `src/renderer/claude-search-view.ts`, its styles and its wiring in `src/renderer/main.ts` (focus rules, Close Session, `mindalDebug.claudeSearch`)
+- [x] `tests/e2e/claude-search.spec.ts`: acceptance criteria 5, 6, 7 and 9; opened from a viewer's frame and from the sidebar; an agent's `session new` and `session select` while it is open leave the keyboard in the field; Close Session closes only the search; the keyboard after a press on the title bar and after Escape when an agent selected another session meanwhile; the last words on opening again; screenshots of the results, the empty state and nothing found
+- [x] Look at the screenshots and fix what looks wrong
 
 ### Task 5: Documentation
 - [ ] `README.md`: the search (what it covers and what not, `mindal setup claude` for knowing an open conversation, a deleted folder) and the shortcut in the table
@@ -181,3 +181,11 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 - When the selected workspace was closed meanwhile and no other holds the folder, the conversation opens in the first workspace. Why: a new workspace is made only when there is none at all.
 - With no workspace at all, a conversation whose folder is gone opens in a new workspace named after that folder, in the home folder; so does one whose folder does not answer. The new workspace is named `default` only when the conversation's file names no folder. Why: a workspace needs a folder that exists, the folder's name says more than `default`, and Mindal's own first workspace is `default` in the home folder.
 - A failed search is not logged, the window only gets `failed`. Why: an error's text may hold the query.
+- A folder too long for its row is cut at its start; every other text ends with an ellipsis. Why: the end of the path names the project, and the starts of most project paths are the same.
+- Closed from the terminal area, the search gives the keyboard to the selected session's pane, not to the very element that had it. Why: focusing a pane selects its session, so an older pane of a split would undo a selection an agent made meanwhile; a viewer's page needs more than the focus on its frame.
+- The status text of the older query stays with its dimmed rows until the first update of the new one, and the keys move nothing over them. Why: a status that changes twice with every typed letter flickers.
+- Words without anything to search (a lone quote) show the hint. Why: a quote begins a phrase, and `No conversations found` would show before its first word.
+- A conversation whose opening is still under way when the search is closed is not selected; its session waits in the sidebar. Why: the terminal in use must not change under the user's typing.
+- A click opens the row that was pressed, also when rows found meanwhile have moved it before the release. Why: rows arrive every 100 ms, and the click would go to nothing or to another conversation.
+- Tab stays in the field; Page Up and Page Down stop at the ends of the list. Why: a dialog keeps the keyboard, and lists in VS Code page this way.
+- The session of an opened conversation shows in the sidebar: folded sessions above it unfold. Why: as Next Blocked or Done Session does.

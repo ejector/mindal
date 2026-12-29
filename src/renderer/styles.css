@@ -1131,3 +1131,154 @@ body.has-session-bar .error-bar {
 .notice-dismiss:hover {
   background: rgba(233, 162, 59, 0.2);
 }
+
+/* The search in Claude conversations: a panel under the title bar in the menus' colours, above the
+   viewers, the sidebar's sash and the notice, below the menus. */
+.claude-search {
+  position: fixed;
+  z-index: 20;
+  top: calc(var(--titlebar-height) + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(640px, calc(100vw - 24px));
+  /* The bottom of the window stays free for the error message. */
+  max-height: calc(100vh - var(--titlebar-height) - 90px);
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: var(--sidebar-bg);
+  border: 1px solid #454545;
+  border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+}
+
+.claude-search[hidden],
+.claude-search-list[hidden] {
+  display: none;
+}
+
+.claude-search-field {
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  font: inherit;
+  color: var(--text);
+  background: var(--input-bg);
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  outline: none;
+}
+
+.claude-search-field::placeholder {
+  color: var(--text-dim);
+}
+
+.claude-search-list {
+  min-height: 0;
+  /* About ten rows, then it scrolls. */
+  max-height: 440px;
+  margin-top: 6px;
+  overflow-y: auto;
+  user-select: none;
+}
+
+/* An older query's rows, until the new one's come. */
+.claude-search-list.stale {
+  opacity: 0.5;
+}
+
+.claude-search-row {
+  /* macOS lays the scrollbar over the right padding. */
+  padding: 4px 12px 4px 8px;
+  border-radius: 3px;
+  cursor: default;
+}
+
+.claude-search-row:hover {
+  background: var(--hover);
+}
+
+.claude-search-row.active {
+  background: var(--selected-focus);
+}
+
+.claude-search-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.claude-search-title,
+.claude-search-folder,
+.claude-search-snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claude-search-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Right to left: a folder too long for its place loses its start, not the project's name (the
+   path itself is a left-to-right `bdi`). */
+.claude-search-folder {
+  flex: none;
+  max-width: 40%;
+  direction: rtl;
+}
+
+.claude-search-folder,
+.claude-search-deleted,
+.claude-search-age,
+.claude-search-snippet {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.claude-search-deleted,
+.claude-search-age {
+  flex: none;
+}
+
+.claude-search-deleted {
+  color: var(--blocked);
+}
+
+.claude-search-snippet {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.claude-search-snippet mark {
+  background: none;
+  color: #4daafc;
+  font-weight: 600;
+}
+
+.claude-search-row.active .claude-search-title {
+  color: #fff;
+}
+
+.claude-search-row.active .claude-search-folder,
+.claude-search-row.active .claude-search-age,
+.claude-search-row.active .claude-search-snippet {
+  color: #ccc;
+}
+
+.claude-search-row.active .claude-search-snippet mark {
+  color: #7cc7ff;
+}
+
+.claude-search-status {
+  flex: none;
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  color: var(--text-dim);
+}

@@ -74,6 +74,8 @@ const EXPECTED_MAC: Shape[] = [
       { role: 'copy', accelerator: 'Cmd+C' },
       { role: 'paste', accelerator: 'Cmd+V' },
       { role: 'selectAll' },
+      sep,
+      { label: 'Search Claude Conversations…', accelerator: 'Cmd+Shift+F' },
     ],
   },
   {
@@ -112,7 +114,15 @@ const EXPECTED_OTHER: Shape[] = [
       { role: 'quit', accelerator: 'Ctrl+Shift+Q' },
     ],
   },
-  { label: 'Edit', submenu: [{ role: 'copy', accelerator: 'Ctrl+Shift+C' }, { role: 'paste', accelerator: 'Ctrl+Shift+V' }] },
+  {
+    label: 'Edit',
+    submenu: [
+      { role: 'copy', accelerator: 'Ctrl+Shift+C' },
+      { role: 'paste', accelerator: 'Ctrl+Shift+V' },
+      sep,
+      { label: 'Search Claude Conversations…', accelerator: 'Ctrl+Shift+F' },
+    ],
+  },
   {
     label: 'View',
     submenu: [
@@ -205,10 +215,12 @@ describe('menuTemplate ids and accelerators', () => {
     });
   });
 
-  it("keeps Edit's items roles, which act on the focused window's contents, never commands", () => {
+  it("keeps Edit's editing items roles, which act on the focused window's contents, never commands", () => {
     // A paste meant for a settings field must never be sent to the main window's terminal.
     for (const platform of ['darwin', 'linux', 'win32']) {
-      const edit = submenuOf(template(platform).find((top) => top.id === 'edit')!).filter((item) => item.type !== 'separator');
+      const items = submenuOf(template(platform).find((top) => top.id === 'edit')!).filter((item) => item.type !== 'separator');
+      const edit = items.filter((item) => item.id !== 'claude.search');
+      expect(items.at(-1)?.id).toBe('claude.search');
       for (const item of edit) {
         expect(item.role, item.id).toBeDefined();
         expect(item.click, item.id).toBeUndefined();
@@ -292,7 +304,15 @@ describe('pageMenu', () => {
             item('file.quit', quit, 'Ctrl+Shift+Q'),
           ],
         },
-        { label: 'Edit', items: [item('edit.copy', 'Copy', 'Ctrl+Shift+C'), item('edit.paste', 'Paste', 'Ctrl+Shift+V')] },
+        {
+          label: 'Edit',
+          items: [
+            item('edit.copy', 'Copy', 'Ctrl+Shift+C'),
+            item('edit.paste', 'Paste', 'Ctrl+Shift+V'),
+            separator,
+            item('claude.search', 'Search Claude Conversations…', 'Ctrl+Shift+F'),
+          ],
+        },
         {
           label: 'View',
           items: [

@@ -118,7 +118,7 @@ export function menuTemplate({ platform, send, openSettings }: MenuOptions): Men
             ]),
       ],
     },
-    { id: 'edit', label: 'Edit', submenu: edit },
+    { id: 'edit', label: 'Edit', submenu: [...edit, { type: 'separator' }, item('claude.search')] },
     {
       id: 'view',
       label: 'View',

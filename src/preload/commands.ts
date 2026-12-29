@@ -24,7 +24,8 @@ export type CommandName =
   | 'view.zoomIn'
   | 'view.zoomOut'
   | 'view.zoomReset'
-  | 'settings.open';
+  | 'settings.open'
+  | 'claude.search';
 
 /** A menu command; `number` (1–9) is the session's position in the selected workspace. */
 export interface AppCommand {
@@ -82,6 +83,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   // VS Code takes it. The menu item opens the window itself (`menu.ts`); the main window's page
   // runs the key as `app.openSettings`.
   { command: 'settings.open', label: 'Settings…', mac: 'Cmd+,', other: 'Ctrl+,' },
+  // The search in Claude conversations, with the keys of VS Code's Find in Files.
+  { command: 'claude.search', label: 'Search Claude Conversations…', mac: 'Cmd+Shift+F', other: 'Ctrl+Shift+F' },
 ];
 
 /** Copy and paste (menu roles acting on the terminal's selection and the clipboard). */
