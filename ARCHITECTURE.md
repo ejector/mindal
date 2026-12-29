@@ -1386,9 +1386,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   DOM): the view's link provider gives xterm.js the links of the row under the pointer
   (`linkText` → `findLinkCandidates` → `pickLinks`), at once from main's answers about its paths
   (`PathAnswers` over `app.findPaths`: at most 2000 kept, a path asked for once at a time, an
-  answer older than 2 s given and refreshed meanwhile). An answer that changes the links, a row
-  drawn anew without a link under the pointer, some rows of a wrapped link under it drawn anew, the
-  modifier pressed over a still pointer, and a pointer that comes back have xterm.js ask again (`askAgain`, through its linkifier's internals,
+  answer older than 2 s given and refreshed meanwhile). An answer that changes the links, a text
+  at the pointer other than the one its links were found in (`LinkText.key`: the whole wrapped line
+  and its rows; compared whenever rows are drawn and before a press), the modifier pressed over a
+  still pointer, and a pointer that comes back have xterm.js ask again (`askAgain`, through its linkifier's internals,
   as the wheel uses its mouse internals: xterm.js is pinned). One `LinkModifier` per page follows
   ⌘ (Ctrl off macOS) from the window's `keydown`, `keyup` and `mousemove` (capture) and counts it
   as released on `blur` and when a viewer opens; the hovered link's underline and hand follow it.

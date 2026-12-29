@@ -4,12 +4,12 @@
 // (`mindal session list --json` has the target, line and column; the strip's name follows the
 // line), a source file readable in the dark and the light theme, a markdown file rendered; a
 // missing name is no link until its file is there; a wrapped path is one link, and a wrapped URL
-// follows a change of its second row only; a binary file and a folder are shown in the file
+// follows every change of its rows, at the click also one below the viewport; a binary file and a folder are shown in the file
 // manager; a drag from a link selects text, with the modifier nothing; a program that tracks the
 // mouse gets every click but the one that opens a link; a row redrawn all the time keeps its link;
 // a file that has gone gives the window's error message; an OSC 8 `file:` link; a click in the other
 // pane of a split. The `shell` functions are replaced in main before anything is clicked.
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
@@ -290,28 +290,71 @@ test('a missing path is no link, a wrapped one is one link, a binary file and a 
   expect(await shellCalls()).toHaveLength(3);
 });
 
-test('a wrapped link under a still pointer follows a change of its second row only', async () => {
+test('a wrapped link under a still pointer follows every change of the rows it lies on', async () => {
   test.skip(windows, "bash's read and printf");
   const { window, id } = await start({});
   const { cols } = (await terminalSize(window, id))!;
   const head = 'https://example.com/';
   const url = head + 'n'.repeat(cols);
-  // Each key goes on: the end of the URL gets longer, then the second row is erased.
-  await typeCommand(launched!, `printf '\\n${head}'; printf 'n%.0s' {1..${cols}}; read -rsn1; printf '/more'; read -rsn1; printf '\\r\\033[K'; read -rsn1; echo`);
+  const row1 = url.slice(0, cols);
+  // Each key goes on to the next step; the pointer stays on the first row.
+  const steps: [string, string][] = [
+    ['/more', `${url}/more`],
+    // Blanked, the second row still belongs to the first; what is printed there is the link's end.
+    [`\\r${' '.repeat(40)}`, row1],
+    ['\\rother/path', `${row1}other/path`],
+    ['\\r\\033[40X', row1],
+    ['again', `${row1}again`],
+    // The first row only, and a third one.
+    ['\\033[A\\rhttps://example.org/', `${row1}again`.replace('.com', '.org')],
+    [`\\033[B\\r${'m'.repeat(cols + 5)}`, `${row1}${'m'.repeat(cols + 5)}`.replace('.com', '.org')],
+    // Erased from its start, the second row is a line of its own, also with text again.
+    ['\\033[A\\r\\033[K', row1.replace('.com', '.org')],
+    ['own/line', row1.replace('.com', '.org')],
+  ];
+  const script = steps.map(([output]) => `read -rsn1; printf '${output}'`).join('; ');
+  await typeCommand(launched!, `clear; printf '${head}'; printf 'n%.0s' {1..${cols}}; ${script}; read -rsn1; echo`);
   await expectTerminalText(window, id, new RegExp(`^${'n'.repeat(head.length)}$`, 'm'));
-  await point(window, id, url.slice(0, cols), 3);
+  await point(window, id, row1, 3);
   await expect.poll(() => link(window, id)).toEqual({ text: url, underlined: false });
-  await window.keyboard.press('x');
-  await expect.poll(() => link(window, id)).toEqual({ text: `${url}/more`, underlined: false });
-  await window.keyboard.press('x');
-  await expect.poll(() => link(window, id)).toEqual({ text: url.slice(0, cols), underlined: false });
+  for (const [output, text] of steps) {
+    await window.keyboard.press('x');
+    await expect.poll(() => link(window, id), output).toEqual({ text, underlined: false });
+  }
+  await expectTerminalText(window, id, /^own\/line$/m);
 
+  const opened = row1.replace('.com', '.org');
   await window.keyboard.down(MODIFIER);
-  await expect.poll(() => link(window, id)).toEqual({ text: url.slice(0, cols), underlined: true });
+  await expect.poll(() => link(window, id)).toEqual({ text: opened, underlined: true });
   await window.mouse.down();
   await window.mouse.up();
   await window.keyboard.up(MODIFIER);
-  await expect.poll(shellCalls).toEqual([{ call: 'openExternal', target: url.slice(0, cols) }]);
+  await expect.poll(shellCalls).toEqual([{ call: 'openExternal', target: opened }]);
+});
+
+test('a click opens the wrapped link of now, its second row changed below the viewport', async () => {
+  test.skip(windows, "bash's printf");
+  const { window, id, dir } = await start({});
+  const { cols, rows } = (await terminalSize(window, id))!;
+  const row1 = 'https://example.com/'.padEnd(cols, 'n');
+  const wait = (file: string): string => `until [ -e ${file} ]; do sleep 0.05; done`;
+  // The URL on the screen's first two rows; a page up leaves its first one as the viewport's last.
+  const output = `printf 'line\\n%.0s' {1..${rows * 2}}; printf '\\033[H${row1}old\\033[K\\033[${rows}H'`;
+  await typeCommand(launched!, `${output}; ${wait('go')}; printf '\\033[2;1Hnew/end\\033[${rows}H'; touch done; ${wait('end')}; echo`);
+  await expectTerminalText(window, id, /^old$/m);
+  await window.keyboard.press('Shift+PageUp');
+  const { x, y } = await cellAt(window, id, 40, rows - 1);
+  await window.mouse.move(x, y);
+  await window.keyboard.down(MODIFIER);
+  await expect.poll(() => link(window, id)).toEqual({ text: `${row1}old`, underlined: true });
+  writeFileSync(join(dir, 'go'), '');
+  await expect.poll(() => existsSync(join(dir, 'done'))).toBe(true);
+  await expectTerminalText(window, id, /^new\/end$/m);
+  await window.mouse.down();
+  await window.mouse.up();
+  await window.keyboard.up(MODIFIER);
+  await expect.poll(shellCalls).toEqual([{ call: 'openExternal', target: `${row1}new/end` }]);
+  writeFileSync(join(dir, 'end'), '');
 });
 
 test('a drag from a link selects its text, with the modifier it selects and opens nothing', async () => {

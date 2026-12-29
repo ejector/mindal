@@ -33,6 +33,11 @@ export interface LinkText {
   /** The offsets of the asked row in `text`. */
   row: { start: number; end: number };
   /**
+   * All that the links depend on: the text, the rows it lies on and where it was cut. Two readings
+   * with the same key have the same links in the same cells.
+   */
+  key: string;
+  /**
    * The cells of `text[start..end)`, or null when the text was cut there: a line longer than
    * `MAX_LINK_TEXT`, or one whose start the scrollback dropped, goes on past the text's edge, so
    * what no space separates from the edge may be half a link (its end cut off at a `.`, say).
@@ -141,6 +146,7 @@ export function linkText(buffer: TextBuffer, y: number, cols: number): LinkText 
   return {
     text,
     row: { start: rowStart, end: rowStart + rows[y - first]!.text.length },
+    key: `${y} ${first} ${wholeFrom} ${wholeTo} ${starts.join()} ${text}`,
     cells(start, end) {
       if (start < 0 || end <= start || end > text.length) return null;
       if (start < wholeFrom || end > wholeTo) return null;

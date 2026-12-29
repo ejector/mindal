@@ -153,8 +153,8 @@ click does what it always did.
 - A path opens in a viewer over that session (see
   [Showing pages over a session](#showing-pages-over-a-session)): markdown rendered, an HTML page
   (without its scripts), text (source code, logs, settings), pictures, sound and video. Any other
-  file, text over 10 MB and folders are only shown in Finder (or your system's file manager),
-  never opened or run.
+  file, markdown over 8 MB, other text over 10 MB and folders are only shown in Finder (or your
+  system's file manager), never opened or run.
 - Only paths of files and folders that exist are links. Absolute, `~/…` and relative paths and
   bare file names work; a relative one is looked up in the session's current folder, then in the
   root of its git repository, then in the workspace's folder. A folder needs a separator (`src/`).

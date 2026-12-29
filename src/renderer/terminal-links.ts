@@ -6,11 +6,13 @@
 //
 // xterm.js's linkifier asks the provider once per row the pointer enters and keeps the reply. Where
 // that is not enough (an answer of main that comes late, text that changed under the pointer, a
-// pointer that left and came back) `askAgain` makes it ask for the pointer's place anew.
+// pointer that left and came back) `askAgain` makes it ask for the pointer's place anew. Whether the
+// text changed is told by comparing it (`follow`), never by which rows were drawn: a link depends on
+// every row it is wrapped with, also on one that has none of it yet.
 import type { ILink, ILinkDecorations, Terminal } from '@xterm/xterm';
-import { findLinkCandidates, MAX_PATH_LENGTH, pickLinks, type Link, type PathKind } from '../core/terminal-links';
+import { findLinkCandidates, pickLinks, type Link, type PathKind } from '../core/terminal-links';
 import type { SessionId } from '../core/types';
-import { linkText } from './link-text';
+import { linkText, type LinkText } from './link-text';
 import { PathAnswers } from './path-answers';
 
 /** Whether the event has the key that opens links: Cmd on macOS, Ctrl elsewhere. */
@@ -103,10 +105,10 @@ export class TerminalLinks {
   private hovered: { text: string; link: ILink | null } | null = null;
   /** Whether the pointer is over the terminal's screen. */
   private inside = false;
-  /** The row's links may be others by now: asked again at the next movement. */
+  /** Rows were drawn while no link was under the pointer: asked again at the next movement. */
   private outdated = false;
-  /** The row last asked for, 1-based in the buffer. */
-  private row = 0;
+  /** The text the links given last were found in (`LinkText.key`), null without one. */
+  private key: string | null = null;
   /** The last press was one on a link with the modifier: its release opens the link. */
   private pressed = false;
   private readonly answers: PathAnswers;
@@ -120,8 +122,7 @@ export class TerminalLinks {
     this.answers = new PathAnswers({
       ask: async (paths) => (await window.mindal.invoke<{ found: Array<PathKind | null> }>('app.findPaths', { session: options.session, paths })).found,
       changed: () => {
-        if (this.inside) this.askAgain();
-        else this.outdated = true;
+        if (this.inside) this.askAgain(); // else asked again when the pointer comes back
       },
       now: () => performance.now(),
     });
@@ -139,17 +140,17 @@ export class TerminalLinks {
       leave: () => (this.hovered = null),
     };
     const provider = terminal.registerLinkProvider({
-      provideLinks: (row, callback) => {
-        this.row = row;
-        callback(this.linksOf(row));
-      },
+      provideLinks: (row, callback) => callback(this.linksOf(row)),
     });
-    const rendered = terminal.onRender(({ start, end }) => this.rendered(start, end));
+    const rendered = terminal.onRender(() => this.rendered());
     this.disposables.push(() => provider.dispose(), () => rendered.dispose(), options.modifier.onChange((held) => this.modifierChanged(held)));
 
     // After the linkifier's own listeners on the same element, before those of the mouse reports
     // and the selection on the elements above it.
     const screen = terminal.element!.querySelector<HTMLElement>('.xterm-screen')!;
+    // Before the linkifier's: the press is on the link that is there now. Rows below the viewport
+    // change without being drawn.
+    screen.addEventListener('mousedown', () => this.follow(), true);
     screen.addEventListener('mousedown', (event) => this.press(event));
     screen.addEventListener('mousemove', () => this.moved());
     screen.addEventListener('mouseleave', () => (this.inside = false));
@@ -168,11 +169,11 @@ export class TerminalLinks {
 
   /** The links that touch a buffer row, as far as main has told which paths exist. */
   private linksOf(row: number): ILink[] {
-    const line = linkText(this.terminal.buffer.active, row - 1, this.terminal.cols);
+    const line = this.textOf(row);
+    this.key = line?.key ?? null;
+    this.outdated = false;
     if (line === null) return [];
-    const candidates = findLinkCandidates(line.text, { windows: window.mindal.platform === 'win32', within: line.row }).filter(
-      (candidate) => candidate.kind === 'url' || candidate.path.length <= MAX_PATH_LENGTH,
-    );
+    const candidates = findLinkCandidates(line.text, { windows: window.mindal.platform === 'win32', within: line.row });
     const paths = candidates.flatMap((candidate) => (candidate.kind === 'path' ? [candidate.path] : []));
     const answers = this.answers.get(paths);
     let next = 0;
@@ -181,6 +182,11 @@ export class TerminalLinks {
       const range = line.cells(link.start, link.end);
       return range === null ? [] : [this.linkOf(link, line.text.slice(link.start, link.end), range)];
     });
+  }
+
+  /** The text of a buffer row (1-based) with the rows it is wrapped with. */
+  private textOf(row: number): LinkText | null {
+    return linkText(this.terminal.buffer.active, row - 1, this.terminal.cols);
   }
 
   private linkOf(link: Link, text: string, range: ILink['range']): ILink {
@@ -215,55 +221,55 @@ export class TerminalLinks {
   }
 
   private modifierChanged(held: boolean): void {
-    if (this.hovered === null) {
-      // The text may have changed or scrolled under a still pointer.
-      if (held && this.inside) this.askAgain();
-      return;
-    }
-    const decorations = this.hovered.link?.decorations;
+    // The text or the files may have changed under a still pointer.
+    if (held && this.inside) this.askAgain();
+    const decorations = this.hovered?.link?.decorations;
     if (!decorations) return;
     decorations.underline = held;
     decorations.pointerCursor = held;
   }
 
   private moved(): void {
-    const again = this.outdated || (!this.inside && this.hovered === null);
-    this.inside = true;
-    if (again) this.askAgain();
+    if (!this.inside) {
+      // xterm.js may have shown a link it kept from before the pointer left.
+      this.inside = true;
+      this.askAgain();
+    } else if (this.outdated) this.follow();
   }
 
   /**
-   * Rows of the viewport were drawn (0-based, both included). xterm.js itself asks again only for a
-   * link under the pointer that lies wholly in them: not for a wrapped one of which some rows were
-   * drawn, nor for a row without a link under the pointer.
+   * Rows of the viewport were drawn, whichever: xterm.js itself asks again only when the link under
+   * the pointer lies wholly in them.
    */
-  private rendered(start: number, end: number): void {
+  private rendered(): void {
     if (!this.inside) return;
-    const top = this.terminal.buffer.active.viewportY;
-    if (this.hovered !== null) {
-      const range = this.hovered.link?.range;
-      if (!range) return;
-      const first = range.start.y - 1 - top;
-      const last = range.end.y - 1 - top;
-      const touched = first <= end && last >= start;
-      if (touched && (first < start || last > end)) this.askAgain();
-      return;
-    }
-    if (this.options.modifier.held) {
-      this.askAgain();
-      return;
-    }
-    const row = this.row - 1 - top;
-    if (row >= start && row <= end) this.outdated = true;
+    if (this.hovered !== null) this.follow();
+    else if (this.options.modifier.held) this.askAgain();
+    else this.outdated = true;
+  }
+
+  /**
+   * Asks again when the text at the pointer is not the one its links were found in, or when it may
+   * have links that are not shown (a resize drops the shown one and leaves the text).
+   */
+  private follow(): void {
+    if (!this.inside) return;
+    const position = this.pointer();
+    if (position && (this.outdated || (this.textOf(position.y)?.key ?? null) !== this.key)) this.askAgain();
+  }
+
+  /** The buffer cell (1-based) under the pointer; null when xterm.js cannot tell. */
+  private pointer(): { x: number; y: number } | null {
+    const linkifier = linkifierInternals(this.terminal);
+    if (!linkifier?._lastMouseEvent) return null;
+    return linkifier._positionFromMouseEvent(linkifier._lastMouseEvent, linkifier._element, linkifier._mouseService) ?? null;
   }
 
   /** Has xterm.js ask for the links at the pointer again, and show the one that is there now. */
   private askAgain(): void {
-    this.outdated = false;
+    const position = this.pointer();
     const linkifier = linkifierInternals(this.terminal);
-    if (!linkifier?._lastMouseEvent) return;
-    const position = linkifier._positionFromMouseEvent(linkifier._lastMouseEvent, linkifier._element, linkifier._mouseService);
-    if (!position) return;
+    if (!position || !linkifier) return;
     linkifier._clearCurrentLink();
     linkifier._lastBufferCell = position;
     linkifier._askForLink(position, false);

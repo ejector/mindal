@@ -284,6 +284,29 @@ describe('surroundings', () => {
     expect(paths(findLinkCandidates("web'src/a.ts", { windows: false }))).toEqual(["web'src/a.ts"]);
   });
 
+  it.each(["src/a.ts's rules", 'see src/a.ts—which', 'src/a.ts–x', 'src/a.ts#install', '[x](src/a.ts#install)', "**src/a.ts**—it's", 'src/a.ts.—x', "src/a.ts's—x–y", 'src/a.ts#a–b', "(src/a.ts's)", '@src/a.ts#top', 'src/a.ts#L0'])(
+    'prose and an anchor right after a path: %s',
+    (text) => {
+      expect(links(text, [A])).toEqual([[A, A]]);
+    },
+  );
+
+  it('a position before or after them', () => {
+    expect(links("src/a.ts:42's src/a.ts:4—x", [A])).toEqual([
+      ['src/a.ts:42', 'src/a.ts|42'],
+      ['src/a.ts:4', 'src/a.ts|4'],
+    ]);
+  });
+
+  it('a name that holds a dash, an anchor sign or a possessive is taken whole', () => {
+    for (const name of ['src/a—b.ts', 'C#/a–b.cs', "src/bob's.ts", "bob's/a.ts", '#a.ts#', 'src/#a.ts#', "src/a.ts's"]) {
+      expect(links(`see ${name} here`, [name, A, 'src/', 'C', 'bob', 'src/bob']), name).toEqual([[name, name]]);
+      expect(links(`${name}—here`, [name, A, 'src/', 'C', 'bob', 'src/bob']), name).toEqual([[name, name]]);
+    }
+    // Missing names: neither the folder nor the word before is a link.
+    expect(links("src/#a.ts# bob's/a.ts", ['src/', 'bob'])).toEqual([]);
+  });
+
   it('a part of a longer path is no path', () => {
     const root = ['/usr/', '/usr/bin/', 'src/', '/bin/'];
     expect(links('<prefix>/bin ${HOME}/bin "$DIR"/bin $(pwd)/bin …/bin `pwd`/bin', root)).toEqual([]);
@@ -357,6 +380,7 @@ describe('bounds', () => {
 
   const repeated = [
     ...['a', '/', '(', ')', '[a', 'a]', '(a)', ':1', 'a:1', "'", '"', '"a ', '”', '“a”', '.', '\\', '\\ ', '\\n', 'a\\n', '=', 'a=', '(a ', '@', '>/'],
+    ...['—', 'a—', '#', 'a#', "a's", "'s—", 'a.—', '.*—'],
     ...['https://', 'https://a(', 'https://a，', '#L1', 'a(1)', "b'a", '\\"a b'],
   ].map((unit): [string, (length: number) => string] => [`${unit}…`, (length) => unit.repeat(Math.ceil(length / unit.length))]);
   const nested = [

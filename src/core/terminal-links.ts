@@ -27,7 +27,7 @@ export interface PathCandidate {
   start: number;
   end: number;
   kind: 'path';
-  /** The path as printed, without its position and shell escapes. */
+  /** The path as printed, without its position and shell escapes; at most `MAX_PATH_LENGTH`. */
   path: string;
   /** 1-based; null when the text names no position. */
   line: number | null;
@@ -343,7 +343,8 @@ class LinkScanner {
 
   /**
    * The path `start..end`, and the paths that a position inside it or right after it ends, or the
-   * `\n` or `\t` of a printed string (`"src/a.ts\nnext"`).
+   * `\n` or `\t` of a printed string (`"src/a.ts\nnext"`), or what prose and markdown put right
+   * after a path (`isAfterPath`). Of several such places the first and the last are read.
    */
   private readSpan(start: number, end: number, literal = false): void {
     if (start >= end || !this.canStart(start)) return;
@@ -351,8 +352,14 @@ class LinkScanner {
     let first: number | null = null;
     let last: number | null = null;
     let stringEscape: number | null = null;
+    let firstAfter: number | null = null;
+    let lastAfter: number | null = null;
     for (let i = start + 1; i <= end; i++) {
       const ch = this.text[i];
+      if (i < end && this.isAfterPath(i, end)) {
+        firstAfter ??= i;
+        lastAfter = i;
+      }
       if (stringEscape === null && i < end && this.escaped[i] && /[\p{L}\p{N}]/u.test(ch!)) stringEscape = i - 1;
       if ((ch !== ':' && ch !== '(' && ch !== '#') || this.escaped[i]) continue;
       const position = readPosition(this.text, i);
@@ -363,9 +370,31 @@ class LinkScanner {
     }
     if (first !== null) this.add(start, first, readPosition(this.text, first), literal);
     if (last !== null && last !== first) this.add(start, last, readPosition(this.text, last), literal);
-    if (stringEscape !== null) {
-      const [from, to] = this.trim(start, stringEscape);
+    for (const cut of new Set([stringEscape, firstAfter, lastAfter])) {
+      if (cut === null) continue;
+      const [from, to] = this.trim(start, cut);
       if (from === start && to > start) this.add(start, to, null, literal);
+    }
+  }
+
+  /**
+   * Whether a path may end before `i`, inside a word that ends at `end`: at a dash of prose
+   * (`src/a.ts—which`), a possessive that ends the word (`src/a.ts's`) or a heading's anchor
+   * (`src/a.md#install`). A name may hold all of these, so the longer readings are looked up too.
+   */
+  private isAfterPath(i: number, end: number): boolean {
+    const { text } = this;
+    if (this.escaped[i]) return false;
+    switch (text[i]) {
+      case '—':
+      case '–':
+        return true;
+      case '#':
+        return !this.isSeparator(i - 1); // `src/#a.ts#` names no folder `src/`
+      case "'":
+        return text[i + 1] === 's' && (i + 2 === end || '—–#'.includes(text[i + 2] ?? ' '));
+      default:
+        return false;
     }
   }
 

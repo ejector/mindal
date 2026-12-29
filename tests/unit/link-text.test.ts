@@ -41,6 +41,36 @@ describe('linkText', () => {
     expect(linkText(rows, 4, 10)!.text.trimEnd()).toBe('last');
   });
 
+  it('the key tells every change of the rows a line is wrapped over, and nothing else', async () => {
+    const terminal = new Terminal({ cols: 10, rows: 6, scrollback: 2, allowProposedApi: true });
+    const write = (output: string): Promise<void> => new Promise((resolve) => terminal.write(output, resolve));
+    const key = (y: number): string => linkText(terminal.buffer.active, y, 10)!.key;
+    await write('above\r\n0123456789abcdefghijKLM\r\nbelow\x1b[3;1H'); // rows 1 to 3, the cursor on row 2
+    const first = [1, 2, 3].map(key);
+    expect(new Set(first).size).toBe(3);
+    const steps: [string, string, boolean][] = [
+      ['the row after is erased from its start (no longer wrapped)', '\x1b[K', true],
+      ['text there is a line of its own', 'other\x1b[3;1H', false],
+      ['the line printed again', '\x1b[2;1H0123456789abcdefghijKLM\x1b[3;1H', true],
+      ['the same text once more', '\x1b[2;1H0123456789abcdefghijKLM\x1b[3;1H', false],
+      ['the row after blanked, still wrapped', '\x1b[10X', true],
+      ['text there again', 'other\x1b[3;1H', true],
+      ['the last row', '\x1b[4;1HX', true],
+      ['the row itself', '\x1b[2;3HX', true],
+      ['the row above the line', '\x1b[1;1HX', false],
+      ['the row below the line', '\x1b[5;1HX', false],
+      ['colours only', '\x1b[2;1H\x1b[31m01X3456789\x1b[0m', false],
+      ['scrolled', '\x1b[6;1H\n\n\n\n', true],
+    ];
+    let before = key(1);
+    for (const [name, output, changes] of steps) {
+      await write(output);
+      const now = key(1);
+      expect(now !== before, name).toBe(changes);
+      before = now;
+    }
+  });
+
   it('a link that ends at the last cell of a row', async () => {
     const read = linkText(await buffer('ab src/a.t next', 10), 0, 10);
     expect(cellsOf(read, 'src/a.t')).toEqual(range(4, 1, 10, 1));
