@@ -1,0 +1,19 @@
+# Throwaway: see probe/README.md.
+name: Windows probe
+on:
+  push:
+    branches: [windows-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: probe
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install
+      - run: cargo build --release
+      - run: node probe.mjs
