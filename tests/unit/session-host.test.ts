@@ -3,6 +3,7 @@
 import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
+import { PROGRAM_STATUS_REPLY } from '../../src/core/program-status';
 import { MindalError } from '../../src/core/protocol';
 import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
 import type { ShellSpec } from '../../src/core/shell';
@@ -337,6 +338,54 @@ describe('SessionHost (fake PTY)', () => {
       await s.flush();
     }
     expect(p.written).toEqual(['\x1b[1;1R', '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\']);
+  });
+
+  it('answers the support query of the Program Status Protocol once, ended by BEL or ST, whole or split', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    for (const query of [['\x1b]7501;?\x07'], ['\x1b]7501;?\x1b\\'], ['\x1b]75', '01;', '?\x1b', '\\']]) {
+      p.written.length = 0;
+      for (const chunk of query) p.output(chunk);
+      await s.flush();
+      expect(p.written, query.join('|')).toEqual([PROGRAM_STATUS_REPLY]);
+    }
+  });
+
+  it('reports what a program states (OSC 7501), ended by BEL or ST, whole or split; not what is no report', async () => {
+    const onProgramStatus = vi.fn();
+    const { backend, host } = makeHost({ events: { onProgramStatus } });
+    const s = host.start(shellSpec());
+    const p = backend.last();
+    p.output('\x1b]7501;state=working:app=claude-code\x07');
+    p.output('\x1b]7501;state=blocked:id=a/b:app=codex\x1b\\');
+    for (const chunk of ['\x1b]7501;sta', 'te=done:app=cla', 'ude-code\x1b', '\\']) p.output(chunk);
+    p.output('\x1b]7501;state=busy\x07\x1b]7501;\x07');
+    await s.flush();
+    expect(onProgramStatus.mock.calls).toEqual([
+      ['s_aaaa', { state: 'working', id: '', app: 'claude-code' }],
+      ['s_aaaa', { state: 'blocked', id: 'a/b', app: 'codex' }],
+      ['s_aaaa', { state: 'done', id: '', app: 'claude-code' }],
+    ]);
+    expect(p.written).toEqual([]);
+  });
+
+  it('a killed or exited session neither answers nor reports OSC 7501', async () => {
+    const onProgramStatus = vi.fn();
+    const { backend, host } = makeHost({ events: { onProgramStatus } });
+    const output = '\x1b]7501;?\x07\x1b]7501;state=working:app=claude-code\x07';
+    const killed = host.start(shellSpec());
+    killed.kill();
+    backend.last().output(output);
+    await killed.flush();
+    expect(backend.last().written).toEqual([]);
+    const exited = host.start(shellSpec('s_bbbb'));
+    backend.last().output(output);
+    // The exit comes before the terminal has parsed the output.
+    backend.last().exit({ exitCode: 0 });
+    await exited.flush();
+    expect(backend.last().written).toEqual([]);
+    expect(onProgramStatus).not.toHaveBeenCalled();
   });
 
   it('keeps the colours the program set for the window, not in the serialized terminal', async () => {

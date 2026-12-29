@@ -351,6 +351,49 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(status(core, first.id)).toBe('done');
   });
 
+  it('sets idle once when the attach client stated its status, and keeps a stated done for session wait', async () => {
+    const { core, table, first, firstPty } = await setup();
+    const nonce = core.host.get(first.id)!.nonce;
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    const statuses: string[] = [];
+    core.model.subscribe((m) => {
+      if (m.event === 'session.status') statuses.push(m.data.status.state);
+    });
+    const states = (...list: string[]): string => list.map((state) => `\x1b]7501;state=${state}:app=claude-code\x07`).join('');
+    const attach = async (stated: string): Promise<void> => {
+      firstPty.print(`\x1b]133;A\x07$ \x1b]133;B\x07\x1b]633;E;claude attach ${JOB};${nonce}\x07\x1b]133;C\x07${stated}`);
+      firstPty.foregroundName = 'claude';
+      await core.host.get(first.id)!.flush();
+      await route(core, { background: true, jobId: JOB });
+      statuses.length = 0;
+    };
+    const detach = async (stated: string): Promise<void> => {
+      firstPty.foregroundName = null;
+      firstPty.print(`${stated}\x1b]133;D;0;${nonce}\x07\x1b]133;A\x07$ `);
+      await core.host.get(first.id)!.flush();
+    };
+    const working = { session: first.id, state: 'working', background: true, jobId: JOB };
+
+    // The client is killed in mid-turn, then one says goodbye (`clear`).
+    for (const goodbye of ['', states('clear')]) {
+      await attach(states('clear', 'working'));
+      await core.dispatch('session.setStatus', working);
+      await detach(goodbye);
+      expect(statuses).toEqual(['working', 'idle']);
+      expect(core.model.getReported(first.id)).toBe('idle');
+    }
+
+    // The turn is over: the detach takes the `done` off the row, not from a later wait.
+    await attach(states('clear', 'working'));
+    await core.dispatch('session.setStatus', working);
+    await detach(states('done', 'clear'));
+    expect(statuses).toEqual(['working', 'done', 'idle']);
+    expect(core.model.getReported(first.id)).toBe('done');
+  });
+
   it('goes back to idle when the attach client ends in a shell without OSC 133 marks', async () => {
     const { core, table, first, firstPty } = await setup(20);
     table.rows = [

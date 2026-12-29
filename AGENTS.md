@@ -57,6 +57,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Search in Claude conversations (Search Claude Conversations…, Cmd/Ctrl+Shift+F: the text of every
   project's conversations read into memory, opening a found one in its folder's workspace) plan and
   decisions: [`docs/plans/2026-12-29-claude-search.md`](docs/plans/2026-12-29-claude-search.md)
+- Accurate statuses (statuses that Claude Code and Codex state themselves: the Program Status
+  Protocol, OSC 7501) plan and decisions:
+  [`docs/plans/2026-12-29-accurate-statuses.md`](docs/plans/2026-12-29-accurate-statuses.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -164,6 +167,9 @@ src/
     bar-template.ts     renderBarTemplate(): bar items from a template's line for the plan
                         (`{blocks}` from the status line JSON, `|colour`, empty parts
                         dropped, `{spacer}` segments, mistakes as red items; no Node APIs)
+    program-status.ts   the Program Status Protocol (OSC 7501): parseProgramStatus, the answer to
+                        the support query, ProgramStatus (what the programs of a session stated
+                        and what that means for its status; no Node APIs, no I/O)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal, colours from the active theme; the window's xterm.js
                         swallows them (no Node APIs: the renderer imports it)

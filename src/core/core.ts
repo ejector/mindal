@@ -4,6 +4,7 @@
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model. It
 // also turns the shells' command starts and ends into restore lines and Claude ids in the Model,
+// and what the programs state (OSC 7501, `ProgramStatus`) into statuses,
 // and at startup types the saved lines into the restored shells (`typeSavedLines`). A closed
 // session the Model lists for a reopen keeps its history in `history/<id>.snap`; `session.reopen`
 // starts it again with that history, the `── reopened ·` separator and its Claude resume line.
@@ -14,6 +15,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ClosedEntry, type ClosedSession, type FilePosition, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
+import { ProgramStatus, type Effect, type ProgramEnds, type ProgramReport } from './program-status';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
@@ -404,14 +406,35 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * (`reopenLine`), so a Claude stopped, then a command, then `fg`, is still resumed by a reopen.
    */
   const stoppedClaude = new Map<SessionId, { line: RestoreLine; claudeId: string | null }>();
+  /** What each session's programs stated (OSC 7501), from the first report on. */
+  const programs = new Map<SessionId, ProgramStatus>();
+  /** Sessions where a command line runs that the shell itself announced (OSC 633 E): its end will be seen. */
+  const announced = new Set<SessionId>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
   let stopping = false;
-  /** Resets a routed session (its command ended); the caller clears the process-table cache. */
+  /** Sets the status that what a program stated, or its end, calls for. */
+  const applyEffect = (id: SessionId, effect: Effect | undefined): void => {
+    if (!effect || model.getSession(id)?.state !== 'running') return;
+    if ('set' in effect) model.setStatedStatus(id, effect.set);
+    else model.settleIdle(id);
+  };
+  const programStated = (id: SessionId, report: ProgramReport): void => {
+    let program = programs.get(id);
+    if (!program) programs.set(id, (program = new ProgramStatus()));
+    const ends: ProgramEnds = model.getSession(id)?.mode === 'exec' ? 'exec' : announced.has(id) ? 'line' : 'unknown';
+    applyEffect(id, program.report(report, ends));
+  };
+  /**
+   * Resets a routed session (its command ended); the caller clears the process-table cache. A turn
+   * that ended before stays what `session wait` reads. The end of a program that stated its status
+   * (`lineEnded`, or its `clear` before) may set the same `idle`: one event then.
+   */
   const endRouted = (id: SessionId): void => {
     routes.delete(id);
     if (!routed.delete(id)) return;
     if (model.getSession(id)?.state !== 'running') return;
-    model.setStatus({ session: id, state: 'idle' });
+    const reported = model.getReported(id);
+    applyEffect(id, reported === 'done' || reported === 'error' ? { settle: true } : { set: 'idle' });
     model.setBar({ session: id, items: [] });
   };
   const backend = options.backend ?? new NodePtyBackend();
@@ -440,12 +463,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     commandStarts.set(id, (commandStarts.get(id) ?? 0) + 1);
     processTable.clear();
     backend.clearForegroundCache?.();
+    if (line !== null) announced.add(id);
     const session = model.getSession(id);
     if (!session || stopping || line === null) return;
     const syntax = syntaxOf(id);
     const job = jobControlLine(line, syntax);
     if (job !== null) {
       jobLines.set(id, job);
+      if (job === 'foreground') applyEffect(id, programs.get(id)?.resumed());
       return;
     }
     jobLines.delete(id);
@@ -468,11 +493,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const lineEnded = (id: SessionId, exitCode: number | null): void => {
     const job = jobLines.get(id);
     jobLines.delete(id);
+    announced.delete(id);
     const jobStop = exitCode !== null && JOB_STOP_EXIT_CODES.has(exitCode);
     const keepCode = exitCode !== null && (KILLED_EXIT_CODES.has(exitCode) || jobStop);
     // `fg %9` / `%9` for a job that does not exist ends with 1 (the shell's "no such job"): the
     // stopped job is still alive, so its line stays.
     const noSuchJob = job === 'foreground' && exitCode === FG_NO_SUCH_JOB_EXIT_CODE;
+    // No program at the terminal ended with a `jobs`/`bg` line.
+    if (job !== 'other') applyEffect(id, programs.get(id)?.lineEnded(jobStop ? 'stopped' : noSuchJob ? 'noJob' : 'ended'));
     // The program that set a kept-aside status message is gone (also when it ended without its
     // hooks; the fallback for a later `claude` whose UserPromptSubmit hook could not read its JSON
     // and so sent `keepMsg`), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
@@ -497,6 +525,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     jobLines.delete(id);
     claudeLines.delete(id);
     stoppedClaude.delete(id);
+    programs.delete(id);
+    announced.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
@@ -576,12 +606,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         }
       },
       onExit: (id, code) => {
+        applyEffect(id, programs.get(id)?.exited());
         forget(id);
         model.setExited(id, code);
       },
       onCommandStart: commandStarted,
       onCommandEnd: commandEnded,
       onLineEnd: lineEnded,
+      onProgramStatus: programStated,
     },
   });
   /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */

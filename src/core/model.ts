@@ -1474,6 +1474,29 @@ export class Model {
     return clone(s);
   }
 
+  /**
+   * The session's program stated `state` (`ProgramStatus`), or ended in mid-turn (`idle`): a
+   * `setStatus` with the hooks' message rule (`keepMsg`). Nothing when the status and `reported`
+   * are that state already. A `blocked` session the user opened shows `idle` with `reported` still
+   * `blocked`: an `idle` then reaches `session wait` and drops the kept-aside message.
+   */
+  setStatedStatus(id: SessionId, state: StatusState): void {
+    if (this.sessionById(id).status.state === state && this.getReported(id) === state) return;
+    this.setStatus({ session: id, state, keepMsg: true });
+  }
+
+  /**
+   * `idle` without a message or a kept-aside one, and without telling `session wait`: `reported`
+   * stays (the program states `idle` after a `done`, or asked something before its first turn).
+   */
+  settleIdle(id: SessionId): void {
+    const s = this.sessionById(id);
+    this.keptMsg.delete(id);
+    if (s.status.state === 'idle' && s.status.msg === null) return;
+    s.status = { state: 'idle', msg: null, at: this.now() };
+    this.emitEvent('session.status', s);
+  }
+
   /** `{session, workspace?}`: the user opened the session; `blocked`/`done` → `idle`. */
   markSeen(params: Params): Session {
     const s = this.findSession(params);
