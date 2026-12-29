@@ -2,7 +2,7 @@
 // tool is missing. The failing runs use a copy of the script in an empty folder, so they build and
 // download nothing.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -38,6 +38,13 @@ describe('build-host', () => {
   it('puts a binary with libghostty-vt into out/host', () => {
     const binary = join(root, 'out', 'host', windows ? 'mindal-host.exe' : 'mindal-host');
     expect(execFileSync(binary, ['--version'], { encoding: 'utf8', env: sanitizedEnv() })).toMatch(/^mindal-host \S+ \(libghostty-vt 1\.1\.0\)\n$/);
+  });
+
+  it.runIf(windows)('needs no Visual C++ runtime installed', () => {
+    // The names of the DLLs a program imports are plain text in it.
+    const binary = readFileSync(join(root, 'out', 'host', 'mindal-host.exe'), 'latin1');
+    expect(binary).toMatch(/kernel32\.dll/i);
+    expect(binary).not.toMatch(/vcruntime\d+\.dll|api-ms-win-crt/i);
   });
 
   it('says that Rust is missing', () => {
