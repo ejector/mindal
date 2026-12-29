@@ -1,0 +1,16 @@
+[package]
+name = "mindal-host"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "mindal_host"
+
+[[bin]]
+name = "screen-check"
+path = "src/bin/screen_check.rs"
+
+[profile.release]
+lto = true
+strip = true
