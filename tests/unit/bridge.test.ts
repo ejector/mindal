@@ -409,11 +409,11 @@ describe('WindowBridge', () => {
 
   it("serves the window's state", async () => {
     let fullScreen = false;
-    const { bridge } = await setup({ windowState: () => ({ fullScreen, focused: true }) });
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: true });
+    const { bridge } = await setup({ windowState: () => ({ fullScreen, focused: true, viewerFocused: true }) });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: true, viewerFocused: true });
     fullScreen = true;
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true, focused: true });
-    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: false });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true, focused: true, viewerFocused: true });
+    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: false, viewerFocused: false });
   });
 
   it("gives the URL a session's viewer frame loads, null without a viewer", async () => {

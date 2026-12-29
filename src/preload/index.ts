@@ -51,7 +51,7 @@ const api: MindalApi = {
   onWindowState: (listener) =>
     listen<WindowStateMessage>(WINDOW_STATE_CHANNEL, (state) => {
       if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') {
-        listener({ fullScreen: state.fullScreen, focused: state.focused === true });
+        listener({ fullScreen: state.fullScreen, focused: state.focused === true, viewerFocused: state.viewerFocused === true });
       }
     }),
   onSelect: (listener) =>

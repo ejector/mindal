@@ -1068,7 +1068,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   data, firstSeq, lastSeq}` or `{kind: 'resync', session}`); `mindal:ack` (window → main:
   `(session, chars)` parsed); `mindal:command` (main → window: an `AppCommand` from the menu,
   `src/preload/commands.ts`); `mindal:window-state` (`WINDOW_STATE_CHANNEL`, main → window:
-  `{fullScreen, focused, viewerFocused}` (whether a viewer's frame has the keyboard) when the window enters or leaves full screen or gains or loses the
+  `{fullScreen, focused, viewerFocused}` (whether a viewer's frame has the keyboard:
+  `webContents.focusedFrame`) when the window enters or leaves full screen or gains or loses the
   focus (`BrowserWindow` `focus` / `blur`); the preload's `onWindowState`);
   `mindal:select` (`SELECT_CHANNEL`, main → window: `{session, shown}` from `mindal session
   select`, `shown` when main has just shown the hidden or minimized window; the preload's
@@ -1171,7 +1172,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (http, https and mailto only, through Electron's `shell.openExternal`), `app.menu` → the
   page menu's description (`PageMenu`) or null when the page draws none (macOS),
   `app.runMenuItem {id}` → `{ok}` (a missing or empty id → `invalid_params`, an id no enabled
-  item has → `not_found`), `app.windowState` → `{fullScreen, focused}` (the request's window; `ipc.ts`
+  item has → `not_found`), `app.windowState` → `{fullScreen, focused, viewerFocused}` (the request's window; `ipc.ts`
   binds `runMenuItem` and `windowState` to the request's contents and its window through
   `windowOf`), `app.viewState {selected, focused}` → `{ok}` (passed to main with the request's
   window: what it shows, for the notifications), `app.badgeImage {count, image}` → `{ok}` (a
@@ -1425,7 +1426,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   selection's activation), while the sidebar keeps the focus during its own arrow-key navigation
   (`!sidebar.hasFocus()`); a viewer that appears while its terminal has the focus takes it, a
   frame focused in the page takes it again after a new page loaded (a new frame process drops it),
-  or, loaded while the window was behind, when the window comes back (`viewerFocused` false),
+  and after a load and whenever the window gets the focus `KeyboardHold` (`keyboard-hold.ts`, no
+  DOM) asks main for 0.75 s whether a viewer's frame has the keyboard (`app.windowState`'s
+  `viewerFocused`; the page cannot tell) and gives it to the focused frame when it does not,
   and a viewer that goes while it has the focus gives it back to the terminal. A focus inside a
   frame (the window's `blur` with the frame as `document.activeElement`; a cross-origin frame
   sends no `mousedown`/`focusin`), or main's `{session, focused: true}` (a press from one viewer's

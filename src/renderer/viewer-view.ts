@@ -10,6 +10,7 @@
 // viewer takes the keyboard focus wherever the pane's terminal would (`focus()`).
 import type { SessionId, Viewer } from '../core/types';
 import { viewerFrameName } from '../preload/messages';
+import { KeyboardHold } from './keyboard-hold';
 import { failureBelongs, failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from './viewer';
 
 /** What the strip's buttons ask of the window. */
@@ -23,6 +24,8 @@ export interface ViewerActions {
   openViewerInBrowser?(session: SessionId): void;
   /** Whether the user works in this window (main may know before the page does). */
   windowFocused(): boolean;
+  /** Whether a viewer's frame has the keyboard, by main (the page cannot tell). */
+  viewerHasKeyboard(): Promise<boolean>;
 }
 
 /** A viewer as diagnostics and E2E tests see it. */
@@ -53,6 +56,11 @@ export class ViewerView {
   /** Bumped by every load: an answer for an earlier one is ignored. */
   private loads = 0;
   private disposed = false;
+  private readonly keyboard = new KeyboardHold({
+    wanted: () => document.activeElement === this.frame,
+    has: () => this.actions.viewerHasKeyboard(),
+    take: () => this.frame.contentWindow?.focus(),
+  });
   /** Whether the window offers Open in Browser at all (`ViewerActions.openViewerInBrowser`). */
   private readonly canOpenInBrowser: boolean;
 
@@ -112,9 +120,9 @@ export class ViewerView {
     focusFrame(this.frame);
   }
 
-  /** The window has the focus and no viewer's frame the keyboard: a frame focused in the app's page takes it. */
-  refocus(): void {
-    if (document.activeElement === this.frame) this.frame.contentWindow?.focus();
+  /** Makes sure the frame has the keyboard while it is the page's active element (`KeyboardHold`). */
+  holdKeyboard(): void {
+    if (document.activeElement === this.frame) void this.keyboard.start();
   }
 
   /** Whether the keyboard focus is in the viewer: its frame, its strip or its error panel. */
@@ -227,10 +235,12 @@ export class ViewerView {
     // Main reads it once, at the frame's first navigation, to tell the frame's session; never a secret.
     frame.name = viewerFrameName(this.session);
     // A new page may come in a new frame process, which drops the keyboard focus the frame had:
-    // a frame focused in the app's page takes it again once its page has loaded; while the window is
-    // behind another one, when the window comes back (`refocus`).
+    // a frame focused in the app's page takes it again once its page has loaded, and is
+    // checked for a moment (`KeyboardHold`), as when the window gets the focus (`holdKeyboard`).
     frame.addEventListener('load', () => {
-      if (document.activeElement === frame && this.actions.windowFocused()) frame.contentWindow?.focus();
+      if (document.activeElement !== frame) return;
+      if (this.actions.windowFocused()) frame.contentWindow?.focus();
+      this.holdKeyboard();
     });
     return frame;
   }
@@ -266,6 +276,7 @@ export class ViewerView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.keyboard.stop();
     this.element.remove();
   }
 }

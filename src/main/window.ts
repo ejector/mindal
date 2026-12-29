@@ -350,7 +350,7 @@ function viewerFrameOf(frame: WebFrameMain | null | undefined): number | null {
 }
 
 /** Whether a viewer frame (any frame but the main one) has the keyboard focus. */
-function viewerFocused(contents: WebContents): boolean {
+export function viewerFocused(contents: WebContents): boolean {
   const frame = contents.focusedFrame;
   return frame !== null && frame.parent !== null;
 }
