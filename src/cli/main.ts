@@ -700,7 +700,9 @@ export const COMMANDS: Command[] = [
     details: [
       'Give exactly one of --status and --exit.',
       '--status returns at once if the status was already reported since the last write/press',
-      'into the session, else on the next matching `status set`; it prints the status reached.',
+      'into the session, else when its agent next reports one of the statuses; it prints the one',
+      'reached. `idle` is a turn the user stopped or an agent that ended, not an agent that is only',
+      'starting.',
       '--exit waits until the program (or shell) exits and prints its exit code (`unknown` when',
       'the app was restarted while it ran); the CLI itself then exits with 0.',
       'Exits with 1 on a timeout.',

@@ -81,11 +81,13 @@ interface Stated {
   turn: 'none' | 'question' | 'running' | 'left';
   /** A Stop hook said that only background shells are left: the next root `working` ends the turn. */
   shellsLeft: boolean;
+  /** A hook reported while nothing was stated: an agent, though it states nothing (yet). */
+  hooked: boolean;
 }
 
 const MAX_RECORDS = 64;
 
-const nothingStated = (): Stated => ({ records: new Map(), turn: 'none', shellsLeft: false });
+const nothingStated = (): Stated => ({ records: new Map(), turn: 'none', shellsLeft: false, hooked: false });
 
 /** The state the records state together, or null. */
 function statedBy(records: Stated['records']): StatusState | null {
@@ -97,10 +99,15 @@ function statedBy(records: Stated['records']): StatusState | null {
 /** The states one session's programs stated, and what they mean for its status. */
 export class ProgramStatus {
   private now = nothingStated();
-  /** What the job stopped last (Ctrl+Z) had stated, until `fg` takes it back. */
+  /** What the job stopped last (Ctrl+Z), the shell's current one, had stated, until `fg` takes it back. */
   private stopped: Stated | null = null;
-  /** An `fg` took `stopped` back, and nothing was stated since: the job may not exist. */
-  private resuming = false;
+  /** An agent whose records are not kept may be stopped too, so a job named by an `fg` may be that one. */
+  private unknownAgent = false;
+  /**
+   * The line is an `fg` for the current job or a named one, `stopped` was there, and nothing was
+   * stated since: the job may not exist, and a named one may be another than the one `stopped` is of.
+   */
+  private resuming: 'current' | 'named' | null = null;
 
   /** The state stated now, or null. */
   get stated(): StatusState | null {
@@ -114,7 +121,7 @@ export class ProgramStatus {
     if (report.state === 'clear') return this.clear(report.id, before, ends);
     const app = report.app ?? this.inheritedApp(report.id);
     if (app === null) return null;
-    this.resuming = false;
+    this.heard();
     const { records } = this.now;
     records.delete(report.id);
     records.set(report.id, { state: report.state, app });
@@ -149,46 +156,85 @@ export class ProgramStatus {
         this.now.turn = 'running';
         this.now.shellsLeft = false;
       }
+    } else {
+      this.now.hooked = true;
     }
     if (state === 'done' || state === 'error' || state === 'idle') this.closeTurn();
     return true;
   }
 
   /**
-   * The shell runs `fg` or `%…`: the stopped job goes on. Whether the job exists shows only at the
-   * line's end; when it does not, a status set here stays.
+   * The shell runs `fg` or `%…`. The `current` job is the one stopped last: it goes on. Whether it
+   * exists shows only at the line's end; when it does not, a status set here stays. A `named` one
+   * (`fg %1`) may be another job, e.g. an editor: hooks are judged by what was put aside (not when
+   * the job may be another agent), but nothing is set before the job states something.
    */
-  resumed(): Effect {
+  resumed(job: 'current' | 'named'): Effect {
     if (!this.stopped) return null;
+    this.resuming = job;
+    if (job === 'named' && this.unknownAgent) return null;
     this.now = this.stopped;
     this.stopped = null;
-    this.resuming = true;
+    if (job === 'named') return null;
     const stated = statedBy(this.now.records);
     const open = this.now.turn === 'running' || this.now.turn === 'question';
     return open && (stated === 'working' || stated === 'blocked') ? { set: stated } : null;
   }
 
-  /** The shell's command line ended. An `fg` that ended as `noJob` had a job after all if one stated something since. */
+  /**
+   * The shell's command line ended. An `fg` that ended as `noJob` had a job after all if one stated
+   * something since. A named job that ended without a word was another one, as far as is known.
+   */
   lineEnded(how: LineEnd): Effect {
-    if (how === 'stopped' || (how === 'noJob' && this.resuming)) {
-      this.stopped = this.now;
+    if (how === 'stopped') {
+      this.jobStopped();
+      return null;
+    }
+    if (this.resuming === 'named' || (how === 'noJob' && this.resuming === 'current')) {
+      this.stopped ??= this.now;
       this.now = nothingStated();
-      this.resuming = false;
+      this.resuming = null;
       return null;
     }
     return this.programEnded();
   }
 
+  /**
+   * Puts what the job stated aside. With a second job stopped the shell does not tell which one a
+   * later `fg` resumes, so nothing is kept then, nor of a named job that did not show whose it was.
+   */
+  private jobStopped(): void {
+    const { records, turn, hooked } = this.now;
+    const stated = records.size > 0 || turn !== 'none';
+    if (this.stopped !== null || this.resuming === 'named') {
+      this.stopped = null;
+      this.unknownAgent = true;
+    } else if (stated) {
+      this.stopped = this.now;
+    } else if (hooked) {
+      this.unknownAgent = true;
+    }
+    this.now = nothingStated();
+    this.resuming = null;
+  }
+
+  /** The program at the terminal stated something, so a job named by `fg` is an agent: what is still aside may be its own. */
+  private heard(): void {
+    if (this.resuming === 'named') this.stopped = null;
+    this.resuming = null;
+  }
+
   /** The session's process exited: a stopped job is gone too. */
   exited(): Effect {
     this.stopped = null;
+    this.unknownAgent = false;
     return this.programEnded();
   }
 
   private programEnded(): Effect {
     const open = this.now.turn !== 'none';
     this.now = nothingStated();
-    this.resuming = false;
+    this.resuming = null;
     return open ? { set: 'idle' } : null;
   }
 
@@ -214,8 +260,9 @@ export class ProgramStatus {
       records.delete(key);
       app = record.app;
     }
+    // While records are aside, one that finds none tells of an agent too, e.g. at its exit.
+    if (app !== null || this.stopped !== null) this.heard();
     if (app === null) return null;
-    this.resuming = false;
     const after = statedBy(records);
     if (after === before) return null;
     if (before === 'blocked' && this.now.turn === 'question') this.now.turn = 'left';

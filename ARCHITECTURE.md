@@ -268,7 +268,10 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   reach `session wait`). `{settle}` goes to `Model.settleIdle`: `idle` without a message or a
   kept-aside one; `reported` keeps `done` and `error` (the `idle` after a `done`), and `blocked` or
   `working` becomes null (after a question before the first turn). So a program that ends in mid-turn, also killed, leaves `idle`; Ctrl+Z leaves the
-  status, and `fg` sets a stated `working` or `blocked` again.
+  status, and `fg` sets a stated `working` or `blocked` again. The shell does not say which job an
+  `fg` resumes: a line that names one (`fg %1`; `resumesCurrentJob` tells it from a plain `fg`) sets
+  nothing until the job states something, and a second job stopped while an agent's records are
+  aside makes the core forget them, so hooks apply until an agent's next statement.
 - Hooks yield to the stated status: `session.setStatus` with the internal boolean `hook` (anything
   else is `invalid_params`; `status set --hook` sends it) first asks `ProgramStatus.hook`, as a
   hook arrives through a process, later than the terminal's output. While nothing is stated it

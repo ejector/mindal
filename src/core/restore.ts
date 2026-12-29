@@ -285,6 +285,13 @@ export function jobControlLine(line: string, syntax: LineSyntax = 'posix'): 'for
   return first.raw === 'bg' || first.raw === 'jobs' ? 'other' : null;
 }
 
+/** Whether a `foreground` line (`jobControlLine`) resumes the shell's current job, not one it names (`fg %1`, `%vim`, `%-`). */
+export function resumesCurrentJob(line: string, syntax: LineSyntax = 'posix'): boolean {
+  const words = parseLine(line.trim(), syntax).words.map((word) => word.raw);
+  const job = words[0] === 'fg' ? words.slice(1) : words;
+  return job.length === 0 || (job.length === 1 && ['%', '%%', '%+'].includes(job[0]!));
+}
+
 /** Whether a command line joins commands with `&&`, `||`, `;`, `|`, `&` or a newline (outside quotes). */
 export function isChained(line: string, syntax: LineSyntax = 'posix'): boolean {
   return parseLine(line, syntax).chained;

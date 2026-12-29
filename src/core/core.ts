@@ -24,7 +24,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, resumesCurrentJob, withoutAssignments, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { ClaudeSearch } from './claude-search';
 import { agentSessions, attachedSessions } from './claude-attach';
@@ -478,7 +478,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const job = jobControlLine(line, syntax);
     if (job !== null) {
       jobLines.set(id, job);
-      if (job === 'foreground') applyEffect(id, programs.get(id)?.resumed());
+      if (job === 'foreground') applyEffect(id, programs.get(id)?.resumed(resumesCurrentJob(line, syntax) ? 'current' : 'named'));
       return;
     }
     jobLines.delete(id);

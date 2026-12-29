@@ -328,9 +328,12 @@ The sidebar, the badge, the notifications and `mindal session wait` show what an
 | A turn fails | not checked | stays `working` | Codex: `error`; Claude Code: not checked |
 | Codex's auto review (`--approve-for-me`) decides an approval | | a short `blocked` | stays `working` |
 
-A program that ends or is killed in mid-turn leaves the session `idle`; one stopped with Ctrl+Z
-keeps its status. As Claude Code states its status this way, it no longer puts its `✳` or spinner
-at the start of the terminal title, so the title under a session's name starts with its text.
+An agent that states its status and ends or is killed in mid-turn leaves the session `idle`; with
+hooks alone a killed one keeps its last status. An agent stopped with Ctrl+Z keeps its status and
+goes on with it after `fg`; when several programs are stopped in one shell, only the hooks may tell
+its status until it states the next one. As Claude Code states its status this way, it no longer
+puts its `✳` or spinner at the start of the terminal title, so the title under a session's name
+starts with its text.
 
 Limits:
 
