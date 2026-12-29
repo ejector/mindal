@@ -1,0 +1,194 @@
+# Live sessions
+
+## Specification
+
+### Goal
+Programs in Mindal sessions keep running while Mindal is closed, updated or has crashed, on macOS, Linux and Windows.
+
+### Requirements
+- Each session is held by its own background process, `mindal-host` (Rust, libghostty-vt for the screen, a PTY; ConPTY on Windows): it starts the session's program, keeps the screen and up to 10,000 lines of history, and goes on when Mindal is gone. It ends when its program has ended and Mindal has taken the result, or when the session is closed.
+- There is one way of running sessions on all three systems: Mindal starts no session program itself and keeps no terminal of its own for it; the old code for that and `node-pty` are removed. No fallback, no setting. `mindal-host` is part of the installers.
+- Quitting while programs run asks: "Leave Running", "Stop" or "Cancel". Leave keeps every session, Stop does what quitting does today. With only idle shells open there is no question, nothing stays in the background, and those sessions are restored as today.
+- After the next start a session that was left running goes on where it was: screen, history up to 10,000 lines, colours, cursor, modes, input. It gets no `── restarted` line and no command is typed into it.
+- After a crash or a kill of Mindal the programs keep running and the next start connects to them.
+- When a program ended while Mindal was closed, its last output and its exit code are shown after the start.
+- Statuses that agents reported while Mindal was closed show after the start.
+- A new version of Mindal connects to the `mindal-host` processes of the previous version, and an update (also the Windows installer's) works while they run.
+- A crash of one `mindal-host` affects only its session.
+- Closing a session stops its programs, as today.
+- Emoji take the right width in the window and in what `mindal-host` keeps. Flags and keycap emoji are checked first.
+- Everything else the user and the `mindal` CLI see stays unchanged.
+
+### Out of scope
+- Programs surviving a restart of the computer or signing out: those sessions are restored as today.
+- `mindal` commands while the app is closed (other than reports of statuses being kept).
+- A setting that turns this off; a setting for the history size.
+- Intel macOS, Windows on ARM, Linux on ARM: Mindal ships no installers for them.
+
+### Acceptance criteria
+- A counter keeps counting while Mindal is closed; after the start the history has no gaps (macOS, Linux, Windows).
+- vim looks the same after Mindal was closed and started, and takes input (macOS, Linux).
+- After a forced kill of Mindal the programs are alive and the next start connects to them (macOS, Linux, Windows).
+- "Stop" and closing a session leave no processes behind (macOS, Linux, Windows).
+- Mindal connects to a `mindal-host` of another version.
+- The installers of all three systems contain `mindal-host`, and the packaged app runs sessions with it on a machine without Rust and Zig.
+- On Windows an update installs while old `mindal-host` processes run, and they go on.
+- A status set while Mindal was closed, and an exit code from that time, show after the start.
+- All existing tests pass on the three systems (tests of removed code are replaced by tests of what took its place).
+
+### Working limits
+- Work happens in the worktree and branch `live-sessions`. Pushing that branch is allowed; no pull request, no merge, no push to any other branch, no tag or release.
+- Linux and Windows are checked only through GitHub Actions on pushes of that branch.
+- Building Mindal from source may need Rust on all systems and Zig on Linux; installing it needs neither.
+- If Windows cannot be made to work this way, the old way is not kept there: stop and report to the user.
+
+### Facts already checked
+- `host/` on this branch holds the screen module over libghostty-vt 1.1.0 (`src/screen.rs`, `src/ffi.rs`) and the check against xterm.js (`check/`): text, colours and cursor match for git, vim, less, top, bash, vitest and 13,000 log lines. The formatter gives only the active screen, so the normal screen under vim comes from a copy.
+- xterm.js counts an emoji as one cell unless `@xterm/addon-unicode11` is active; libghostty-vt counts two. With the addon they agree, except flags (xterm.js 2 cells, libghostty-vt 4 with its default modes); a keycap emoji loses its U+FE0F. Untried: grapheme mode 2027 in libghostty-vt with `@xterm/addon-unicode-graphemes`, or a width provider of our own in xterm.js.
+- When the window gets lower, xterm.js drops rows below the cursor and libghostty-vt keeps them; libghostty-vt drops history by pages, so its limit needs a margin.
+- Memory of one process with the screen only: 1.2 MB empty, 17-19 MB with 10,000 full lines; giving back the whole screen takes 3-12 ms.
+- Prebuilt libghostty-vt exists for macOS and Windows (windows-gnu), none for Linux (Zig 0.17 builds it): https://release.files.ghostty.org/libghostty-vt/1.1.0/
+- The branch `windows-probe` (`probe/`) shows on macOS and on GitHub's Windows runner that a detached Rust process (portable-pty 0.9.0, interprocess 2.4.11, a named pipe or Unix socket) started by Node or Electron survives the starter's quit and kill, serves a new connection, takes input and Ctrl+C, and leaves nothing after `exit`. It must call `SetConsoleCtrlHandler(NULL, FALSE)` before starting the program, or Ctrl+C is ignored in it, and must answer ConPTY's first cursor query.
+
+## Architecture
+
+### Shape
+One session = one `mindal-host` process, always: a running program, an exited one that is still shown, and a restored exited session (a host started with saved text and no program). The host stays small and dumb, because an old one may live for weeks beside a newer Mindal: it holds the PTY, the screen (libghostty-vt) and the raw facts a reconnecting Mindal needs. What they mean (nonce checks, readiness timers, the input queue, paste and key encoding, restore, statuses) stays in TypeScript in `src/core`, as today.
+
+```
+window (xterm.js) ── bridge ── core (Model, SessionHost) ──socket── mindal-host ── PTY ── program
+                                                          (one per session, detached)
+```
+
+### mindal-host (`host/`, Rust)
+- `screen.rs` (exists, grows): grapheme mode 2027 on by default (also after RIS); outputs `window` (both screens, modes, cursor, program-set colours, unfinished sequence), `history` (normal screen only, no modes, cursor below the last text: what `history/<id>.snap` holds today) and `text` (active screen, wrapped rows joined, trimmed: what `readText` gives).
+- Replies: the host is the only one that answers queries, and answers exactly what xterm.js 6 answers today (DA1, DA2, DSR/CPR, DECRQM, DECRQSS, OSC 4/10/11/12 with program colours over the theme), same bytes. Colours come from the active theme, also while Mindal is closed. Everything else libghostty-vt would answer (kitty keyboard `CSI ? u`, XTVERSION, kitty graphics, size reports) is dropped, and modes xterm.js does not know (2027, 2048…) are answered "not recognized" as today: the window is xterm.js and does not have these features.
+- `osc.rs`: a scanner over the raw output for OSC 0/2, 7, 133, 633; it reports payloads as they are, in stream order with the output. For a later connection it keeps the last title, the last OSC 7 and the 133/633 marks since the last prompt (bounded).
+- Keeps for Mindal: an opaque note (`NOTE`, bounded) that Mindal rewrites on change and gets back in HELLO: the session's shown status and message, its last reported status (what `session wait` answers from), bar, lock, restore line, Claude session id, whether a command runs and its line. It survives a crash of Mindal; the host never reads it.
+- While no client is connected and output arrived, it writes `history/<session id>.snap` every 30 s and at SIGTERM, as Mindal does while it runs, so a restart of the computer restores today's way with recent text.
+- `pty.rs`: portable-pty; ConPTY on Windows, `SetConsoleCtrlHandler(NULL, FALSE)` before the program starts. The host puts `MINDAL_APP_PID=<its own pid>` into the program's environment (the hook guard walks parents up to it).
+- `server.rs`: a Unix socket (folder 0700, socket 0600; a short path in a private folder under `/tmp` when the path is over 100 bytes, as `api-server.ts` does) or a named pipe with a random name open to the user only. A random token from the host file is checked in HELLO. One client; a new one with the token replaces the old. A slow client never slows the program: over 4 MiB of unsent OUTPUT, output for it is dropped and `RESYNC` sent. Only OUTPUT counts and is dropped, never answers, OSC, MODES or EXIT, so a large coloured history always arrives.
+- Start: `mindal-host <folder> <session id>`, detached, with the data folder as its working directory and no inherited file descriptors (an AppImage's mount must not stay busy); the start request (program, args, cwd, env, size, saved text, theme, nonce, run id) comes in on stdin, never on the command line. It writes `<dataDir>/hosts/<session id>.json` (0600, atomic) when it listens and removes it at its end.
+- End: after the program ends it keeps the screen and the exit code until a client sends `END`. Without a client it waits. SIGTERM (sign-out, shutdown) ends it at once.
+
+### Protocol (`host/PROTOCOL.md`, version 1)
+Frame: type u8, length u32 LE, payload. Bytes for output and input, JSON for the rest. All answers travel in order on the one stream, so a screen is exact at its place in the output.
+- To the host: HELLO {protocol, token}, INPUT, RESIZE {cols, rows}, THEME, NOTE, WATCH {on}, SCREEN {id}, HISTORY {id}, TEXT {id}, PRINT {text} (Mindal's own lines, e.g. `[Session exited (code N)]`: fed to the screen and sent out as OUTPUT, in order), SYNC {id} (answered once all output read so far is processed), HANGUP (closes the PTY; how a program is stopped on Windows), END.
+- From the host: HELLO {protocol, version, pid, program pid, cols, rows, exited, kept facts, note, run id, nonce}, OUTPUT (only while watched), OSC, MODES {bracketedPaste, applicationCursor} on change, DIRTY (output arrived since the last HISTORY answer; for history saves only), answers, RESYNC, EXIT {code}, FAILED {reason} when the program cannot be started.
+- Compatibility: unknown frame types and JSON fields are ignored by both sides; a change that needs more raises the number, and Mindal keeps speaking every number since 1.
+
+### Mindal
+- `scripts/build-host.mjs` (part of `npm run build` and of the integration tests' setup): fetches libghostty-vt by a checksum kept in the repository (macOS, Windows prebuilt; Linux built from source with a pinned Zig), runs cargo (PATH, then `~/.cargo/bin`), puts the binary into `out/host/`. Linux links statically (musl), so the binary does not depend on the runner's glibc.
+- `src/core/host-protocol.ts` (frames, types), `host-client.ts` (one connection), `host-files.ts` (the binary copied by content, without extended attributes, to `<dataDir>/host/<hash>/`; host files; removal of unused copies), `session-backend.ts` (the interface that takes `PtyBackend`'s place: `start(spec)`, `find()`, and the real implementation).
+- `session-host.ts`: `HostedSession` drops the headless terminal; it keeps a synchronous mirror (state, size, modes, marks, exit) fed by host events; reads (`readText`, `window`, `history`) become async. WATCH is on from the start until the session is ready and its prompt has settled, so the readiness timers see every piece of output; after that only while the window shows it. The exit line and the failed-start line are PRINTed, also for a program that ended while Mindal was closed; the note records that, so none is printed twice. Input, resize and typed lines stay ordered on the one socket, so `cancelled()` works as today. The POSIX kill (process tree over `ps`, SIGHUP, grace, SIGKILL) stays in TypeScript and works from the program's pid; Windows sends HANGUP; both end with END, and the host itself is killed when it does not answer.
+- `bridge.ts`: a snapshot is a SCREEN answer; decoding continues from its last bytes; the window's flow control stays as it is.
+- Removed: `node-pty`, `NodePtyBackend`, the headless terminal in `src/core`, `spawn-helper` steps, node-pty packing. `@xterm/headless` stays a dev dependency for tests.
+- Widths: `src/core/char-width.ts`, a width provider for xterm.js that follows libghostty-vt's grapheme mode, used by the window; checked against the library.
+
+### Start, stop, reconnect
+- Start: for each saved session, a live host (its file, a connection, the token) → adopt it: its facts, note, size, exit; no separator, no typed lines, nothing pruned. No live host → today's restore. A host without a saved session: marked closing → stopped; otherwise it becomes a session in the first workspace (a lost `state.json` must not kill programs).
+- Run ids: each host gets its own at its start and keeps it over reconnects; a report is checked against the run id of its session's present host, so an adopted session keeps reporting and a report of the session's earlier program is still dropped.
+- A program runs when the close question's rule says so (`runningPrograms`); where the marks and `ps` cannot tell (cmd.exe, a shell without the integration on Windows), a shell with child processes counts as running. For the quit question a shell with a live background or stopped job (`./build.sh &`, a suspended vim) counts as running too; the close question stays as it is.
+- Quit: programs running → question with Leave Running (default), Stop, Cancel; none → stop everything without asking. Leave: save snapshots and state, end hosts whose program has ended, disconnect. Stop: today's shutdown. SIGTERM, SIGINT, SIGHUP to Mindal: leave. The system's shutdown or sign-out: today's shutdown. `MINDAL_TEST_AUTO_CONFIRM=1` answers Stop.
+- A failed start of the core disconnects and stops only hosts it started itself.
+- A host that dies while Mindal runs: its session becomes exited, leftover processes of its program are stopped, and a new host shows its last saved history with a line saying that the session's process ended unexpectedly.
+- A session whose host cannot start or be reached (missing or blocked binary, folder not writable) is exited and answers its reads from plain text: its saved history and a line with the reason, never saved over `history/<id>.snap`.
+- Reports while Mindal is closed: for `status` and `bar`, the shim first runs `mindal-host keep` from the data folder, on every system. When Mindal answers on its socket, `keep` leaves stdin unread and the shim goes on to the CLI as today. When Mindal is closed and the session's host lives, `keep` adds the call to `<dataDir>/hosts/<id>.reports` (arguments, stdin, the `MINDAL_*`/Claude/Codex variables the report uses, the parent processes the hook guard walks; statuses in order, bounded; only the last bar) and exits 0. The app's executable is never started for it, so nothing is lost while an update replaces the app or an AppImage's mount is gone, and no installer meets a file in use. Without a live host: exit 4 as today.
+- The start replays the kept reports through the CLI's own logic and the same operations, without notifications: a session's kept reports always before any live report of that session, and the file is read once more after the API accepts calls, so a report written in between is neither lost nor applied late over a newer one.
+
+### Packaging
+`extraResources` puts `mindal-host` into the app; it always runs from its copy in the data folder, so an installer never meets a running file, and an AppImage's mount may go away. The Windows installer closes only the app's own processes.
+
+### Tests
+- `cargo test` for the screen, the scanner, the frames; `tests/integration/host*.test.ts` drive the real binary from Node on the three systems.
+- One shared fake of `session-backend.ts` for the unit tests (`tests/fake-backend.ts`, over `@xterm/headless`) replaces their own copies of a fake `PtyBackend`.
+- Every helper that starts Mindal stops the hosts of its data folder at the end; a check fails a run that leaves one.
+
+### Decision reversed
+Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no longer holds; that document gets a line pointing here.
+
+### Project's user
+`PROJECT_USER`: a developer who runs AI agents (mostly Claude Code) and ordinary programs in the Mindal desktop terminal on macOS, Linux or Windows; the agents in its sessions use the `mindal` CLI
+`USER_FACING`: yes
+
+## Tasks
+
+### Task 1: Build the host on the three systems
+- [ ] `scripts/build-host.mjs`: fetch libghostty-vt 1.1.0 by checksums kept in the repository (replaces `host/fetch-ghostty.sh`), build it from source with a pinned Zig on Linux, run cargo, put the binary into `out/host/`; `npm run build` runs it; clear errors when Rust or Zig is missing
+- [ ] `host/build.rs` links on macOS arm64, Windows x64 and Linux x64 (static, musl); the crate has `cargo test` with the existing screen module covered (history, normal screen under the alternate one, a cut inside a sequence)
+- [ ] The Linux binary starts in an Ubuntu 22.04 and a Debian 12 container
+- [ ] `ci.yml`: Rust, Zig on Linux, caches, `cargo test`; runs on pushes of `live-sessions` until the last task; push and see the host build and its tests green on all three systems (stop and report if Windows cannot link the library)
+
+### Task 2: The host's screen gives what Mindal needs
+- [ ] Grapheme mode by default; `window`, `history` and `text` outputs; program-set colours in `window`
+- [ ] Replies equal to xterm.js 6 for every query it answers (theme colours included), nothing for the others; a test compares both over a list of queries
+- [ ] The OSC scanner with kept facts, split sequences and both terminators
+- [ ] `host/check/` becomes a repeatable test over small committed recordings without personal data; the listed differences (resize, wrap marks) are the only ones
+
+### Task 3: Emoji widths in the window (user-facing)
+- [ ] `src/core/char-width.ts` follows libghostty-vt's grapheme mode; registered in the window's terminals and, until Task 6, in the core's headless terminal
+- [ ] A test compares it with the library over all single code points and the emoji sequences (flags, keycaps, skin tones, families)
+- [ ] E2E: a line with emoji and a bar at its end shows the bar in the right column
+
+### Task 4: The mindal-host process
+- [ ] `host/PROTOCOL.md` and the frames; server with token, one client, bounded queue, RESYNC
+- [ ] PTY with program, args, cwd, env, size, `MINDAL_APP_PID`; exit code; PRINT and FAILED; a host without a program that shows saved text; host file; NOTE; history written while no client is connected
+- [ ] Integration tests in Node on the three systems: input, Ctrl+C, resize, screen exact at its place in the output, exit while nobody is connected, reconnect, a coloured history larger than the output limit, a client that stops reading, wrong token, the starter killed, nothing left after END
+- [ ] Before anything old is removed: on GitHub's Windows a throwaway NSIS installer run from `release.yml` (which gets a push trigger for `live-sessions`; publishing stays limited to tags) replaces an installed app while a host runs from the data folder, and the host goes on (stop and report if this cannot work)
+
+### Task 5: Mindal's side of the protocol
+- [ ] `host-protocol.ts`, `host-client.ts`, `host-files.ts`, `session-backend.ts` with its real implementation: start, find, adopt, stop, the copied binary, stale files, a host that does not answer
+- [ ] Protocol compatibility: tests with a host that announces another version, a higher protocol number, unknown frames and fields; recorded version 1 frames kept as a fixture
+- [ ] `tests/fake-backend.ts`
+
+### Task 6: Sessions run in mindal-host
+- [ ] `session-host.ts` over `session-backend.ts`, with the mirror and async reads; `core.ts`, `bridge.ts`, `run-core.ts` follow; ordering rules kept (command text before command start, command end before line end, all before exit; events before a later answer)
+- [ ] A session without a host (binary missing, folder not writable) shows its saved history and the reason; `session write` right after `session new` works in a session that is not shown
+- [ ] The kill path over the program's pid; Windows through HANGUP; closing and "Stop" leave no process
+- [ ] `node-pty`, `NodePtyBackend`, the core's headless terminal and everything that mentions them are removed; unit tests use the shared fake, integration tests the real host
+- [ ] The packaged app gets `mindal-host` (`extraResources`), node-pty leaves `electron-builder.yml`, `release.yml` gets Rust and Zig; `test:packaged` green on the three systems
+- [ ] Test helpers stop the hosts they started and fail on leftovers; unit, integration and E2E green on the three systems; `npm run perf` compared with main
+
+### Task 7: Sessions go on after Mindal is gone (user-facing)
+- [ ] Adoption at start: screen, title, folder, running command, exit code, and from the note the shown and the reported status, message, bar, lock, restore line and Claude id; the exit line printed once; no separator, no retyped lines, no pruning; hosts without a session; splits, bar and statuses of adopted sessions kept
+- [ ] `session wait --status done` returns at once after a restart when `done` was reported and the session opened before it
+- [ ] Run ids per session; hooks and `bar report` of an adopted session are accepted
+- [ ] macOS folder permissions: read a file in `~/Documents` from a session left running, as far as it can be tried without the user; otherwise it goes to the report as a check by hand
+- [ ] A dead host affects only its session; a failed core start stops no adopted host; SIGTERM leaves, the system's shutdown stops
+- [ ] E2E on the three systems: a counter without gaps after a kill of the app; vim (macOS, Linux) looks the same and takes input; an exit code from the time without Mindal
+
+### Task 8: The quit question (user-facing)
+- [ ] When a program counts as running (the close question's rule, child processes where it cannot tell, background and stopped jobs)
+- [ ] Leave Running, Stop, Cancel with the running programs' names; no question with idle shells only; texts in `lifecycle.ts`; the tray, the menu and Cmd+Q
+- [ ] Leave and Stop end to end on the three systems; Stop leaves no process; restored sessions after Stop as today
+
+### Task 9: Statuses reported while Mindal is closed (user-facing)
+- [ ] `mindal-host keep` and the shims (sh, cmd) for `status` and `bar`; bounded; exit codes; the time it adds to a report while Mindal runs is measured
+- [ ] The start replays them without notifications, always before a live report of the same session; a test fires hooks during the start
+- [ ] Tests with the real hook commands of Claude Code and Codex, background Claude sessions included
+
+### Task 10: Installers and updates
+- [ ] The packaged smoke test runs a session without Rust and Zig on PATH, closes the app, starts it again and finds the session, on the three systems; the copy in the data folder carries no quarantine attribute
+- [ ] Ubuntu: the built `.AppImage` itself: a counter, Leave Running, a status through the shim, a new start, both are there
+- [ ] Windows: the real installer runs over the installed app while hosts run and a session calls `mindal status set` in a loop; the installation succeeds, the programs go on, the last status shows after the start
+- [ ] Unused copies of old hosts are removed
+
+### Task 11: Documents and the last check
+- [ ] README (quitting, restarting, updating with Leave Running, building from source), the design document's line about the reversed decision, ARCHITECTURE.md, AGENTS.md (layout, isolation rules, host teardown, commands), the skill text: exit code 4 or a broken-off wait means that Mindal is closed and helpers may still run; start no replacements, try again later with the same IDs, tell the user if it stays closed; how a session that went on differs from a restored one (the `── restarted` line)
+- [ ] The push triggers for `live-sessions` removed from `ci.yml` and `release.yml` after a last green run on the three systems; leftovers of the check removed from the worktree
+
+## Decisions
+
+- The host stays small and keeps raw facts; their meaning stays in TypeScript. Proposed by: main session. Why: an old host may live beside a newer Mindal, so little in it should need changing.
+- Every session has a host, also an exited or restored one. Proposed by: main session. Why: one way for every screen; an empty one takes about 1 MB.
+- Grapheme mode in libghostty-vt and an own width provider in xterm.js. Proposed by: main session. Why: measured: flags, keycaps and families get 2 cells and keep their characters; the ready-made addons give other widths.
+- Reported and shown status, bar, lock and restore line live in a note the host keeps. Proposed by: architect, user agent. Why: they are not saved today and would be lost by a restart or a crash.
+- The host answers only what xterm.js answers today, with the theme's colours. Proposed by: architect. Why: libghostty-vt promises programs a kitty keyboard and graphics that the window does not have.
+- The host writes the history file while Mindal is closed. Proposed by: architect. Why: otherwise a restart of the computer loses what was printed meanwhile.
+- PRINT, FAILED, and answers outside the output limit are in protocol version 1. Proposed by: architect. Why: Mindal's own lines need a way to the screen, and a large history must not loop through RESYNC.
+- Reports made while Mindal is closed go through `mindal-host keep` on every system. Proposed by: user agent. Why: the app's executable is missing or locked during an update and in a closed AppImage; one way instead of two.
+- For the quit question a background or stopped job counts as running; the close question is unchanged. Proposed by: user agent. Why: today quitting asks in that case, so silence would lose programs.
+- SIGTERM, SIGINT and SIGHUP to Mindal leave the programs running; the system's shutdown or sign-out stops them as today. Proposed by: architect. Why: a killed Mindal must not take programs with it.
+- A host whose session is unknown comes back as a session, unless it was marked closing. Proposed by: architect. Why: a lost or late `state.json` must not kill programs.
+- CI and the release workflow run on pushes of `live-sessions` until the last task; publishing stays limited to tags. Proposed by: architect. Why: Linux, Windows and the installers can be checked only there.
+- Not done: uninstalling Mindal does not stop programs that were left running, and they cannot be stopped without starting Mindal. Proposed by: user agent. Why: beyond the task.
