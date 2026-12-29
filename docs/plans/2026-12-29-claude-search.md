@@ -1,0 +1,168 @@
+# Search in Claude conversations
+
+## Specification
+
+### Goal
+A person who remembers what was said, not what the session was called, types a few words in Mindal and opens the Claude Code conversation where they were said, whatever project it belongs to.
+
+### Requirements
+**What is searched**
+- The conversations of every project: `<Claude config folder>/projects/<folder>/<uuid>.jsonl`. Files deeper than that (subagent transcripts, which `claude --resume` cannot open) are left out.
+- What the user wrote: prompts, prompts typed while Claude was working (`queued_command` attachments of the user), the arguments of slash commands, `!` commands. What Claude wrote: its text answers.
+- Not searched: titles, tool input and output, thinking, texts nobody in the conversation wrote (meta entries, task notifications, messages of other agents, command output, system reminders, API error messages) and compaction summaries (they repeat the conversation).
+
+**Words**
+- Several words: a conversation matches when all of them occur in what was said in it, in any order. A word matches inside a longer word too (a word's stem finds its forms). `"…"` finds an exact phrase; spaces in it match any whitespace, line breaks included.
+- Upper and lower case are the same, in Cyrillic too; `е` and `ё` are the same. Special characters are plain text.
+
+**Results**
+- One row per conversation: its title (as in the `Claude Sessions` submenu; without one, the beginning of the first searched text in it), project folder, age, and a piece of the text around the match with the found words marked, and who said it (You or Claude). The piece comes from the message with the most of the words, the newest of those.
+- Conversations with all the words in one message come first, then those with the words in different messages; each group newest first. At most 200 rows are shown; the status line gives the full count.
+- The newest conversations are read first and rows appear as they are found. Once the user has moved to a row, the active row stays on that conversation wherever it moves in the list; until then the first row is active. While files are still being read, the status line says so. Typing on replaces the search under way: the old rows are dimmed at once and cannot be opened, and about 100 ms later at the latest the new query's rows (or none yet) replace them. Late results of an older query are ignored.
+- A message added to a running conversation is found by the next search.
+- With no words typed, a short hint that says what is searched (what you and Claude wrote, in every project); with nothing found, `No conversations found`.
+
+**The window**
+- `Search Claude Conversations…` in the Edit menu, Cmd+Shift+F on macOS, Ctrl+Shift+F on Windows and Linux (VS Code's Find in Files), from a terminal, the sidebar and a viewer.
+- A field at the top centre of the window with the list below it. Up/Down (wrapping), Page Up/Down move the active row, Enter or a click opens it, Escape or a press outside closes. Closed without opening anything, the keyboard goes back to where it was. While it is open nothing typed reaches a terminal, also when an agent selects or creates a session. Close Session (Cmd+W / Ctrl+Shift+W) closes the search and no session.
+- Opened again, it holds the last words, selected, and their results are searched anew.
+- Reloading the window ends the search.
+
+**Opening a conversation**
+- Opening closes the search, selects the session and gives its terminal the keyboard.
+- Already open in a Mindal session that still runs it: Mindal switches there (the submenu's rule, background conversations included). As for the submenu, Mindal knows this only for a session whose Claude reports to it (`mindal setup claude`) or was started by a line naming the conversation; the documentation says so.
+- Otherwise a new session in the conversation's own folder runs `claude --resume <id>` (`claude attach <job>` for a running background conversation). It opens in the workspace whose folder is the conversation's folder or its closest parent; without one, in the selected workspace; with no workspace at all, in a new one named after the folder.
+- The conversation's own folder is the one its file is kept under, not the last folder Claude moved to. When it no longer exists (a removed git worktree), the row says `folder deleted` and the session starts in the workspace's folder: Claude Code finds a conversation by its id from any folder.
+- When the conversation is gone, an error message shows and the search stays open.
+
+**Limits**
+- Claude's files are only read. Nothing is written to disk (no index) or sent anywhere; queries and texts are never logged.
+- Main stays responsive while searching: terminals keep printing and taking keys.
+
+### Out of scope
+- A CLI command: the `Claude Sessions` submenu has none either, and an agent can search the files itself.
+- Conversations inside WSL when Claude's config folder is there, as in the submenu.
+- Reading a conversation inside Mindal; search in session names or terminal output.
+
+### Acceptance criteria
+1. Unit: over generated files in two project folders, words said by the user or Claude are found, and words that occur only in a tool result, thinking, a meta entry, a task notification, a compaction summary, a title or a subagent file are not. A queued prompt and slash command arguments are found; a conversation started with a slash command has a title.
+2. Unit: several words, a phrase over a line break, letter case and `е`/`ё` in Cyrillic, characters special in a regular expression, the order of the two groups, the marks and the text piece, the 200-row limit; the active row stays on its conversation while rows arrive above it.
+3. Unit: an appended message is found by the next search, reading only the new bytes; a newer search stops the older one and the older one reports nothing more.
+4. Unit: the conversation's folder is the one its file is kept under when Claude changed folders; the workspace choice (same folder, closest parent, selected, none).
+5. E2E: the shortcut opens the search from a terminal; typing finds conversations of two projects with title, folder, age and marked text; Down and Enter resume one with `claude --resume <id>` (a fake `claude`) in its folder; the new session is selected and its terminal has the keyboard; the old terminal got none of the typed text; Escape gives the keyboard back to the terminal.
+6. E2E: a conversation already open in a session is switched to, with no second `claude` started. Unit: a background conversation opens with `claude attach`.
+7. E2E: a conversation whose folder was removed says `folder deleted` and is resumed in the workspace's folder.
+8. Measured on generated data (240 files, about 0.9 GB): the first rows (within a second), the whole first search and a later one, and main's longest event-loop delay meanwhile, which stays under 50 ms. The numbers are in the plan's Decisions.
+9. After the E2E runs, Claude's files in the temp config folder are byte for byte the same.
+10. `npm run typecheck`, `npm test` and `npm run test:e2e` pass; the screenshots of the search look right; the documentation describes it.
+
+## Architecture
+
+### Project's user
+A person who runs Claude Code agents in the Mindal desktop app (macOS, Linux, Windows), works in many project folders, and remembers what was said in a conversation rather than what the session was called. User-facing: yes.
+
+### Overview
+The search runs in main, over async reads in short slices, with the conversations' text kept in memory while the search is in use. The page asks with one request per query and gets the growing result list as messages. New logic lives in new modules; the shared files get small hooks.
+
+```
+page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ bridge.ts ──▶ core.searchClaude ──▶ claude-search.ts (files, text)
+      claude-search-model.ts ◀── CLAUDE_SEARCH_CHANNEL {search, …} ◀──                                  └▶ claude-search-query.ts (words, piece)
+      Enter ── app.openClaude {claude, workspace} ──▶ bridge.ts (openClaudes, workspace choice, new session, typeCommand)
+```
+
+### Core (host-free)
+**`src/core/claude-sessions.ts`** (local refactor, behaviour unchanged): the read of a file that only grew (`readEntry`: inode, size, tail check, `readLines`, scanner snapshot) becomes reusable for another scanner, e.g. `readSessionFile(file, old, makeScanner)` over a small `LineScanner<State>` interface (`feed`, `snapshot`). `SessionScanner`, `FileInfo` and the title rule (`title ?? lastPrompt ?? firstPrompt`, activity time capped by mtime) are exported. The submenu's listing keeps its cache, limits and tests.
+
+**`src/core/claude-search-query.ts`** (no Node APIs, pure)
+- `parseSearch(text): SearchTerm[]`: words split at whitespace, `"…"` one phrase (an unclosed quote runs to the end), NFC, duplicates dropped; each a `RegExp` with flags `giu`: characters escaped, `е`/`ё` as `[её]`, whitespace in a phrase as `\s+`. Empty text gives no terms.
+- `matchConversation(messages, terms): {together: boolean, message, snippet: {text, marks: [start, end][]}} | null`: null unless every term occurs in some message; `together` when one message has all of them. The message shown is the newest one with all the terms, else the newest one with the most terms. The piece is about 200 characters around the closest group of matches, whitespace collapsed, cut at word boundaries with `…`, never inside a surrogate pair; `marks` are offsets into it.
+
+**`src/core/claude-search.ts`** (plain Node)
+- `saidIn(entry): {who: 'user' | 'claude', text} | null`, pure, the rules of what counts:
+  - `type: "user"`, not `isMeta`, `isSidechain`, `isCompactSummary`, no `origin` or `origin.kind === "human"`, content a string or text blocks (none when a block is a `tool_result`; blocks starting with `<system-reminder>` dropped). A text starting with `<command-name>`/`<command-message>` gives its name and `<command-args>`; `<bash-input>` its inner text; other Claude Code wrappers (`<local-command-…>`, `<bash-stdout>`, `<bash-stderr>`, `<task-notification>`, `<system-reminder>`) nothing. Any other `<…>` text (a user's own HTML) counts as typed; `<pasted_content …>` tags are dropped, their text kept.
+  - `type: "attachment"` with `attachment.type "queued_command"`, `commandMode "prompt"`, not `isMeta`, `origin` absent or human: `prompt` (a string or text blocks).
+  - `type: "assistant"`, not `isSidechain`, not `isApiErrorMessage`: its text blocks.
+- `ConversationScanner` (a `LineScanner`): wraps `SessionScanner` (title, activity), collects the messages (NFC), a title from the first of them when `SessionScanner` gives none, and the folder: the last `cwd` that encodes to the name of the folder holding the file (by prefix for names over 200 characters), else the first `cwd`, else null. A cheap text check before `JSON.parse`, as `SessionScanner.feed` does: tool results and service entries are not parsed.
+- `class ClaudeSearch { constructor(configDir: () => Promise<string>, options) }`
+  - `search(query, onUpdate, signal): Promise<void>`: lists `projects/*/<uuid>.jsonl` (stat), newest mtime first; for each file takes its text from memory or reads it (a grown file from its old end; one shared read per file), matches it, and calls `onUpdate({rows, found, read, total, done})`: at once for the first rows, 100 ms after the start at the latest (with no rows when none are found yet), then at most every 100 ms, and at the end. Checks `signal` between files and between read slices of its own loop, and gives the event loop a turn (`setImmediate`) after 8 ms of matching. An aborted search calls `onUpdate` no more. Unreadable files and folders are skipped.
+  - Rows: together first, then newest activity first (ties by id), 200 kept; `found` counts all. A conversation is counted once per id (the newest file wins).
+  - `folderOf(id): Promise<{cwd: string | null} | null>`: the conversation's folder, from memory or its file; null when there is no such file.
+  - The text is dropped `releaseMs` (5 minutes) after the last search or `folderOf` (an unref'ed timer) and when a file is gone.
+- No text or query in an error or a log line.
+
+**`src/core/types.ts`**: `ClaudeSearchRow {id, title, folder: string | null, deleted: boolean, mtime, who, snippet, marks}` (`folder` as shown: `~` for the home folder; `deleted`: the folder does not exist, checked for the rows sent) and `ClaudeSearchUpdate {rows, found, read, total, done}`.
+
+**`src/core/core.ts`**: `searchClaude(query, onUpdate, signal)` and `claudeFolder(id)` next to `claudeSessions`, over one lazily made `ClaudeSearch(resolveClaudeConfigDir)`; shutdown releases it. Not in `dispatch`: the agent API does not change.
+
+### Main
+**`src/main/claude-workspace.ts`** (no Electron): `workspaceFor(folder, workspaces, selected): WorkspaceId | null`: the workspace whose folder equals or is the closest parent of `folder` (the selected one, then the first, on a tie), else `selected`, else null. Compared by path parts with the OS's rules (Windows ignores case); the caller passes real paths.
+
+**`src/main/bridge.ts`**
+- `app.searchClaude {search: number, query: string}`: aborts the window's search under way and starts this one; its updates go out through the option `sendClaudeSearch({search, ...update})`; answers at once. An empty query only aborts. `reset()` and `dispose()` abort. A failure is sent as `{search, failed: true}`.
+- `app.openClaude {claude, workspace: id | null}` → `{session}`: checks the id (UUID); `openClaudes([id])` → the open session; else `core.claudeFolder(id)` (`not_found`: `This conversation no longer exists`); the workspace by `workspaceFor` (none: `createWorkspace` as New Workspace names it); a new session there with the conversation's folder as `cwd`, or the workspace's own when that folder is missing or unknown; then `typeCommand` with `claude --resume <id>` or `claude attach <job>`. The command text is shared with `resumeClaude` by a small private method.
+
+**`src/preload/messages.ts`, `index.ts`, `api.d.ts`**: `CLAUDE_SEARCH_CHANNEL`, `ClaudeSearchMessage`, `onClaudeSearch`. **`src/main/ipc.ts`**: `sendClaudeSearch` to the window's contents.
+
+**`src/preload/commands.ts`**: `claude.search`, `Search Claude Conversations…`, `Cmd+Shift+F` / `Ctrl+Shift+F` (works in a viewer's frame through the shared matcher). **`src/main/menu.ts`**: the item at the end of Edit, after a separator.
+
+### Renderer
+**`src/renderer/claude-search-model.ts`** (no DOM): the query, the search number, the rows, the active row and the status text. `type(query)` gives the next search number; `receive(message)` ignores any other number. The old rows stay, marked stale (dimmed, not openable), until the first update of the new query, so the list does not flicker. The active row follows its conversation's id while rows arrive; until the user moves it, it stays on the first row. Status: hint, `Searching… 120 of 240`, `3 conversations`, `Showing 200 of 345 conversations`, `No conversations found`, `No Claude conversations on this computer`, `Searching failed`.
+
+**`src/renderer/claude-search-view.ts`** (DOM): `ClaudeSearchView` with `open()`, `close(focus)`, `isOpen`, `receive()`. A panel fixed under the title bar, centred, about 640 px wide and no wider than the window, `role="dialog"`; an input (`role="combobox"`, `aria-activedescendant`) that keeps the focus, a `listbox` of two-line rows (title, folder and age; `You:`/`Claude:` and the piece with `<mark>`s, set with `textContent` only) and a status line. The query is sent 80 ms after the last key. Keys handled in the field: Up, Down, Page Up, Page Down, Enter, Escape (not during IME composition). Mouse: hover does not change the active row, a click opens. Escape gives the focus back to the element that had it; when that element does not take it (gone, or in a pane hidden meanwhile), the terminal gets it. A press outside closes and leaves the focus where the press put it; when the press gave it to nothing (the title bar), it goes back as after Escape (as `popup-menu.ts` does); the focus going elsewhere in the page closes the panel; the window losing the focus does not. Opening is refused while another open request is under way (a second Enter).
+- `ago()` from `context-menu.ts` for the age.
+
+**`src/renderer/main.ts`**: makes the view; `claude.search` opens it (or selects its text when open); `session.close` closes it first; `state.onChange`'s `terminals.focus()` is skipped while it is open; the open answer goes through the existing `openClaude` path (`whenKnown`, `selectSession`), which closes the panel first, keeps it open on an error and shows the message; `mindalDebug.claudeSearch` for the tests. **`src/renderer/styles.css`**: a block of its own at the end.
+
+### Tests
+- Unit: `claude-search-query.test.ts`, `claude-search.test.ts` (generated files in a temp folder; bytes read through the existing counter), `claude-workspace.test.ts`, `claude-search-model.test.ts`, cases in `bridge-claude.test.ts` (search messages and numbers, abort, open/resume/attach/deleted folder/no workspace), `menu.test.ts`, `shortcuts.test.ts`.
+- E2E: `tests/e2e/claude-search.spec.ts` with a temp `CLAUDE_CONFIG_DIR`, generated conversations and a fake `claude` that prints its arguments and folder (skipped on Windows where it needs POSIX). Hashes of the prepared files before and after.
+- Measurement: `scripts` are not added; the generator and the measurement run from the scratchpad against the built core module, the numbers go to `## Decisions`.
+
+### Likely conflicts with the other branches and `main`
+`src/renderer/main.ts` (focus and `runCommand`), `src/main/bridge.ts` (method switch, header comment), `src/preload/{commands,messages,index}.ts`, `src/main/menu.ts`, `styles.css`, and the lists in `AGENTS.md`, `ARCHITECTURE.md`, `README.md`. `main` holds the viewer's keyboard fix (848a75a, `KeyboardHold`), which this branch does not contain: it takes the keyboard only while the viewer's frame is the page's active element, and an open search field is that element instead, so the two should not fight; so opening must make the field the active element at once; opening the search from a viewer is to be tried again after the merge.
+
+## Tasks
+
+### Task 1: Find words in conversations' text
+- [ ] `src/core/claude-search-query.ts`: `parseSearch` and `matchConversation` as the architecture describes
+- [ ] `tests/unit/claude-search-query.test.ts`: several words, order, a word's stem, a phrase over a line break, an unclosed quote, letter case and `е`/`ё` in Cyrillic, decomposed characters (NFD), characters special in a regular expression, `together`, the newest message chosen, marks' offsets, the piece's length, word cuts and surrogate pairs
+
+### Task 2: Read the conversations of all projects
+- [ ] `src/core/claude-sessions.ts`: the grown-file read reusable with another line scanner; its own tests pass unchanged
+- [ ] `src/core/claude-search.ts`: `saidIn`, `ConversationScanner`, `ClaudeSearch` (`search`, `folderOf`, the release of the text); the row types in `src/core/types.ts`
+- [ ] `src/core/core.ts`: `searchClaude`, `claudeFolder`, the release at shutdown
+- [ ] `tests/unit/claude-search.test.ts` over generated files: acceptance criteria 1, 2 (groups, 200 rows), 3 and the folder part of 4; a deleted folder; a missing config folder; an unreadable or half-written file; an update without rows after 100 ms when nothing is found yet; the text released and read again; a file is read once for two searches at the same time; no query or text in anything logged
+- [ ] Measure on generated data (the scratchpad's generator `/private/tmp/claude-501/s/238599488602/scratchpad/gen.mjs`, folder `gen` beside it): the first rows for a word of recent conversations (within a second), the whole first search and a later one, the longest event-loop delay, heap; a run takes about a minute at most. Record the numbers in `## Decisions`; the longest delay stays under 50 ms
+
+### Task 3: Main's side: search messages and opening
+- [ ] `src/main/claude-workspace.ts` with `tests/unit/claude-workspace.test.ts` (same folder, closest parent, a sibling with the same prefix, ties, selected, none, Windows paths)
+- [ ] `src/main/bridge.ts`: `app.searchClaude`, `app.openClaude`, aborts on reset and dispose; `src/main/ipc.ts`; `CLAUDE_SEARCH_CHANNEL`, `ClaudeSearchMessage`, `onClaudeSearch` in `src/preload/`
+- [ ] Cases in `tests/unit/bridge-claude.test.ts`: updates carry their search number, a new search ends the old one, an empty query, a failure, open already, resumed in the conversation's folder and the right workspace, attached when in the background, deleted folder, conversation gone, no workspace
+
+### Task 4: The search window (user-facing)
+- [ ] `claude.search` in `src/preload/commands.ts` and the Edit menu, with cases in `shortcuts.test.ts` and `menu.test.ts`
+- [ ] `src/renderer/claude-search-model.ts` with `tests/unit/claude-search-model.test.ts`: numbers, the active row kept by id, stale rows of an older query not opened and gone with the first update of the new one, also when it has no rows, wrapping and pages, every status text
+- [ ] `src/renderer/claude-search-view.ts`, its styles and its wiring in `src/renderer/main.ts` (focus rules, Close Session, `mindalDebug.claudeSearch`)
+- [ ] `tests/e2e/claude-search.spec.ts`: acceptance criteria 5, 6, 7 and 9; opened from a viewer's frame and from the sidebar; an agent's `session new` and `session select` while it is open leave the keyboard in the field; Close Session closes only the search; the keyboard after a press on the title bar and after Escape when an agent selected another session meanwhile; the last words on opening again; screenshots of the results, the empty state and nothing found
+- [ ] Look at the screenshots and fix what looks wrong
+
+### Task 5: Documentation
+- [ ] `README.md`: the search (what it covers and what not, `mindal setup claude` for knowing an open conversation, a deleted folder) and the shortcut in the table
+- [ ] `ARCHITECTURE.md`: the components, `app.searchClaude`, `app.openClaude`, the channel, the memory and slices, focus rules, tests
+- [ ] `AGENTS.md`: the plan in the list, the new files in the source layout, the notes on the new tests
+- [ ] The design doc's shortcut table (`docs/plans/2026-12-07-mindal-design.md`), if it lists later shortcuts too
+- [ ] `npm run typecheck`, `npm test` and `npm run test:e2e` pass
+
+## Decisions
+- No index on disk and no separate thread: main reads the files in async slices and keeps the extracted text in memory while the search is in use. Why: measured on generated data (240 files, 907 MB, warm file cache, Node 25), a full read takes 0.2 s with a byte filter and 0.7–0.8 s over whole lines as strings, with an event-loop delay of 6 ms at most; a query over the extracted text takes 2–6 ms, so reading the files again for every typed letter would be a hundred times slower. A real history of the same size (counts only) gave 0.8 s and 43 MB of heap for 21 million characters. An index on disk would be a second copy of private conversations, and a thread needs a bundle of its own that loads from `app.asar` on every OS.
+- Subagent transcripts are left out. Why: `claude --resume` cannot open them; they are about 1,680 of 1,920 files and 60 % of the bytes.
+- Tool input and output, thinking, meta entries, notifications, messages of other agents and compaction summaries are left out. Why: nobody in the conversation wrote them, and they would bury what was said.
+- Prompts queued while Claude worked and slash command arguments are searched. Why: the user typed them, and most queued prompts are stored nowhere else.
+- All words must occur in the conversation, not necessarily in one message; conversations with all of them in one message come first, each group newest first. Why: remembered scraps may come from different messages, while a long conversation holds almost any two common words.
+- Words match inside longer words. Why: Russian and other inflected words are remembered in another form.
+- Cmd+Shift+F / Ctrl+Shift+F and an item in Edit. Why: like VS Code's Find in Files; Cmd+F / Ctrl+F stays free for the viewer's search.
+- A resumed conversation opens in the workspace of its folder or the closest parent folder, else the selected one. Why: a git worktree under a project belongs to that project's workspace.
+- A conversation whose folder is gone is resumed in the workspace's folder. Why: Claude Code 2.1.358 finds a conversation by its id from any folder, in `-p` and interactive mode (checked with a temp config); about a fifth of the conversations of a history with many worktrees are of this kind.
+- Not done: a CLI command for the search. Why: the `Claude Sessions` submenu has none either, and the agent API stays unchanged.
+- Not done: conversations kept inside WSL. Why: Mindal reads the Claude config folder of its own system only, as for the submenu.
+- Not done: saying in the row of a deleted folder where the session will start. Why: beyond the task.
