@@ -1,6 +1,7 @@
 // The renderer's DOM-free parts: the window's state and selection (`AppState`), the ordering
 // of output around snapshots (`OutputGate`) and the navigation rules (`navigation.ts`).
 import { describe, expect, it, vi } from 'vitest';
+import { Model } from '../../src/core/model';
 import type { EventMessage, Session, Split, Workspace } from '../../src/core/protocol';
 import { needsAttention, nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from '../../src/renderer/navigation';
 import { OutputGate, type OutputBatch } from '../../src/renderer/output-gate';
@@ -297,6 +298,101 @@ describe('AppState splits', () => {
     state.apply({ event: 'workspace.closed', data: withSplit().workspace('ws_a')! });
     expect(state.selected).toBe('s_5');
     expect(state.selectedWorkspace).toBe('ws_b');
+  });
+});
+
+describe('AppState after a close with helpers', () => {
+  /** A Model whose events feed an AppState, as the window gets them; `build` makes the sessions before the load. */
+  function fed(build: (make: (name: string, extra?: Record<string, unknown>) => string) => void) {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1000 });
+    model.createWorkspace({ name: 'w', cwd: '/w' });
+    const ids = new Map<string, string>();
+    const make = (name: string, extra: Record<string, unknown> = {}): string => {
+      const id = model.createSession({ workspace: 'w', name, ...extra }).id;
+      ids.set(name, id);
+      return id;
+    };
+    build(make);
+    const state = new AppState();
+    state.load({ workspaces: model.listWorkspaces(), sessions: model.listSessions() });
+    model.subscribe((e) => state.apply(e));
+    const id = (name: string): string => ids.get(name)!;
+    const selectedName = (): string | undefined => model.getSession(state.selected!)?.name;
+    const names = (): string[] => state.flat().map((s) => s.name);
+    return { model, state, id, selectedName, names };
+  }
+
+  /** `x`, then `p` with a child `c` (and its child `g`) and a second child `d`, then `y`. */
+  const tree = (make: (name: string, extra?: Record<string, unknown>) => string): void => {
+    make('x');
+    const p = make('p');
+    const c = make('c', { parent: p });
+    make('g', { parent: c });
+    make('d', { parent: p });
+    make('y');
+  };
+
+  it('moves the selection of the closed session to the row after its subtree', () => {
+    const { model, state, id, selectedName, names } = fed(tree);
+    state.select(id('p'));
+    model.closeSession({ session: id('p'), withHelpers: true });
+    expect(names()).toEqual(['x', 'y']);
+    expect(selectedName()).toBe('y');
+  });
+
+  it("moves a selected helper's selection outside the subtree", () => {
+    for (const helper of ['c', 'g', 'd']) {
+      const { model, state, id, selectedName } = fed(tree);
+      state.select(id(helper));
+      model.closeSession({ session: id('p'), withHelpers: true });
+      expect(selectedName()).toBe('y');
+    }
+  });
+
+  it('moves the selection to the row before when the subtree ends the list', () => {
+    const tail = (make: (name: string, extra?: Record<string, unknown>) => string): void => {
+      make('x');
+      const p = make('p');
+      const c = make('c', { parent: p });
+      make('g', { parent: c });
+    };
+    for (const selected of ['p', 'c', 'g']) {
+      const { model, state, id, selectedName } = fed(tail);
+      state.select(id(selected));
+      model.closeSession({ session: id('p'), withHelpers: true });
+      expect(selectedName()).toBe('x');
+    }
+    const { model, state, id, selectedName, names } = fed(tail);
+    state.select(id('g'));
+    model.closeSession({ session: id('c'), withHelpers: true });
+    expect(names()).toEqual(['x', 'p']);
+    expect(selectedName()).toBe('p');
+  });
+
+  it('moves the selection of a pane in a split made of subtree sessions outside the subtree', () => {
+    const { model, state, id, selectedName } = fed((make) => {
+      make('x');
+      const p = make('p');
+      const c = make('c', { parent: p });
+      make('d', { parent: p, splitOf: c });
+      make('y');
+    });
+    expect(state.splitOf(id('c'))?.sessions).toEqual([id('c'), id('d')]);
+    state.select(id('d'));
+    model.closeSession({ session: id('p'), withHelpers: true });
+    expect(selectedName()).toBe('y');
+  });
+
+  it('passes the selection of a pane in a mixed split to its pane outside the subtree', () => {
+    const { model, state, id, selectedName } = fed((make) => {
+      const x = make('x');
+      const p = make('p');
+      make('c', { parent: p, splitOf: x });
+      make('y');
+    });
+    state.select(id('c'));
+    model.closeSession({ session: id('p'), withHelpers: true });
+    expect(selectedName()).toBe('x');
   });
 });
 

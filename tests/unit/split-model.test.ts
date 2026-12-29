@@ -271,6 +271,47 @@ describe('closing sessions in a split', () => {
     expect(sent()).toEqual(['session.closed c', 'session.updated q', 'workspace.updated']);
   });
 
+  it('withHelpers ends a split made only of subtree sessions; a mixed split keeps its other panes', () => {
+    const { model, session, splits, places, sent } = setup();
+    const x = session('x');
+    const p = session('p');
+    const c = session('c', { parent: p.id });
+    const g = session('g', { parent: c.id, splitOf: c.id });
+    // A mixed split: x, y (top-level) and h, a helper of p.
+    const y = session('y', { splitOf: x.id });
+    const h = session('h', { parent: p.id, splitOf: y.id });
+    model.resizeSplit({ split: model.getSession(x.id)!.split!, sizes: [2, 1, 1] });
+    expect(splits()).toEqual([
+      { sessions: ['c', 'g'], sizes: [0.5, 0.5] },
+      { sessions: ['x', 'y', 'h'], sizes: [0.5, 0.25, 0.25] },
+    ]);
+    const ended = model.getSession(c.id)!.split!;
+    sent();
+    model.closeSession({ session: p.id, withHelpers: true });
+    expect(splits()).toEqual([{ sessions: ['x', 'y'], sizes: [0.667, 0.333] }]);
+    expect(places()).toBe('x:1 y:2');
+    // Every closed session first (last row first, p last), then the survivors whose places changed.
+    expect(sent()).toEqual(['session.closed h', 'session.closed g', 'session.closed c', 'session.closed p', 'workspace.updated']);
+    expect(model.listSessions().map((s) => s.name)).toEqual(['x', 'y']);
+    expect(model.isIdTaken(ended)).toBe(true);
+    expect(model.isIdTaken(g.id) && model.isIdTaken(h.id)).toBe(true);
+  });
+
+  it('withHelpers sends session.updated for a survivor whose split place changed', () => {
+    const { model, session, places, sent } = setup();
+    const p = session('p');
+    const c = session('c', { parent: p.id });
+    const x = session('x');
+    // c's split: c (a helper of p), y and z (top-level, outside the subtree).
+    session('y', { splitOf: c.id, top: true });
+    session('z', { splitOf: c.id, after: x.id });
+    expect(places()).toBe('p:- c:1 x:- z:2 y:3');
+    sent();
+    model.closeSession({ session: p.id, withHelpers: true });
+    expect(places()).toBe('x:- z:1 y:2');
+    expect(sent()).toEqual(['session.closed c', 'session.closed p', 'session.updated z', 'session.updated y', 'workspace.updated']);
+  });
+
   it('a closing workspace takes its splits with it and retires their IDs', () => {
     const { model, ws, session, sent } = setup();
     const a = session('a');

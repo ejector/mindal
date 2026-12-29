@@ -1,8 +1,9 @@
 // The lifecycle rules of the app (`src/main/lifecycle.ts`): closing the window, the tray, the quit
-// confirmation, crash reloads and the corrupted-state notice.
+// confirmation, the close questions, crash reloads and the corrupted-state notice.
 import { describe, expect, it, vi } from 'vitest';
 import {
   closeBehavior,
+  closeHelpersQuestion,
   closeSessionQuestion,
   closeWorkspaceQuestion,
   corruptStateNotice,
@@ -48,10 +49,12 @@ describe('lifecycle', () => {
     expect(closeSessionQuestion('shell', 'claude')).toEqual({
       message: 'Close session "shell"?',
       detail: '"claude" is still running.',
+      buttons: ['Close', 'Cancel'],
     });
     expect(closeSessionQuestion('shell', '')).toEqual({
       message: 'Close session "shell"?',
       detail: 'A program is still running.',
+      buttons: ['Close', 'Cancel'],
     });
   });
 
@@ -59,6 +62,7 @@ describe('lifecycle', () => {
     expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: 'claude' }], 1)).toEqual({
       message: 'Close workspace "main"?',
       detail: '"claude" is still running in session "agent".',
+      buttons: ['Close', 'Cancel'],
     });
     expect(closeWorkspaceQuestion('main', [{ session: 'agent', program: '' }], 1).detail).toBe(
       'A program is still running in session "agent".',
@@ -71,6 +75,7 @@ describe('lifecycle', () => {
     ).toEqual({
       message: 'Close workspace "main"?',
       detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).',
+      buttons: ['Close', 'Cancel'],
     });
     expect(
       closeWorkspaceQuestion('main', [
@@ -85,9 +90,45 @@ describe('lifecycle', () => {
     expect(closeWorkspaceQuestion('main', [], 0)).toEqual({
       message: 'Close workspace "main"?',
       detail: 'The workspace has no sessions.',
+      buttons: ['Close', 'Cancel'],
     });
     expect(closeWorkspaceQuestion('main', [], 1).detail).toBe('Its session will be closed.');
     expect(closeWorkspaceQuestion('main', [], 3).detail).toBe('Its 3 sessions will be closed.');
+  });
+
+  it('asks before closing a session with helpers whether to close them too', () => {
+    const buttons = ['Close All', 'Close Only This Session', 'Cancel'];
+    expect(closeHelpersQuestion('lead', 3, [])).toEqual({
+      message: 'Close session "lead"?',
+      detail: 'This session has 3 helper sessions. Close them too?',
+      buttons,
+    });
+    expect(closeHelpersQuestion('lead', 1, [])).toEqual({
+      message: 'Close session "lead"?',
+      detail: 'This session has 1 helper session. Close it too?',
+      buttons,
+    });
+    // Programs that run in the session or its helpers follow, worded as the workspace question.
+    expect(closeHelpersQuestion('lead', 2, [{ session: 'agent', program: 'claude' }])).toEqual({
+      message: 'Close session "lead"?',
+      detail: 'This session has 2 helper sessions. Close them too?\n\n"claude" is still running in session "agent".',
+      buttons,
+    });
+    expect(closeHelpersQuestion('lead', 1, [{ session: 'lead', program: '' }]).detail).toBe(
+      'This session has 1 helper session. Close it too?\n\nA program is still running in session "lead".',
+    );
+    expect(
+      closeHelpersQuestion('lead', 2, [
+        { session: 'lead', program: 'claude' },
+        { session: 'build', program: 'npm' },
+        { session: 'agent', program: '' },
+      ]).detail,
+    ).toBe(
+      'This session has 2 helper sessions. Close them too?\n\n' +
+        'Programs are still running in 3 sessions: "lead" (claude), "build" (npm), "agent".',
+    );
+    // Each question gets its own list of buttons.
+    expect(closeHelpersQuestion('lead', 1, []).buttons).not.toBe(closeHelpersQuestion('lead', 1, []).buttons);
   });
 
   it('reloads a crashed window at most three times a minute', () => {

@@ -541,21 +541,28 @@ describe('WindowBridge', () => {
   });
 
   describe('closing from the window', () => {
-    /** A `confirmClose` that records the questions and answers them with `answer` (a pending promise: never). */
-    function asker(answer: boolean | 'pending' = true) {
+    /** The answers of a Close / Cancel question: the buttons' indices. */
+    const CLOSE = 0;
+    const CANCEL = 1;
+    /**
+     * A `confirmClose` that records the questions and answers them with the button index `answer`
+     * (a pending promise: never).
+     */
+    function asker(answer: number | 'pending' = CLOSE) {
       const asked: Array<{ question: CloseQuestion; signal: AbortSignal }> = [];
       const confirmClose = vi.fn((question: CloseQuestion, signal: AbortSignal) => {
         asked.push({ question, signal });
         if (answer !== 'pending') return Promise.resolve(answer);
-        // Like Electron's message box: an aborted question is answered as cancelled.
-        return new Promise<boolean>((resolve) => signal.addEventListener('abort', () => resolve(false)));
+        // Like Electron's message box: an aborted question is answered as cancelled (its last button).
+        return new Promise<number>((resolve) => signal.addEventListener('abort', () => resolve(question.buttons.length - 1)));
       });
       return { asked, confirmClose };
     }
+    const buttons = ['Close', 'Cancel'];
     const ids = (core: Core) => core.model.listSessions().map((s) => s.id);
 
     it('closes an idle shell without asking', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, bridge, session } = await setup({ confirmClose });
       expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: true });
       expect(asked).toEqual([]);
@@ -563,29 +570,29 @@ describe('WindowBridge', () => {
     });
 
     it('asks before closing a session a program runs in: Cancel keeps it, Close closes it', async () => {
-      let answer = false;
+      let answer = CANCEL;
       const confirmClose = vi.fn(async () => answer);
       const { core, bridge, session, pty } = await setup({ confirmClose });
       pty.foregroundName = 'claude';
       expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: false });
       expect(confirmClose).toHaveBeenCalledWith(
-        { message: 'Close session "shell"?', detail: '"claude" is still running.' },
+        { message: 'Close session "shell"?', detail: '"claude" is still running.', buttons },
         expect.any(AbortSignal),
       );
       expect(ids(core)).toEqual([session.id]);
       expect(pty.written).toEqual([]);
 
-      answer = true;
+      answer = CLOSE;
       expect(await bridge.invoke('app.closeSession', { session: 'shell', workspace: 'default' })).toEqual({ closed: true });
       expect(ids(core)).toEqual([]);
     });
 
     it('asks for a running exec session and a program found only by the OSC 133 marks', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, backend, bridge, pty, session } = await setup({ confirmClose });
       const exec = (await core.dispatch('session.create', { workspace: 'default', exec: 'sleep 100' })) as Session;
       expect(await bridge.invoke('app.closeSession', { session: exec.id })).toEqual({ closed: false });
-      expect(asked[0]!.question).toEqual({ message: 'Close session "sleep"?', detail: '"sleep" is still running.' });
+      expect(asked[0]!.question).toEqual({ message: 'Close session "sleep"?', detail: '"sleep" is still running.', buttons });
 
       // The foreground is unknown (Windows): a command line between C and D counts, name unknown.
       pty.foregroundName = undefined;
@@ -601,7 +608,7 @@ describe('WindowBridge', () => {
     });
 
     it('asks before closing a workspace, naming what runs in it', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, backend, bridge, pty } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       const agent = (await core.dispatch('session.create', { workspace: ws.id, name: 'agent' })) as Session;
@@ -611,7 +618,7 @@ describe('WindowBridge', () => {
 
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
       expect(asked.map((a) => a.question)).toEqual([
-        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".', buttons },
       ]);
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
 
@@ -621,19 +628,20 @@ describe('WindowBridge', () => {
       expect(asked.at(-1)!.question).toEqual({
         message: 'Close workspace "main"?',
         detail: 'Its 2 sessions will be closed.',
+        buttons,
       });
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
       expect(core.model.getSession(agent.id)).toBeDefined();
     });
 
     it('asks before closing an idle or an empty workspace, and closes it once the user confirms', async () => {
-      const { asked, confirmClose } = asker(true);
+      const { asked, confirmClose } = asker(CLOSE);
       const { core, bridge } = await setup({ confirmClose });
       const idle = (await core.dispatch('workspace.create', { name: 'idle' })) as Workspace;
       await core.dispatch('session.create', { workspace: idle.id });
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'idle' })).toEqual({ closed: true });
       expect(asked.map((a) => a.question)).toEqual([
-        { message: 'Close workspace "idle"?', detail: 'Its session will be closed.' },
+        { message: 'Close workspace "idle"?', detail: 'Its session will be closed.', buttons },
       ]);
       expect(core.model.getWorkspace(idle.id)).toBeUndefined();
 
@@ -642,12 +650,13 @@ describe('WindowBridge', () => {
       expect(asked.at(-1)!.question).toEqual({
         message: 'Close workspace "empty"?',
         detail: 'The workspace has no sessions.',
+        buttons,
       });
       expect(core.model.getWorkspace(empty.id)).toBeUndefined();
     });
 
     it('closes a workspace once the user confirms', async () => {
-      const { asked, confirmClose } = asker(true);
+      const { asked, confirmClose } = asker(CLOSE);
       const { core, backend, bridge } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
@@ -660,7 +669,7 @@ describe('WindowBridge', () => {
     });
 
     it('asks again when a program the question did not name runs once Close is confirmed', async () => {
-      const answers: Array<() => Promise<boolean>> = [];
+      const answers: Array<() => Promise<number>> = [];
       const asked: CloseQuestion[] = [];
       const confirmClose = vi.fn((question: CloseQuestion) => {
         asked.push(question);
@@ -676,20 +685,20 @@ describe('WindowBridge', () => {
       answers.push(async () => {
         await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
         backend.spawned.at(-1)!.foregroundName = 'npm';
-        return true;
+        return CLOSE;
       });
-      answers.push(async () => false);
+      answers.push(async () => CANCEL);
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
       expect(asked).toEqual([
-        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
-        { message: 'Close workspace "main"?', detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).' },
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".', buttons },
+        { message: 'Close workspace "main"?', detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).', buttons },
       ]);
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
 
       // A named program that ended meanwhile, or the same programs again, ask no more: closed.
       answers.push(async () => {
         backend.spawned.at(-1)!.foregroundName = null;
-        return true;
+        return CLOSE;
       });
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
       expect(asked).toHaveLength(3);
@@ -719,7 +728,7 @@ describe('WindowBridge', () => {
     });
 
     it('counts a session that vanished during the check or the close as closed', async () => {
-      const { asked, confirmClose } = asker(true);
+      const { asked, confirmClose } = asker(CLOSE);
       const { core, bridge, session, pty } = await setup({ confirmClose });
       pty.foregroundName = 'claude';
       // Closed by an agent while the programs were being checked: no question.
@@ -765,8 +774,176 @@ describe('WindowBridge', () => {
       expect(core.model.getSession(session.id)).toBeDefined();
     });
 
+    describe('a session with helpers', () => {
+      const helperButtons = ['Close All', 'Close Only This Session', 'Cancel'];
+      const CLOSE_ALL = 0;
+      const CLOSE_ONLY = 1;
+      const CANCEL_HELPERS = 2;
+
+      /** `lead` with a child `child` and a grandchild `grand`, then a top-level `other`. */
+      async function tree(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' | 'sendOutput'>> = {}) {
+        const done = await setup(options);
+        const { core, session } = done;
+        const lead = core.model.renameSession({ session: session.id, name: 'lead' });
+        const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
+        const grand = core.model.createSession({ workspace: session.workspace, parent: child.id, name: 'grand' });
+        const other = core.model.createSession({ workspace: session.workspace, name: 'other' });
+        return { ...done, lead, child, grand, other };
+      }
+
+      it('asks also when nothing runs; Cancel keeps all of them', async () => {
+        const { asked, confirmClose } = asker(CANCEL_HELPERS);
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked.map((a) => a.question)).toEqual([
+          {
+            message: 'Close session "lead"?',
+            detail: 'This session has 2 helper sessions. Close them too?',
+            buttons: helperButtons,
+          },
+        ]);
+        expect(ids(core)).toEqual([lead.id, child.id, grand.id, other.id]);
+
+        // One helper: worded for one.
+        expect(await bridge.invoke('app.closeSession', { session: child.id })).toEqual({ closed: false });
+        expect(asked[1]!.question.detail).toBe('This session has 1 helper session. Close it too?');
+        expect(ids(core)).toEqual([lead.id, child.id, grand.id, other.id]);
+      });
+
+      it('Close Only This Session closes the session alone: its children move up', async () => {
+        const { asked, confirmClose } = asker(CLOSE_ONLY);
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(asked).toHaveLength(1);
+        expect(ids(core)).toEqual([child.id, grand.id, other.id]);
+        expect(core.model.getSession(child.id)!.parent).toBeNull();
+        expect(core.model.getSession(grand.id)!.parent).toBe(child.id);
+      });
+
+      it('Close All closes the whole subtree, nothing outside it', async () => {
+        const { asked, confirmClose } = asker(CLOSE_ALL);
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        const dispatch = vi.spyOn(core, 'dispatch');
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(asked).toHaveLength(1);
+        expect(dispatch).toHaveBeenCalledWith('session.close', { session: lead.id, withHelpers: true });
+        expect(ids(core)).toEqual([other.id]);
+        for (const id of [lead.id, child.id, grand.id]) expect(core.model.getSession(id)).toBeUndefined();
+      });
+
+      it('names the programs that run in the session and its helpers', async () => {
+        const { asked, confirmClose } = asker(CANCEL_HELPERS);
+        const { core, backend, bridge, lead, other } = await tree({ confirmClose });
+        // Spawned in order: lead, child, grand, other.
+        backend.spawned[0]!.foregroundName = 'claude';
+        backend.spawned[2]!.foregroundName = 'npm';
+        backend.spawned[3]!.foregroundName = 'vim'; // outside the subtree: not named
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked[0]!.question.detail).toBe(
+          'This session has 2 helper sessions. Close them too?\n\n' +
+            'Programs are still running in 2 sessions: "lead" (claude), "grand" (npm).',
+        );
+        backend.spawned[0]!.foregroundName = null;
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked[1]!.question.detail).toBe(
+          'This session has 2 helper sessions. Close them too?\n\n"npm" is still running in session "grand".',
+        );
+        expect(core.model.getSession(other.id)).toBeDefined();
+      });
+
+      it('a session without helpers closes as before: a child without children of its own too', async () => {
+        const { asked, confirmClose } = asker('pending');
+        const { core, backend, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: grand.id })).toEqual({ closed: true });
+        expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: true });
+        expect(asked).toEqual([]);
+        expect(ids(core)).toEqual([lead.id, child.id]);
+        // A program runs in it: the Close / Cancel question.
+        backend.spawned[1]!.foregroundName = 'claude';
+        const closing = bridge.invoke('app.closeSession', { session: child.id });
+        await vi.waitFor(() => expect(asked).toHaveLength(1));
+        expect(asked[0]!.question).toEqual({ message: 'Close session "child"?', detail: '"claude" is still running.', buttons });
+        bridge.dispose();
+        expect(await closing).toEqual({ closed: false });
+      });
+
+      it("an agent's close takes the question away; another close meanwhile is refused", async () => {
+        const { asked, confirmClose } = asker('pending');
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        const closing = bridge.invoke('app.closeSession', { session: lead.id });
+        await vi.waitFor(() => expect(asked).toHaveLength(1));
+        // One question at a time: the second close (of a helper itself with a helper) is refused.
+        expect(await bridge.invoke('app.closeSession', { session: child.id })).toEqual({ closed: false });
+        expect(asked).toHaveLength(1);
+        // A helper closed by an agent leaves the question open.
+        await core.dispatch('session.close', { session: grand.id });
+        expect(asked[0]!.signal.aborted).toBe(false);
+        // The session itself closed by an agent: the question goes, and counts as closed.
+        await core.dispatch('session.close', { session: lead.id });
+        expect(asked[0]!.signal.aborted).toBe(true);
+        expect(await closing).toEqual({ closed: true });
+        expect(ids(core)).toEqual([child.id, other.id]);
+      });
+
+      it('helpers closed while the programs are checked: the plain close, no helpers question', async () => {
+        const { asked, confirmClose } = asker(CANCEL);
+        const { core, backend, bridge, lead, child, other } = await tree({ confirmClose });
+        /** The next program check closes `helper` with its own helpers, as an agent would. */
+        const closeDuringCheck = (helper: string): void => {
+          const check = core.runningPrograms.bind(core);
+          vi.spyOn(core, 'runningPrograms').mockImplementationOnce(async (sessionIds) => {
+            const running = await check(sessionIds);
+            await core.dispatch('session.close', { session: helper, withHelpers: true });
+            return running;
+          });
+        };
+        // A program runs in the session: the Close / Cancel question; Cancel keeps it.
+        backend.spawned[0]!.foregroundName = 'claude';
+        closeDuringCheck(child.id);
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked.map((a) => a.question)).toEqual([
+          { message: 'Close session "lead"?', detail: '"claude" is still running.', buttons },
+        ]);
+        expect(ids(core)).toEqual([lead.id, other.id]);
+
+        // Nothing runs: it closes without asking.
+        const second = core.model.createSession({ workspace: lead.workspace, parent: lead.id, name: 'child' });
+        backend.spawned[0]!.foregroundName = null;
+        closeDuringCheck(second.id);
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(asked).toHaveLength(1);
+        expect(ids(core)).toEqual([other.id]);
+      });
+
+      it('closes the subtree as it is when the user answers', async () => {
+        let added: Session | undefined;
+        const confirmClose = vi.fn(async () => {
+          // An agent adds a helper under the grandchild meanwhile.
+          added = core.model.createSession({ workspace: lead.workspace, parent: grand.id, name: 'late' });
+          return CLOSE_ALL;
+        });
+        const { core, bridge, lead, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(added).toBeDefined();
+        expect(ids(core)).toEqual([other.id]);
+      });
+
+      it('without a confirmation, closes the whole subtree (the default button)', async () => {
+        const { core, bridge, lead, other } = await tree();
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(ids(core)).toEqual([other.id]);
+      });
+
+      it('an answer outside the buttons keeps everything', async () => {
+        const confirmClose = vi.fn(async () => 7);
+        const { core, bridge, lead } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(ids(core)).toHaveLength(4);
+      });
+    });
+
     it('closes without asking when there is no confirmation, and through the agent methods', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, backend, bridge, pty } = await setup({ confirmClose });
       pty.foregroundName = 'claude';
       // `session.close` / `workspace.close` (the agent API's methods) never ask.

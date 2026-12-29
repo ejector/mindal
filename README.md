@@ -55,7 +55,12 @@ Quit?`. On the next start every workspace and session comes back with its previo
 Closing a workspace from the window (its `×` or the right-click menu) always asks first, so a
 mis-click cannot remove it: `Close workspace "main"?` with the programs still running in it, or
 a note that its sessions will be closed. Closing a session (its `×`, the right-click menu, or
-⌘W / Ctrl+Shift+W) asks only when a program other than the shell runs in it, e.g.
+⌘W / Ctrl+Shift+W) that has helpers (sessions under it in the tree, see below) always asks
+whether to close them too: `Close session "lead"? This session has 3 helper sessions. Close them
+too?`, followed by the programs still running in the session or its helpers. `Close All` (the
+default, Enter) closes the session and all its helpers at any depth; `Close Only This Session`
+closes it alone, and its helpers move up a level; `Cancel` (Esc) keeps everything. A session
+without helpers asks only when a program other than the shell runs in it, e.g.
 `Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
 at once. `mindal session close` and `mindal workspace close` never ask.
 
@@ -67,8 +72,12 @@ session is shown under that session, indented, and its own helpers under it (a s
 with `--split-of` alone is placed as Split Session places it, below). A session with
 children has a fold arrow (▸/▾; Left and Right on the focused sidebar fold and unfold); the fold
 is kept across a restart, and a folded session shows the blocked or done status of a hidden
-session below it. Closing a session keeps its children: they move up one level, in place. A
-dragged session moves with its children among its siblings.
+session below it. Closing a session with `Close Only This Session` or a plain `mindal session
+close` keeps its children: they move up one level, in place; `Close All` and `mindal session close
+--with-helpers` close them with it (all its helpers, at any depth). A split helper opened off a
+session (Split Session, or `--split-of` alone) sits beside it, so it is not one of its helpers and
+does not close with it. A dragged session moves with its children among
+its siblings.
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
 View menu or a session's right-click menu) opens a new shell in the session's current folder
@@ -139,7 +148,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
-| `mindal session close <s>` | close a session (its processes are stopped) |
+| `mindal session close <s> [--with-helpers]` | close a session (its processes are stopped); its children move up a level, or, with `--with-helpers`, close with it at any depth. Never asks |
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |

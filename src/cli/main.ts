@@ -606,10 +606,21 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'close',
     summary: 'Close a session (its processes are killed)',
-    details: SESSION_REF_DETAILS,
+    details: [
+      "Without --with-helpers the session's helpers (its child sessions in the sidebar tree) stay",
+      'open and move up a level, in place. With it the session and all its helpers, at any depth,',
+      'close (a session without helpers closes alone). A split helper opened off the session itself',
+      'sits beside it in the tree, so it is not one of its helpers and stays open. Never asks;',
+      'prints nothing (with --json, the closed session).',
+      ...SESSION_REF_DETAILS,
+    ],
     args: [SESSION_ARG],
-    options: [SESSION_WORKSPACE],
-    run: async (ctx) => silent(await ctx.call('session.close', sessionRef(ctx))),
+    options: [SESSION_WORKSPACE, { name: 'with-helpers', help: 'close its helpers (child sessions, at any depth) too' }],
+    run: async (ctx) => {
+      const params: Record<string, unknown> = sessionRef(ctx);
+      if (ctx.options['with-helpers'] === true) params.withHelpers = true;
+      return silent(await ctx.call('session.close', params));
+    },
   },
   {
     noun: 'session',

@@ -257,18 +257,21 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
 }
 
 /**
- * Asks before closing a session or workspace a program runs in: Close (the default, as VS Code's
- * question before killing a terminal's process) or Cancel (Esc). A sheet on macOS, on the window
- * shown first when it is hidden or minimized. `signal` takes the question away (an agent closed
- * the target). `MINDAL_TEST_AUTO_CONFIRM=1` answers Close (tests).
+ * Asks before closing a session or workspace and resolves with the chosen button's index: the
+ * first button is the default (Close or Close All, as VS Code's question before killing a
+ * terminal's process), the last is Cancel (Esc). A sheet on macOS, on the window shown first when
+ * it is hidden or minimized. `signal` takes the question away (an agent closed the target).
+ * `MINDAL_TEST_AUTO_CONFIRM=1` answers the default button (tests).
  */
-async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<boolean> {
-  if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return true;
+async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<number> {
+  if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return 0;
   const options: Electron.MessageBoxOptions = {
     type: 'question',
-    buttons: ['Close', 'Cancel'],
+    buttons: question.buttons,
     defaultId: 0,
-    cancelId: 1,
+    cancelId: question.buttons.length - 1,
+    // Windows shows custom labels such as Close All as command links otherwise.
+    noLink: true,
     message: question.message,
     detail: question.detail,
     signal,
@@ -278,7 +281,7 @@ async function confirmClose(question: CloseQuestion, signal: AbortSignal, window
   // the window first, or a sheet on it would hang unseen.
   if (parent && (!parent.isVisible() || parent.isMinimized())) reveal(parent);
   const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
-  return response === 0;
+  return response;
 }
 
 /** A failed start: says why, stops what already started and exits 1. */
