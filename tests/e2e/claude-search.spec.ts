@@ -5,10 +5,11 @@
 // starts and compared after every test: Mindal only reads them. That the keyboard is in the field
 // is checked by typing: the text is in the field and in no terminal.
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
-import type { Session, Workspace } from '../../src/core/protocol';
+import type { ClaudeSearchUpdate, Session, Workspace } from '../../src/core/protocol';
+import { CLAUDE_SEARCH_CHANNEL } from '../../src/preload/messages';
 import { claudeEnv } from '../test-env';
 import {
   expectTerminalText,
@@ -94,6 +95,14 @@ function writeConversation(configDir: string, project: string, id: string, title
   utimesSync(file, time / 1000, time / 1000);
 }
 
+/** A message more at the end of a prepared conversation, as Claude Code adds it. */
+function appendMessage(configDir: string, project: string, id: string, text: string): void {
+  const name = join('projects', encoded(project), `${id}.jsonl`);
+  const line = { type: 'user', cwd: project, sessionId: id, timestamp: new Date().toISOString(), message: { role: 'user', content: text } };
+  appendFileSync(join(configDir, name), JSON.stringify(line) + '\n');
+  hashes![name] = createHash('sha256').update(readFileSync(join(configDir, name))).digest('hex');
+}
+
 interface Prepared extends LaunchedApp {
   configDir: string;
   /** The folders of the workspaces `harbour` and `island`. */
@@ -107,7 +116,7 @@ interface Prepared extends LaunchedApp {
  * conversations: two of the harbour's folder, one of the island's, one of a removed folder under
  * the harbour's. The default workspace's session is selected.
  */
-async function prepare(more?: (configDir: string, harbour: string) => void): Promise<Prepared> {
+async function prepare(more?: (configDir: string, harbour: string) => void, env: Record<string, string> = {}): Promise<Prepared> {
   root = tempDir('mindal-search-');
   const configDir = join(root, 'claude');
   const harbour = join(root, 'harbour');
@@ -153,6 +162,7 @@ async function prepare(more?: (configDir: string, harbour: string) => void): Pro
       MINDAL_TEST_PAGE_MENU: '1',
       CLAUDE_CONFIG_DIR: configDir,
       PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+      ...env,
     },
   });
   const shell = await readySelectedSession(launched);
@@ -216,7 +226,55 @@ async function expectClaude(window: Page, session: string, args: string, folder:
   await expect.poll(async () => (await terminalText(window, session)).replaceAll('\n', '')).toMatch(new RegExp(`FAKE-CLAUDE ${args} in ${literal(folder)}(?![\\w/-])`));
 }
 
-/** The app's search and close keys as they come from the OS while a viewer's frame has the focus. */
+type SearchUpdate = { search: number } & ClaudeSearchUpdate;
+type SearchGlobal = typeof globalThis & { mindalTestSearch?: SearchUpdate };
+
+/** Keeps the latest search message main sends to the window, for `latestUpdate`. */
+function recordUpdates(app: ElectronApplication): Promise<void> {
+  return app.evaluate(({ BrowserWindow }, channel) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+    const send = contents.send.bind(contents);
+    contents.send = (name: string, ...args: unknown[]) => {
+      if (name === channel) (globalThis as SearchGlobal).mindalTestSearch = args[0] as SearchUpdate;
+      send(name, ...args);
+    };
+  }, CLAUDE_SEARCH_CHANNEL);
+}
+
+/** The last update of the search that has ended: what `sendUpdate` sends changed. */
+async function latestUpdate(app: ElectronApplication): Promise<SearchUpdate> {
+  const update = await app.evaluate(() => (globalThis as SearchGlobal).mindalTestSearch);
+  expect(update?.done).toBe(true);
+  return update!;
+}
+
+/** Sends the window one more update of its search, and waits until its status shows `read` of 1000. */
+async function sendUpdate(app: ElectronApplication, window: Page, update: SearchUpdate, read: number): Promise<void> {
+  const message: SearchUpdate = { ...update, read, total: 1000, done: false };
+  await app.evaluate(({ BrowserWindow }, [channel, sent]) => BrowserWindow.getAllWindows()[0]!.webContents.send(channel, sent), [CLAUDE_SEARCH_CHANNEL, message] as const);
+  await expect(status(window)).toHaveText(`Searching… ${read} of 1000`);
+}
+
+/** The found conversations in the order the list shows them. */
+const shownIds = (window: Page) => rows(window).evaluateAll((all) => all.map((row) => (row as HTMLElement).dataset.id));
+
+/** Whether the list shows the whole of a conversation's row. */
+function rowInSight(window: Page, id: string): Promise<boolean> {
+  return window.evaluate((element) => {
+    const row = document.getElementById(element)!.getBoundingClientRect();
+    const list = document.querySelector('.claude-search-list')!.getBoundingClientRect();
+    return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+  }, `claude-search-row-${id}`);
+}
+
+/** Whether a press on the title bar moves the window; such a press never reaches the page. */
+function titleDrags(window: Page): Promise<boolean> {
+  return window.evaluate(() =>
+    ['#titlebar', '.titlebar-title'].some((part) => getComputedStyle(document.querySelector(part)!).getPropertyValue('-webkit-app-region') === 'drag'),
+  );
+}
+
+/** The app's search key as it comes from the OS while a viewer's frame has the focus. */
 function sendSearchKey(app: ElectronApplication): Promise<void> {
   return app.evaluate(({ BrowserWindow }, modifiers) => {
     const contents = BrowserWindow.getAllWindows()[0]!.webContents;
@@ -363,7 +421,7 @@ test('a conversation of a removed folder says so and is resumed in its workspace
 });
 
 test('opens from the sidebar, gives the keyboard back, keeps the last words; nothing found; Close Session closes only the search', async () => {
-  const { window, dataDir } = await prepare();
+  const { window, dataDir, configDir, harbour } = await prepare();
   const shell = (await selectedSession(window))!;
   const count = (await sessionsOf(dataDir)).length;
   // From the sidebar and back.
@@ -380,9 +438,11 @@ test('opens from the sidebar, gives the keyboard back, keeps the last words; not
   // From the terminal: the last words, selected and searched anew; typing replaces them.
   await window.keyboard.press('Escape');
   await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+  appendMessage(configDir, harbour, BOATS, 'And a zeppelin over them.');
   await openSearch(window);
   await expect(field(window)).toHaveValue('zeppelin');
-  await expect(status(window)).toHaveText('No conversations found');
+  await settled(window);
+  await expect(status(window)).toHaveText('1 conversation');
   await search(window, 'boats', '1 conversation');
   // Tab stays in the field, and the shortcut selects the words again.
   await window.keyboard.press('Tab');
@@ -397,22 +457,32 @@ test('opens from the sidebar, gives the keyboard back, keeps the last words; not
   await expect.poll(() => terminalFocused(window, shell)).toBe(true);
   expect(await sessionsOf(dataDir)).toHaveLength(count);
 
-  // A press on the title bar gives the keyboard back, one on the terminal leaves it there.
+  // A press on the title bar gives the keyboard back, one on the terminal leaves it there. The bar
+  // drags the window only while the search is closed: Playwright's presses reach the page anyway,
+  // the user's would not.
+  appendMessage(configDir, harbour, BOATS, 'Each has a lantern.');
+  expect(await titleDrags(window)).toBe(true);
   await openSearch(window);
   await expect(field(window)).toHaveValue('lantern');
-  await expect(status(window)).toHaveText('2 conversations');
+  await settled(window);
+  await expect(status(window)).toHaveText('3 conversations');
+  expect(await titleDrags(window)).toBe(false);
   await window.locator('.titlebar-title').click();
   await expect(panel(window)).toBeHidden();
+  expect(await titleDrags(window)).toBe(true);
   await expect.poll(() => terminalFocused(window, shell)).toBe(true);
   await openSearch(window);
+  await settled(window);
   await window.locator(`.terminal-view[data-session="${shell}"]`).click({ position: { x: 20, y: 300 } });
   await expect(panel(window)).toBeHidden();
   await expect.poll(() => terminalFocused(window, shell)).toBe(true);
 
   // Another command of the window closes it too: the keyboard goes where the command puts it.
   await openSearch(window);
+  await settled(window);
   await pressShortcut(window, 'Meta+T', 'Control+Shift+T');
   await expect(panel(window)).toBeHidden();
+  expect(await titleDrags(window)).toBe(true);
   await expect.poll(async () => (await sessionsOf(dataDir)).length).toBe(count + 1);
   await expect.poll(async () => terminalFocused(window, (await selectedSession(window))!)).toBe(true);
   expect(await selectedSession(window)).not.toBe(shell);
@@ -429,6 +499,7 @@ test('the Edit menu opens it; a reloaded window has no search', async () => {
   await window.locator('.titlebar-dropdown .menu-entry', { hasText: 'Search Claude Conversations…' }).click();
   await expect(panel(window)).toBeVisible();
   await expect(field(window)).toBeFocused();
+  expect(await titleDrags(window)).toBe(false);
   await search(window, 'boats', '1 conversation');
   await window.reload();
   await expect(window.locator('.session.selected')).toBeVisible();
@@ -533,12 +604,15 @@ test('a long list scrolls with the active row, and a narrow window keeps the fou
   });
   await openSearch(window);
   await search(window, 'chain MASTER', '40 conversations');
-  const inSight = (n: number) =>
-    window.evaluate((element) => {
-      const row = document.getElementById(element)!.getBoundingClientRect();
-      const list = document.querySelector('.claude-search-list')!.getBoundingClientRect();
-      return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
-    }, `claude-search-row-${id(n)}`);
+  const inSight = (n: number) => rowInSight(window, id(n));
+  // Both words show in the row, the text between them too.
+  const cut = await rows(window)
+    .first()
+    .evaluate((row) => {
+      const line = row.querySelector('.claude-search-snippet')!.getBoundingClientRect();
+      return [...row.querySelectorAll('mark')].map((mark) => mark.getBoundingClientRect().right > line.right - 12);
+    });
+  expect(cut).toEqual([false, false]);
   expect(await inSight(0)).toBe(true);
   expect(await inSight(39)).toBe(false);
   await window.keyboard.press('ArrowUp');
@@ -563,4 +637,135 @@ test('a long list scrolls with the active row, and a narrow window keeps the fou
   });
   expect(marks).toEqual({ shown: true, inside: true });
   await screenshot(window, 'claude-search-narrow');
+});
+
+test('a click opens the pressed row, also when rows found meanwhile have moved it', async () => {
+  test.skip(windows, FAKE_CLAUDE_NEEDS_POSIX);
+  const { app, window, dataDir, harbour, island } = await prepare();
+  await recordUpdates(app);
+  await openSearch(window);
+  await search(window, 'boats', '1 conversation');
+  const boats = (await latestUpdate(app)).rows[0]!;
+  await window.keyboard.press(mac ? 'Meta+A' : 'Control+A');
+  await search(window, 'lantern', '2 conversations');
+  const found = await latestUpdate(app);
+  expect(found.rows.map((row) => row.id)).toEqual([LIGHTHOUSE, KEEPER]);
+  const before = await sessionsOf(dataDir);
+  const box = async (id: string) => (await window.locator(`#claude-search-row-${id}`).boundingBox())!;
+
+  // Pressed on one row and released on another: nothing opens.
+  let from = await box(LIGHTHOUSE);
+  const to = await box(KEEPER);
+  await window.mouse.move(from.x + 40, from.y + 10);
+  await window.mouse.down();
+  await window.mouse.move(to.x + 40, to.y + 10);
+  await window.mouse.up();
+
+  // A row above moves the pressed one down: the release is over the lighthouse's row.
+  await window.mouse.down();
+  await sendUpdate(app, window, { ...found, rows: [boats, ...found.rows], found: 3 }, 300);
+  expect(await shownIds(window)).toEqual([BOATS, LIGHTHOUSE, KEEPER]);
+  expect((await box(LIGHTHOUSE)).y).toBeCloseTo(to.y, 0);
+  await window.mouse.up();
+  await expect(panel(window)).toBeHidden();
+  const keeper = await addedSession(dataDir, before);
+  await expectClaude(window, keeper.id, `--resume ${KEEPER}`, island);
+
+  // The pointer may move about inside the pressed row.
+  await openSearch(window);
+  await settled(window);
+  await expect(status(window)).toHaveText('2 conversations');
+  from = await box(LIGHTHOUSE);
+  await window.mouse.move(from.x + 40, from.y + 6);
+  await window.mouse.down();
+  await window.mouse.move(from.x + 60, from.y + from.height - 6);
+  await window.mouse.up();
+  await expect(panel(window)).toBeHidden();
+  const lighthouse = await addedSession(dataDir, [...before, keeper]);
+  await expectClaude(window, lighthouse.id, `--resume ${LIGHTHOUSE}`, harbour);
+});
+
+test('an opening that ends after the search was closed leaves the selected session and the keyboard alone', async () => {
+  test.skip(windows, FAKE_CLAUDE_NEEDS_POSIX);
+  const gates = tempDir('mindal-search-gate-');
+  try {
+    const gate = join(gates, 'open');
+    const { window, dataDir, harbour } = await prepare(undefined, { MINDAL_TEST_CLAUDE_SESSIONS_GATE: gate });
+    const shell = (await selectedSession(window))!;
+    const before = await sessionsOf(dataDir);
+    await openSearch(window);
+    await search(window, 'boats', '1 conversation');
+    await window.keyboard.press('Enter');
+    await expect(panel(window)).toBeVisible();
+    await window.keyboard.press('Escape');
+    await expect(panel(window)).toBeHidden();
+    await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+    expect(await sessionsOf(dataDir)).toHaveLength(before.length);
+
+    writeFileSync(gate, '');
+    const added = await addedSession(dataDir, before);
+    await expect(window.locator(`.session[data-id="${added.id}"]`)).toBeVisible();
+    // Main answered the window before `claude` was typed, and the window has drawn since.
+    await expect.poll(async () => (await mindal(dataDir, ['session', 'read', added.id])).stdout).toContain('FAKE-CLAUDE');
+    await typeCommand(launched!, 'echo still-here');
+    await expectTerminalText(window, shell, /^still-here$/m);
+    expect(await selectedSession(window)).toBe(shell);
+    expect(await terminalFocused(window, shell)).toBe(true);
+
+    // Selected by hand it is the conversation's.
+    await window.locator(`.session[data-id="${added.id}"]`).click();
+    await expectClaude(window, added.id, `--resume ${BOATS}`, harbour);
+  } finally {
+    removeTempDir(gates);
+  }
+});
+
+test('rows that arrive leave the active row in sight, and the list where the user scrolled it', async () => {
+  const id = (n: number): string => `ffffffff-6666-4666-8666-${String(n).padStart(12, '0')}`;
+  const { app, window } = await prepare((configDir, harbour) => {
+    for (let n = 0; n < 30; n++) writeConversation(configDir, harbour, id(n), `Tide ${n}`, [{ who: 'user', text: 'The tide table.' }], 86400 + n * 60);
+  });
+  await recordUpdates(app);
+  await openSearch(window);
+  await search(window, 'tide', '30 conversations');
+  const found = await latestUpdate(app);
+  const ids = found.rows.map((row) => row.id);
+  expect(ids).toEqual(Array.from({ length: 30 }, (_, n) => id(n)));
+  const active = window.locator('.claude-search-row.active');
+  const pick = (...places: number[]) => ({ ...found, rows: places.map((n) => found.rows[n]!) });
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, n) => from + n);
+
+  // The list starts without its first rows; the active row is the last one in sight.
+  await sendUpdate(app, window, pick(...range(5, 25)), 100);
+  expect(await shownIds(window)).toEqual(ids.slice(5, 25));
+  let last = 5;
+  for (; await rowInSight(window, id(last + 1)); last++) await window.keyboard.press('ArrowDown');
+  expect(last).toBeGreaterThan(5);
+  const kept = id(last);
+  await expect(active).toHaveAttribute('data-id', kept);
+  expect(await rowInSight(window, kept)).toBe(true);
+  // Rows above it and between the others.
+  const some = [0, 1, 2, 3, 4, ...range(5, 25)];
+  await sendUpdate(app, window, pick(...some), 200);
+  expect(await shownIds(window)).toEqual(some.map(id));
+  await expect(active).toHaveAttribute('data-id', kept);
+  expect(await rowInSight(window, kept)).toBe(true);
+  // Another order, with rows gone.
+  const other = [29, 3, ...range(5, 25).reverse(), 0];
+  await sendUpdate(app, window, pick(...other), 300);
+  expect(await shownIds(window)).toEqual(other.map(id));
+  await expect(active).toHaveAttribute('data-id', kept);
+  expect(await rowInSight(window, kept)).toBe(true);
+
+  // Scrolled so that a part of the active row is out of sight: the list stays there.
+  const top = await active.evaluate((row) => {
+    const list = row.parentElement!;
+    list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top + 12;
+    return list.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
+  expect(await rowInSight(window, kept)).toBe(false);
+  await sendUpdate(app, window, pick(...other, 1), 400);
+  expect(await shownIds(window)).toEqual([...other, 1].map(id));
+  expect(await window.locator('.claude-search-list').evaluate((list) => list.scrollTop)).toBe(top);
 });

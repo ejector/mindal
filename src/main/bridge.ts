@@ -139,7 +139,8 @@ export interface BridgeOptions {
   windowState?: () => WindowStateMessage;
   /**
    * Settles when `app.claudeSessions` may answer (tests only: `MINDAL_TEST_CLAUDE_SESSIONS_GATE`
-   * holds the listing back, so the menu's `Loading…` is seen). Absent: answers at once.
+   * holds the listing back, so the menu's `Loading…` is seen) and `app.openClaude` may look for its
+   * conversation (so the search is closed meanwhile). Absent: answers at once.
    */
   claudeSessionsGate?: () => Promise<void>;
   /**
@@ -855,6 +856,7 @@ export class WindowBridge {
     const claude = this.claudeId(params);
     const selected = params?.workspace ?? null;
     if (selected !== null && typeof selected !== 'string') throw new MindalError('invalid_params', 'workspace must be a workspace ID or null');
+    await this.options.claudeSessionsGate?.();
     const { open, jobs } = await this.openClaudes([claude]);
     const running = open.get(claude) ?? null;
     if (running !== null) return { session: running };

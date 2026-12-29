@@ -18,12 +18,10 @@ function found(...ids: string[]): { model: ClaudeSearchModel; search: number } {
   return { model, search };
 }
 
-const activeId = (model: ClaudeSearchModel): string | null => (model.active === null ? null : model.rows[model.active]!.id);
-
 describe('ClaudeSearchModel', () => {
   it('starts with the hint and no rows', () => {
     const model = new ClaudeSearchModel();
-    expect(model).toMatchObject({ query: '', rows: [], stale: false, status: SEARCH_HINT, active: null, openable: null });
+    expect(model).toMatchObject({ query: '', rows: [], stale: false, status: SEARCH_HINT, active: null, activeId: null, openable: null });
     model.move(1);
     model.page(5);
     expect(model.active).toBeNull();
@@ -38,7 +36,7 @@ describe('ClaudeSearchModel', () => {
     expect(model.receive({ search: first.search, failed: true })).toBe(false);
     expect(model.rows).toEqual([]);
     expect(model.receive({ search: second.search, ...update(['a']) })).toBe(true);
-    expect(activeId(model)).toBe('a');
+    expect(model.activeId).toBe('a');
   });
 
   it('keeps the rows and the status of the older query, not to be opened, until the first update of the new one', () => {
@@ -49,7 +47,7 @@ describe('ClaudeSearchModel', () => {
     expect(model.rows.map((r) => r.id)).toEqual(['a', 'b']);
     // The keys do not move over them.
     model.move(-1);
-    expect(activeId(model)).toBe('b');
+    expect(model.activeId).toBe('b');
     // The new query starts at its first row, also when the old active one is among its rows.
     model.receive({ search, ...update(['c', 'b'], { done: false }) });
     expect(model).toMatchObject({ stale: false, openable: 'c' });
@@ -85,39 +83,39 @@ describe('ClaudeSearchModel', () => {
   it('keeps the first row active while rows arrive, until the user moves it', () => {
     const { model, search } = found('b');
     model.receive({ search, ...update(['a', 'b']) });
-    expect(activeId(model)).toBe('a');
+    expect(model.activeId).toBe('a');
     model.move(1);
     model.receive({ search, ...update(['x', 'a', 'y', 'b', 'z']) });
-    expect(activeId(model)).toBe('b');
+    expect(model.activeId).toBe('b');
     expect(model.active).toBe(3);
     // Moved back to the first row, it is followed too.
     model.move(-3);
     model.receive({ search, ...update(['new', 'x', 'a']) });
-    expect(activeId(model)).toBe('x');
+    expect(model.activeId).toBe('x');
   });
 
   it('keeps the place of an active row that is pushed out of the list', () => {
     const { model, search } = found('a', 'b', 'c');
     model.move(-1);
-    expect(activeId(model)).toBe('c');
+    expect(model.activeId).toBe('c');
     model.receive({ search, ...update(['x', 'y']) });
-    expect(activeId(model)).toBe('y');
+    expect(model.activeId).toBe('y');
     model.receive({ search, ...update(['z', 'x', 'y']) });
-    expect(activeId(model)).toBe('y');
+    expect(model.activeId).toBe('y');
   });
 
   it('wraps by rows and stops at the ends by pages', () => {
     const { model } = found('a', 'b', 'c', 'd', 'e');
     model.move(-1);
-    expect(activeId(model)).toBe('e');
+    expect(model.activeId).toBe('e');
     model.move(1);
-    expect(activeId(model)).toBe('a');
+    expect(model.activeId).toBe('a');
     model.page(3);
-    expect(activeId(model)).toBe('d');
+    expect(model.activeId).toBe('d');
     model.page(3);
-    expect(activeId(model)).toBe('e');
+    expect(model.activeId).toBe('e');
     model.page(-10);
-    expect(activeId(model)).toBe('a');
+    expect(model.activeId).toBe('a');
   });
 
   it('says how the search goes', () => {

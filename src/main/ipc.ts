@@ -49,7 +49,7 @@ export interface IpcOptions {
   runMenuItem?: (id: string, contents: WebContents, window: BrowserWindow | null) => boolean;
   /** The state of a request's window (`windowOf`) for its title bar. */
   windowState?: (window: BrowserWindow | null) => WindowStateMessage;
-  /** Holds `app.claudeSessions` back until it settles (tests only, `BridgeOptions.claudeSessionsGate`). */
+  /** Holds `app.claudeSessions` and `app.openClaude` back until it settles (tests only, `BridgeOptions.claudeSessionsGate`). */
   claudeSessionsGate?: () => Promise<void>;
   /**
    * The close confirmation over a request's window (`windowOf`): resolves with the index of the

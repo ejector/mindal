@@ -189,3 +189,8 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 - A click opens the row that was pressed, also when rows found meanwhile have moved it before the release. Why: rows arrive every 100 ms, and the click would go to nothing or to another conversation.
 - Tab stays in the field; Page Up and Page Down stop at the ends of the list. Why: a dialog keeps the keyboard, and lists in VS Code page this way.
 - The session of an opened conversation shows in the sidebar: folded sessions above it unfold. Why: as Next Blocked or Done Session does.
+- Not done: an Enter pressed while the rows are still the older query's is not remembered until the new rows arrive. Why: beyond the task; a second Enter opens the row.
+- The wider the stretch from the first to the last found word, the less text stands before it in the piece: both fit in about 85 characters, and at least 10 are allowed before the first word. Why: a row shows 90 to 100 characters of the piece, and the last word was cut off while up to 50 characters stood before the first one.
+- While the search is open the title bar does not drag the window. Why: a drag region swallows the press, which has to close the search, as for an open menu.
+- While rows arrive the list follows the active row only when the whole of it was in sight. Why: else each update pulls the list back from under the wheel.
+- `MINDAL_TEST_CLAUDE_SESSIONS_GATE` holds back the opening of a found conversation too. Why: a test must close the search while the opening is under way, and one gate is enough.

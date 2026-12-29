@@ -404,7 +404,7 @@ function testLimit(name: string): number | undefined {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-/** `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<path>`: the listing waits for that file (unpackaged app only). */
+/** `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<path>`: the listing and the opening of a found conversation wait for that file (unpackaged app only). */
 function claudeSessionsGate(): (() => Promise<void>) | undefined {
   const path = process.env.MINDAL_TEST_CLAUDE_SESSIONS_GATE;
   return path && !app.isPackaged ? fileGate(path) : undefined;

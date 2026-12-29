@@ -1158,6 +1158,13 @@ body.has-session-bar .error-bar {
   display: none;
 }
 
+/* While the search is open nothing in the title bar drags, as with an open menu: a press on the bar
+   must reach the page, which closes the search. */
+.claude-search-open #titlebar,
+.claude-search-open #titlebar * {
+  -webkit-app-region: no-drag;
+}
+
 .claude-search-field {
   flex: none;
   box-sizing: border-box;

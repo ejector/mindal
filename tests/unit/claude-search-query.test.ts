@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { SEARCH_LENGTH_MAX, SEARCH_TERMS_MAX, SNIPPET_LEAD, SNIPPET_LENGTH, matchConversation, parseSearch } from '../../src/core/claude-search-query';
+import {
+  SEARCH_LENGTH_MAX,
+  SEARCH_TERMS_MAX,
+  SNIPPET_LEAD,
+  SNIPPET_LEAD_MIN,
+  SNIPPET_LENGTH,
+  SNIPPET_SIGHT,
+  matchConversation,
+  parseSearch,
+} from '../../src/core/claude-search-query';
 
 const said = (...texts: string[]) => texts.map((text, n) => ({ n, text }));
 /** The match of a query in a conversation of these messages (oldest first). */
@@ -123,6 +132,25 @@ describe('the snippet', () => {
     expect(marks[0]![0]).toBeLessThanOrEqual(SNIPPET_LEAD + 1);
     expect(text.length).toBeGreaterThan(SNIPPET_LENGTH - 30);
     expect(text.length).toBeLessThanOrEqual(SNIPPET_LENGTH + 2);
+  });
+
+  it('has less text before words that stand apart, so that the last of them is in sight', () => {
+    const lead = (apart: number): number => {
+      const between = 'ab '.repeat(apart);
+      const { text, marks } = search('red blue', `${filler(50)} red ${between}blue ${filler(50)}`)!.snippet;
+      expect(marks.map(([start, end]) => text.slice(start, end))).toEqual(['red', 'blue']);
+      const [[start], [, end]] = marks as [[number, number], [number, number]];
+      // Out of sight only when the words with the least text before them are too long for it.
+      if (end - start + SNIPPET_LEAD_MIN <= SNIPPET_SIGHT) expect(end, `${apart} words between`).toBeLessThanOrEqual(SNIPPET_SIGHT + 1);
+      return start;
+    };
+    // `wordNN ` is 7 characters: the lead is cut at the start of such a word.
+    expect(lead(0)).toBe(1 + 49);
+    expect(lead(9)).toBe(1 + 49);
+    expect(lead(15)).toBe(1 + 28);
+    expect(lead(22)).toBe(1 + 7);
+    expect(lead(38)).toBe(1 + 7);
+    for (let apart = 0; apart < 38; apart++) lead(apart);
   });
 
   it('cuts only where text is left out', () => {

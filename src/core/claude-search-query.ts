@@ -24,8 +24,12 @@ export const SEARCH_TERMS_MAX = 30;
 export const SEARCH_LENGTH_MAX = 1000;
 /** About how long a snippet is, in characters (longer only when the found words take up much of it themselves). */
 export const SNIPPET_LENGTH = 200;
-/** At most this much of a snippet is before the found words, so that they show in a narrow row. */
+/** At most this much of a snippet is before the found words, so that they show in a narrow row, … */
 export const SNIPPET_LEAD = 50;
+/** … and less when they stand apart, so that they end within this much, which a row shows, … */
+export const SNIPPET_SIGHT = 85;
+/** … but never limited to less than this. */
+export const SNIPPET_LEAD_MIN = 10;
 /** At least this much text after the found words is considered (the rest of a word they are in). */
 const SNIPPET_TRAIL = 20;
 /** Matches are shown in one snippet when they fit in this much text, … */
@@ -131,7 +135,8 @@ function snippetOf(text: string, terms: readonly SearchTerm[]): SearchSnippet {
   const from = pairStart(text, Math.max(0, group.start - CONTEXT));
   const to = pairStart(text, Math.min(text.length, group.end + CONTEXT));
   const found = collapse(text.slice(group.start, group.end));
-  const before = cutBefore(collapse(text.slice(from, group.start)), /\S/.test(text.slice(0, from)));
+  const lead = Math.min(SNIPPET_LEAD, Math.max(SNIPPET_LEAD_MIN, SNIPPET_SIGHT - found.length));
+  const before = cutBefore(collapse(text.slice(from, group.start)), lead, /\S/.test(text.slice(0, from)));
   const room = Math.max(SNIPPET_TRAIL, SNIPPET_LENGTH - before.text.length - found.length);
   const after = cutAfter(collapse(text.slice(group.end, to)), room, /\S/.test(text.slice(to)));
   const piece = before.text + found + after.text;
@@ -143,9 +148,12 @@ function snippetOf(text: string, terms: readonly SearchTerm[]): SearchSnippet {
   };
 }
 
-/** The end of the text before the found words, from the start of a word where one is near; `more`: text precedes it. */
-function cutBefore(text: string, more: boolean): { text: string; cut: boolean } {
-  let at = Math.max(0, text.length - SNIPPET_LEAD);
+/**
+ * The end of the text before the found words, at most `room` characters, from the start of a word
+ * where one is near; `more`: text precedes it.
+ */
+function cutBefore(text: string, room: number, more: boolean): { text: string; cut: boolean } {
+  let at = Math.max(0, text.length - room);
   if (at > 0 ? text[at - 1] !== ' ' : more) {
     const space = text.indexOf(' ', at);
     at = space < 0 || space - at > WORD_MAX ? pairStart(text, at) : space + 1;

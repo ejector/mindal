@@ -184,8 +184,15 @@ describe('app.claudeSessions', () => {
     await bridge.invoke('app.claudeSessions', { workspace: workspace.id });
     for (let i = 0; i < 10; i++) await new Promise(setImmediate);
     expect(answered).toBe(false);
+    // The opening of a found conversation waits for it too: no session is made yet.
+    const sessions = core.model.listSessions().length;
+    const opening = gated.invoke('app.openClaude', { claude: A, workspace: workspace.id });
+    for (let i = 0; i < 10; i++) await new Promise(setImmediate);
+    expect(core.model.listSessions()).toHaveLength(sessions);
     open();
     expect((await answer).rows.map((r) => r.id).sort()).toEqual([A, B]);
+    await opening;
+    expect(core.model.listSessions()).toHaveLength(sessions + 1);
 
     // `fileGate`: opens once the file exists, checked every few milliseconds.
     const file = join(cwd, 'gate');

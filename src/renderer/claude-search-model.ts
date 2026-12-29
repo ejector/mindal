@@ -31,9 +31,14 @@ export class ClaudeSearchModel {
     return this.rows.length === 0 ? null : this.index;
   }
 
+  /** The active row's conversation, or null without rows. */
+  get activeId(): string | null {
+    return this.rows[this.index]?.id ?? null;
+  }
+
   /** The conversation Enter opens: none while the rows are an older query's. */
   get openable(): string | null {
-    return this.stale ? null : (this.rows[this.index]?.id ?? null);
+    return this.stale ? null : this.activeId;
   }
 
   /**

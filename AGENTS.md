@@ -485,7 +485,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   everywhere. An already open Claude session is made by `mindal bar report` fed a status line
   JSON with `session_id` under `claudeEnv()` while a program runs in that session. The menu's
   `Loading…` is seen with `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<file>` (honoured only when the app is
-  not packaged): `app.claudeSessions` answers once the test creates that file. `openByHover()`
+  not packaged): `app.claudeSessions` answers once the test creates that file (`app.openClaude`, the
+  opening of a found conversation, waits for it too). `openByHover()`
   waits until `Loading…` is gone, so tests that read the rows do not race the listing. Unit tests:
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
   (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases

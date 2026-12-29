@@ -12,10 +12,11 @@ import type { ClaudeSearchRow } from '../core/types';
 import type { ClaudeSearchMessage } from '../preload/messages';
 import { ClaudeSearchModel, type SearchRequest } from './claude-search-model';
 import { ago } from './context-menu';
+import { focusIsNowhere } from './popup-menu';
 
 /** The pause after the last typed key before main is asked. */
 const TYPING_MS = 80;
-/** How far the pointer may move between the press and the release of a click on a row. */
+/** How far the pointer may move between the press and a release that is not on the pressed row. */
 const CLICK_SLOP = 4;
 
 export interface ClaudeSearchHandlers {
@@ -103,7 +104,9 @@ export class ClaudeSearchView {
     list.addEventListener('click', (event) => {
       const pressed = this.pressedRow;
       this.pressedRow = null;
-      if (pressed && Math.abs(event.clientY - pressed.y) <= CLICK_SLOP && this.rows.has(pressed.id)) void this.openRow(pressed.id);
+      if (!pressed || !this.rows.has(pressed.id)) return;
+      const onIt = rowOf(event.target)?.dataset.id === pressed.id;
+      if (onIt || Math.abs(event.clientY - pressed.y) <= CLICK_SLOP) void this.openRow(pressed.id);
     });
     window.addEventListener(
       'pointerdown',
@@ -132,7 +135,7 @@ export class ClaudeSearchView {
     if (!this.isOpen) {
       this.before = document.activeElement;
       this.shows++;
-      this.panel.hidden = false;
+      this.show(true);
       this.ask(this.model.type(this.field.value));
       this.render();
       this.list.scrollTop = 0;
@@ -159,14 +162,14 @@ export class ClaudeSearchView {
   }
 
   debug(): ClaudeSearchDebug {
-    const { query, status, stale, rows, active } = this.model;
+    const { query, status, stale, activeId } = this.model;
     return {
       open: this.isOpen,
       focused: document.activeElement === this.field,
       query,
       status,
       stale,
-      active: active === null ? null : (rows[active]?.id ?? null),
+      active: activeId,
     };
   }
 
@@ -174,11 +177,17 @@ export class ClaudeSearchView {
     return target instanceof Node && this.panel.contains(target);
   }
 
+  /** Shows the panel or takes it away; while it shows, the title bar does not drag (`styles.css`). */
+  private show(shown: boolean): void {
+    this.panel.hidden = !shown;
+    document.body.classList.toggle('claude-search-open', shown);
+  }
+
   /** Takes the panel away and ends its search; the focus is left alone (it leaves the field). */
   private hide(): void {
     this.shows++;
     this.before = null;
-    this.panel.hidden = true;
+    this.show(false);
     this.ask(this.model.stop());
     // A hidden element loses the focus only at the next layout.
     this.field.blur();
@@ -283,14 +292,14 @@ export class ClaudeSearchView {
   }
 
   private activeRow(): HTMLElement | null {
-    const id = this.debug().active;
+    const id = this.model.activeId;
     return id === null ? null : (this.rows.get(id)?.element ?? null);
   }
 
   private render(): void {
     const { model, list } = this;
     const before = this.list.querySelector<HTMLElement>('.claude-search-row.active');
-    const inSight = before !== null && isInSight(before, list);
+    const inSight = before !== null && isWhollyInSight(before, list);
     const now = Date.now();
     const kept = new Set(model.rows.map((row) => row.id));
     for (const [id, { element: row }] of this.rows) {
@@ -377,13 +386,9 @@ function rowOf(target: EventTarget | null): HTMLElement | null {
   return target instanceof Element ? target.closest<HTMLElement>('.claude-search-row') : null;
 }
 
-function isInSight(row: HTMLElement, list: HTMLElement): boolean {
+/** Whether the list shows the whole row; positions may be fractions of a pixel, so 1 px may be missing. */
+function isWhollyInSight(row: HTMLElement, list: HTMLElement): boolean {
   const { top, bottom } = row.getBoundingClientRect();
   const shown = list.getBoundingClientRect();
-  return bottom > shown.top && top < shown.bottom;
-}
-
-/** Whether no element has the keyboard focus (the page's body has it). */
-function focusIsNowhere(): boolean {
-  return document.activeElement === null || document.activeElement === document.body;
+  return top >= shown.top - 1 && bottom <= shown.bottom + 1;
 }
