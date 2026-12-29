@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Viewer } from '../../src/core/types';
 import { failureBelongs, failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
 
-const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, ...extra });
+const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, line: null, column: null, ...extra });
 
 describe('viewerLabel', () => {
   it('names a file by its base name, POSIX or Windows', () => {

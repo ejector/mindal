@@ -742,15 +742,15 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     // A relative path is taken from the CLI's folder; the text output is the kind and the target.
     expect(await ok(['view', 'open', id, 'plan.md'], { cwd: pages })).toBe(`markdown ${join(pages, 'plan.md')}`);
     let listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
-    expect(listed[0]!.viewer).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 });
+    expect(listed[0]!.viewer).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1, line: null, column: null });
     // The same target again reloads it (a new revision); --json prints the viewer, without a token.
     const again = await json<Record<string, unknown>>(['view', 'open', 'viewed', '../plan.md', '--workspace', 'view-ws'], { cwd: join(pages, 'sub') });
-    expect(again).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 2 });
+    expect(again).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 2, line: null, column: null });
     // Another target replaces it.
-    expect(await json(['view', 'open', id, join(pages, 'report.html'), '--js'])).toEqual({ kind: 'html', target: join(pages, 'report.html'), js: true, revision: 1 });
+    expect(await json(['view', 'open', id, join(pages, 'report.html'), '--js'])).toEqual({ kind: 'html', target: join(pages, 'report.html'), js: true, revision: 1, line: null, column: null });
     expect(await ok(['view', 'open', id, 'http://127.0.0.1:9'])).toBe('url http://127.0.0.1:9/');
     listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
-    expect(listed[0]!.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:9/', js: false, revision: 1 });
+    expect(listed[0]!.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:9/', js: false, revision: 1, line: null, column: null });
 
     // Closing prints nothing (null with --json), and succeeds again without a viewer.
     expect(await ok(['view', 'close', id])).toBe('');

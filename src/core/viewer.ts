@@ -8,7 +8,8 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { escapeHtml, markdownColors, renderMarkdown } from './markdown';
 import type { TerminalTheme } from './terminal-theme';
-import { fileExtension, isMarkdownExtension } from './viewer-target';
+import type { ViewerKind } from './types';
+import { fileExtension, isMarkdownExtension, viewerKind } from './viewer-target';
 
 /** The scheme of the viewer's file URLs: `mindal-view://<token>/<absolute path>` (`viewerFileUrl`). */
 export const VIEWER_SCHEME = 'mindal-view';
@@ -252,6 +253,13 @@ export interface ViewerRequestOptions extends ScopeOptions {
 /** The largest markdown file the viewer renders (rendering reads it whole into main's memory). */
 export const MAX_MARKDOWN_BYTES = 8 * 1024 * 1024;
 
+/**
+ * The largest text file a clicked path opens in the viewer: the frame lays out the whole text, and
+ * loads it again at every change of the file (a log of 50 MB that grows takes 7 GB in the
+ * frame's process and never finishes loading: docs/plans/2026-12-29-clickable-paths.md).
+ */
+export const MAX_CLICKED_TEXT_BYTES = 10 * 1024 * 1024;
+
 /** How many bytes from a file's start decide its type when its extension does not. */
 const SNIFF_BYTES = 4096;
 
@@ -470,6 +478,39 @@ async function readStart(handle: FileHandle, length: number): Promise<Buffer> {
 /** A size in MB for messages, one decimal. */
 function megabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Content types a frame draws as a picture or plays: their size does not matter. */
+const MEDIA_TYPE = /^(?:image|audio|video)\//;
+/** Content types a frame draws as text. */
+const TEXT_TYPE = /^(?:text\/|application\/json\b)/;
+
+/**
+ * What the viewer opens a clicked file as, or null when it cannot show it (the window then shows
+ * the file in its folder): not a regular file or not readable, markdown over `MAX_MARKDOWN_BYTES`,
+ * text over `MAX_CLICKED_TEXT_BYTES` (HTML has no limit, as in `mindal view open`), or a type that a frame does not draw (a font, wasm, an
+ * unknown binary). The type is the one the scheme serves it with (`viewerContentType`).
+ */
+export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
+  let handle: FileHandle | null = null;
+  try {
+    // Checked before it is opened: opening a FIFO waits for a writer.
+    if (!(await fsp.stat(file)).isFile()) return null;
+    handle = await fsp.open(file, 'r');
+    const stat = await handle.stat();
+    if (!stat.isFile()) return null;
+    const known = viewerKind(file);
+    if (known === 'markdown') return stat.size <= MAX_MARKDOWN_BYTES ? 'markdown' : null;
+    if (known === 'html') return 'html';
+    const head = await readStart(handle, Math.min(stat.size, SNIFF_BYTES));
+    const type = viewerContentType(file, head, head.length >= stat.size);
+    if (type === null) return null;
+    return MEDIA_TYPE.test(type) || (TEXT_TYPE.test(type) && stat.size <= MAX_CLICKED_TEXT_BYTES) ? 'file' : null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 /**

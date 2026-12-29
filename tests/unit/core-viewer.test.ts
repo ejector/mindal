@@ -123,15 +123,15 @@ describe('view.open', () => {
     const { core, docs, session } = await setup();
     const s = (await core.dispatch('view.open', { session, target: join(docs, 'sub', '..', 'plan.md') })) as { id: string; viewer: unknown };
     expect(s.id).toBe(session);
-    expect(s.viewer).toEqual({ kind: 'markdown', target: join(docs, 'plan.md'), js: false, revision: 1 });
+    expect(s.viewer).toEqual({ kind: 'markdown', target: join(docs, 'plan.md'), js: false, revision: 1, line: null, column: null });
     const html = (await core.dispatch('view.open', { session, target: join(docs, 'report.html'), js: true })) as { viewer: unknown };
-    expect(html.viewer).toEqual({ kind: 'html', target: join(docs, 'report.html'), js: true, revision: 1 });
+    expect(html.viewer).toEqual({ kind: 'html', target: join(docs, 'report.html'), js: true, revision: 1, line: null, column: null });
   });
 
   it('opens a URL viewer with the URL as its href', async () => {
     const { core, session } = await setup();
     const s = (await core.dispatch('view.open', { session, target: 'http://127.0.0.1:5173' })) as { viewer: unknown };
-    expect(s.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:5173/', js: false, revision: 1 });
+    expect(s.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:5173/', js: false, revision: 1, line: null, column: null });
     expect(core.viewerFrameUrl(session)).toBe('http://127.0.0.1:5173/');
   });
 
@@ -367,5 +367,72 @@ describe('following the file', () => {
     // A bump would send a frame that shows a linked page back to the opened file.
     expect(revision(core, session)).toBe(1);
     expect(revision(core, other)).toBe(1);
+  });
+});
+
+describe('paths clicked in a terminal', () => {
+  /** A repository `repo` with `src/main.ts` and `README.md`; the session is in `repo/src`, its workspace's folder is `docs`. */
+  async function inRepo(): Promise<Setup & { repo: string; id: SessionId }> {
+    const s = await setup();
+    const repo = join(s.docs, '..', 'repo');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, 'src'));
+    writeFileSync(join(repo, 'src', 'main.ts'), 'export {};\n');
+    writeFileSync(join(repo, 'README.md'), '# Repo\n');
+    writeFileSync(join(repo, 'tool.bin'), Buffer.from([0, 1, 2, 3]));
+    const workspace = s.core.model.createWorkspace({ name: 'docs', cwd: s.docs });
+    const id = s.core.model.createSession({ workspace: workspace.id, cwd: join(repo, 'src') }).id;
+    return { ...s, repo, id };
+  }
+
+  it('findPaths looks in the current folder, the git root, then the workspace folder', async () => {
+    const { core, id, home, repo } = await inRepo();
+    writeFileSync(join(home, 'note.md'), 'x');
+    const texts = ['main.ts', 'src/main.ts', 'plan.md', 'sub/', '~/note.md', join(repo, 'README.md'), 'missing.ts', 'http://'];
+    expect(await core.findPaths(id, texts)).toEqual(['file', 'file', 'file', 'folder', 'file', 'file', null, null]);
+    expect(await core.findPaths(id, [])).toEqual([]);
+    await expectRejects(core.findPaths('s_nope', ['a']), 'not_found');
+  });
+
+  it("findPaths follows the session's current folder", async () => {
+    const { core, id, home } = await inRepo();
+    writeFileSync(join(home, 'only-home.txt'), 'x');
+    expect(await core.findPaths(id, ['only-home.txt'])).toEqual([null]);
+    core.model.setCwd(id, home);
+    expect(await core.findPaths(id, ['only-home.txt', 'main.ts'])).toEqual(['file', null]);
+  });
+
+  it('openPath opens the viewer over the session with the position', async () => {
+    const { core, id, docs, repo } = await inRepo();
+    const main = join(repo, 'src', 'main.ts');
+    expect(await core.openPath(id, 'src/main.ts', { line: 42, column: 7 })).toEqual({ shown: 'viewer', path: main });
+    expect(core.model.getSession(id)!.viewer).toEqual({ kind: 'file', target: main, js: false, revision: 1, line: 42, column: 7 });
+    // Its frame shows the text.
+    const page = await core.viewerResponse(core.viewerFrameUrl(id)!);
+    expect(page.headers['Content-Type']).toBe('text/plain; charset=utf-8');
+    expect(await bodyText(page)).toBe('export {};\n');
+    // The same file opened at no position; a markdown and an HTML file, its scripts off.
+    await core.openPath(id, 'main.ts', { line: null, column: null });
+    expect(core.model.getSession(id)!.viewer).toMatchObject({ target: main, revision: 2, line: null, column: null });
+    await core.openPath(id, 'README.md', { line: 3, column: null });
+    expect(core.model.getSession(id)!.viewer).toMatchObject({ kind: 'markdown', target: join(repo, 'README.md'), line: 3 });
+    await core.openPath(id, 'report.html', { line: null, column: null });
+    expect(core.model.getSession(id)!.viewer).toMatchObject({ kind: 'html', target: join(docs, 'report.html'), js: false });
+  });
+
+  it('openPath leaves a folder and a file the viewer cannot show to the file manager', async () => {
+    const { core, id, docs, repo } = await inRepo();
+    const none = { line: null, column: null };
+    expect(await core.openPath(id, 'tool.bin', none)).toEqual({ shown: 'folder', path: join(repo, 'tool.bin') });
+    expect(await core.openPath(id, 'sub/', none)).toEqual({ shown: 'folder', path: join(docs, 'sub') });
+    expect(core.model.getSession(id)!.viewer).toBeNull();
+  });
+
+  it('openPath fails when the file has gone since it was found', async () => {
+    const { core, id, repo } = await inRepo();
+    expect(await core.findPaths(id, ['main.ts'])).toEqual(['file']);
+    unlinkSync(join(repo, 'src', 'main.ts'));
+    await expectRejects(core.openPath(id, 'main.ts', { line: 1, column: null }), 'not_found', 'File not found: main.ts');
+    expect(core.model.getSession(id)!.viewer).toBeNull();
   });
 });

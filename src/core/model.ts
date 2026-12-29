@@ -245,6 +245,26 @@ function requiredString(params: Params, key: string, what = key): string {
   return value;
 }
 
+/** The place in a file that a clicked path names, 1-based; nulls without one. */
+export interface FilePosition {
+  line: number | null;
+  column: number | null;
+}
+
+/** `line` and `column` of a request: positive whole numbers or absent, a column only with a line. */
+export function filePosition(params: Params): FilePosition {
+  const read = (key: 'line' | 'column'): number | null => {
+    const value = params?.[key] ?? null;
+    if (value !== null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
+      throw new MindalError('invalid_params', `${key} must be a positive whole number`);
+    }
+    return value;
+  };
+  const position = { line: read('line'), column: read('column') };
+  if (position.line === null && position.column !== null) throw new MindalError('invalid_params', 'column needs a line');
+  return position;
+}
+
 /** True for a name that looks like a workspace or session ID: such names are not allowed. */
 function looksLikeId(name: string): boolean {
   return isId('s', name) || isId('ws', name);
@@ -1518,12 +1538,13 @@ export class Model {
   // Viewers (a page shown over a session's terminal; live only, never saved)
 
   /**
-   * `{session, workspace?, kind, target, js?}`: shows a page over the session's terminal (an exited
-   * session too: its terminal still shows its output). The core checks the target first (the
-   * file exists, the URL's scheme, a refused origin); here only the shape: `kind` one of
-   * `VIEWER_KINDS`, `target` not empty, `js` a boolean and true only for `html`. The same target
-   * with the same `js` keeps the viewer with `revision + 1` (the page is loaded again); anything
-   * else replaces it with a new viewer at revision 1. Emits `session.viewer`.
+   * `{session, workspace?, kind, target, js?, line?, column?}`: shows a page over the session's
+   * terminal (an exited session too: its terminal still shows its output). The core checks the
+   * target first (the file exists, the URL's scheme, a refused origin); here only the shape: `kind` one of
+   * `VIEWER_KINDS`, `target` not empty, `js` a boolean and true only for `html`, the position a
+   * file's (`filePosition`). The same target with the same `js` keeps the viewer with `revision + 1`
+   * (the page is loaded again) and takes the new position, none included; anything else replaces it
+   * with a new viewer at revision 1. Emits `session.viewer`.
    */
   openViewer(params: Params): Session {
     const s = this.findSession(params);
@@ -1535,11 +1556,11 @@ export class Model {
     const js = params?.js ?? false;
     if (typeof js !== 'boolean') throw new MindalError('invalid_params', 'js must be true or false');
     if (js && kind !== 'html') throw new MindalError('invalid_params', 'js applies to HTML files only');
+    const position = filePosition(params);
+    if (kind === 'url' && position.line !== null) throw new MindalError('invalid_params', 'line applies to files only');
     const current = s.viewer;
-    s.viewer =
-      current && current.kind === kind && current.target === target && current.js === js
-        ? { ...current, revision: current.revision + 1 }
-        : { kind: kind as ViewerKind, target, js, revision: 1 };
+    const same = current !== null && current.kind === kind && current.target === target && current.js === js;
+    s.viewer = { kind: kind as ViewerKind, target, js, revision: same ? current.revision + 1 : 1, ...position };
     this.emitEvent('session.viewer', s);
     return clone(s);
   }

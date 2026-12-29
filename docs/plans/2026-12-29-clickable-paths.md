@@ -18,7 +18,7 @@ Cmd+click (Ctrl+click on Windows and Linux) on a URL or a file path printed in a
 - Clicking a file:
   - The viewer opens over that session with it: markdown and HTML as `mindal view open` shows them (HTML scripts off), and text (code, logs, config), pictures, sound and video as the viewer already shows linked ones.
   - The clicked line and column are kept on the session's viewer (`line`, `column`; null without a position), whose kind is `file` for anything but markdown and HTML, and shown in the strip's name (`main.ts:42`). Nothing scrolls to the line yet.
-  - A file the viewer cannot show (another binary format, a font, markdown over 8 MB, or text over 50 MB) is shown in its folder in the OS's file manager. It is never opened or run.
+  - A file the viewer cannot show (another binary format, a font, markdown over 8 MB, or text over 10 MB) is shown in its folder in the OS's file manager. It is never opened or run.
 - Clicking a folder shows it in the file manager, selected in its parent folder, and never opens it (a macOS app is a folder).
 - An OSC 8 hyperlink with a `file:` URL of this machine opens the way a path does (today it does nothing); every other OSC 8 link stays as it is.
 - In a program that tracks the mouse (Claude Code's fullscreen mode, vim, htop) a click with the modifier on a link opens it, and the program does not get that click; every other click goes to the program as before. A selection never starts from such a click.
@@ -67,7 +67,7 @@ A developer who works with coding agents (mostly Claude Code) in Mindal's termin
 
 **`src/core/types.ts`, `src/core/model.ts`**: `VIEWER_KINDS` gains `file` (another file shown as the viewer shows a linked one: text, a picture, sound, video). `Viewer` gains `line: number | null`, `column: number | null` (1-based, from a clicked `path:line:column`; null otherwise). `Model.openViewer` takes them (positive integers, `column` only with `line`; null for a URL). The same target keeps the viewer with `revision + 1` and takes the new position. The API's `view.open` (`viewerKind`) still opens only markdown, HTML and URLs and passes no position.
 
-**`src/core/viewer.ts`**: `clickedFileKind(path): Promise<'markdown' | 'html' | 'file' | null>`: what the viewer opens a clicked file as; null when it cannot show it: not a regular file, markdown over `MAX_MARKDOWN_BYTES` (8 MB), text over `MAX_CLICKED_TEXT_BYTES` (50 MB: the frame lays out the whole text and loads it again at every change of the file; confirmed or lowered by measuring), or a content type (`viewerContentType` over its first bytes) that a frame does not draw (fonts, wasm, unknown binaries).
+**`src/core/viewer.ts`**: `clickedFileKind(path): Promise<'markdown' | 'html' | 'file' | null>`: what the viewer opens a clicked file as; null when it cannot show it: not a regular file, markdown over `MAX_MARKDOWN_BYTES` (8 MB), text other than HTML over `MAX_CLICKED_TEXT_BYTES` (10 MB: the frame lays out the whole text and loads it again at every change of the file; measured, see Decisions), or a content type (`viewerContentType` over its first bytes) that a frame does not draw (fonts, wasm, unknown binaries).
 
 **`src/core/core.ts`**: `findPaths(session, texts): Promise<(PathKind | null)[]>` and `openPath(session, text, position): Promise<{shown: 'viewer' | 'folder', path}>` (resolves again; opens the viewer when `clickedFileKind` allows it, else tells the caller to show it in its folder; error when nothing is there). WSL sessions are told by the hosted session's shell (`wsl.exe`, `isWslBash`).
 
@@ -104,12 +104,12 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - [x] `ARCHITECTURE.md` and `AGENTS.md` (source layout, renderer modules tested without DOM, the link to this plan)
 
 ### Task 2: Open a path through main
-- [ ] Viewer kind `file`, `line` and `column` in `types.ts` and `Model.openViewer`; every place that switches on a viewer's kind checked (`bridge.ts`, `viewer-protocol.ts`, `cli/main.ts`, `renderer/viewer.ts`); `mindal view open` refuses the same targets as before
-- [ ] `clickedFileKind` in `viewer.ts`; the 50 MB limit for text measured with a generated log (time to show, whether the window stays responsive, also while the file grows) and lowered if needed, the numbers in the plan's Decisions
-- [ ] `Core.findPaths` and `Core.openPath`
-- [ ] Bridge: `app.findPaths`, `app.openPath`; Open in Browser refused for a `file` viewer
-- [ ] Unit tests for the Model, `clickedFileKind` (binary, oversized, fonts, JSON, pictures, `.md`, `.html`), the core over temp folders (`cwd`, git root, workspace folder, a file gone before the click) and the bridge (limits, wrong parameters, `showItemInFolder` with the absolute path, `openPath`/`openExternal` never called, a locked session, an exited one)
-- [ ] `ARCHITECTURE.md`: the methods, the viewer's fields and kind
+- [x] Viewer kind `file`, `line` and `column` in `types.ts` and `Model.openViewer`; every place that switches on a viewer's kind checked (`bridge.ts`, `viewer-protocol.ts`, `cli/main.ts`, `renderer/viewer.ts`); `mindal view open` refuses the same targets as before
+- [x] `clickedFileKind` in `viewer.ts`; the 50 MB limit for text measured with a generated log (time to show, whether the window stays responsive, also while the file grows) and lowered if needed, the numbers in the plan's Decisions
+- [x] `Core.findPaths` and `Core.openPath`
+- [x] Bridge: `app.findPaths`, `app.openPath`; Open in Browser refused for a `file` viewer
+- [x] Unit tests for the Model, `clickedFileKind` (binary, oversized, fonts, JSON, pictures, `.md`, `.html`), the core over temp folders (`cwd`, git root, workspace folder, a file gone before the click) and the bridge (limits, wrong parameters, `showItemInFolder` with the absolute path, `openPath`/`openExternal` never called, a locked session, an exited one)
+- [x] `ARCHITECTURE.md`: the methods, the viewer's fields and kind
 
 ### Task 3: Cmd+click in the terminal (user-facing)
 - [ ] `src/renderer/terminal-links.ts`: provider, modifier, click, OSC 8 `file:` links; used by `TerminalView`; the modifier tracked once per page
@@ -129,7 +129,10 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Soft-wrapped rows are joined; lines that a program broke itself are not. Why: like VS Code; nothing marks such breaks, and a joined URL could be a wrong address.
 - A folder is shown in the file manager, selected in its parent, never opened. Why: a macOS app is a folder and opening it runs it.
 - A new viewer kind `file` holds every clicked file that is neither markdown nor HTML; `mindal view open` keeps refusing those. Why: the viewer's scheme already serves them for linked files; the command for them belongs to the feature that shows code and logs.
-- Files the viewer cannot show: unknown binaries, fonts, wasm, markdown over 8 MB (the renderer's limit), text over 50 MB. Why: a frame would download them or show an error page; the frame lays out the whole text and loads it again at every change, and logs of tens of MB are common.
+- Files the viewer cannot show: unknown binaries, fonts, wasm, markdown over 8 MB (the renderer's limit), text over 10 MB. Why: a frame would download them or show an error page; the frame lays out the whole text and loads it again at every change, and logs of tens of MB are common.
+- The limit for text is 10 MB, not the 50 MB planned first. Why: measured on macOS with generated logs (and one-line JSON), opened by `app.openPath`; "growing" is a line appended five times a second, so a reload every 0.5 s. 10 MB: shown whole in 0.6 to 0.9 s, 0.3 to 0.9 GB in the frame's process, growing 1 to 2 GB (4.3 GB in one run), and 0.3 GB again 10 s after the last line. 20 MB: 1.3 s, 0.6 to 1.3 GB, growing up to 3 GB. 50 MB: 2.2 s (JSON 6 s), 1.7 GB (JSON 3.4 GB), growing 7 GB, and the page never finishes loading while the file grows. The window stays responsive at every size (the frame has a process of its own; the window's page never stopped for more than 15 ms, main for 150 ms).
+- The scroll position of a clicked text of 5 MB or more can be lost while its file changes several times a second (on a busy machine from 5 MB, always at 20 MB). Why: a reload then starts before the last one has ended; following logs is the next feature.
+- HTML has no limit of its own for a click. Why: `mindal view open` shows it at any size, and reports with pictures inside are large.
 - The clicked position is kept on the viewer (`line`, `column`) and shown in the strip's name; nothing scrolls yet. Why: the feature that shows code and logs uses it.
 - A `file` viewer's frame has the terminal's background and the theme's light or dark `color-scheme`. Why: Chromium draws a plain-text page in its frame's colour scheme; on a white page in the app's dark scheme the text would be white on white.
 - Open in Browser is refused in main for a `file` viewer. Why: opening a script by its `file:` address could run it.

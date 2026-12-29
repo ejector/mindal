@@ -15,7 +15,7 @@ import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { keySequence } from './keys';
 import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
-import { execPlan, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
+import { execPlan, isWslBash, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 import { answerColorQueries, type TerminalColors } from './terminal-queries';
 import { windowsDrivePath } from './terminal-paths';
@@ -458,6 +458,12 @@ export class HostedSession {
    */
   get shellKind(): IntegratedShell | null {
     return this.isExec || this._shell === null ? null : runningShellKind(this._shell.file, this.host.platform);
+  }
+
+  /** Whether its shell runs in WSL (`wsl.exe`, WSL's `bash.exe`); false for an exec session and before the spawn. */
+  get inWsl(): boolean {
+    if (this.isExec || this._shell === null || this.host.platform !== 'win32') return false;
+    return /(?:^|[\\/])wsl(?:\.exe)?$/i.test(this._shell.file) || isWslBash(this._shell.file, this.host.platform);
   }
 
   /**

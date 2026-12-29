@@ -9,10 +9,10 @@
 // starts it again with that history, the `── reopened ·` separator and its Claude resume line.
 import { randomBytes } from 'node:crypto';
 import { promises as fsp, realpathSync, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
-import { constants as osConstants, homedir } from 'node:os';
+import { constants as osConstants, homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
+import { Model, programName, type ClosedEntry, type ClosedSession, type FilePosition, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
@@ -29,7 +29,9 @@ import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } 
 import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
-import { scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
+import type { PathKind } from './terminal-links';
+import { findTerminalPath, terminalPathContext, type TerminalPathContext } from './terminal-paths';
+import { clickedFileKind, scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
 import { viewerKind, viewerKindError } from './viewer-target';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -215,6 +217,17 @@ export interface Core {
   viewerSession(url: string): SessionId | null;
   /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
   openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
+  /**
+   * What each path printed in a session's terminal names (`terminal-paths.ts`): a regular file, a
+   * folder, or null for nothing (not part of the agent API). `stat` only.
+   */
+  findPaths(session: SessionId, texts: readonly string[]): Promise<Array<PathKind | null>>;
+  /**
+   * A path clicked in a session's terminal, looked up again: a file the viewer can show
+   * (`clickedFileKind`) opens over the session (`shown: 'viewer'`); for any other file and a folder
+   * the caller shows `path` in the file manager (`shown: 'folder'`). `not_found` when nothing is there.
+   */
+  openPath(session: SessionId, text: string, position: FilePosition): Promise<{ shown: 'viewer' | 'folder'; path: string }>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
   shutdown(): Promise<void>;
 }
@@ -827,6 +840,32 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return model.openViewer({ session: params?.session, workspace: params?.workspace, kind, target, js });
   };
 
+  /** Where the paths printed in a session's terminal are looked up. */
+  const pathContext = (id: SessionId): Promise<TerminalPathContext> => {
+    const session = model.resolveSession({ session: id });
+    return terminalPathContext({
+      platform: host.platform,
+      home,
+      hostname: hostname(),
+      cwd: session.cwd || null,
+      workspaceFolder: model.resolveWorkspace(session.workspace).cwd,
+      wsl: host.get(id)?.inWsl ?? false,
+    });
+  };
+  const findPaths: Core['findPaths'] = async (id, texts) => {
+    const context = await pathContext(id);
+    return Promise.all(texts.map(async (text) => (await findTerminalPath(text, context))?.kind ?? null));
+  };
+  const openPath: Core['openPath'] = async (id, text, position) => {
+    const found = await findTerminalPath(text, await pathContext(id));
+    if (!found) throw new MindalError('not_found', `File not found: ${text}`);
+    const kind = found.kind === 'file' ? await clickedFileKind(found.path) : null;
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    if (kind === null) return { shown: 'folder', path: found.path };
+    model.openViewer({ session: id, kind, target: found.path, ...position });
+    return { shown: 'viewer', path: found.path };
+  };
+
   const onEvent = (message: EventMessage): void => {
     switch (message.event) {
       case 'session.created': {
@@ -1207,6 +1246,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       return id !== undefined && viewerRecords.has(id) ? id : null;
     },
     openViewers: () => model.openViewers(),
+    findPaths,
+    openPath,
     shutdown,
   };
 }

@@ -174,7 +174,8 @@ src/
                         http(s) URL) and its error (no Node APIs; the CLI imports it)
     viewer.ts           the viewer's content (`mindal view open`): a file page's scope
                         (`viewerScope`, `scopedPath`), the `mindal-view:` scheme's responses
-                        (`viewerResponse`: types, streamed files and ranges, helper pages, CSP)
+                        (`viewerResponse`: types, streamed files and ranges, helper pages, CSP),
+                        what a path clicked in a terminal opens as (`clickedFileKind`)
     markdown.ts         renderMarkdown: a markdown file as an HTML page in the terminal theme's
                         colours (markdown-it, raw HTML as text, `diff` fences coloured)
     terminal-links.ts   URLs and possible file paths in a terminal's text (`findLinkCandidates`),

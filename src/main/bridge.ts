@@ -11,7 +11,9 @@
 //   the user's input (focus reports aside), and Enter unlocks it. `app.state` carries the app's
 //   notice (a corrupted state was reset) until the user dismisses it in any window, and the app
 //   settings in use. `app.openLink` opens an http(s) or mailto link (a terminal hyperlink) with
-//   the system's handler. For the title bar: `app.menu` (the page's description of the app menu,
+//   the system's handler. `app.findPaths` tells which paths printed in a session's terminal exist,
+//   `app.openPath` opens a clicked one: in the viewer over the session, else shown in the file
+//   manager. For the title bar: `app.menu` (the page's description of the app menu,
 //   or null when the page draws none), `app.runMenuItem` (runs one of its items as the native
 //   menu does) and `app.windowState` (full screen, the focus). For notifications and the badge:
 //   `app.viewState` (the session the window shows and whether the page has the focus) and
@@ -51,7 +53,7 @@ import type { Core } from '../core/core';
 import { ensureSettingsFile, settingsPath, settingsProblems, themeNames, writeSetting } from '../core/settings';
 import { isClaudeSessionId } from '../core/claude-id';
 import type { Params } from '../core/model';
-import { nameProblem } from '../core/model';
+import { filePosition, nameProblem } from '../core/model';
 import {
   MindalError,
   type ClaudeSessionOffer,
@@ -63,6 +65,7 @@ import {
   type WorkspaceId,
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import { MAX_PATH_CANDIDATES, MAX_PATH_LENGTH, type PathKind } from '../core/terminal-links';
 import type { TerminalTheme } from '../core/terminal-theme';
 import { sameViewerPage, viewerUrlToken } from '../core/viewer';
 import { viewerKind } from '../core/viewer-target';
@@ -101,7 +104,7 @@ export const MAX_UNACKED_CHARS = 1024 * 1024;
 export interface BridgeOptions {
   core: Pick<
     Core,
-    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath' | 'dataDir'
+    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath' | 'findPaths' | 'openPath' | 'dataDir'
   >;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
@@ -206,6 +209,11 @@ export function fileGate(path: string, intervalMs = 50): () => Promise<void> {
       };
       check();
     }));
+}
+
+/** Whether `value` is a path text of a terminal that main looks up. */
+function isPathText(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_PATH_LENGTH;
 }
 
 /** The link schemes `app.openLink` opens (as VS Code's terminal: web pages and mail). */
@@ -324,6 +332,10 @@ export class WindowBridge {
         return { ok: true };
       case 'app.openLink':
         return this.openLink(params);
+      case 'app.findPaths':
+        return this.findPaths(params);
+      case 'app.openPath':
+        return this.openPath(params);
       case 'app.menu':
         return this.options.appMenu?.() ?? null;
       case 'app.runMenuItem':
@@ -535,12 +547,14 @@ export class WindowBridge {
    * it is a page the viewer opens itself (`browserPage`), a web page by its current address; the
    * opened file or URL when the frame shows nothing yet, a helper page (a file outside the scope, a
    * missing file) or any other file (a linked script, an app bundle, a folder: opening those by
-   * their address would run them).
+   * their address would run them). Refused for a `file` viewer (a clicked script or picture) for
+   * the same reason.
    */
   private async openViewer(params: Params): Promise<{ ok: true }> {
     const session = this.core.model.resolveSession(params);
     const viewer = session.viewer;
     if (!viewer) throw new MindalError('invalid_params', `Session ${session.id} shows no viewer`);
+    if (viewer.kind === 'file') throw new MindalError('invalid_params', `${viewer.target} cannot be opened in the browser`);
     const current = this.framesOf(session)[0]?.url ?? '';
     let url: string | null = null;
     if (viewerUrlToken(current) !== null) {
@@ -610,6 +624,32 @@ export class WindowBridge {
     if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
     // The parsed form, the one the check saw: the raw text may hold characters URL parsing drops.
     await this.options.openExternal(new URL(url).href);
+    return { ok: true };
+  }
+
+  /** `app.findPaths {session, paths}`: what each path printed in the session's terminal names. */
+  private async findPaths(params: Params): Promise<{ found: Array<PathKind | null> }> {
+    const session = this.core.model.resolveSession(params);
+    const paths = params?.paths;
+    if (!Array.isArray(paths) || paths.length > MAX_PATH_CANDIDATES || !paths.every(isPathText)) {
+      throw new MindalError('invalid_params', `paths must be at most ${MAX_PATH_CANDIDATES} strings of 1 to ${MAX_PATH_LENGTH} characters`);
+    }
+    return { found: await this.core.findPaths(session.id, paths) };
+  }
+
+  /**
+   * `app.openPath {session, path, line?, column?}`: a path clicked in the session's terminal. What
+   * the viewer cannot show is only shown in its folder, never opened: that could run it.
+   */
+  private async openPath(params: Params): Promise<{ ok: true }> {
+    const session = this.core.model.resolveSession(params);
+    const path = params?.path;
+    if (!isPathText(path)) throw new MindalError('invalid_params', `path must be a string of 1 to ${MAX_PATH_LENGTH} characters`);
+    const opened = await this.core.openPath(session.id, path, filePosition(params));
+    if (opened.shown === 'folder') {
+      if (!this.options.showItemInFolder) throw new MindalError('internal', 'Files cannot be shown here');
+      this.options.showItemInFolder(opened.path);
+    }
     return { ok: true };
   }
 

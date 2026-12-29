@@ -1,7 +1,8 @@
 // The viewer's content: target kinds, the scope a file page may load from (POSIX and Windows
 // paths, symbolic links, the root/home rule), and the scheme's responses (types, text vs binary,
 // helper pages, headers and CSP).
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -9,14 +10,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
   byteRange,
+  clickedFileKind,
   looksLikeText,
+  MAX_CLICKED_TEXT_BYTES,
   MAX_MARKDOWN_BYTES,
   requestedFile,
   sameViewerPage,
   scopedPath,
   viewerCsp,
   viewerFileUrl,
-  viewerResponse,
+  viewerResponse as serve,
   viewerScope,
   viewerUrlToken,
   type ViewerEntry,
@@ -25,6 +28,17 @@ import {
 import { viewerKind, viewerKindError } from '../../src/core/viewer-target';
 
 const windows = process.platform === 'win32';
+
+/** The streams of the responses a test took: each holds its file open until it is read or closed. */
+const streams: Readable[] = [];
+const viewerResponse: typeof serve = async (...args) => {
+  const r = await serve(...args);
+  if (r.body instanceof Readable) streams.push(r.body);
+  return r;
+};
+afterEach(() => {
+  for (const stream of streams.splice(0)) stream.destroy();
+});
 
 /** A response's body, read whole (a served file comes as a stream). */
 async function bytesOf(r: ViewerResponse): Promise<Buffer> {
@@ -507,5 +521,68 @@ describe('byteRange', () => {
     expect(byteRange('bytes=10-', 10)).toBe('unsatisfiable');
     expect(byteRange('bytes=-0', 10)).toBe('unsatisfiable');
     expect(byteRange('bytes=0-', 0)).toBe('unsatisfiable');
+  });
+});
+
+describe('clickedFileKind', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'mindal-clicked-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const BINARY = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0, 1, 2]);
+  /** What a file of this name and content (or size: a sparse file) opens as. */
+  const kindOf = (name: string, content: string | Buffer | number = 'text\n'): Promise<string | null> => {
+    const file = join(dir, name);
+    writeFileSync(file, typeof content === 'number' ? '' : content);
+    if (typeof content === 'number') truncateSync(file, content);
+    return clickedFileKind(file);
+  };
+
+  it('markdown and HTML as `mindal view open` shows them', async () => {
+    expect(await kindOf('plan.md')).toBe('markdown');
+    expect(await kindOf('PLAN.MARKDOWN')).toBe('markdown');
+    expect(await kindOf('report.html')).toBe('html');
+    expect(await kindOf('report.HTM')).toBe('html');
+  });
+
+  it('text, pictures, sound and video as another file', async () => {
+    for (const name of ['main.ts', 'app.js', 'style.css', 'data.json', 'out.log', 'Makefile', '.gitignore', 'main.zig']) expect(await kindOf(name), name).toBe('file');
+    expect(await kindOf('empty', '')).toBe('file');
+    expect(await kindOf('latin1.txt', Buffer.from([0x63, 0x61, 0x66, 0xe9]))).toBe('file');
+    for (const name of ['a.png', 'a.svg', 'a.mp3', 'a.mp4']) expect(await kindOf(name, BINARY), name).toBe('file');
+  });
+
+  it('null for fonts, wasm and unknown binaries', async () => {
+    for (const name of ['a.ttf', 'a.woff2', 'a.wasm', 'a.zip', 'a.pdf', 'program']) expect(await kindOf(name, BINARY), name).toBeNull();
+  });
+
+  it('null for text and markdown over their limits; HTML, a picture and a video may be larger', async () => {
+    expect(await kindOf('big.md', MAX_MARKDOWN_BYTES)).toBe('markdown');
+    expect(await kindOf('big.md', MAX_MARKDOWN_BYTES + 1)).toBeNull();
+    for (const name of ['big.log', 'big.json', 'big.js']) {
+      expect(await kindOf(name, MAX_CLICKED_TEXT_BYTES), name).not.toBeNull();
+      expect(await kindOf(name, MAX_CLICKED_TEXT_BYTES + 1), name).toBeNull();
+    }
+    expect(await kindOf('big.html', MAX_CLICKED_TEXT_BYTES + 1)).toBe('html');
+    expect(await kindOf('big.mp4', MAX_CLICKED_TEXT_BYTES + 1)).toBe('file');
+  });
+
+  it('null for a folder and a missing file', async () => {
+    mkdirSync(join(dir, 'folder.md'));
+    expect(await clickedFileKind(join(dir, 'folder.md'))).toBeNull();
+    expect(await clickedFileKind(join(dir, 'missing.md'))).toBeNull();
+  });
+
+  it.skipIf(windows)('null for a FIFO (never opened) and a file it may not read', async () => {
+    execFileSync('mkfifo', [join(dir, 'pipe.log')]);
+    expect(await clickedFileKind(join(dir, 'pipe.log'))).toBeNull();
+    if (process.getuid?.() !== 0) {
+      for (const name of ['secret.txt', 'secret.md']) {
+        writeFileSync(join(dir, name), 'x', { mode: 0o000 });
+        expect(await clickedFileKind(join(dir, name)), name).toBeNull();
+      }
+    }
   });
 });
