@@ -18,7 +18,8 @@ function partsOf(path: string, platform: NodeJS.Platform): string[] {
 /**
  * The workspace a conversation of `folder` (null when unknown) opens in: the one whose folder is
  * the same or the closest parent, the selected one, then the first, when several share it. Without
- * one, the selected workspace; null when none is selected. The paths are real ones.
+ * one, the selected workspace; null when none is selected. A workspace may be listed under several
+ * paths of its folder (its real one and the one it was given).
  */
 export function workspaceFor(
   folder: string | null,
@@ -54,11 +55,12 @@ async function realFolder(folder: string): Promise<string | null> {
 
 /**
  * Looks up folders' real paths. A folder on a dead network share answers after minutes, and each
- * lookup holds one of the few threads Node reads files with: the folders are looked up one after
- * another, and a lookup without an answer yet is waited for again instead of started again.
+ * lookup holds one of the few threads Node reads files with: one lookup runs at a time, for all
+ * calls together, and none starts while an earlier one has no answer yet.
  */
 export class FolderPaths {
-  private readonly pending = new Map<string, Promise<string | null>>();
+  /** The lookup under way. */
+  private running: { folder: string; path: Promise<string | null> } | null = null;
 
   constructor(
     private readonly waitMs = FOLDERS_WAIT_MS,
@@ -70,7 +72,12 @@ export class FolderPaths {
     const paths = new Map<string, string | null>();
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), this.waitMs)));
+    let isLate = false;
+    void late.then(() => (isLate = true));
     for (const folder of new Set(folders)) {
+      // A lookup of an earlier call first, unless it is of this folder.
+      while (!isLate && this.running && this.running.folder !== folder) await Promise.race([this.running.path, late]);
+      if (isLate) break;
       const path = await Promise.race([this.ask(folder), late]);
       if (path === undefined) break;
       paths.set(folder, path);
@@ -80,11 +87,7 @@ export class FolderPaths {
   }
 
   private ask(folder: string): Promise<string | null> {
-    let run = this.pending.get(folder);
-    if (!run) {
-      run = this.lookup(folder).finally(() => this.pending.delete(folder));
-      this.pending.set(folder, run);
-    }
-    return run;
+    this.running ??= { folder, path: this.lookup(folder).finally(() => (this.running = null)) };
+    return this.running.path;
   }
 }

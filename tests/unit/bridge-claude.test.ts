@@ -760,6 +760,24 @@ describe('app.openClaude', () => {
     conversation(config, C, join(real, 'sub'), 'hello');
     const { session } = (await bridge.invoke('app.openClaude', { claude: C, workspace: workspace.id })) as Opened;
     expect(core.model.getSession(session)!.workspace).toBe(linked.id);
+
+    // A deleted folder has only the path it was written with, here through the link.
+    conversation(config, D, join(root, 'link', 'gone'), 'hello');
+    const deleted = (await bridge.invoke('app.openClaude', { claude: D, workspace: workspace.id })) as Opened;
+    expect(core.model.getSession(deleted.session)).toMatchObject({ workspace: linked.id, cwd: linked.cwd });
+  });
+
+  it('the selected workspace closed meanwhile: the first one, no new workspace', async () => {
+    const { core, bridge, root, config } = await setup();
+    const selected = core.model.createWorkspace({ name: 'closed', cwd: root });
+    core.model.closeWorkspace({ workspace: selected.id });
+    const before = core.model.listWorkspaces().map((ws) => ws.id);
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    conversation(config, C, outside, 'hello');
+    const { session } = (await bridge.invoke('app.openClaude', { claude: C, workspace: selected.id })) as Opened;
+    expect(core.model.getSession(session)).toMatchObject({ workspace: before[0], cwd: outside });
+    expect(core.model.listWorkspaces().map((ws) => ws.id)).toEqual(before);
   });
 
   it('in the background: attached instead of resumed', async () => {
@@ -809,6 +827,21 @@ describe('app.openClaude', () => {
       const cwd = deleted ? home : folder;
       expect(core.model.listWorkspaces()).toMatchObject([{ name: 'my-project', cwd, sessions: [session] }]);
       expect(core.model.getSession(session)!.cwd).toBe(cwd);
+    }
+  });
+
+  it('no workspace and no answer from the folder: named after it, in the home folder; `default` when the file names none', async () => {
+    const resolve = vi.spyOn(FolderPaths.prototype, 'resolve').mockResolvedValue(new Map());
+    try {
+      for (const [claude, name] of [[C, 'my-project'], [A, 'default']] as const) {
+        const { core, bridge, home, root, config } = await setup();
+        for (const ws of core.model.listWorkspaces()) core.model.closeWorkspace({ workspace: ws.id });
+        conversation(config, C, join(root, 'my-project'), 'hello');
+        const { session } = (await bridge.invoke('app.openClaude', { claude, workspace: null })) as Opened;
+        expect(core.model.listWorkspaces()).toMatchObject([{ name, cwd: home, sessions: [session] }]);
+      }
+    } finally {
+      resolve.mockRestore();
     }
   });
 

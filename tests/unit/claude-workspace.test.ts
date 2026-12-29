@@ -46,6 +46,12 @@ describe('workspaceFor', () => {
     expect(choose('/elsewhere', [])).toBeNull();
   });
 
+  it('a workspace listed under two paths of its folder is found by either', () => {
+    const linked = [{ id: 'ws_link', cwd: '/real/app' }, { id: 'ws_link', cwd: '/link/app' }, OTHER];
+    expect(choose('/real/app/x', linked, OTHER.id)).toBe('ws_link');
+    expect(choose('/link/app/gone', linked, OTHER.id)).toBe('ws_link');
+  });
+
   it('Windows paths: letter case and the kind of slash do not matter, drives and shares do', () => {
     const windows = (folder: string, cwds: string[]) => workspaceFor(folder, cwds.map((cwd, i) => ({ id: `ws_${i}`, cwd })), null, 'win32');
     expect(windows('C:\\Users\\Me\\App\\sub', ['C:\\', 'c:/users/me/app/'])).toBe('ws_1');
@@ -89,5 +95,22 @@ describe('FolderPaths', () => {
     answer('/real');
     expect(await again).toEqual(new Map([['/dead', '/real'], ['/b', '/b']]));
     expect(asked).toEqual(['/a', '/dead', '/b']);
+  });
+
+  it('one lookup at a time for all calls: none starts while another folder does not answer', async () => {
+    const asked: string[] = [];
+    let answer!: (path: string) => void;
+    const paths = new FolderPaths(20, (folder) => {
+      asked.push(folder);
+      return folder === '/dead' ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(folder);
+    });
+    expect(await paths.resolve(['/dead'])).toEqual(new Map());
+    expect(await Promise.all([paths.resolve(['/dead-2']), paths.resolve(['/dead-3'])])).toEqual([new Map(), new Map()]);
+    expect(asked).toEqual(['/dead']);
+    // Once it answers, a call that waits goes on with its own folder.
+    const next = paths.resolve(['/dead-2']);
+    answer('/dead');
+    expect(await next).toEqual(new Map([['/dead-2', '/dead-2']]));
+    expect(asked).toEqual(['/dead', '/dead-2']);
   });
 });

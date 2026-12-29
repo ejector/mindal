@@ -848,8 +848,8 @@ export class WindowBridge {
   /**
    * `app.openClaude {claude, workspace}`: switches to the Mindal session that runs that Claude
    * session; else opens it in a new session of its folder's workspace (`workspaceFor`; `workspace`
-   * is the selected one; without any workspace, a new one named after the folder), in its folder,
-   * or in the workspace's when that is gone or unknown.
+   * is the selected one; when that is gone, the first; without any workspace, a new one named after
+   * the folder), in its folder, or in the workspace's when that is gone or unknown.
    */
   private async openClaude(params: Params): Promise<{ session: SessionId }> {
     const claude = this.claudeId(params);
@@ -864,10 +864,12 @@ export class WindowBridge {
     const { model } = this.core;
     const paths = await this.folders.resolve([...(folder === null ? [] : [folder]), ...model.listWorkspaces().map((ws) => ws.cwd)]);
     const real = folder === null ? null : paths.get(folder);
-    const workspaces = model.listWorkspaces().map(({ id, cwd }) => ({ id, cwd: paths.get(cwd) ?? cwd }));
-    // A folder that does not answer (undefined) counts as unknown: its workspace may be on the same
-    // dead network share, and starting a session there would hold main.
-    const target = workspaceFor(real === undefined ? null : (real ?? folder), workspaces, selected);
+    // By the path as given too: a deleted folder has no real path to compare with the real ones.
+    const workspaces = model.listWorkspaces().flatMap(({ id, cwd }) => [{ id, cwd: paths.get(cwd) ?? cwd }, { id, cwd }]);
+    // A folder that does not answer (undefined) counts as unknown, and no session starts in it: that
+    // would hold main. The selected workspace's folder is not checked: when it does not answer
+    // either, the session holds main as New Session there does.
+    const target = workspaceFor(real === undefined ? null : (real ?? folder), workspaces, selected) ?? workspaces[0]?.id;
     const cwd = folder !== null && real ? folder : undefined;
     const workspace = target ?? model.createWorkspace({ name: folder === null ? 'default' : workspaceNameFor(folder), cwd }).id;
     const session = model.createSession({ workspace, cwd });
