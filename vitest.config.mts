@@ -29,6 +29,8 @@ export default defineConfig({
         test: {
           name: 'real-claude',
           include: ['tests/real-claude/**/*.test.ts'],
+          // One starts a Claude supervisor, and each skips itself while one runs.
+          fileParallelism: false,
           globalSetup: ['tests/integration/global-setup.ts'],
           environment: 'node',
           testTimeout: 300_000,

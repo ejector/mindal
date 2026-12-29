@@ -709,7 +709,7 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG],
     options: [
       SESSION_WORKSPACE,
-      { name: 'status', value: 'list', help: `one status or a comma-separated list (${STATUS_STATES.join(', ')}), e.g. done,blocked` },
+      { name: 'status', value: 'list', help: `one status or a comma-separated list (${STATUS_STATES.join(', ')}), e.g. done,blocked,error,idle` },
       { name: 'exit', help: 'wait for the session to exit' },
       { name: 'timeout', value: 'seconds', help: 'give up after this many seconds (default: wait forever)' },
     ],

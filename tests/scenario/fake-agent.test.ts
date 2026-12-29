@@ -50,7 +50,7 @@ describe.runIf(posix)('scenario: a fake agent drives Mindal through the CLI', ()
       'step "session=$s"',
       `mindal session write "$s" 'bash ${child}' || step "fail: write"`,
       'mindal session press "$s" enter || step "fail: press"',
-      'step "wait1=$(mindal session wait "$s" --status done,blocked --timeout 20)"',
+      'step "wait1=$(mindal session wait "$s" --status done,blocked,error,idle --timeout 20)"',
       `mindal session read child --workspace scenario --lines 20 > '${join(root, 'read.txt')}'`,
       `mindal session list --workspace scenario --json > '${join(root, 'list.json')}'`,
       // The next turn: the old `done` no longer satisfies a wait.

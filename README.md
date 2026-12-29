@@ -225,7 +225,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
 | `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
-| `mindal session wait <s> --status done[,blocked] [--timeout sec]` | wait until the session's agent reports one of the statuses; prints the one reached |
+| `mindal session wait <s> --status done[,blocked,error,idle] [--timeout sec]` | wait until the session's agent reports one of the statuses; prints the one reached (`idle`: a turn that you stopped or an agent that ended, not one that is only starting) |
 | `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
@@ -303,6 +303,48 @@ without the viewer, run `mindal setup claude` again: the installed skill's descr
 showing pages, so Claude Code loads the skill when you ask it to show you a report, a plan or a
 page.
 
+## Agent statuses
+
+The sidebar, the badge, the notifications and `mindal session wait` show what an agent is doing:
+`working`, `blocked` (it needs you), `done`, `error` or `idle`. Two things tell Mindal:
+
+- **The agent itself.** Claude Code 2.1.295 and later and Codex 0.164 and later state their status
+  to the terminal (the Program Status Protocol, OSC 7501), at each change. Mindal follows it, with
+  nothing to set up: after an upgrade of Mindal neither `mindal setup claude` nor
+  `mindal setup codex` has to run again for it.
+- **Hooks**, which `mindal setup claude` and `mindal setup codex` install. They are all there is
+  for older versions, and they miss some cases. While an agent states its status, a hook that says
+  otherwise (it came late, or the agent goes on) changes nothing. An agent's own
+  `mindal status set` always counts.
+
+| What happens | Claude Code, hooks alone | Codex, hooks alone | Stated by the agent |
+| --- | --- | --- | --- |
+| You stop a turn with Esc | stays `working` until the next prompt | `idle` | `idle` |
+| You deny a permission prompt | no report until the next prompt | `idle` | `idle` |
+| You approve a long command | no report until the command ends | no report until the command ends | `working` at once |
+| The question whether to trust the folder | no status | no status | `blocked` |
+| A turn ends, a background agent works on | `done` | `done` | Claude Code: `working` until all is over; Codex: `done` |
+| A turn ends, only background shells run on (a dev server) | `done` | `done` | `done` (Claude Code: with the hooks of `mindal setup claude`) |
+| A turn fails | not checked | stays `working` | Codex: `error`; Claude Code: not checked |
+| Codex's auto review (`--approve-for-me`) decides an approval | | a short `blocked` | stays `working` |
+
+A program that ends or is killed in mid-turn leaves the session `idle`; one stopped with Ctrl+Z
+keeps its status. As Claude Code states its status this way, it no longer puts its `✳` or spinner
+at the start of the terminal title, so the title under a session's name starts with its text.
+
+Limits:
+
+- Claude Code inside tmux, or with `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, does not state its
+  status: the hooks alone tell it.
+- Codex 0.163 states its status but no `done`: a finished turn shows `idle`.
+- An agent killed on the other side of an `ssh`, or a Codex quit there in mid-turn, keeps
+  `working` until the `ssh` ends.
+- A Claude Code turn that leaves a background shell running stays `working` until the shell ends
+  when Mindal's hooks are not installed.
+- `error` raises no notification.
+- Checked on macOS with Claude Code 2.1.358 (its documentation names 2.1.295). Codex's versions
+  come from its source (0.180.0); it was not run. Linux and Windows are not verified.
+
 ## Claude Code
 
 ```sh
@@ -315,7 +357,8 @@ This installs, into `CLAUDE_CONFIG_DIR` (or `~/.claude`):
   `mindal skill show`: how to create sessions, start a child Claude Code in one, wait for it and
   read its output;
 - status hooks in `settings.json`: a prompt or tool use → `working`, a permission question →
-  `blocked`, the end of a turn → `done`, the end of the Claude Code session → `idle`. The hooks
+  `blocked`, the end of a turn → `done`, the end of the Claude Code session → `idle` (what the
+  status follows besides them: [Agent statuses](#agent-statuses)). The hooks
   are silent and do nothing outside Mindal. Your other settings and hooks stay; the original
   file is copied once to `settings.json.mindal-backup`. Running it again changes nothing;
 - a status line in `settings.json`:
@@ -336,7 +379,8 @@ run in the terminal: it runs under Claude Code's background supervisor, which ke
 environment of the shell that first started it, so its hooks and status line name that shell's
 Mindal session (maybe of an earlier Mindal run) whoever looks at it. Mindal therefore routes its
 reports by the Claude session instead: its status and session bar go to every Mindal session
-where `claude attach <id>` of it runs, and to no other. When the `claude attach` command ends
+where `claude attach <id>` of it runs, and to no other. The attached Claude Code also states its
+status there itself; attaching to a session that is already done raises no `done`. When the `claude attach` command ends
 (you detach), that session goes back to `idle` and its bar goes; a background session that is not
 attached anywhere shows nothing. The `Claude Sessions` submenu attaches to a running background
 session rather than resuming it (see above).
@@ -405,6 +449,9 @@ and `config.toml` (with its `notify`) is never changed. The original `hooks.json
 to `hooks.json.mindal-backup`. Running it again changes nothing. Run it from inside a Mindal
 session (or with the shim's full path) so the hooks point at the right shim.
 
+Codex 0.164 and later shows its status without these hooks too (see
+[Agent statuses](#agent-statuses)); an older one needs them.
+
 Codex runs new or changed hooks only after you trust them: start `codex`, open `/hooks` and
 trust Mindal's hooks (the first time, Mindal's 7 hooks are among those Codex lists as needing
 review).
@@ -419,10 +466,10 @@ Limits:
 - Hooks that Codex runs in its shared background app-server run outside Mindal and report
   nothing. Way out: `codex --no-daemon`, or `codex features disable daemon_auto_start` then
   `codex app-server daemon stop`.
-- A `codex --ephemeral` or `codex exec --ephemeral` run shows no status (it has no transcript,
-  like Codex's internal threads, whose reports Mindal skips).
-- Under Codex's auto review (`--approve-for-me`) each reviewed approval shows a short `blocked`
-  (and a notification when you look elsewhere) until the reviewer answers.
+- The hooks of a `codex --ephemeral` or `codex exec --ephemeral` run report nothing (it has no
+  transcript, like Codex's internal threads, whose reports Mindal skips).
+- Before Codex 0.164: under its auto review (`--approve-for-me`) each reviewed approval shows a
+  short `blocked` (and a notification when you look elsewhere) until the reviewer answers.
 - Windows is not verified.
 - Codex sessions get statuses only: no session bar, no sessions submenu and no restore after a
   restart, which are Claude Code's.
@@ -665,14 +712,15 @@ npm run test:e2e    # builds, then end-to-end tests against the Electron app (Pl
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
 npm run dist        # builds, then packages the installer for this OS into release/
 npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)
-MINDAL_REAL_CLAUDE=1 npm run test:real-claude  # opt-in: background routing against the real claude
+MINDAL_REAL_CLAUDE=1 npm run test:real-claude  # opt-in: background routing and the stated statuses against the real claude
 ```
 
 `npm run test:real-claude` is skipped unless `MINDAL_REAL_CLAUDE=1` and is not part of `npm test`.
 It runs the real `claude` with your login and config (the one exception to the isolation below):
 a background session started from one Mindal session, Mindal restarted, `claude attach` in
-another session, two tiny Haiku turns (a little of your plan's limits, or API usage). It passes its own hooks and status line with `--settings` and never edits
-`settings.json`, but it leaves a trust entry for its temp folder in `~/.claude.json` and the
+another session, two tiny Haiku turns; and a `claude` in a session, stopped with Esc, denied one
+command and allowed another, three Haiku turns (a little of your plan's limits, or API usage). It passes its own hooks and status line with `--settings` and never edits
+`settings.json`, but it leaves a trust entry for each temp folder in `~/.claude.json` and the
 transcripts in `~/.claude/projects`. It is skipped (the reason printed) off macOS/Linux and while
 a Claude background supervisor already runs: stop your background sessions first. At the end it
 stops its own background sessions, and the supervisor only when it started it and no other
@@ -697,7 +745,8 @@ have not been run:
 - restarting programs (`restore.enabled`) on Windows;
 - links in the terminal on Linux and Windows: Ctrl+click, showing a file in the file manager,
   links in rows that Windows' console wraps, and Git Bash, WSL, Cygwin and network paths;
-- the Windows named pipe's access rules.
+- the Windows named pipe's access rules;
+- statuses that a running Codex states itself, and those of either agent on Linux and Windows.
 
 ## License
 

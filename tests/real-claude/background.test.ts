@@ -25,13 +25,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mergeHooks, mergeStatusLine } from '../../src/cli/setup-claude';
 import type { BarItem, Session } from '../../src/core/protocol';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
-
-const enabled = process.env.MINDAL_REAL_CLAUDE === '1';
-const posix = process.platform !== 'win32';
-
-/** Variables of the developer's Claude session that must not reach the test's `claude`. */
-const leaked = (name: string) =>
-  name === 'CLAUDE_CONFIG_DIR' || name === 'CLAUDE_EFFORT' || name === 'CLAUDE_PID' || name === 'AI_AGENT' || name.startsWith('npm_');
+import { enabled, leaked, posix, supervisorRuns } from './helpers';
 
 let core: RunCore | undefined;
 let root = '';
@@ -49,16 +43,9 @@ async function claude(args: string[]) {
   return runProcess('claude', args, claudeCliEnv(), root);
 }
 
-/**
- * Whether a Claude supervisor runs, from `claude daemon status`: exit 1 with "not running", or
- * exit 0 with its `pid:`. Throws with the output on anything else.
- */
+/** Whether a Claude supervisor runs; throws on an unrecognized `claude daemon status`. */
 async function supervisorRunning(): Promise<boolean> {
-  const result = await claude(['daemon', 'status']);
-  const output = result.stdout + result.stderr;
-  if (result.code === 1 && /^\s*(pid:\s*)?not running\b/m.test(output)) return false;
-  if (result.code === 0 && /^\s*pid:\s*\d+/m.test(output)) return true;
-  throw new Error(`unrecognized \`claude daemon status\` (exit ${result.code}):\n${output}`);
+  return supervisorRuns(await claude(['daemon', 'status']));
 }
 
 /** An entry of `claude agents --json` (the fields this test reads). */
