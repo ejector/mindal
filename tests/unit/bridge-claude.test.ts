@@ -1,6 +1,7 @@
-// The window bridge's Claude resume menu (`app.claudeSessions`, `app.resumeClaude`) over a core
-// with a fake PTY backend and a temp Claude config folder.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+// The window bridge's Claude resume menu (`app.claudeSessions`, `app.resumeClaude`) and search
+// (`app.searchClaude`, `app.openClaude`) over a core with a fake PTY backend and a temp Claude
+// config folder.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,8 @@ import { startCore, type Core } from '../../src/core/core';
 import type { ProcessEntry } from '../../src/core/process-table';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { fileGate, WindowBridge } from '../../src/main/bridge';
+import { FolderPaths } from '../../src/main/claude-workspace';
+import type { ClaudeSearchMessage } from '../../src/preload/messages';
 
 class FakePty implements PtyProcess {
   static nextPid = 4242;
@@ -63,6 +66,8 @@ class FakeBackend implements PtyBackend {
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
+const C = '33333333-3333-4333-8333-333333333333';
+const D = '44444444-4444-4444-8444-444444444444';
 const roots: string[] = [];
 const cores: Core[] = [];
 const bridges: WindowBridge[] = [];
@@ -111,11 +116,13 @@ async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
     host: { platform, killGraceMs: 10, readyQuietMs: 5, integratedReadyQuietMs: 5, promptSettleMs: 1 },
   });
   cores.push(core);
-  const bridge = new WindowBridge({ core, sendEvent: () => {}, sendOutput: () => {}, pickFolder: async () => null });
+  /** The search's messages to the window. */
+  const found: ClaudeSearchMessage[] = [];
+  const bridge = new WindowBridge({ core, sendEvent: () => {}, sendOutput: () => {}, sendClaudeSearch: (message) => found.push(message), pickFolder: async () => null });
   bridges.push(bridge);
   const workspace = core.model.createWorkspace({ name: 'proj', cwd });
   const session = core.model.createSession({ workspace: workspace.id });
-  return { core, backend, bridge, workspace, session, cwd, config, table, tableState };
+  return { core, backend, bridge, workspace, session, root, home, cwd, config, table, tableState, found };
 }
 
 const typed = (pty: FakePty) => pty.written.join('');
@@ -139,7 +146,6 @@ describe('app.claudeSessions', () => {
     const { core, bridge, workspace, session, cwd, config } = await setup();
     const sub = join(cwd, 'sub');
     mkdirSync(sub);
-    const C = '33333333-3333-4333-8333-333333333333';
     const dir = join(config, 'projects', sub.replace(/[^a-zA-Z0-9]/g, '-'));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${C}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: 'Sub one' }) + '\n');
@@ -631,5 +637,192 @@ describe('app.newClaude', () => {
     await core.dispatch('session.close', { session: session.id });
     await expect(bridge.invoke('app.newClaude', { session: session.id })).rejects.toMatchObject({ code: 'not_found' });
     await expect(bridge.invoke('app.newClaude', { workspace: 'w_gone' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+/** Writes a conversation of `folder` in which the user said `text`. */
+function conversation(config: string, id: string, folder: string, text: string): void {
+  const dir = join(config, 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', cwd: folder, message: { role: 'user', content: text } }) + '\n');
+}
+
+describe('app.searchClaude', () => {
+  /** A bridge whose core's search the test drives: each call with what the bridge gave it. */
+  async function driven() {
+    const context = await setup();
+    type Search = { query: string; onUpdate: Parameters<Core['searchClaude']>[1]; signal: AbortSignal; fail: (error: Error) => void };
+    const searches: Search[] = [];
+    context.core.searchClaude = (query, onUpdate, signal) => new Promise((_, fail) => searches.push({ query, onUpdate, signal, fail }));
+    return { ...context, searches };
+  }
+  const update = (read: number) => ({ rows: [], found: 0, read, total: 9, done: false });
+
+  it('answers at once; the rows follow with the number of the search', async () => {
+    const { bridge, config, cwd, found } = await setup();
+    conversation(config, A, cwd, 'the blue lamp');
+    expect(await bridge.invoke('app.searchClaude', { search: 7, query: 'lamp' })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(found.at(-1)).toMatchObject({ search: 7, done: true, found: 1, rows: [{ id: A, snippet: 'the blue lamp', marks: [[9, 13]], who: 'user' }] }));
+    expect(found.every((message) => message.search === 7)).toBe(true);
+  });
+
+  it('a new search ends the old one, whose late results are not sent', async () => {
+    const { bridge, searches, found } = await driven();
+    await bridge.invoke('app.searchClaude', { search: 1, query: 'la' });
+    searches[0]!.onUpdate(update(1));
+    await bridge.invoke('app.searchClaude', { search: 2, query: 'lamp' });
+    expect(searches.map((s) => [s.query, s.signal.aborted])).toEqual([['la', true], ['lamp', false]]);
+    searches[0]!.onUpdate(update(2));
+    searches[0]!.fail(new Error('late'));
+    searches[1]!.onUpdate(update(3));
+    await new Promise(setImmediate);
+    expect(found).toEqual([{ search: 1, ...update(1) }, { search: 2, ...update(3) }]);
+  });
+
+  it('an empty query, a reload and the end of the window only end the search', async () => {
+    const { bridge, searches, found } = await driven();
+    const ends = [() => bridge.invoke('app.searchClaude', { search: 9, query: ' \n' }), () => bridge.reset(), () => bridge.dispose()];
+    for (const [i, end] of ends.entries()) {
+      await bridge.invoke('app.searchClaude', { search: i + 1, query: 'lamp' });
+      expect(searches[i]!.signal.aborted).toBe(false);
+      await end();
+      expect(searches[i]!.signal.aborted).toBe(true);
+    }
+    expect(searches).toHaveLength(3);
+    expect(found).toEqual([]);
+  });
+
+  it('a failure is sent, and nothing about it is logged', async () => {
+    const { bridge, searches, found } = await driven();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await bridge.invoke('app.searchClaude', { search: 4, query: 'secret' });
+      searches[0]!.fail(new Error('secret'));
+      await vi.waitFor(() => expect(found).toEqual([{ search: 4, failed: true }]));
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('rejects wrong parameters and leaves the search under way alone', async () => {
+    const { bridge, searches } = await driven();
+    await bridge.invoke('app.searchClaude', { search: 1, query: 'lamp' });
+    for (const params of [{ query: 'x' }, { search: '2', query: 'x' }, { search: 2 }, { search: 2, query: 5 }]) {
+      await expect(bridge.invoke('app.searchClaude', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(searches).toHaveLength(1);
+    expect(searches[0]!.signal.aborted).toBe(false);
+  });
+});
+
+describe('app.openClaude', () => {
+  type Opened = { session: string };
+
+  it('already open: switches to that session, nothing typed', async () => {
+    const { core, backend, bridge, session } = await setup();
+    core.model.setBar({ session: session.id, items: [], claudeSession: A });
+    const pty = backend.spawned.at(-1)!;
+    pty.foregroundName = 'claude';
+    const count = backend.spawned.length;
+    expect(await bridge.invoke('app.openClaude', { claude: A.toUpperCase(), workspace: null })).toEqual({ session: session.id });
+    expect(backend.spawned).toHaveLength(count);
+    expect(typed(pty)).toBe('');
+  });
+
+  it('resumed in its own folder, in the workspace of the closest parent folder, not the selected one', async () => {
+    const { core, backend, bridge, workspace, root, cwd, config } = await setup();
+    const elsewhere = join(root, 'elsewhere');
+    const worktree = join(cwd, 'worktrees', 'x');
+    mkdirSync(elsewhere);
+    mkdirSync(worktree, { recursive: true });
+    const selected = core.model.createWorkspace({ name: 'elsewhere', cwd: elsewhere });
+    conversation(config, C, worktree, 'hello');
+    const { session } = (await bridge.invoke('app.openClaude', { claude: C, workspace: selected.id })) as Opened;
+    expect(core.model.getSession(session)).toMatchObject({ workspace: workspace.id, cwd: worktree, owner: 'user' });
+    expect(backend.spawned.at(-1)!.options.cwd).toBe(worktree);
+    await typedAll(backend.spawned.at(-1)!, `claude --resume ${C}\r`);
+
+    // A folder that no workspace holds: the selected one.
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    conversation(config, D, outside, 'hello');
+    const other = (await bridge.invoke('app.openClaude', { claude: D, workspace: selected.id })) as Opened;
+    expect(core.model.getSession(other.session)).toMatchObject({ workspace: selected.id, cwd: outside });
+  });
+
+  it('a workspace whose folder is a link to the conversation\'s folder is its workspace', async () => {
+    const { core, bridge, workspace, root, config } = await setup();
+    const real = join(root, 'real');
+    mkdirSync(join(real, 'sub'), { recursive: true });
+    symlinkSync(real, join(root, 'link'), 'junction');
+    const linked = core.model.createWorkspace({ name: 'linked', cwd: join(root, 'link') });
+    conversation(config, C, join(real, 'sub'), 'hello');
+    const { session } = (await bridge.invoke('app.openClaude', { claude: C, workspace: workspace.id })) as Opened;
+    expect(core.model.getSession(session)!.workspace).toBe(linked.id);
+  });
+
+  it('in the background: attached instead of resumed', async () => {
+    const { core, backend, bridge, workspace, config, table, cwd } = await setup();
+    conversation(config, A, cwd, 'hello');
+    backgroundJob(config, table, A, 'abcd1234');
+    const { session } = (await bridge.invoke('app.openClaude', { claude: A, workspace: null })) as Opened;
+    expect(core.model.getSession(session)!.workspace).toBe(workspace.id);
+    await typedAll(backend.spawned.at(-1)!, 'claude attach abcd1234\r');
+  });
+
+  it('a deleted folder: the workspace of its closest parent, in that workspace\'s folder', async () => {
+    const { core, backend, bridge, workspace, root, cwd, config } = await setup();
+    const selected = core.model.createWorkspace({ name: 'other', cwd: root });
+    conversation(config, C, join(cwd, 'gone'), 'hello');
+    const { session } = (await bridge.invoke('app.openClaude', { claude: C, workspace: selected.id })) as Opened;
+    expect(core.model.getSession(session)).toMatchObject({ workspace: workspace.id, cwd });
+    await typedAll(backend.spawned.at(-1)!, `claude --resume ${C}\r`);
+  });
+
+  it('an unknown folder, or one that does not answer: the selected workspace, in its folder', async () => {
+    const { core, bridge, home, cwd, config } = await setup();
+    const selected = core.model.createWorkspace({ name: 'home', cwd: home });
+    // The file of A names no folder.
+    const first = (await bridge.invoke('app.openClaude', { claude: A, workspace: selected.id })) as Opened;
+    expect(core.model.getSession(first.session)).toMatchObject({ workspace: selected.id, cwd: home });
+
+    conversation(config, C, cwd, 'hello');
+    const resolve = vi.spyOn(FolderPaths.prototype, 'resolve').mockResolvedValue(new Map());
+    try {
+      const second = (await bridge.invoke('app.openClaude', { claude: C, workspace: selected.id })) as Opened;
+      expect(core.model.getSession(second.session)).toMatchObject({ workspace: selected.id, cwd: home });
+      expect(resolve.mock.calls[0]![0][0]).toBe(cwd);
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it('no workspace: a new one named after the folder; for a deleted folder, in the home folder', async () => {
+    for (const deleted of [false, true]) {
+      const { core, bridge, home, root, config } = await setup();
+      for (const ws of core.model.listWorkspaces()) core.model.closeWorkspace({ workspace: ws.id });
+      const folder = join(root, 'my-project');
+      if (!deleted) mkdirSync(folder);
+      conversation(config, C, folder, 'hello');
+      const { session } = (await bridge.invoke('app.openClaude', { claude: C, workspace: null })) as Opened;
+      const cwd = deleted ? home : folder;
+      expect(core.model.listWorkspaces()).toMatchObject([{ name: 'my-project', cwd, sessions: [session] }]);
+      expect(core.model.getSession(session)!.cwd).toBe(cwd);
+    }
+  });
+
+  it('a conversation that is gone and wrong parameters are rejected; nothing is created', async () => {
+    const { core, backend, bridge, workspace } = await setup();
+    const count = backend.spawned.length;
+    await expect(bridge.invoke('app.openClaude', { claude: C, workspace: workspace.id })).rejects.toMatchObject({
+      code: 'not_found',
+      message: 'This conversation no longer exists',
+    });
+    for (const params of [{ claude: 'x; rm -rf /', workspace: null }, { workspace: null }, { claude: A, workspace: 5 }]) {
+      await expect(bridge.invoke('app.openClaude', params)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(backend.spawned).toHaveLength(count);
+    expect(core.model.listSessions({ workspace: workspace.id })).toHaveLength(1);
   });
 });

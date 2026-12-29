@@ -33,7 +33,10 @@
 //   by setting and the theme files), `app.setSetting` (writes one setting as `mindal settings set`
 //   does; the core's watcher then sends `settings.changed`), `app.openSettingsFile` (opens
 //   `settings.yaml` in the default app, else shows it in its folder) and `app.openSettings`
-//   (opens the settings window).
+//   (opens the settings window). For the search in Claude conversations: `app.searchClaude`
+//   (starts a search in place of the window's previous one; its results follow as messages with
+//   its number, `sendClaudeSearch`) and `app.openClaude` (switches to a found conversation, or
+//   resumes it in its own folder and that folder's workspace).
 // - Events: every Model event is forwarded as it happens (`settings.changed` too; a new terminal
 //   theme first reloads the file viewers' frames in place, `reloadForTheme`).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
@@ -47,7 +50,7 @@
 //   throttled.
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Core } from '../core/core';
 import { ensureSettingsFile, settingsPath, settingsProblems, themeNames, writeSetting } from '../core/settings';
@@ -70,6 +73,7 @@ import type { TerminalTheme } from '../core/terminal-theme';
 import { sameViewerPage, viewerUrlToken } from '../core/viewer';
 import { viewerKind } from '../core/viewer-target';
 import type { ViewState } from './attention';
+import { FolderPaths, workspaceFor } from './claude-workspace';
 import {
   closeHelpersQuestion,
   closeSessionQuestion,
@@ -80,6 +84,7 @@ import {
 import {
   FOCUS_REPORTS,
   UNLOCK_KEY,
+  type ClaudeSearchMessage,
   type OutputMessage,
   type PageMenu,
   type SettingsPageState,
@@ -104,7 +109,7 @@ export const MAX_UNACKED_CHARS = 1024 * 1024;
 export interface BridgeOptions {
   core: Pick<
     Core,
-    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath' | 'findPaths' | 'openPath' | 'dataDir'
+    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath' | 'findPaths' | 'openPath' | 'dataDir' | 'searchClaude' | 'claudeFolder'
   >;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
@@ -112,6 +117,8 @@ export interface BridgeOptions {
   events?: readonly EventName[];
   /** Output batches and resyncs to the window. */
   sendOutput: (message: OutputMessage) => void;
+  /** Results of the window's search in Claude conversations (`app.searchClaude`). Must not throw. */
+  sendClaudeSearch?: (message: ClaudeSearchMessage) => void;
   /** The native folder picker: an absolute folder, or null when cancelled. */
   pickFolder: () => Promise<string | null>;
   /** Opens a link with the system's handler (Electron's `shell.openExternal`); checked before. */
@@ -303,6 +310,9 @@ export class WindowBridge {
   private disposed = false;
   /** The close question this window shows, if any (one at a time). */
   private question: OpenQuestion | null = null;
+  /** Ends the window's search in Claude conversations, if one runs. */
+  private claudeSearch: AbortController | null = null;
+  private readonly folders = new FolderPaths();
   private readonly flushMs: number;
   private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
@@ -352,6 +362,10 @@ export class WindowBridge {
         return this.resumeClaude(params);
       case 'app.newClaude':
         return this.newClaude(params);
+      case 'app.searchClaude':
+        return this.searchClaude(params);
+      case 'app.openClaude':
+        return this.openClaude(params);
       case 'app.splitSession':
         return this.splitSession(params);
       case 'session.snapshot':
@@ -403,8 +417,9 @@ export class WindowBridge {
     if (a.pending.length > 0) this.scheduleFlush();
   }
 
-  /** The window (re)loaded: it has attached nothing. */
+  /** The window (re)loaded: it has attached nothing and shows no search. */
   reset(): void {
+    this.claudeSearch?.abort();
     for (const a of this.attached.values()) detach(a);
     this.attached.clear();
     this.clearFlushTimer();
@@ -779,21 +794,85 @@ export class WindowBridge {
    * when a program runs there.
    */
   private async resumeClaude(params: Params): Promise<{ session: SessionId }> {
-    const given = params?.claude;
-    if (!isClaudeSessionId(given)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
-    // Claude's session files are lowercase; a case-sensitive file system needs the same spelling.
-    const claude = given.toLowerCase();
+    const claude = this.claudeId(params);
     const { workspace, session, cwd } = this.claudeTarget(params);
     const found = await this.openClaudes([claude]);
     const open = found.open.get(claude) ?? null;
     if (open !== null) return { session: open };
-    const jobId = found.jobs.get(claude);
-    const command = jobId === undefined ? `claude --resume ${claude}` : `claude attach ${jobId}`;
     const { target, clear } = await this.claudePlacement(workspace, session, cwd);
-    // The window selects the session at once; the typing follows in the background (a new
-    // shell may take a while to be ready).
-    void this.typeCommand(target, command, clear).catch((error) => console.error(`Mindal: typing ${command} failed:`, error));
+    this.typeResume(target, claude, found.jobs.get(claude), clear);
     return { session: target };
+  }
+
+  /** The Claude session id a request names, as it is typed into a shell. */
+  private claudeId(params: Params): string {
+    const given = params?.claude;
+    if (!isClaudeSessionId(given)) throw new MindalError('invalid_params', 'claude must be a Claude session id (a UUID)');
+    // Claude's session files are lowercase; a case-sensitive file system needs the same spelling.
+    return given.toLowerCase();
+  }
+
+  /**
+   * Types the command that opens a Claude session, `jobId` its background job if it has one. The
+   * window selects the session at once; the typing follows in the background (a new shell may take
+   * a while to be ready).
+   */
+  private typeResume(session: SessionId, claude: string, jobId: string | undefined, clear: boolean): void {
+    const command = jobId === undefined ? `claude --resume ${claude}` : `claude attach ${jobId}`;
+    void this.typeCommand(session, command, clear).catch((error) => console.error(`Mindal: typing ${command} failed:`, error));
+  }
+
+  /**
+   * `app.searchClaude {search, query}`: ends the window's search under way and starts this one,
+   * whose updates go to the window with its number `search`. An empty query only ends the old one.
+   */
+  private searchClaude(params: Params): { ok: true } {
+    const search = requiredNumber(params, 'search');
+    const query = params?.query;
+    if (typeof query !== 'string') throw new MindalError('invalid_params', 'query must be a string');
+    this.claudeSearch?.abort();
+    this.claudeSearch = null;
+    if (query.trim() === '') return { ok: true };
+    const abort = new AbortController();
+    this.claudeSearch = abort;
+    const send = (message: ClaudeSearchMessage): void => {
+      if (!abort.signal.aborted) this.options.sendClaudeSearch?.(message);
+    };
+    this.core
+      .searchClaude(query, (update) => send({ search, ...update }), abort.signal)
+      // The error is not logged: its text may hold the query.
+      .catch(() => send({ search, failed: true }));
+    return { ok: true };
+  }
+
+  /**
+   * `app.openClaude {claude, workspace}`: switches to the Mindal session that runs that Claude
+   * session; else opens it in a new session of its folder's workspace (`workspaceFor`; `workspace`
+   * is the selected one; without any workspace, a new one named after the folder), in its folder,
+   * or in the workspace's when that is gone or unknown.
+   */
+  private async openClaude(params: Params): Promise<{ session: SessionId }> {
+    const claude = this.claudeId(params);
+    const selected = params?.workspace ?? null;
+    if (selected !== null && typeof selected !== 'string') throw new MindalError('invalid_params', 'workspace must be a workspace ID or null');
+    const { open, jobs } = await this.openClaudes([claude]);
+    const running = open.get(claude) ?? null;
+    if (running !== null) return { session: running };
+    const found = await this.core.claudeFolder(claude);
+    if (!found) throw new MindalError('not_found', 'This conversation no longer exists');
+    const folder = found.cwd !== null && isAbsolute(found.cwd) ? found.cwd : null;
+    const { model } = this.core;
+    const paths = await this.folders.resolve([...(folder === null ? [] : [folder]), ...model.listWorkspaces().map((ws) => ws.cwd)]);
+    const real = folder === null ? null : paths.get(folder);
+    const workspaces = model.listWorkspaces().map(({ id, cwd }) => ({ id, cwd: paths.get(cwd) ?? cwd }));
+    // A folder that does not answer (undefined) counts as unknown: its workspace may be on the same
+    // dead network share, and starting a session there would hold main.
+    const target = workspaceFor(real === undefined ? null : (real ?? folder), workspaces, selected);
+    const cwd = folder !== null && real ? folder : undefined;
+    const workspace = target ?? model.createWorkspace({ name: folder === null ? 'default' : workspaceNameFor(folder), cwd }).id;
+    const session = model.createSession({ workspace, cwd });
+    this.typeResume(session.id, claude, jobs.get(claude), false);
+    return { session: session.id };
   }
 
   /** `app.newClaude {workspace?|session?}`: runs plain `claude` where a resume would run (see `claudePlacement`). */

@@ -9,6 +9,7 @@ import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
 import {
   ACK_CHANNEL,
+  CLAUDE_SEARCH_CHANNEL,
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
@@ -86,6 +87,7 @@ export function setupIpc(options: IpcOptions): () => void {
       sendEvent: (message) => send(EVENT_CHANNEL, message),
       events: own?.events,
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
+      sendClaudeSearch: (message) => send(CLAUDE_SEARCH_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
       openExternal: (url) => shell.openExternal(url),
       openSettings: options.openSettings,
