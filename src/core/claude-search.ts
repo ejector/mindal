@@ -27,6 +27,10 @@ export const CLAUDE_SEARCH_LIMIT = 200;
 const UPDATE_MS = 100;
 /** Matching gives the event loop a turn after this long. */
 const SLICE_MS = 8;
+/** The last update of a search waits at most this long for the folders of its rows to be looked at. */
+const FOLDERS_MS = 100;
+/** At most this many folders are looked at at once: one on a dead network share holds a thread that file reads need too. */
+const FOLDER_CHECKS = 2;
 /** The conversations' text is dropped this long after its last use. */
 const RELEASE_MS = 5 * 60_000;
 
@@ -115,7 +119,11 @@ const CWD_KEY = '"cwd":"';
 export class ConversationScanner implements LineScanner<ConversationState> {
   /** What was said, oldest first, in NFC (as the search's terms are). */
   readonly messages: Said[];
-  /** The last folder of an entry that the project folder is named after; before there is one, the first folder; null without any. */
+  /**
+   * The last folder of an entry that the project folder is named after (the shortest one when the
+   * name is cut, which the folders inside it match too); before there is one, the first folder;
+   * null without any.
+   */
   cwd: string | null;
   /** The last folder looked at, as it is in the line. */
   private rawCwd: string | null = null;
@@ -168,7 +176,9 @@ export class ConversationScanner implements LineScanner<ConversationState> {
     } catch {
       return;
     }
-    if (this.cwd === null || isClaudeProjectName(this.project, cwd)) this.cwd = cwd;
+    const named = (path: string): boolean => isClaudeProjectName(this.project, path);
+    // Paths that give the same uncut name are equally long.
+    if (this.cwd === null || (named(cwd) && (cwd.length <= this.cwd.length || !named(this.cwd)))) this.cwd = cwd;
   }
 
   /** The conversation's title; null when nothing gives one. */
@@ -219,6 +229,10 @@ export class ClaudeSearch {
   private kept = new Map<string, Conversation>();
   /** The reads under way, by path. */
   private reads = new Map<string, Promise<Conversation | null>>();
+  /** The checks whether a folder is gone, under way or waiting for their turn, by folder. */
+  private readonly folderChecks = new Map<string, Promise<boolean>>();
+  private foldersChecked = 0;
+  private readonly foldersWaiting: (() => void)[] = [];
   /** Searches and `folderOf` calls under way. */
   private users = 0;
   private releaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -233,9 +247,10 @@ export class ClaudeSearch {
   /**
    * Searches the conversations of every project, the most recently written first. `onUpdate` (which
    * must not throw) gets the rows found so far: at once when the first is found, 100 ms after the
-   * start at the latest, then at most every 100 ms, and at the end. Once `signal` is aborted it is
-   * called no more, and the search ends after the file it is reading (whose text is kept for the
-   * next one). Unreadable files are skipped.
+   * start at the latest, then at most every 100 ms, and at the end. No row waits for the check of
+   * its folder: until that is done, the folder counts as there. Once `signal` is aborted `onUpdate`
+   * is called no more, and the search ends after the file it is reading (whose text is kept for
+   * the next one). Unreadable files are skipped.
    */
   search(query: string, onUpdate: (update: ClaudeSearchUpdate) => void, signal: AbortSignal): Promise<void> {
     return this.using(async () => {
@@ -247,25 +262,26 @@ export class ClaudeSearch {
       let read = 0;
       let total = 0;
 
-      const toRow = this.rowMaker();
+      let homes: string[] = [];
+      const folders = this.folders();
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let sending: Promise<void> | null = null;
-      const send = (done: boolean): Promise<void> => {
+      const send = (done: boolean): void => {
         clearTimeout(timer);
-        const update = { found, read, total, done };
-        sending = Promise.all(hits.map(toRow)).then((rows) => {
-          sending = null;
-          if (stopped()) return;
-          onUpdate({ rows, ...update });
-          if (!done) timer = setTimeout(() => void send(false), UPDATE_MS);
+        if (stopped()) return;
+        if (!done) timer = setTimeout(() => send(false), UPDATE_MS);
+        const rows = hits.map(({ cwd, together: _, ...hit }): ClaudeSearchRow => {
+          if (cwd === null) return { ...hit, folder: null, deleted: false };
+          const inHome = homes.find((dir) => cwd === dir || cwd.startsWith(dir + sep));
+          return { ...hit, folder: inHome === undefined ? cwd : `~${cwd.slice(inHome.length)}`, deleted: folders.gone(cwd) };
         });
-        return sending;
+        onUpdate({ rows, found, read, total, done });
       };
 
-      timer = setTimeout(() => void send(false), UPDATE_MS);
+      timer = setTimeout(() => send(false), UPDATE_MS);
       try {
-        const files = await this.files();
+        const [files, realHomes] = await Promise.all([this.files(), this.homes()]);
         if (stopped()) return;
+        homes = realHomes;
         total = files.length;
         let sliceStart = performance.now();
         for (const file of terms.length > 0 ? files : []) {
@@ -287,12 +303,12 @@ export class ClaudeSearch {
           const at = hits.findIndex((other) => compareHits(hit, other) < 0);
           hits.splice(at < 0 ? hits.length : at, 0, hit);
           if (hits.length > CLAUDE_SEARCH_LIMIT) hits.pop();
-          if (found === 1 && !sending) void send(false);
+          if (found === 1) send(false);
         }
         read = total;
-        // An update under way goes first: the last one is the last.
-        await sending;
-        if (!stopped()) await send(true);
+        if (stopped()) return;
+        await folders.checked(hits.flatMap(({ cwd }) => cwd ?? []));
+        send(true);
       } finally {
         ended = true;
         clearTimeout(timer);
@@ -400,24 +416,68 @@ export class ClaudeSearch {
     return run.finally(() => reads.delete(file.path));
   }
 
-  /** Makes the rows of one search: whether a folder exists is looked up once per folder. */
-  private rowMaker(): (hit: Hit) => Promise<ClaudeSearchRow> {
+  /** The home folder's paths, to show it as `~`: Claude Code writes real paths. */
+  private async homes(): Promise<string[]> {
     const home = this.options.home ?? homedir();
-    // Claude Code writes real paths.
-    const homes = fs.realpath(home).then((real) => [real, home], () => [home]);
-    const missing = new Map<string, Promise<boolean>>();
-    return async ({ cwd, together: _, ...hit }) => {
-      if (cwd === null) return { ...hit, folder: null, deleted: false };
-      let deleted = missing.get(cwd);
-      if (!deleted) {
-        deleted = fs.stat(cwd).then(
-          (st) => !st.isDirectory(),
-          (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR',
-        );
-        missing.set(cwd, deleted);
+    return fs.realpath(home).then((real) => [real, home], () => [home]);
+  }
+
+  /** The folders of one search's rows; each is looked at once. */
+  private folders(): { gone(cwd: string): boolean; checked(cwds: string[]): Promise<void> } {
+    const known = new Map<string, boolean>();
+    const checks = new Map<string, Promise<unknown>>();
+    const check = (cwd: string): Promise<unknown> => {
+      let run = checks.get(cwd);
+      if (!run) {
+        run = this.isGone(cwd).then((gone) => known.set(cwd, gone));
+        checks.set(cwd, run);
       }
-      const inHome = (await homes).find((dir) => cwd === dir || cwd.startsWith(dir + sep));
-      return { ...hit, folder: inHome === undefined ? cwd : `~${cwd.slice(inHome.length)}`, deleted: await deleted };
+      return run;
     };
+    return {
+      /** Whether a folder is known to be gone; the first question starts its check. */
+      gone: (cwd) => {
+        void check(cwd);
+        return known.get(cwd) ?? false;
+      },
+      /** Resolves when the folders are checked, after `FOLDERS_MS` at the latest. */
+      checked: async (cwds) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise((resolve) => (timer = setTimeout(resolve, FOLDERS_MS)));
+        await Promise.race([Promise.all(cwds.map(check)), late]);
+        clearTimeout(timer);
+      },
+    };
+  }
+
+  /** Whether a folder no longer exists. A check that is not done yet is shared, also between searches: it may take minutes. */
+  private isGone(cwd: string): Promise<boolean> {
+    let check = this.folderChecks.get(cwd);
+    if (!check) {
+      check = this.checkFolder(cwd).finally(() => this.folderChecks.delete(cwd));
+      this.folderChecks.set(cwd, check);
+    }
+    return check;
+  }
+
+  private async checkFolder(cwd: string): Promise<boolean> {
+    if (this.foldersChecked < FOLDER_CHECKS) this.foldersChecked++;
+    else await new Promise<void>((resolve) => this.foldersWaiting.push(resolve));
+    try {
+      return !(await fs.stat(cwd)).isDirectory();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    } finally {
+      // The next one waiting takes the place of this one.
+      const next = this.foldersWaiting.shift();
+      if (next) next();
+      else this.foldersChecked--;
+    }
+  }
+
+  /** Test hook: how many conversations' text is in memory. */
+  get keptConversations(): number {
+    return this.kept.size;
   }
 }

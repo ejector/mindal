@@ -17,9 +17,17 @@ export const CLAUDE_FILE_LIMIT = 500;
 /** Claude Code cuts longer encoded folder names and adds a hash suffix (an assumed rule, see the plan's Decisions). */
 const ENCODED_MAX = 200;
 
-/** Whether `name` is the folder of `projects/` for the (real) path `cwd`, by the rule of `claudeProjectDir`. */
+/** A project path as a folder name of `projects/`, before Claude Code cuts a long one. */
+function encodeProject(path: string): string {
+  return path.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+/**
+ * Whether `name` is the folder of `projects/` for the (real) path `cwd`. A cut name is known by its
+ * first 200 characters, so it is also the name of every folder inside that path.
+ */
 export function isClaudeProjectName(name: string, cwd: string): boolean {
-  const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  const encoded = encodeProject(cwd);
   return encoded.length > ENCODED_MAX ? name.startsWith(encoded.slice(0, ENCODED_MAX)) : name === encoded;
 }
 
@@ -31,13 +39,12 @@ export async function claudeProjectDir(configDir: string, cwd: string): Promise<
   } catch {
     // keep the plain cwd
   }
-  const encoded = real.replace(/[^a-zA-Z0-9]/g, '-');
+  const encoded = encodeProject(real);
   const projects = join(configDir, 'projects');
   if (encoded.length > ENCODED_MAX) {
     // Long names: the folder keeps the first 200 characters plus a suffix; find it by that prefix.
-    const prefix = encoded.slice(0, ENCODED_MAX);
     try {
-      const found = (await fs.readdir(projects)).filter((n) => n.startsWith(prefix)).sort();
+      const found = (await fs.readdir(projects)).filter((name) => isClaudeProjectName(name, real)).sort();
       if (found[0]) return join(projects, found[0]);
     } catch {
       // no projects folder

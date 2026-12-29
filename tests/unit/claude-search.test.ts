@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, promises, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -149,7 +149,11 @@ describe('ConversationScanner', () => {
 
   it('knows a folder with a long name by its first 200 characters', () => {
     const long = `/work/${'long/'.repeat(60)}end`;
-    expect(cwdOf(`${encode(long).slice(0, 200)}-1a2b3c`, '/first', long, '/last')).toBe(long);
+    const project = `${encode(long).slice(0, 200)}-1a2b3c`;
+    expect(cwdOf(project, '/first', long, '/last')).toBe(long);
+    // The folders inside it have the same first 200 characters.
+    expect(cwdOf(project, long, `${long}/src/deep`)).toBe(long);
+    expect(cwdOf(project, '/first', `${long}/src`, long, `${long}/src`)).toBe(long);
   });
 
   it('does not parse tool results, tool calls and service entries', () => {
@@ -178,10 +182,7 @@ describe('ConversationScanner', () => {
 });
 
 describe('ClaudeSearch', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(() => vi.restoreAllMocks());
 
   it('finds what was said in every project, and only that', async () => {
     const { search, put, config } = setup();
@@ -360,7 +361,28 @@ describe('ClaudeSearch', () => {
     expect(claudeSessionBytesRead()).toBe(size);
   });
 
-  it('drops the text some time after the last use, when its file is gone, and when disposed', async () => {
+  it('gives the event loop turns while it matches conversations in memory', async () => {
+    const { search, put } = setup();
+    for (let i = 1; i <= 20; i++) put(i, '/w', lines(user('red')));
+    await result(search, 'red');
+    // Every look at the clock takes 5 ms.
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 5));
+    let turns = 0;
+    let turnsAtEnd = -1;
+    await search.search(
+      'red',
+      ({ found, done }) => {
+        // The first row comes as the matching begins; no file is read and no folder looked at after it.
+        if (found === 1) setImmediate(() => turns++);
+        if (done) turnsAtEnd = turns;
+      },
+      new AbortController().signal,
+    );
+    expect(turnsAtEnd).toBe(1);
+  });
+
+  it('drops the text some time after the last use', async () => {
     const { search, put } = setup({ releaseMs: 40 });
     const path = put(1, '/w', lines(user('red')));
     const { size } = statSync(path);
@@ -369,15 +391,33 @@ describe('ClaudeSearch', () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect((await result(search, 'red')).found).toBe(1);
     expect(claudeSessionBytesRead()).toBe(size);
+  });
 
+  it('drops the text of a file that is gone', async () => {
+    const { search, put } = setup();
+    const path = put(1, '/w', lines(user('red')));
+    const { size } = statSync(path);
+    await result(search, 'red');
     rmSync(path);
     expect(await result(search, 'red')).toMatchObject({ found: 0, total: 0 });
-
+    // The same file again, as old as before: the text in memory would do for it.
     put(1, '/w', lines(user('red')));
+    resetClaudeSessionBytesRead();
+    expect((await result(search, 'red')).found).toBe(1);
+    expect(claudeSessionBytesRead()).toBe(size);
+  });
+
+  it('drops the text and ends the searches when disposed', async () => {
+    const { search, put } = setup();
+    put(1, '/w', lines(user('red')));
+    await result(search, 'red');
+    expect(search.keptConversations).toBe(1);
     const stopped = updates(search, 'red');
     search.dispose();
+    expect(search.keptConversations).toBe(0);
     expect(await stopped).toEqual([]);
     expect(await updates(search, 'red')).toEqual([]);
+    expect(search.keptConversations).toBe(0);
   });
 
   it('says where a conversation belongs, and which folders are gone', async () => {
@@ -402,6 +442,65 @@ describe('ClaudeSearch', () => {
     expect(await search.folderOf(uuid(3))).toEqual({ cwd: null });
     expect(await search.folderOf(uuid(5))).toBeNull();
     expect(await search.folderOf(`../${encode(here)}/${uuid(1)}`)).toBeNull();
+  });
+
+  it('does not wait for folders that do not answer, and looks at each only once', async () => {
+    const { search, put } = setup();
+    const here = join(root, 'answers');
+    mkdirSync(here, { recursive: true });
+    const gone = join(root, 'answers-gone');
+    put(1, gone, lines(user('red', { cwd: gone })));
+    put(2, here, lines(user('red', { cwd: here })));
+    put(3, '/dead/share', lines(user('red', { cwd: '/dead/share' })));
+    const stat = promises.stat;
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const looks: string[] = [];
+    vi.spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+      if (path !== '/dead/share') return stat(path);
+      looks.push(path);
+      await answered;
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    }) as unknown as typeof promises.stat);
+
+    const flags = (update: ClaudeSearchUpdate) => update.rows.map(({ deleted }) => deleted);
+    const all = await updates(search, 'red');
+    expect(ids(all[0]!)).toEqual([3]); // the first row, at once
+    expect(ids(all.at(-1)!)).toEqual([3, 2, 1]);
+    expect(all.at(-1)!.done).toBe(true);
+    expect(flags(all.at(-1)!)).toEqual([false, false, true]);
+    expect(flags(await result(search, 'red'))).toEqual([false, false, true]);
+    expect(looks).toHaveLength(1);
+
+    // An answer during a search corrects the row.
+    const seen: ClaudeSearchUpdate[] = [];
+    const onUpdate = (update: ClaudeSearchUpdate) => {
+      seen.push(update);
+      answer();
+    };
+    await search.search('red', onUpdate, new AbortController().signal);
+    expect(flags(seen[0]!)).toEqual([false]);
+    expect(flags(seen.at(-1)!)).toEqual([true, false, true]);
+    expect(looks).toHaveLength(1);
+  });
+
+  it('keeps reading files while many folders do not answer', async () => {
+    const { search, put } = setup();
+    for (let i = 1; i <= 8; i++) put(i, `/dead/${i}`, lines(user('red', { cwd: `/dead/${i}` })));
+    const stat = promises.stat;
+    const answers: (() => void)[] = [];
+    vi.spyOn(promises, 'stat').mockImplementation((async (path: string) => {
+      if (path.startsWith('/dead/')) await new Promise<void>((resolve) => answers.push(resolve));
+      return stat(path);
+    }) as unknown as typeof promises.stat);
+    expect((await result(search, 'red')).found).toBe(8);
+    expect(answers).toHaveLength(2); // fewer than the threads that Node reads files with
+    // The others get their turn.
+    for (let i = 0; i < 8; i++) {
+      await vi.waitFor(() => expect(answers.length).toBeGreaterThan(i), { timeout: 5000, interval: 1 });
+      answers[i]!();
+    }
+    expect((await result(search, 'red')).found).toBe(8);
   });
 
   it('logs nothing, and an error names no query', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SNIPPET_LEAD, SNIPPET_LENGTH, matchConversation, parseSearch } from '../../src/core/claude-search-query';
+import { SEARCH_LENGTH_MAX, SEARCH_TERMS_MAX, SNIPPET_LEAD, SNIPPET_LENGTH, matchConversation, parseSearch } from '../../src/core/claude-search-query';
 
 const said = (...texts: string[]) => texts.map((text, n) => ({ n, text }));
 /** The match of a query in a conversation of these messages (oldest first). */
@@ -20,6 +20,21 @@ describe('parseSearch', () => {
   it('keeps equal terms once', () => {
     expect(parseSearch('Tree tree "TREE" трёх Трех')).toHaveLength(2);
     expect(parseSearch('"split  view" "Split view" split')).toHaveLength(2);
+  });
+
+  it('ignores what is past the first 30 terms and 1000 characters', () => {
+    const words = Array.from({ length: 1000 }, (_, i) => `w${i}.`);
+    const terms = parseSearch(`w0. ${words.join(' ')}`);
+    expect(terms).toHaveLength(SEARCH_TERMS_MAX);
+    // The words after them do not have to occur.
+    expect(matchConversation(said(words.slice(0, SEARCH_TERMS_MAX).join(' ')), terms)?.together).toBe(true);
+    expect(matchConversation(said(words.slice(1).join(' ')), terms)).toBeNull();
+
+    const long = 'x'.repeat(SEARCH_LENGTH_MAX - 1);
+    expect(search(`${long}yz`, `${long}y`)).not.toBeNull();
+    expect(search(`${long}yz`, long)).toBeNull();
+    // Not cut inside a surrogate pair, which would match nothing.
+    expect(search(`${long}😀`, long)).not.toBeNull();
   });
 
   it('takes a quote inside a word as plain text', () => {

@@ -18,6 +18,10 @@ export interface ConversationMatch<M> {
   snippet: SearchSnippet;
 }
 
+/** At most this many terms are searched, the first ones: a long pasted text would hold up main with every word of it. */
+export const SEARCH_TERMS_MAX = 30;
+/** At most this many characters of what was typed are read. */
+export const SEARCH_LENGTH_MAX = 1000;
 /** About how long a snippet is, in characters (longer only when the found words take up much of it themselves). */
 export const SNIPPET_LENGTH = 200;
 /** At most this much of a snippet is before the found words, so that they show in a narrow row. */
@@ -37,11 +41,15 @@ const CONTEXT = 1000;
  * The terms of what was typed: words split at whitespace, a `"…"` that starts a word is one phrase
  * (an unclosed one runs to the end; a quote inside a word is plain text). Equal terms are kept
  * once. Upper and lower case are the same, and so are `е` and `ё`; whitespace in a phrase matches
- * any whitespace. The text searched must be in NFC, as the terms are.
+ * any whitespace. The text searched must be in NFC, as the terms are. What is past
+ * `SEARCH_LENGTH_MAX` characters or `SEARCH_TERMS_MAX` terms is ignored.
  */
 export function parseSearch(text: string): SearchTerm[] {
   const terms = new Map<string, SearchTerm>();
-  for (const [whole, phrase] of text.normalize('NFC').matchAll(/"([^"]*)"?|\S+/g)) {
+  const all = text.normalize('NFC');
+  const query = all.slice(0, pairStart(all, SEARCH_LENGTH_MAX));
+  for (const [whole, phrase] of query.matchAll(/"([^"]*)"?|\S+/g)) {
+    if (terms.size === SEARCH_TERMS_MAX) break;
     const term = collapse(phrase ?? whole).trim();
     const key = term.toLowerCase().replaceAll('ё', 'е');
     if (term === '' || terms.has(key)) continue;
