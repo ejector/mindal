@@ -82,7 +82,7 @@ Drop / menu pick / CLI → `session.move` → `Model.moveSession` → events →
 Changed: `src/core/model.ts`, `src/cli/main.ts`, `src/cli/skill.md`, `src/renderer/{state,drag-order,sidebar,context-menu,main}.ts`, `src/renderer/styles.css`, their unit tests, `tests/integration/{cli,api-server}.test.ts`, `tests/e2e/{reorder,close-confirm,split}.spec.ts`, README, ARCHITECTURE, AGENTS. New: `tests/unit/model-move.test.ts`, `tests/e2e/move-workspace.spec.ts`.
 
 ### Likely conflicts
-- PR #44 (`viewer-keyboard`, the viewer's keyboard focus) is in `main` since 848a75a, after this branch's base (e304f12); `main` is not merged here. It changes `src/renderer/main.ts`, AGENTS and ARCHITECTURE too, in other places: only neighbouring lines could conflict, and both sides stay.
+- PR #44 (`viewer-keyboard`, the viewer's keyboard focus): none left, `main` (6e869d0) with it is this branch's base.
 - The features built in parallel: AGENTS, ARCHITECTURE, README (lists and tables), `src/cli/main.ts` and `skill.md` (new commands), `src/renderer/main.ts`. Edits here stay local.
 
 ## Tasks
@@ -119,7 +119,7 @@ Changed: `src/core/model.ts`, `src/cli/main.ts`, `src/cli/skill.md`, `src/render
 - `events` gets no new event, and the target's `workspace.updated` goes out before the `session.updated` of the moved sessions. Why: with the window's rule that a session shows only under its own workspace, each row is then shown exactly once after every event.
 - Closed helpers of a moved session go with it; other closed sessions stay with the workspace they were closed in. Why: a reopened helper belongs under its parent (agterm brings a companion back under its parent), and an entry must not vanish when the old workspace closes.
 - In the window a drop on another workspace's own row puts the session last there, with the row highlighted. Why: that row is the only target an empty workspace has, and VS Code's explorer drops into a folder's row the same way.
-- `main` is not merged into this branch. Why: the task forbids merges; a trial merge (`git merge-tree`) with 6e869d0 has no conflicts.
+- The branch is rebased onto `main` (6e869d0, version 0.3.0 with PR #44) between the last task and the final review, without conflicts. Why: the branch is not published, and its commits are then checked together with the viewer's keyboard focus.
 - Not verified on Linux and Windows: dragging across workspaces, the submenu and the CLI on the real systems. Why: only macOS can be tried here; the code has no OS-specific part, and CI runs the unit, integration and E2E tests there once the branch is pushed.
 - Not done: a sentence in the README and the skill that a split helper beside a moved session stays behind and can be moved too, then joined. Why: beyond the task.
 - Not done: a hint about `--to-workspace` in the error of `session move <s> --workspace <other>`. Why: beyond the task.
