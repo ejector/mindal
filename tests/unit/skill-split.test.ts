@@ -48,6 +48,15 @@ describe("the skill's splits section", () => {
     }
   });
 
+  it('tells the agent to join an open session only when the user wants it, never rearranging their splits', () => {
+    const flat = section.replace(/\s+/g, ' ');
+    expect(commands()).toContain('session join "$S" --split-of "$MINDAL_SESSION_ID"');
+    expect(flat).toContain('do it only when the user wants to see them side by side, and never rearrange the user\'s own splits unasked');
+    expect(flat).toContain('a session in another split leaves it');
+    expect(flat).toContain('Only the split changes: its sidebar place, parent, owner and input lock stay');
+    expect(parseArgs(['session', 'join', 's_abcd', '--split-of', 's_efgh', '--json'])).toMatchObject({ kind: 'command', options: { 'split-of': 's_efgh' } });
+  });
+
   it("names the session's split fields", () => {
     const fields: (keyof Session)[] = ['split', 'splitPlace'];
     for (const field of fields) expect(section).toContain(`\`${field}\``);

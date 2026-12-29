@@ -10,6 +10,8 @@ import {
   claudeSubmenu,
   fillClaudeSubmenu,
   sessionMenu,
+  SPLIT_WITH_PREFIX,
+  splitWithPick,
   WORKSPACE_MENU,
 } from '../../src/renderer/context-menu';
 
@@ -19,24 +21,66 @@ const separator: PageMenuLeaf = { kind: 'separator' };
 // a, (sep), b(disabled), c, (sep), d
 const ITEMS: PageMenuItem[] = [item('a'), separator, item('b', false), item('c'), separator, item('d')];
 
-const labels = (items: readonly PageMenuItem[]) => items.map((i) => (i.kind === 'item' ? [i.id, i.label] : '-'));
+const labels = (items: readonly PageMenuItem[]) =>
+  items.map((i) => (i.kind === 'item' ? [i.id, i.label] : i.kind === 'submenu' ? ['submenu', i.label] : '-'));
+
+const CANDIDATES = [
+  { id: 's_2', name: 'build' },
+  { id: 's_5', name: 'tests' },
+];
 
 describe('context menu items', () => {
-  it("a session's menu renames, splits and closes it", () => {
-    expect(labels(sessionMenu(false))).toEqual([
+  it("a session's menu renames, splits, splits with another session and closes it", () => {
+    expect(labels(sessionMenu(false, CANDIDATES))).toEqual([
       [CONTEXT_ITEM.sessionRename, 'Rename…'],
       [CONTEXT_ITEM.sessionSplit, 'Split Session'],
+      ['submenu', 'Split With'],
       [CONTEXT_ITEM.sessionClose, 'Close Session'],
     ]);
   });
 
   it("a session in a split also moves out of it", () => {
-    expect(labels(sessionMenu(true))).toEqual([
+    expect(labels(sessionMenu(true, CANDIDATES))).toEqual([
       [CONTEXT_ITEM.sessionRename, 'Rename…'],
       [CONTEXT_ITEM.sessionSplit, 'Split Session'],
+      ['submenu', 'Split With'],
       [CONTEXT_ITEM.sessionUnsplit, 'Move Out of Split'],
       [CONTEXT_ITEM.sessionClose, 'Close Session'],
     ]);
+  });
+
+  it('Split With lists the given sessions in their order, each item named by the session', () => {
+    expect(sessionMenu(false, CANDIDATES)[2]).toEqual({
+      kind: 'submenu',
+      label: 'Split With',
+      enabled: true,
+      items: [
+        { kind: 'item', id: `${SPLIT_WITH_PREFIX}s_2`, label: 'build', accelerator: null, enabled: true },
+        { kind: 'item', id: `${SPLIT_WITH_PREFIX}s_5`, label: 'tests', accelerator: null, enabled: true },
+      ],
+    });
+  });
+
+  it('Split With with no session to list is shown disabled, and the popup skips it', () => {
+    const menu = sessionMenu(true, []);
+    expect(menu[2]).toEqual({ kind: 'submenu', label: 'Split With', enabled: false, items: [] });
+    const model = new PopupModel(menu);
+    model.key('ArrowDown');
+    model.key('ArrowDown');
+    expect(model.activeItem).toBe(1);
+    model.key('ArrowDown');
+    expect(model.activeItem).toBe(3);
+    expect(model.activate(2)).toEqual({ kind: 'none' });
+    expect(model.submenu).toBeNull();
+  });
+
+  it('a Split With pick runs its session from the submenu', () => {
+    const model = new PopupModel(sessionMenu(false, CANDIDATES));
+    expect(model.activate(2)).toEqual({ kind: 'submenu', index: 2 });
+    model.key('ArrowDown');
+    const action = model.key('Enter');
+    expect(action).toEqual({ kind: 'run', id: `${SPLIT_WITH_PREFIX}s_5` });
+    expect(splitWithPick(action.kind === 'run' ? action.id : null)).toBe('s_5');
   });
 
   it("a workspace's menu adds a session, renames and closes it", () => {
@@ -47,8 +91,10 @@ describe('context menu items', () => {
     ]);
   });
 
-  it('every item is enabled and has no shortcut', () => {
-    for (const i of [...sessionMenu(true), ...WORKSPACE_MENU]) expect(i).toMatchObject({ kind: 'item', enabled: true, accelerator: null });
+  it('every item but the Split With submenu is enabled and has no shortcut', () => {
+    const items = [...sessionMenu(true, CANDIDATES), ...WORKSPACE_MENU].filter((i) => i.kind !== 'submenu');
+    expect(items).toHaveLength(7);
+    for (const i of items) expect(i).toMatchObject({ kind: 'item', enabled: true, accelerator: null });
   });
 });
 
@@ -353,6 +399,15 @@ describe('claudePick', () => {
     expect(claudePick(CONTEXT_ITEM.sessionRename)).toBeNull();
     expect(claudePick(CONTEXT_ITEM.claudeLoading)).toBeNull();
     expect(claudePick(null)).toBeNull();
+  });
+});
+
+describe('splitWithPick', () => {
+  it('extracts the session of a Split With pick only', () => {
+    expect(splitWithPick(`${SPLIT_WITH_PREFIX}s_7`)).toBe('s_7');
+    expect(splitWithPick('claude:abc')).toBeNull();
+    expect(splitWithPick(CONTEXT_ITEM.sessionSplit)).toBeNull();
+    expect(splitWithPick(null)).toBeNull();
   });
 });
 

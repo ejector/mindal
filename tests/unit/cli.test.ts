@@ -193,6 +193,7 @@ describe('parseArgs', () => {
       'session close',
       'session reopen',
       'session unsplit',
+      'session join',
       'session select',
       'status set',
       'bar set',

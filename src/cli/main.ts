@@ -121,6 +121,23 @@ const WORKSPACE_ARG: ArgSpec = { name: 'W', help: 'the workspace: its ID or name
 const SESSION_WORKSPACE: OptionSpec = { name: 'workspace', value: 'W', help: "the session's workspace (ID or name) when <s> is a name" };
 const SESSION_REF_DETAILS = ['Sessions are given explicitly: by ID (s_…), or by name with --workspace <W>.'];
 
+/**
+ * The error to throw for a request with `--split-of`: the Model's foreign-workspace error names its
+ * parameter (`splitOf`), so it becomes the same message with the option's name; any other error is
+ * thrown as it is.
+ */
+function splitOfError(error: unknown, splitOf: string | undefined, help: string): unknown {
+  if (
+    splitOf !== undefined &&
+    error instanceof RemoteError &&
+    error.payload.code === 'invalid_params' &&
+    error.message === foreignSessionMessage('splitOf', splitOf)
+  ) {
+    return new UsageError(foreignSessionMessage('--split-of', splitOf), help);
+  }
+  return error;
+}
+
 /** `{session, workspace?}` for the request. */
 function sessionRef(ctx: Context): Record<string, unknown> {
   const ref: Record<string, unknown> = { session: ctx.args.s };
@@ -475,16 +492,7 @@ export const COMMANDS: Command[] = [
       try {
         session = (await ctx.call('session.create', params)) as Session;
       } catch (error) {
-        // The Model names its parameter: the same message with the option's name instead.
-        if (
-          splitOf !== undefined &&
-          error instanceof RemoteError &&
-          error.payload.code === 'invalid_params' &&
-          error.message === foreignSessionMessage('splitOf', splitOf)
-        ) {
-          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
-        }
-        throw error;
+        throw splitOfError(error, splitOf, help);
       }
       return { json: session, text: session.id };
     },
@@ -672,6 +680,38 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE],
     run: async (ctx) => silent(await ctx.call('session.unsplit', sessionRef(ctx))),
+  },
+  {
+    noun: 'session',
+    verb: 'join',
+    summary: "Show an open session side by side with another, in that session's split",
+    usage: 'mindal session join <s> --split-of <s> [--workspace <W>] [--json]',
+    details: [
+      'The session joins the split of the --split-of session, right after it (a new split of the',
+      'two when that session is in none), and the widths of that split become equal. A session in',
+      'another split leaves it first (that split ends when one session is left in it); nothing',
+      'changes when it is already in the split of the --split-of session. Both sessions must be in',
+      "the same workspace. The session's place in the sidebar, its parent, owner and input lock",
+      'stay as they are. The window shows the change only when the split of the selected session',
+      'changes; the selected session and the focus stay. `mindal session unsplit` takes it out again.',
+      ...SESSION_REF_DETAILS,
+      "A --split-of name is looked up in the session's own workspace.",
+    ],
+    args: [SESSION_ARG],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'split-of', value: 's', help: "join the split of this session, right after it (ID or name, in the session's workspace)", required: true },
+    ],
+    run: async (ctx) => {
+      const help = 'mindal session join';
+      const splitOf = stringOption(ctx, 'split-of');
+      if (!splitOf?.trim()) throw new UsageError('--split-of needs a session', help);
+      try {
+        return silent(await ctx.call('session.join', { ...sessionRef(ctx), splitOf }));
+      } catch (error) {
+        throw splitOfError(error, splitOf, help);
+      }
+    },
   },
   {
     noun: 'session',

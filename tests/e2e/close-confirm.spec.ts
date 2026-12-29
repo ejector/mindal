@@ -372,7 +372,7 @@ test.describe('the sidebar context menu (drawn by the page)', () => {
     await expect(terminalFocused(window)).toHaveCount(1);
 
     await rightClickSession(window, 'other');
-    expect(await contextLabels(window)).toEqual(['Rename…', 'Split Session', 'Close Session', 'Claude Sessions']);
+    expect(await contextLabels(window)).toEqual(['Rename…', 'Split Session', 'Split With', 'Close Session', 'Claude Sessions']);
     await expect(sessionRow(window, 'other')).toHaveClass(/context-target/);
     await expect(contextMenu(window)).toBeFocused();
     expect(await selectedSession(window)).toBe(shell);
@@ -544,7 +544,7 @@ test('on macOS the context menu is drawn by the page', async () => {
   // Ctrl+click is the secondary click: it shows the menu and leaves the selection.
   await sessionRow(window, 'other').locator('.session-name').click({ modifiers: ['Control'] });
   await expect(contextMenu(window)).toBeVisible();
-  expect(await contextLabels(window)).toEqual(['Rename…', 'Split Session', 'Close Session', 'Claude Sessions']);
+  expect(await contextLabels(window)).toEqual(['Rename…', 'Split Session', 'Split With', 'Close Session', 'Claude Sessions']);
   await expect(sessionRow(window, 'other')).toHaveClass(/context-target/);
   expect(await selectedSession(window)).toBe(shell);
   await screenshot(window, 'context-menu-macos');
