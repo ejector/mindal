@@ -97,7 +97,7 @@ Turn: `none`, `question` (only questions so far), `running`, `left` (cleared whi
 - Marked turn end (background shells): a `done` hook with `shellsLeft` while `working` is stated and the turn is `running` sets the mark. The next root report `working` then sets `done` and the turn is `none`; any change of the stated state and any `working` hook drops the mark. Later `working` reports of the root change nothing.
 - `hook(state, shellsLeft)`: nothing stated: applies, as today. Else `working` applies when `working` is stated (and the turn is `running` again: a new prompt while a shell still runs), `blocked` when `blocked` is stated, `idle` unless `working` or `blocked` is stated, `error` always, `done` never. An applied `done`, `error` or `idle` closes the turn (`none`).
 - End of the program (line end, process exit): turn not `none`: set `idle`; the current records, turn and mark are forgotten, not those a Ctrl+Z put aside (another line, `ls`, may end before `fg`).
-- Job stop (Ctrl+Z): records, turn and mark are put aside, the status stays. They stay aside until `fg`/`%…` takes them back, a later job stop replaces them, or the session exits or closes. `fg`: they come back; `working` or `blocked` is set when the turn is `running` or `question`; `done`, `error` and `idle` are never set again. A `jobs`/`bg` line or `fg` for no such job changes nothing.
+- Job stop (Ctrl+Z): records, turn and mark are put aside, the status stays. They stay aside until `fg`/`%…` takes them back, a later job stop replaces them, or the session exits or closes. `fg`: they come back; `working` or `blocked` is set when the turn is `running` or `question`; `done`, `error` and `idle` are never set again. A `jobs`/`bg` line or `fg` for no such job changes nothing (both that `fg` and a resumed job that failed end with 1: a job that stated something since `fg` was there, so it ended).
 
 ### Data flow
 Claude asks `OSC 7501 ; ?` → main's headless terminal answers → Claude writes `state=…` at each change → `session-host` parses it → the core keeps the record and sets the Model's status → `session.status` event → sidebar, `session wait`, notifications. Hooks arrive in parallel through the CLI (about 100 ms later) and are checked against the record.
@@ -112,8 +112,8 @@ Claude asks `OSC 7501 ; ?` → main's headless terminal answers → Claude write
 ## Tasks
 
 ### Task 1: Read the Program Status Protocol
-- [ ] `src/core/program-status.ts` with `parseProgramStatus`, `PROGRAM_STATUS_REPLY` and `ProgramStatus`, as in Architecture
-- [ ] `tests/unit/program-status.test.ts`: every state, whitespace, unknown and repeated keys, malformed pairs, limits, ids and children, clear with and without an id, queued `blocked`, other apps, every row and bullet of `Rules of ProgramStatus`, with the recorded sequences of `What the agents send` as cases (trust question, attach, background shell and its end, Codex's editor, Codex's startup question beside an `idle` root)
+- [x] `src/core/program-status.ts` with `parseProgramStatus`, `PROGRAM_STATUS_REPLY` and `ProgramStatus`, as in Architecture
+- [x] `tests/unit/program-status.test.ts`: every state, whitespace, unknown and repeated keys, malformed pairs, limits, ids and children, clear with and without an id, queued `blocked`, other apps, every row and bullet of `Rules of ProgramStatus`, with the recorded sequences of `What the agents send` as cases (trust question, attach, background shell and its end, Codex's editor, Codex's startup question beside an `idle` root)
 
 ### Task 2: A session's status follows what its program states (user-facing)
 - [ ] `session-host.ts`: answer the query, report `onProgramStatus`, nothing after a kill; unit tests with a fake PTY (the answer once, BEL and ST terminators, a sequence split over chunks)
