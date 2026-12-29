@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { appPage, isAppPage } from '../../src/main/app-page';
+import { APP_PAGE_PERMISSIONS, appPage, isAppPage, permissionGranted } from '../../src/main/app-page';
 
 describe('appPage', () => {
   it('is the built index.html, or the dev server only when not packaged', () => {
@@ -72,5 +72,23 @@ describe('isAppPage', () => {
       expect(isAppPage(main, url, 'darwin')).toBe(true);
     }
     expect(isAppPage(main, 'http://localhost:5173/settings.html', 'darwin')).toBe(false);
+  });
+});
+
+describe('permissionGranted', () => {
+  const page = { kind: 'file', path: '/app/out/renderer/index.html' } as const;
+
+  it('grants nothing to a viewer page, a nested frame or an unknown requester', () => {
+    for (const permission of ['media', 'geolocation', 'storage-access', 'clipboard-read', 'notifications']) {
+      expect(permissionGranted(page, permission, 'https://example.com/')).toBe(false);
+      expect(permissionGranted(page, permission, 'mindal-view://0123456789abcdef0123456789abcdef/tmp/page.html')).toBe(false);
+      expect(permissionGranted(page, permission, 'about:blank')).toBe(false);
+      expect(permissionGranted(page, permission, undefined)).toBe(false);
+    }
+  });
+
+  it('grants the app page only what it needs (nothing so far)', () => {
+    expect(APP_PAGE_PERMISSIONS.size).toBe(0);
+    if (process.platform !== 'win32') expect(permissionGranted(page, 'media', 'file:///app/out/renderer/index.html')).toBe(false);
   });
 });

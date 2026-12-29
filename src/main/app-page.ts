@@ -51,6 +51,22 @@ export function isAppPage(page: AppPage, url: string, platform: NodeJS.Platform 
   return windows ? path.toLowerCase() === expected.toLowerCase() : path === expected;
 }
 
+/**
+ * The permissions the app's page may be granted (none: it shows notifications, reads the clipboard
+ * and goes full screen through main, never through a web permission).
+ */
+export const APP_PAGE_PERMISSIONS: ReadonlySet<string> = new Set<string>();
+
+/**
+ * Whether a permission request or check (`session.setPermissionRequestHandler`,
+ * `setPermissionCheckHandler`) is granted: only to the app's page and only one it needs
+ * (`APP_PAGE_PERMISSIONS`). Every other frame (a viewer's page, a frame nested in it) gets none:
+ * Electron grants every request without a handler.
+ */
+export function permissionGranted(page: AppPage, permission: string, requestingUrl: string | undefined): boolean {
+  return requestingUrl !== undefined && isAppPage(page, requestingUrl) && APP_PAGE_PERMISSIONS.has(permission);
+}
+
 /** A URL's path with a folder's (ending in `/`) as its `index.html`, as the dev server serves it. */
 function pagePath(pathname: string): string {
   return pathname.endsWith('/') ? `${pathname}index.html` : pathname;

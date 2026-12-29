@@ -2,8 +2,9 @@
 
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
-keys, read their output, and start other Claude Code agents in them and wait for their status.
-The user sees every session and its status in the sidebar.
+keys, read their output, start other Claude Code (or Codex) agents in them and wait for their
+status, and show the user a page (a markdown or HTML file, a dev server's page) over a session's
+terminal. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
 
@@ -25,17 +26,32 @@ mindal workspace new demo --cwd ~/projects/demo     # prints the workspace ID
 mindal session list --workspace demo
 mindal session new --workspace demo --name worker   # prints the session ID; runs a shell
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
+mindal session new --workspace demo --shell bash   # runs this shell instead of the user's (see below)
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
-mindal session close <s>            # kills its processes
+mindal session close <s>            # kills its processes; its children move up a level
+mindal session close <s> --with-helpers   # closes it with its helpers (its children, any depth)
+mindal session reopen <s>           # brings back a session you closed by mistake, under its ID
 mindal session unsplit <s>          # takes it out of its split (see Splits below)
+mindal session join <s> --split-of <t>   # shows an open session beside <t> (see Splits below)
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
 
 A `--name` already used in the workspace is an error (as for `rename`): pick another name or
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
+
+A new session runs the user's shell (the `terminal.shell` setting). Give `--shell <shell>` only
+when the session needs a given shell: a script written for bash, zsh or PowerShell, or on Windows
+`cmd` (cmd.exe) or `git-bash` (Git Bash) beside the default PowerShell. The values are those of
+`terminal.shell`: `default`, `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` (the last four on
+Windows only), or a shell's path or command line (`/bin/zsh`, `bash`, `"bash --noprofile"`); not
+together with `--exec`. A `--shell` that cannot be found is an error (exit 2, `Shell not found`)
+and no session is made. The session keeps that shell, also after a restart or a reopen (`shell` in
+`--json`; null for a session that follows the setting), and a `--split-of` session of it gets it
+too (if that shell is no longer found by then, the split starts the default shell with a notice). In a shell without Mindal's integration (`cmd`, `wsl`, `sh`, …) `session write` waits for
+the output to go quiet instead of for a prompt, and inside `wsl` the `mindal` CLI does not work.
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
 `move` takes exactly one of `--to N|last`, `--before X`, `--after X`; for `workspace move`
@@ -44,10 +60,24 @@ agent can reorder between your calls. A `--before`/`--after` session given by na
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. The exception is a split helper (`--split-of` without `--parent`/`--top`, see
-Splits below): it belongs to the session it is shown under, or to the user. So a split helper that
-one of your children opens on itself is shown under you and its `owner` is your ID, but it is that
-child's helper: leave it to the child. Close only the sessions you created, once you no longer
-need them.
+Splits below): it belongs to the session it is shown under, or to the user. Close only the
+sessions you created, once you no longer need them; `mindal session close <s> --with-helpers`
+closes one of them together with its own helpers (the sessions under it in the tree, at any
+depth). Without `--with-helpers` its helpers stay open and move up a level. A split helper that
+one of your children opens on itself is shown under you, beside that child, and its `owner` is
+your ID: it is not one of the child's helpers and stays open when you close the child, even with
+`--with-helpers`. Have the child close it first, or close it yourself after the child.
+
+Closed one by mistake? `mindal session reopen <s>` with the ID of the session you closed brings it
+back under that same ID: in its workspace at its old place in the tree, with its name, folder,
+owner, input lock and the output it had, then a `── reopened ·` line and a new shell (a session
+that ran a program comes back as a shell); when Claude Code ran in it, also as that program,
+Claude is resumed there
+(`claude … --resume <id>`). A close with `--with-helpers` comes back whole, also from a helper's
+ID. It prints the ID (`--json`: the session) and does not change what the window shows. Always
+pass the ID you closed: without `<s>` it reopens the newest close of anyone, possibly a session
+the user closed on purpose. Mindal remembers the newest 20 closes made through the CLI, also
+across a restart; a closed workspace's sessions cannot be reopened.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,
@@ -128,6 +158,27 @@ mindal session wait "$S" --status done,blocked --timeout 540
 
 Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
 
+### A Codex agent
+
+OpenAI's Codex CLI reports the same statuses, so a child can run Codex instead: start it as
+`codex "<task>"` (as for `claude`, give the task as an argument) and wait the same way:
+
+```sh
+mindal session write "$S" 'codex "Review the changes in src/ and list the bugs you find"'
+mindal session press "$S" enter
+mindal session wait "$S" --status done,blocked --timeout 540
+```
+
+- Its statuses need `mindal setup codex` and Mindal's hooks trusted in Codex (`/hooks`). Without
+  them the wait only times out.
+- After a timed-out wait, read the session. If it shows "hooks need review", Codex's own question
+  about trusting the folder, or Codex back at its input box with its answer printed, do not wait
+  again: read the result, or tell the user which session needs them.
+- Under Codex's auto review (`--approve-for-me`) a short `blocked` can be the reviewer, not the
+  user: `session read` the child before telling the user it needs them. If it shows the reviewer
+  at work (no question for the user), do not tell the user: wait with
+  `--status working,done --timeout 540`, then wait for `done,blocked` again.
+
 ## Splits: helpers side by side
 
 The window can show several sessions side by side in a split (panes left to right). Each pane is
@@ -151,19 +202,83 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
   child), or to the user when it is top-level (then the user's input in it is not locked). The
   owner only decides the input lock: `write`, `press`, `read`, `wait`, `close` and `unsplit` work
   on a split helper as on any session.
-- Mindal does not close it for you (no session closes with the one that made it): keep its ID
-  and close it yourself when it is done (`mindal session close "$S"`), or take it out of the split
-  (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). Closing or
-  unsplitting gives its width to the other panes; a split left with one session ends.
+- A split helper of your own session sits beside it, not under it, so it is not one of its
+  helpers: it does not close with your session, not even with `--with-helpers`. Keep its ID and
+  close it yourself when it is done (`mindal session close "$S"`), or take it out of the split
+  (`mindal session unsplit "$S"`: it keeps running and is shown alone when selected). A split
+  helper shown under a session (split off that session's child) is one of its helpers and closes
+  with it when that session is closed with its helpers. Closing or unsplitting gives its width to
+  the other panes; a split left with one session ends.
 - It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
   a name in `--workspace`, and a session of another workspace is an error. `--parent` or `--top`
   places it as without `--split-of` and makes it yours (locked), like any session you create.
-- `--json` of `session list` and `session new` gives each session `split` (`sp_…`, or null when
-  it is in none) and `splitPlace` (its 1-based place from the left, or null).
+- To show a session that is already open beside another (e.g. helpers that already run), join
+  it: `mindal session join "$S" --split-of "$MINDAL_SESSION_ID"`. As with `--split-of` of
+  `session new`, do it only when the user wants to see them side by side, and never rearrange
+  the user's own splits unasked. It goes right after the `--split-of` session in its split (or
+  into a new split of the two) and the widths become equal; a session in another split leaves it
+  (a split left with one session ends; two splits are never merged), and nothing changes when it
+  is already in that split. Both must be in the same workspace; a `--split-of` name is looked up
+  in the session's workspace. Only the split changes: its sidebar place, parent, owner and input
+  lock stay. `--json` prints the joined session with its `split` and `splitPlace`.
+- `--json` of `session list`, `session new` and `session join` gives each session `split`
+  (`sp_…`, or null when it is in none) and `splitPlace` (its 1-based place from the left, or
+  null).
 - Agent commands never change which session the window shows or where the user's keyboard goes:
-  only `session select` does. A `--split-of` the user is looking at (your own session while it is
-  shown) adds the pane next to it at once; any other split shows when the user selects one of its
-  sessions.
+  only `session select` does. A `--split-of` (of `session new` or `session join`) the user is
+  looking at (your own session while it is shown) adds the pane next to it at once; any other
+  split shows when the user selects one of its sessions. A `session join` of the shown session
+  shows the `--split-of` session's split at once, and one that takes a pane out of the shown split
+  removes that pane at once; the selected session and the focus still stay.
+
+## Showing a page to the user
+
+The window can show a page over a session's terminal: a markdown file (rendered), an HTML file or
+a web page (e.g. your dev server). Use it when the user should read or look at something you
+made for them: a report, a plan, a summary of findings, a diff to review, the page of a dev server
+you started. Not for every file you touch: the page covers the terminal until it is closed.
+
+```sh
+mindal view open "$MINDAL_SESSION_ID" report.md      # a relative path is taken from your folder
+mindal view open "$MINDAL_SESSION_ID" out/index.html --js
+mindal view open "$MINDAL_SESSION_ID" http://localhost:5173/
+mindal view close "$MINDAL_SESSION_ID"
+```
+
+- Kinds: `.md` and `.markdown` files (CommonMark with tables, strikethrough and fenced code, in
+  the terminal theme's colours; raw HTML in the file shows as text), `.html` and `.htm` files,
+  and `http://` / `https://` URLs. Anything else (a `.txt`, a log, a source file, an `ftp://`
+  URL), a missing file and `--js` with anything but an HTML file are refused with exit code 2;
+  an unknown session gives 3. To show a log, source code or a diff, write it into a markdown
+  file in a fenced block; a ```` ```diff ```` block colours its added and removed lines.
+- It covers only that session's terminal (only its pane in a split); the session bar under it
+  stays. The terminal underneath keeps running and keeps its size. A session has one viewer:
+  another `view open` replaces it, and the same target again reloads it. `--json` prints the
+  viewer `{kind, target, js, revision}`; `session list --json` gives each session's `viewer`
+  (null without one).
+- A file page loads and links the files in its own folder and below (pictures, CSS, other
+  pages; a linked text file shows as plain text), never a local file outside that folder. When
+  the folder is the file system's root, a drive's root or the home folder, only the file itself
+  is served: put a page with pictures or styles in a folder of its own (e.g. `mktemp -d`). Web
+  resources (a CDN stylesheet, a font, a picture, with `--js` a script library) load.
+- An HTML file's own scripts run only with `--js` (HTML files only). Even then the page has an
+  origin of its own: no `localStorage` and no cookies, so do not rely on them. A URL page runs
+  its scripts and keeps its server's origin, as in a browser tab.
+- A file viewer follows its file: rewrite the same file (a write or a rename over it) and the
+  page reloads within about a second, keeping its scroll position. You need not run
+  `view open` again. A URL page is not reloaded on its own (a dev server reloads its page
+  itself); `view open` with the same URL reloads it. A URL nothing listens on, or a site that
+  refuses to be shown in a frame, shows an error in the viewer.
+- Web links the user clicks open in their default browser; the strip at the top has the page's
+  name, Open in Browser (HTML files and URLs) and Close.
+- It never changes which session the window shows: when your session is the one the user looks at,
+  the page shows at once (taking the keyboard focus your terminal had), otherwise when they select
+  it. Select a session with `mindal session select` only when the user should look at it now.
+- While it is open the user does not see that terminal. Tell them the page is open and that they
+  close it with its Close button or Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and
+  Linux), which closes the page, not the session. Close it yourself with `mindal view close`
+  when it is no longer needed; it succeeds also when the user already closed it.
+- Viewers are not kept across a restart of Mindal and go away when their session closes.
 
 ## After a restart of Mindal
 
@@ -193,13 +308,33 @@ sessions do not keep working:
 ## Statuses
 
 Statuses are `working`, `blocked`, `done`, `error` and `idle`; the sidebar shows them. Claude Code
-sessions report theirs through hooks (`mindal setup claude` installs them). Any program can set
-one:
+and Codex sessions report theirs through hooks (`mindal setup claude` and `mindal setup codex`
+install them). Any program can set one, with a message (an `error`'s says what went wrong).
+While you work, tell the user what you are doing: set a short message (a few words) with
+`working`, and change it at each step of your task:
 
 ```sh
-mindal status set "$MINDAL_SESSION_ID" working --msg "running the tests"
+mindal status set "$MINDAL_SESSION_ID" working --msg "reading the parser"
+mindal status set "$MINDAL_SESSION_ID" working --msg "fixing the date bug"
 mindal status set <s> error --msg "build failed"
 ```
+
+- The sidebar shows the message as a dim line under your session's name (one line, cut to the
+  row's width), so the user sees it without hovering. Keep it short; `idle` shows no line.
+- Claude Code's hooks keep it while you go on working, and across a permission prompt or
+  question answered by the user or an orchestrator: you need not send it again after each tool
+  call.
+- It goes at the end of your turn (`done`), with a new prompt (a new turn starts without the
+  old message, also after the user stopped a turn with Esc), when Claude Code ends (`idle`), on
+  a `status set` of yours without `--msg`, and when the user opens your `done` session (or an
+  agent writes into it). It is never saved.
+- `mindal session list` reads it back (STATUS `working: reading the parser`; `status.msg` with
+  `--json`).
+- `mindal setup claude` pre-approves `mindal status set` for this skill. If setting the message
+  still asks for permission, set no more messages in this session and tell the user once
+  (running `mindal setup claude` again after an upgrade brings the current pre-approval).
+- Set no message when `CLAUDE_JOB_DIR` is set: under Claude Code's background supervisor
+  `$MINDAL_SESSION_ID` names the shell that started the supervisor, not your session.
 
 ## Session bar
 
@@ -467,6 +602,7 @@ mindal settings set notifications.statuses ''         # the empty list
 | `terminal.font-family` | `Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` | the terminal's font list (CSS `font-family`) |
 | `terminal.font-size` | 13 | the terminal's text size, a whole number of px from 6 to 48 |
 | `terminal.theme` | `dark` | the terminal's colours: `dark`, `light`, or `<name>` for `themes/<name>.json` in the data folder |
+| `terminal.shell` | `default` | the shell of new shell sessions: `default` (the OS default), `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` (the last four on Windows only), or a shell's path or command line (`/opt/homebrew/bin/fish`, `/bin/bash --noprofile`); running sessions keep their shell |
 
 The open window applies a saved change at once; both commands work without a running Mindal.
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also

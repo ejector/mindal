@@ -13,6 +13,9 @@ import {
   formatSessions,
   formatTable,
   formatWorkspaces,
+  hookObject,
+  isEphemeralHook,
+  isPromptSubmit,
   parseArgs,
   parseItemsOption,
   parseStatusList,
@@ -21,9 +24,11 @@ import {
   runCli,
   sessionEndKeepsBar,
   UsageError,
+  viewTarget,
   type Parsed,
 } from '../../src/cli/main';
 import { barText, parseBarItems } from '../../src/core/bar';
+import { SHELL_CHOICES } from '../../src/core/shell';
 import type { Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
 
@@ -94,6 +99,158 @@ describe('move commands', () => {
     for (const argv of [['workspace', 'move', 'a', '--to', 'last'], ['session', 'move', 's_ab12', '--after', 'b']]) {
       await expect(runMove(argv)).rejects.toThrow('connected');
     }
+  });
+});
+
+describe('session new --shell', () => {
+  /** Runs `session new` with a fake connection; returns the params of `session.create`. */
+  async function created(argv: string[]): Promise<Record<string, unknown>> {
+    const parsed = command(['session', 'new', '--workspace', 'w', ...argv]);
+    let params: Record<string, unknown> | undefined;
+    await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: '/',
+      print: () => undefined,
+      readStdin: async () => '',
+      call: async (method: string, given?: unknown) => {
+        if (method !== 'session.create') throw new Error(`unexpected ${method}`);
+        params = given as Record<string, unknown>;
+        return { id: 's_new' };
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+    if (!params) throw new Error('session.create not called');
+    return params;
+  }
+
+  it('sends the value as given as shell, and nothing without it', async () => {
+    expect(await created(['--shell', 'git-bash'])).toMatchObject({ workspace: 'w', shell: 'git-bash' });
+    expect(await created(['--shell', '"/opt/my shell/bin/zsh" -l'])).toMatchObject({ shell: '"/opt/my shell/bin/zsh" -l' });
+    expect(await created(['--shell', 'default', '--split-of', 's_ab12'])).toMatchObject({ shell: 'default', splitOf: 's_ab12' });
+    expect(await created([])).not.toHaveProperty('shell');
+  });
+
+  it('refuses --shell with --exec and an empty --shell before connecting', async () => {
+    await expect(created(['--shell', 'cmd', '--exec', 'npm test'])).rejects.toThrow(new UsageError('Give either --exec or --shell, not both', 'mindal session new'));
+    await expect(created(['--shell', ''])).rejects.toThrow('--shell needs a shell');
+    await expect(created(['--shell', '  '])).rejects.toBeInstanceOf(UsageError);
+  });
+
+  it('lists the shell values in the help and says the setting is used without it', () => {
+    const help = commandHelp(command(['session', 'new', '--workspace', 'w']).command);
+    expect(help).toContain('[--exec <command> | --shell <shell>]');
+    expect(help).toMatch(/--shell <shell>\s+run this shell instead of the terminal.shell setting/);
+    // Every choice, in order, in the option's line and in the details.
+    const choices = SHELL_CHOICES.join(', ');
+    expect(help).toMatch(new RegExp(`--shell <shell>\\s+run this shell[^\\n]*setting: ${choices}, or a shell's path`));
+    expect(help).toContain('The shell is the terminal.shell setting');
+    const flat = help.replace(/\s+/g, ' ');
+    expect(flat).toContain(`or the shell of --shell: ${choices.replace('default', 'default (the login shell; PowerShell on Windows)')} (the last four only on Windows)`);
+    expect(flat).toContain('A --shell that cannot be found is an error and no session is made');
+    expect(flat).toContain('A --split-of session without --shell gets the --shell of the session it splits, if it had one; if that shell is no longer found, it starts the default shell with a notice');
+  });
+});
+
+describe('view open and view close', () => {
+  const pages = join(root, 'pages');
+  mkdirSync(join(pages, 'sub'), { recursive: true });
+  for (const name of ['plan.md', 'notes.MARKDOWN', 'report.html', 'old.HTM', 'log.txt']) writeFileSync(join(pages, name), 'x');
+
+  /**
+   * Runs a view command with a fake connection; returns the requests it sent (also into `calls`,
+   * which keeps them when the run rejects) and its output.
+   */
+  async function viewRun(argv: string[], answer: unknown = { viewer: null }, calls: Array<{ method: string; params: unknown }> = []) {
+    const parsed = command(argv);
+    const output = await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: pages,
+      print: () => undefined,
+      readStdin: async () => '',
+      call: async (method: string, params?: unknown) => {
+        calls.push({ method, params });
+        return answer;
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+    return { calls, output };
+  }
+
+  it('makes a relative path absolute against the current folder and keeps a URL as given', () => {
+    expect(viewTarget('plan.md', false, pages)).toEqual({ target: join(pages, 'plan.md'), js: false });
+    expect(viewTarget('../report.html', true, join(pages, 'sub'))).toEqual({ target: join(pages, 'report.html'), js: true });
+    expect(viewTarget(join(pages, 'notes.MARKDOWN'), false, '/')).toEqual({ target: join(pages, 'notes.MARKDOWN'), js: false });
+    expect(viewTarget('old.HTM', true, pages).target).toBe(join(pages, 'old.HTM'));
+    expect(viewTarget('http://127.0.0.1:3000', false, pages)).toEqual({ target: 'http://127.0.0.1:3000', js: false });
+    expect(viewTarget('https://example.com/a?b#c', false, pages).target).toBe('https://example.com/a?b#c');
+  });
+
+  it('refuses a missing file, a folder, another kind, another scheme and --js off an HTML file', () => {
+    const fails = (given: string, js: boolean, message: string | RegExp): void => {
+      let error: unknown;
+      try {
+        viewTarget(given, js, pages);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, given).toBeInstanceOf(UsageError);
+      expect((error as UsageError).help).toBe('mindal view open');
+      expect((error as UsageError).message).toMatch(message);
+    };
+    fails('missing.md', false, `File not found: ${join(pages, 'missing.md')}`);
+    fails('log.txt', false, /^cannot show log\.txt: the viewer shows markdown files \(\.md, \.markdown\), HTML files \(\.html, \.htm\) and http:\/\/ or https:\/\/ URLs$/);
+    fails('sub', false, /cannot show sub/);
+    fails('ftp://example.com/plan.md', false, /cannot show ftp:\/\/example\.com\/plan\.md/);
+    fails('file:///tmp/plan.md', false, /cannot show file:/);
+    fails('http://', false, /cannot show http:\/\//);
+    fails('plan.md', true, '--js applies to HTML files only');
+    fails('http://127.0.0.1:3000/', true, '--js applies to HTML files only');
+    fails('', false, '<target> needs a file or a URL');
+    fails('  ', false, '<target> needs a file or a URL');
+    // A folder named like a page is no file.
+    mkdirSync(join(pages, 'folder.md'), { recursive: true });
+    fails('folder.md', false, `Not a file: ${join(pages, 'folder.md')}`);
+  });
+
+  it('checks the target before connecting and sends view.open with the absolute target', async () => {
+    for (const argv of [
+      ['view', 'open', 's_ab12', 'missing.md'],
+      ['view', 'open', 's_ab12', 'log.txt'],
+      ['view', 'open', 's_ab12', 'ftp://example.com/'],
+      ['view', 'open', 's_ab12', 'plan.md', '--js'],
+    ]) {
+      const calls: Array<{ method: string; params: unknown }> = [];
+      await expect(viewRun(argv, undefined, calls), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
+      expect(calls, argv.join(' ')).toEqual([]);
+    }
+    const viewer = { kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 };
+    const opened = await viewRun(['view', 'open', 'worker', 'plan.md', '--workspace', 'demo'], { id: 's_ab12', viewer });
+    expect(opened.calls).toEqual([{ method: 'view.open', params: { session: 'worker', workspace: 'demo', target: join(pages, 'plan.md'), js: false } }]);
+    expect(opened.output).toEqual({ json: viewer, text: `markdown ${join(pages, 'plan.md')}` });
+    const html = await viewRun(['view', 'open', 's_ab12', 'report.html', '--js']);
+    expect(html.calls[0]!.params).toEqual({ session: 's_ab12', target: join(pages, 'report.html'), js: true });
+  });
+
+  it('sends view.close and prints nothing (null with --json)', async () => {
+    const closed = await viewRun(['view', 'close', 'worker', '--workspace', 'demo'], { id: 's_ab12', viewer: null });
+    expect(closed.calls).toEqual([{ method: 'view.close', params: { session: 'worker', workspace: 'demo' } }]);
+    expect(closed.output).toEqual({ json: null, text: null });
+  });
+
+  it('describes the commands in the help', () => {
+    expect(commandHelp(command(['view', 'open', 's', 't']).command)).toContain('Usage: mindal view open <s> <target> [--workspace <W>] [--js] [--json]');
+    expect(commandHelp(command(['view', 'close', 's']).command)).toContain('Usage: mindal view close <s> [--workspace <W>] [--json]');
+    expect(parseArgs(['view', '--help'])).toMatchObject({ kind: 'help', text: expect.stringMatching(/open\s+Show a markdown file/) });
   });
 });
 
@@ -189,7 +346,9 @@ describe('parseArgs', () => {
       'session rename',
       'session move',
       'session close',
+      'session reopen',
       'session unsplit',
+      'session join',
       'session select',
       'status set',
       'bar set',
@@ -197,11 +356,14 @@ describe('parseArgs', () => {
       'bar clear',
       'bar report',
       'bar customize',
+      'view open',
+      'view close',
       'events',
       'settings',
       'settings set',
       'skill show',
       'setup claude',
+      'setup codex',
     ]);
   });
 
@@ -218,6 +380,24 @@ describe('parseArgs', () => {
     expect(write.kind === 'help' && write.text).toMatch(/does NOT press Enter/);
     const wait = parseArgs(['session', 'wait', '--help']);
     expect(wait.kind === 'help' && wait.text).toContain('(--status <list> | --exit)');
+  });
+
+  it('names Claude Code and Codex hooks in the status set help', () => {
+    const help = parseArgs(['status', 'set', '--help']);
+    const text = help.kind === 'help' ? help.text : '';
+    for (const needle of [
+      'called from a Claude Code or Codex hook: do nothing for a nested agent',
+      '`mindal setup claude`',
+      '`mindal setup codex`',
+      '"transcript_path": null',
+      'claude or codex started by another claude or codex',
+      'Interrupt',
+      '`codex --no-daemon`',
+      '`codex features disable daemon_auto_start`',
+      '`codex app-server daemon stop`',
+    ]) {
+      expect(text).toContain(needle);
+    }
   });
 
   it('gives a graphic meter example in the bar set help that parses with its style', () => {
@@ -314,6 +494,7 @@ describe('formatting', () => {
       cwd: '/p',
       mode: 'exec',
       exec: 'false',
+      shell: null,
       owner: 'user',
       parent: null,
       folded: false,
@@ -325,6 +506,7 @@ describe('formatting', () => {
       bar: [],
       split: null,
       splitPlace: null,
+      viewer: null,
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');
@@ -531,6 +713,21 @@ describe('runCli without a server', () => {
     expect(result.stderr).toMatch(/^mindal: .*settings\.json is not valid JSON/);
   });
 
+  it('runs setup codex without Mindal and fails with exit 1 for a hooks.json it cannot merge', async () => {
+    const codex = join(root, 'codex-home');
+    const env = { MINDAL_DATA_DIR: join(root, 'empty'), CODEX_HOME: codex };
+    const setup = await run(['setup', 'codex'], env);
+    expect(setup).toMatchObject({ code: 0, stderr: '' });
+    expect(setup.stdout).toContain(`Installed Mindal's status hooks into Codex (${codex})`);
+    expect(JSON.parse((await run(['setup', 'codex', '--json'], env)).stdout)).toMatchObject({ installed: true, changed: false, codexHome: codex });
+    const bad = join(root, 'codex-bad');
+    mkdirSync(bad, { recursive: true });
+    writeFileSync(join(bad, 'hooks.json'), '{"hooks": []}');
+    const result = await run(['setup', 'codex'], { MINDAL_DATA_DIR: join(root, 'empty'), CODEX_HOME: bad });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/^mindal: "hooks" in hooks\.json is not an object .*nothing was changed/);
+  });
+
   it('prints the skill with the rules agents need', async () => {
     const text = (await run(['skill', 'show'])).stdout;
     for (const needle of [
@@ -552,12 +749,35 @@ describe('runCli without a server', () => {
 
 describe('sessionEndKeepsBar', () => {
   it('keeps the bar only for reason "clear"', () => {
-    expect(sessionEndKeepsBar('{"hook_event_name":"SessionEnd","reason":"clear"}')).toBe(true);
-    expect(sessionEndKeepsBar('{"reason":"logout"}')).toBe(false);
-    expect(sessionEndKeepsBar('{"reason":"prompt_input_exit"}')).toBe(false);
-    expect(sessionEndKeepsBar('')).toBe(false);
-    expect(sessionEndKeepsBar('{"reason":"clear"')).toBe(false);
-    expect(sessionEndKeepsBar('"clear"')).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"hook_event_name":"SessionEnd","reason":"clear"}'))).toBe(true);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"logout"}'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"prompt_input_exit"}'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject(''))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('{"reason":"clear"'))).toBe(false);
+    expect(sessionEndKeepsBar(hookObject('"clear"'))).toBe(false);
+  });
+});
+
+describe('isPromptSubmit', () => {
+  it('is true only for the UserPromptSubmit hook\'s JSON', () => {
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit","prompt":"hi"}'))).toBe(true);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
+    expect(isPromptSubmit(hookObject(''))).toBe(false);
+    expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit"'))).toBe(false);
+    expect(isPromptSubmit(hookObject('"UserPromptSubmit"'))).toBe(false);
+  });
+});
+
+describe('isEphemeralHook', () => {
+  it('is true only for a JSON whose transcript_path is null (Codex\'s internal threads)', () => {
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"UserPromptSubmit","transcript_path":null}'))).toBe(true);
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse","transcript_path":"/tmp/rollout.jsonl"}'))).toBe(false);
+    expect(isEphemeralHook(hookObject('{"hook_event_name":"PostToolUse"}'))).toBe(false);
+    expect(isEphemeralHook({ transcript_path: undefined })).toBe(false);
+    expect(isEphemeralHook({ transcript_path: '' })).toBe(false);
+    expect(isEphemeralHook(hookObject(''))).toBe(false);
+    expect(isEphemeralHook(hookObject('null'))).toBe(false);
+    expect(isEphemeralHook(undefined)).toBe(false);
   });
 });
 
@@ -707,10 +927,61 @@ describe('routed background reports (status set --hook, bar report)', () => {
     await expect(other.run).rejects.toThrow('boom');
   });
 
-  it('status set --hook reads stdin only under the background supervisor or for idle', async () => {
-    const reads = async (state: string, hookEnv: Record<string, string | undefined>): Promise<number> => {
+  it('status set --hook sends keepMsg to every routed session without --msg, and the message with it', async () => {
+    const input = JSON.stringify({ session_id: UUID });
+    const kept = await runRouted(['status', 'set', 's_named', 'working', '--hook'], input, {});
+    await kept.run;
+    const keptCalls = kept.calls.filter(([method]) => method === 'session.setStatus');
+    expect(keptCalls).toHaveLength(3);
+    for (const [, params] of keptCalls) {
+      expect(params).toMatchObject({ state: 'working', keepMsg: true, background: true, jobId: '9cb27d19' });
+      expect(params).not.toHaveProperty('msg');
+    }
+    const given = await runRouted(['status', 'set', 's_named', 'working', '--hook', '--msg', 'testing'], input, {});
+    await given.run;
+    const givenCalls = given.calls.filter(([method]) => method === 'session.setStatus');
+    expect(givenCalls).toHaveLength(3);
+    for (const [, params] of givenCalls) {
+      expect(params).toMatchObject({ state: 'working', msg: 'testing' });
+      expect(params).not.toHaveProperty('keepMsg');
+    }
+  });
+
+  it('status set working --hook from UserPromptSubmit sends neither keepMsg nor a message (a new turn)', async () => {
+    const prompt = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit' }), {});
+    await prompt.run;
+    const promptCalls = prompt.calls.filter(([method]) => method === 'session.setStatus');
+    expect(promptCalls).toHaveLength(3);
+    for (const [, params] of promptCalls) {
+      expect(params).toMatchObject({ state: 'working', background: true, jobId: '9cb27d19' });
+      expect(params).not.toHaveProperty('keepMsg');
+      expect(params).not.toHaveProperty('msg');
+    }
+    const tool = await runRouted(['status', 'set', 's_named', 'working', '--hook'], JSON.stringify({ session_id: UUID, hook_event_name: 'PostToolUse' }), {});
+    await tool.run;
+    for (const [, params] of tool.calls.filter(([method]) => method === 'session.setStatus')) {
+      expect(params).toMatchObject({ state: 'working', keepMsg: true });
+    }
+  });
+
+  it('status set --hook skips a hook JSON with transcript_path null without calling Mindal', async () => {
+    for (const state of ['working', 'blocked', 'done', 'idle']) {
+      const input = JSON.stringify({ session_id: UUID, hook_event_name: 'UserPromptSubmit', transcript_path: null });
+      const { run, calls } = await runRouted(['status', 'set', 's_named', state, '--hook'], input, {});
+      expect(await run).toEqual({ json: { skipped: true }, text: null });
+      expect(calls).toEqual([]);
+    }
+    for (const state of ['working', 'blocked', 'done']) {
+      const kept = await runRouted(['status', 'set', 's_named', state, '--hook'], JSON.stringify({ session_id: UUID, transcript_path: '/t.jsonl' }), {});
+      await kept.run;
+      expect(kept.calls.filter(([method]) => method === 'session.setStatus')).toHaveLength(3);
+    }
+  });
+
+  it('status set --hook reads stdin for every state, with or without the background supervisor', async () => {
+    const reads = async (state: string, hookEnv: Record<string, string | undefined>, extra: string[] = []): Promise<number> => {
       let count = 0;
-      const parsed = command(['status', 'set', 's_named', state, '--hook']);
+      const parsed = command(['status', 'set', 's_named', state, '--hook', ...extra]);
       await parsed.command
         .run({
           args: parsed.args,
@@ -732,8 +1003,12 @@ describe('routed background reports (status set --hook, bar report)', () => {
       return count;
     };
     const plain = { ...env, CLAUDE_JOB_DIR: undefined };
-    expect(await reads('working', plain)).toBe(0);
+    expect(await reads('blocked', plain)).toBe(1);
+    expect(await reads('done', plain)).toBe(1);
+    expect(await reads('working', plain, ['--msg', 'testing'])).toBe(1);
+    expect(await reads('working', plain)).toBe(1);
     expect(await reads('idle', plain)).toBe(1);
-    expect(await reads('working', env)).toBe(1);
+    expect(await reads('error', plain)).toBe(1);
+    expect(await reads('done', env)).toBe(1);
   });
 });

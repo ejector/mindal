@@ -1,7 +1,7 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
 import { spawn } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -11,7 +11,7 @@ import type { AppSettings, EventMessage, Session, SettingsState, Workspace } fro
 import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
 import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
-import { sanitizedEnv } from '../test-env';
+import { claudeEnv, sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 // Short root: the socket path must stay below the unix limit. realpath: macOS's /private/var.
@@ -185,6 +185,41 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'close', elsewhere.id]);
   });
 
+  it('closes a session with its helpers with --with-helpers; without it the helpers move up', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'helpers-ws', '--cwd', home]);
+    const make = (name: string, parent?: string): Promise<Session> =>
+      json<Session>(['session', 'new', '--workspace', ws.id, '--name', name], parent ? { env: { MINDAL_SESSION_ID: parent } } : undefined);
+    const listed = async () => {
+      const sessions = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+      const names = new Map(sessions.map((s) => [s.id, s.name]));
+      return sessions.map((s) => `${s.name}:${s.parent === null ? '-' : names.get(s.parent)}`);
+    };
+    const p = await make('p');
+    const c = await make('c', p.id);
+    await make('g', c.id);
+    await make('x');
+    expect(await listed()).toEqual(['p:-', 'c:p', 'g:c', 'x:-']);
+    // Without the option the children move up a level, in place.
+    expect(await ok(['session', 'close', p.id])).toBe('');
+    expect(await listed()).toEqual(['c:-', 'g:c', 'x:-']);
+    // With it the session and all its helpers close, printing nothing.
+    const q = await make('q');
+    const d = await make('d', q.id);
+    await make('h', d.id);
+    expect(await listed()).toEqual(['c:-', 'g:c', 'x:-', 'q:-', 'd:q', 'h:d']);
+    expect(await ok(['session', 'close', 'q', '--workspace', 'helpers-ws', '--with-helpers'])).toBe('');
+    expect(await listed()).toEqual(['c:-', 'g:c', 'x:-']);
+    expect((await jsonError(['session', 'read', d.id])).exit).toBe(3);
+    // On a session without helpers it closes that session alone.
+    expect(await ok(['session', 'close', 'x', '--workspace', 'helpers-ws', '--with-helpers'])).toBe('');
+    expect(await listed()).toEqual(['c:-', 'g:c']);
+    expect(await json<Session>(['session', 'close', c.id, '--with-helpers'])).toMatchObject({ id: c.id });
+    expect(await listed()).toEqual([]);
+    // The help lists the option.
+    expect(await ok(['session', 'close', '--help'])).toMatch(/--with-helpers\s+close its helpers/);
+    await ok(['workspace', 'close', ws.id]);
+  });
+
   it('opens sessions in a split with --split-of and takes them out with session unsplit', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'split-ws', '--cwd', home]);
     const a = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'a']);
@@ -263,6 +298,87 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'close', other.id]);
   });
 
+  it('joins open sessions into a split with session join', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'join-ws', '--cwd', home]);
+    const make = (name: string, extra: string[] = []) => json<Session>(['session', 'new', '--workspace', ws.id, '--name', name, ...extra]);
+    const a = await make('a');
+    const b = await make('b');
+    const c = await make('c');
+    const d = await make('d');
+    const e = await make('e', ['--parent', 'a']);
+    const listed = () => json<Session[]>(['session', 'list', '--workspace', 'join-ws']);
+    const splits = async () => (await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === ws.id)!.splits;
+    const order = async () => (await listed()).map((s) => s.name);
+    const rowsBefore = await listed();
+
+    // Two lone sessions make a new split [a, b] with equal widths; the plain output is empty.
+    expect(await ok(['session', 'join', b.id, '--split-of', a.id])).toBe('');
+    const first = await splits();
+    expect(first).toEqual([{ id: expect.stringMatching(/^sp_[a-z0-9]+$/), sessions: [a.id, b.id], sizes: [0.5, 0.5] }]);
+    const sp = first[0]!.id;
+    expect((await listed()).filter((s) => s.split !== null).map((s) => [s.name, s.split, s.splitPlace])).toEqual([
+      ['a', sp, 1],
+      ['b', sp, 2],
+    ]);
+
+    // By name with --workspace, into a split: right after the target, widths equal; --json prints
+    // the joined session with its split fields.
+    expect(await json<Session>(['session', 'join', 'c', '--split-of', 'a', '--workspace', 'join-ws'])).toMatchObject({
+      id: c.id,
+      split: sp,
+      splitPlace: 2,
+    });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id], sizes: [1 / 3, 1 / 3, 1 / 3] }]);
+
+    // A session in another split leaves it; a split left with one session ends. A --split-of name
+    // is looked up in the session's own workspace when the session is an ID.
+    await ok(['session', 'join', e.id, '--split-of', d.id]);
+    const de = (await splits()).find((x) => x.id !== sp)!;
+    expect(de.sessions).toEqual([d.id, e.id]);
+    expect(await json<Session>(['session', 'join', d.id, '--split-of', 'b'])).toMatchObject({ split: sp, splitPlace: 4 });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id, d.id], sizes: [0.25, 0.25, 0.25, 0.25] }]);
+    expect((await listed()).find((s) => s.id === e.id)).toMatchObject({ split: null, splitPlace: null });
+
+    // Already in the target's split: nothing changes, no error.
+    expect(await json<Session>(['session', 'join', b.id, '--split-of', a.id])).toMatchObject({ id: b.id, split: sp, splitPlace: 3 });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id, d.id], sizes: [0.25, 0.25, 0.25, 0.25] }]);
+
+    // Only splits changed: the rows, parents, owners and locks are as they were.
+    const pick = (list: Session[]) => list.map((s) => ({ id: s.id, parent: s.parent, owner: s.owner, userInput: s.userInput }));
+    expect(pick(await listed())).toEqual(pick(rowsBefore));
+    expect(await order()).toEqual(['a', 'e', 'b', 'c', 'd']);
+
+    // Errors: --split-of missing or empty exits 2, the same session 2, a session of another
+    // workspace 2 (in the option's wording), an unknown target or session 3; nothing changes.
+    expect(await jsonError(['session', 'join', b.id])).toMatchObject({ exit: 2, message: 'Missing option --split-of <s>' });
+    expect(await jsonError(['session', 'join', b.id, '--split-of', ''])).toMatchObject({ exit: 2, message: '--split-of needs a session' });
+    expect(await jsonError(['session', 'join', b.id, '--split-of', ' '])).toMatchObject({ exit: 2, message: '--split-of needs a session' });
+    expect(await jsonError(['session', 'join', a.id, '--split-of', a.id])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: 'A session cannot join its own split',
+    });
+    const other = await json<Workspace>(['workspace', 'new', 'join-other', '--cwd', home]);
+    const foreign = await json<Session>(['session', 'new', '--workspace', other.id]);
+    expect(await jsonError(['session', 'join', e.id, '--split-of', foreign.id])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: `--split-of names a session of another workspace: ${foreign.id}`,
+    });
+    const plain = await cli(['session', 'join', foreign.id, '--split-of', a.id]);
+    expect(plain).toMatchObject({ code: 2, stdout: '' });
+    expect(plain.stderr).toContain(`--split-of names a session of another workspace: ${a.id}`);
+    expect(await jsonError(['session', 'join', e.id, '--split-of', 'none'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['session', 'join', 'none', '--split-of', 'a', '--workspace', 'join-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await splits()).toEqual([{ id: sp, sessions: [a.id, c.id, b.id, d.id], sizes: [0.25, 0.25, 0.25, 0.25] }]);
+    expect((await json<Workspace[]>(['workspace', 'list'])).find((w) => w.id === other.id)!.splits).toEqual([]);
+
+    // The help says what it does.
+    expect(await ok(['session', 'join', '--help'])).toMatch(/--split-of <s>\s+join the split of this session, right after it/);
+    await ok(['workspace', 'close', ws.id]);
+    await ok(['workspace', 'close', other.id]);
+  });
+
   it("places a --split-of session of a child under the child's parent, owned by that parent", async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'split-child-ws', '--cwd', home]);
     const lead = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'lead']);
@@ -304,6 +420,57 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(await ok(['session', 'wait', missing, '--exit'])).toBe('127');
     // A write into an exited session fails with 1.
     expect(await jsonError(['session', 'write', missing, 'x'])).toMatchObject({ exit: 1, code: 'exited' });
+  });
+
+  it('runs the shell of --shell, keeps it in --json and gives it to a --split-of session', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'shell-ws', '--cwd', home]);
+    try {
+      // A session without --shell follows the setting: shell null.
+      const plain = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'plain']);
+      expect(plain.shell).toBeNull();
+      // /bin/sh has no integration: write delivers after the quiet period.
+      const own = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'own', '--shell', ' /bin/sh ']);
+      expect(own.shell).toBe('/bin/sh');
+      await ok(['session', 'write', own.id, 'echo "zero=$0"']);
+      await ok(['session', 'press', own.id, 'enter']);
+      await waitForRead([own.id], /^zero=\/bin\/sh$/m);
+      const listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+      expect(Object.fromEntries(listed.map((s) => [s.name, s.shell]))).toEqual({ plain: null, own: '/bin/sh' });
+
+      // A --split-of session without --shell runs the shell of the session it splits, as its own.
+      const split = await json<Session>(['session', 'new', '--workspace', ws.id, '--name', 'split', '--split-of', own.id]);
+      expect(split).toMatchObject({ shell: '/bin/sh', split: expect.stringMatching(/^sp_/) });
+      await ok(['session', 'write', split.id, 'echo "zero=$0"']);
+      await ok(['session', 'press', split.id, 'enter']);
+      await waitForRead([split.id], /^zero=\/bin\/sh$/m);
+      // A split of a following session follows the setting too; --shell wins over the split's shell.
+      expect((await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', plain.id])).shell).toBeNull();
+      const bash = await json<Session>(['session', 'new', '--workspace', ws.id, '--split-of', own.id, '--shell', '/bin/bash --noprofile --norc']);
+      expect(bash.shell).toBe('/bin/bash --noprofile --norc');
+      await ok(['session', 'write', bash.id, 'echo "zero=$0 $BASH_VERSION"']);
+      await ok(['session', 'press', bash.id, 'enter']);
+      await waitForRead([bash.id], /^zero=\/bin\/bash \d/m);
+
+      // A shell that cannot be found fails (exit 2) and makes no session; --shell with --exec is a
+      // usage error before connecting.
+      const before = (await json<Session[]>(['session', 'list', '--workspace', ws.id])).length;
+      expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', join(root, 'missing-shell')])).toEqual({
+        exit: 2,
+        code: 'invalid_params',
+        message: `Shell not found: ${join(root, 'missing-shell')}`,
+      });
+      const missing = await cli(['session', 'new', '--workspace', ws.id, '--shell', 'no-such-shell-mindal']);
+      expect(missing).toMatchObject({ code: 2, stdout: '' });
+      expect(missing.stderr).toContain('Shell not found: no-such-shell-mindal');
+      expect(await jsonError(['session', 'new', '--workspace', ws.id, '--shell', '/bin/sh', '--exec', 'true'])).toMatchObject({
+        exit: 2,
+        code: 'invalid_params',
+        message: 'Give either --exec or --shell, not both',
+      });
+      expect((await json<Session[]>(['session', 'list', '--workspace', ws.id])).length).toBe(before);
+    } finally {
+      await ok(['workspace', 'close', ws.id]);
+    }
   });
 
   it('sets statuses and waits for them', async () => {
@@ -563,6 +730,56 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(Array.isArray(listed)).toBe(true);
   });
 
+  it('opens and closes a viewer over a session: markdown, HTML, URL, --json, session list', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'view-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', ws.id, '--name', 'viewed']);
+    const pages = join(root, 'pages');
+    mkdirSync(join(pages, 'sub'), { recursive: true });
+    writeFileSync(join(pages, 'plan.md'), '# Plan\n');
+    writeFileSync(join(pages, 'report.html'), '<h1>Report</h1>');
+    writeFileSync(join(pages, 'log.txt'), 'log');
+
+    // A relative path is taken from the CLI's folder; the text output is the kind and the target.
+    expect(await ok(['view', 'open', id, 'plan.md'], { cwd: pages })).toBe(`markdown ${join(pages, 'plan.md')}`);
+    let listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+    expect(listed[0]!.viewer).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 });
+    // The same target again reloads it (a new revision); --json prints the viewer, without a token.
+    const again = await json<Record<string, unknown>>(['view', 'open', 'viewed', '../plan.md', '--workspace', 'view-ws'], { cwd: join(pages, 'sub') });
+    expect(again).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 2 });
+    // Another target replaces it.
+    expect(await json(['view', 'open', id, join(pages, 'report.html'), '--js'])).toEqual({ kind: 'html', target: join(pages, 'report.html'), js: true, revision: 1 });
+    expect(await ok(['view', 'open', id, 'http://127.0.0.1:9'])).toBe('url http://127.0.0.1:9/');
+    listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
+    expect(listed[0]!.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:9/', js: false, revision: 1 });
+
+    // Closing prints nothing (null with --json), and succeeds again without a viewer.
+    expect(await ok(['view', 'close', id])).toBe('');
+    expect(await json(['view', 'close', 'viewed', '--workspace', 'view-ws'])).toBeNull();
+    expect(await ok(['view', 'close', id])).toBe('');
+    expect((await json<Session[]>(['session', 'list', '--workspace', ws.id]))[0]!.viewer).toBeNull();
+
+    // Bad targets: exit 2 (checked before connecting); an unknown session: exit 3.
+    const refused = async (args: string[], message: RegExp): Promise<void> => {
+      const result = await cli(['view', 'open', ...args], { cwd: pages });
+      expect(result, args.join(' ')).toMatchObject({ code: 2, stdout: '' });
+      expect(result.stderr).toMatch(message);
+    };
+    await refused([id, 'missing.md'], /^mindal: File not found: .*missing\.md\nRun 'mindal view open --help' for usage\.\n$/);
+    await refused([id, 'log.txt'], /cannot show log\.txt: the viewer shows markdown files/);
+    await refused([id, 'ftp://example.com/plan.md'], /cannot show ftp:\/\/example\.com\/plan\.md/);
+    await refused([id, 'plan.md', '--js'], /--js applies to HTML files only/);
+    await refused([id, 'sub'], /cannot show sub/);
+    expect(await jsonError(['view', 'open', id, join(pages, 'log.txt')])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    expect(await jsonError(['view', 'open', 's_zzzz', join(pages, 'plan.md')])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['view', 'open', 'ghost', join(pages, 'plan.md'), '--workspace', 'view-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
+    expect(await jsonError(['view', 'close', 's_zzzz'])).toMatchObject({ exit: 3, code: 'not_found' });
+
+    // Closing the session takes its viewer with it.
+    await ok(['view', 'open', id, join(pages, 'plan.md')]);
+    expect(await json<Session>(['session', 'close', id])).toMatchObject({ id, viewer: null });
+    await ok(['workspace', 'close', ws.id]);
+  });
+
   it('exits 3 for unknown or ambiguous targets', async () => {
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
     await ok(['workspace', 'new', 'dup', '--cwd', home]);
@@ -609,6 +826,161 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
   });
 });
 
+describe.runIf(posix)('mindal session reopen against run-core', () => {
+  const CLAUDE_ID = '11111111-2222-4333-8444-555555555555';
+  // Its own Mindal: a temp Claude config folder and a fake `claude` first on PATH, restarted below.
+  const reopenRoot = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-ro-')));
+  const config = join(reopenRoot, 'claude');
+  const fakeBin = join(reopenRoot, 'fake-bin');
+  const proj = join(reopenRoot, 'proj');
+  const coreEnv = { CLAUDE_CONFIG_DIR: config, PATH: `${fakeBin}:${process.env.PATH ?? ''}` };
+  let rc: RunCore | undefined;
+  let counter = 0;
+
+  beforeAll(async () => {
+    for (const dir of [config, fakeBin, proj]) mkdirSync(dir, { recursive: true });
+    // Prints its arguments, then runs until it reads `quit` (as Claude Code keeps running).
+    writeFileSync(join(fakeBin, 'claude'), '#!/bin/bash\necho "FAKE-CLAUDE $*"\nwhile read -r line; do [ "$line" = quit ] && exit 0; done\n');
+    chmodSync(join(fakeBin, 'claude'), 0o755);
+    rc = await startRunCore(reopenRoot, { env: coreEnv });
+  });
+
+  afterAll(async () => {
+    await rc?.stop();
+    rmSync(reopenRoot, { recursive: true, force: true });
+  });
+
+  const run = async (args: string[], extra?: Record<string, string>): Promise<string> => {
+    const result = await rc!.cli(args, extra);
+    expect(result, result.stderr).toMatchObject({ code: 0 });
+    return result.stdout.replace(/\n$/, '');
+  };
+  const runJson = async <T>(args: string[], extra?: Record<string, string>): Promise<T> => JSON.parse(await run([...args, '--json'], extra)) as T;
+  const failure = async (args: string[]): Promise<{ exit: number | null; code: string; message: string }> => {
+    const result = await rc!.cli([...args, '--json']);
+    return { exit: result.code, ...(JSON.parse(result.stdout) as { error: { code: string; message: string } }).error };
+  };
+  const readUntil = async (id: string, needle: RegExp): Promise<string> => {
+    let text = '';
+    await vi.waitFor(
+      async () => {
+        text = await run(['session', 'read', id]);
+        if (!needle.test(text)) throw new Error(`${String(needle)} not in:\n${text}`);
+      },
+      { timeout: 10_000, interval: 100 },
+    );
+    return text;
+  };
+  /** Types a command line into a session and waits for its output. */
+  const runIn = async (id: string, line: string, output: RegExp): Promise<void> => {
+    await run(['session', 'write', id, line]);
+    await run(['session', 'press', id, 'enter']);
+    await readUntil(id, output);
+  };
+  const workspace = async (name: string): Promise<Workspace> => runJson<Workspace>(['workspace', 'new', name, '--cwd', proj]);
+
+  it('brings a closed session back under its ID, name and folder, with its old output, the separator and a new prompt', async () => {
+    const ws = await workspace('reopen-ws');
+    const s = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'worker']);
+    await runIn(s.id, 'echo before-$((6*7))', /^before-42$/m);
+    expect(await run(['session', 'close', s.id])).toBe('');
+    expect((await failure(['session', 'read', s.id])).exit).toBe(3);
+
+    expect(await run(['session', 'reopen'])).toBe(s.id);
+    const back = (await runJson<Session[]>(['session', 'list', '--workspace', ws.id])).find((x) => x.id === s.id);
+    expect(back).toMatchObject({ name: 'worker', cwd: proj, state: 'running', parent: null });
+    const text = await readUntil(s.id, /── reopened · \d{4}-\d\d-\d\d \d\d:\d\d ──\n(.*\n)*.*\$/);
+    expect(text.indexOf('before-42')).toBeLessThan(text.indexOf('── reopened ·'));
+    // A new shell: it runs commands again.
+    await runIn(s.id, 'echo after-$((6*8))', /^after-48$/m);
+
+    // --json prints the session as `session new --json` does.
+    await run(['session', 'close', s.id]);
+    expect(await runJson<Session>(['session', 'reopen', s.id])).toMatchObject({ id: s.id, name: 'worker', workspace: ws.id, mode: 'shell' });
+    await run(['workspace', 'close', ws.id]);
+  });
+
+  it("brings back a --with-helpers close whole from a helper's ID and prints that ID", async () => {
+    const ws = await workspace('reopen-helpers');
+    const p = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'p']);
+    const c = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'c'], { MINDAL_SESSION_ID: p.id });
+    const g = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'g'], { MINDAL_SESSION_ID: c.id });
+    await run(['session', 'close', p.id, '--with-helpers']);
+    expect(await runJson<Session[]>(['session', 'list', '--workspace', ws.id])).toEqual([]);
+    expect(await run(['session', 'reopen', g.id])).toBe(g.id);
+    const listed = await runJson<Session[]>(['session', 'list', '--workspace', ws.id]);
+    expect(listed.map((x) => [x.id, x.parent])).toEqual([
+      [p.id, null],
+      [c.id, p.id],
+      [g.id, c.id],
+    ]);
+    await run(['workspace', 'close', ws.id]);
+  });
+
+  it('fails with clear errors: nothing to reopen, an unknown ID (exit 3), a name (exit 2)', async () => {
+    const empty = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-re-')));
+    const other = await startRunCore(empty);
+    try {
+      const none = await other.cli(['session', 'reopen']);
+      expect(none).toMatchObject({ code: 3, stderr: 'mindal: No closed session to reopen\n' });
+    } finally {
+      await other.stop();
+      rmSync(empty, { recursive: true, force: true });
+    }
+    expect(await failure(['session', 'reopen', 's_zzzz'])).toEqual({ exit: 3, code: 'not_found', message: 'Closed session not found: s_zzzz' });
+    expect(await failure(['session', 'reopen', 'worker'])).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      message: "session reopen takes a closed session's ID (s_…), not a name",
+    });
+    expect(await failure(['session', 'reopen', 's_a', 's_b'])).toMatchObject({ exit: 2 });
+    const help = await run(['session', 'reopen', '--help']);
+    expect(help).toContain('Usage: mindal session reopen [<s>] [--json]');
+    expect(help).toContain('under its own');
+    expect(help).toContain("The window's shortcut reopens only the window's own closes.");
+  });
+
+  it('resumes a Claude Code that ran in the session with --resume <id>, with restore.enabled false', async () => {
+    const ws = await workspace('reopen-claude');
+    const s = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'agent']);
+    await runIn(s.id, 'claude --model opus "do the task"', /FAKE-CLAUDE --model opus do the task/);
+    // Claude's status line reports its session id.
+    const reported = await runProcess(
+      process.execPath,
+      [CLI, 'bar', 'report'],
+      claudeEnv(join(reopenRoot, `c${++counter}`), { MINDAL_SOCKET: rc!.socket, MINDAL_SESSION_ID: s.id, MINDAL_DATA_DIR: rc!.dataDir }),
+      reopenRoot,
+      JSON.stringify({ session_id: CLAUDE_ID }),
+    );
+    expect(reported, reported.stderr).toMatchObject({ code: 0 });
+    const conversation = join(config, 'projects', proj.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(conversation, { recursive: true });
+    writeFileSync(join(conversation, `${CLAUDE_ID}.jsonl`), '{"type":"user"}\n');
+    expect(readFileSync(join(rc!.dataDir, 'settings.yaml'), 'utf8')).toMatch(/enabled: false/);
+
+    await run(['session', 'close', s.id]);
+    await run(['session', 'reopen', s.id]);
+    const text = await readUntil(s.id, new RegExp(`FAKE-CLAUDE --model opus --resume ${CLAUDE_ID}`));
+    expect(text.indexOf('── reopened ·')).toBeLessThan(text.lastIndexOf('FAKE-CLAUDE'));
+    await run(['session', 'write', s.id, 'quit']);
+    await run(['session', 'press', s.id, 'enter']);
+    await run(['workspace', 'close', ws.id]);
+  });
+
+  it('reopens a session closed before a restart', async () => {
+    const ws = await workspace('reopen-restart');
+    const s = await runJson<Session>(['session', 'new', '--workspace', ws.id, '--name', 'kept']);
+    await runIn(s.id, 'echo first-run-$((3*3))', /^first-run-9$/m);
+    await run(['session', 'close', s.id]);
+    await rc!.stop();
+    rc = await startRunCore(reopenRoot, { env: coreEnv });
+    expect(await run(['session', 'reopen', s.id])).toBe(s.id);
+    const text = await readUntil(s.id, /── reopened ·/);
+    expect(text).toMatch(/^first-run-9$/m);
+    await run(['workspace', 'close', ws.id]);
+  });
+});
+
 describe('mindal CLI without a running Mindal', () => {
   const env = { MINDAL_DATA_DIR: emptyDataDir };
   const serverCommands = [
@@ -626,6 +998,9 @@ describe('mindal CLI without a running Mindal', () => {
     ['session', 'rename', 's_abcd', 'y'],
     ['session', 'close', 's_abcd'],
     ['session', 'unsplit', 's_abcd'],
+    ['session', 'join', 's_abcd', '--split-of', 's_efgh'],
+    ['session', 'reopen'],
+    ['session', 'reopen', 's_abcd'],
     ['status', 'set', 's_abcd', 'done'],
     ['events'],
   ];
@@ -677,6 +1052,7 @@ describe('mindal CLI without a running Mindal', () => {
         `  terminal.font-family:   ${DEFAULT_TERMINAL_FONT_FAMILY}  (default ${DEFAULT_TERMINAL_FONT_FAMILY}, a font list)`,
         '  terminal.font-size:     13  (default 13, 6–48 px)',
         '  terminal.theme:         dark  (default dark, dark, light or a theme file)',
+        '  terminal.shell:         default  (default default, a choice (pwsh, cmd, …) or a path or command line)',
       ].join('\n'),
     );
     // `set` writes the default file with the one change.
@@ -701,10 +1077,14 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await ok(['settings', 'set', 'restore.commands', ''], { env: senv })).toBe(`restore.commands set in ${path}`);
     expect(await ok(['settings', 'set', 'terminal.theme', 'light'], { env: senv })).toBe(`terminal.theme set in ${path}`);
     expect(await ok(['settings', 'set', 'terminal.font-family', 'JetBrains Mono, monospace'], { env: senv })).toBe(`terminal.font-family set in ${path}`);
+    expect(await ok(['settings', 'set', 'terminal.shell', '/bin/sh'], { env: senv })).toBe(`terminal.shell set in ${path}`);
+    expect(readFileSync(path, 'utf8')).toMatch(/^ {2}shell: "\/bin\/sh" +# shell of new sessions/m);
+    // An empty shell is refused; any other value is taken (whether it exists shows when a session starts).
+    expect(await cli(['settings', 'set', 'terminal.shell', ' '], { env: senv })).toMatchObject({ code: 2 });
     const lists = await json<{ values: AppSettings }>(['settings'], { env: senv });
     expect(lists.values.restore).toEqual({ enabled: true, commands: [] });
     expect(lists.values.notifications).toEqual({ statuses: ['blocked', 'done'], sound: false });
-    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light' });
+    expect(lists.values.terminal).toEqual({ 'font-family': 'JetBrains Mono, monospace', 'font-size': 13, theme: 'light', shell: '/bin/sh' });
     const shownLists = await ok(['settings'], { env: senv });
     expect(shownLists).toContain('  notifications.statuses: [blocked, done]  (default [], list of blocked, done)');
     expect(shownLists).toContain('  restore.commands:       []  (default [claude], list of program names)');
@@ -788,7 +1168,17 @@ describe('mindal CLI without a running Mindal', () => {
     expect(await cli(['session', 'new', '--workspace', 'x', '--parent', 's_abcd', '--top'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--parent or --top') });
     expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
     expect(await cli(['session', 'new', '--workspace', 'x', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect(await cli(['session', 'new', '--workspace', 'x', '--shell', '/bin/sh', '--exec', 'true'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Give either --exec or --shell, not both') });
+    expect(await cli(['session', 'new', '--workspace', 'x', '--shell', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--shell needs a shell') });
     expect((await cli(['session', 'unsplit'], { env })).code).toBe(2);
+    expect(await cli(['session', 'join', 's_abcd'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Missing option --split-of <s>') });
+    expect(await cli(['session', 'join', 's_abcd', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect(await cli(['session', 'join', 's_abcd', '--split-of', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
+    expect((await cli(['session', 'join', '--split-of', 's_abcd'], { env })).code).toBe(2);
+    expect(await cli(['session', 'reopen', 'worker'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('not a name') });
+    expect(await cli(['view', 'open', 's_abcd', 'missing.md'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('File not found') });
+    expect(await cli(['view', 'open', 's_abcd', 'ftp://example.com/'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('cannot show ftp://example.com/') });
+    expect((await cli(['view', 'open', 's_abcd'], { env })).code).toBe(2);
     expect((await cli(['nope'], { env })).code).toBe(2);
   });
 });

@@ -203,6 +203,14 @@ export const SETTINGS: readonly SettingSpec[] = [
     'dark, light or <name> of themes/<name>.json',
     THEME_NAME,
   ),
+  // Syntax only: whether the shell exists is known when a session starts (the file may be shared between OSes).
+  stringSetting(
+    'terminal.shell',
+    'default',
+    "default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line",
+    'a choice (pwsh, cmd, …) or a path or command line',
+    "shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line",
+  ),
 ];
 
 /** The defaults of every setting. */

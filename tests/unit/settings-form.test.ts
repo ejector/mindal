@@ -36,7 +36,7 @@ describe('SETTINGS_FORM', () => {
   it('has the groups in order', () => {
     expect(SETTINGS_FORM.map((g) => g.title)).toEqual(['Terminal', 'Session bar', 'Notifications', 'Restore']);
     expect(SETTINGS_FORM.map((g) => g.fields.map((f) => f.key))).toEqual([
-      ['terminal.font-family', 'terminal.font-size', 'terminal.theme'],
+      ['terminal.font-family', 'terminal.font-size', 'terminal.theme', 'terminal.shell'],
       ['bar.height', 'bar.font-size', 'bar.color'],
       ['notifications.statuses', 'notifications.sound'],
       ['restore.enabled', 'restore.commands'],
@@ -61,6 +61,7 @@ describe('SETTINGS_FORM', () => {
       ['terminal.font-family', 'text'],
       ['terminal.font-size', 'number'],
       ['terminal.theme', 'theme'],
+      ['terminal.shell', 'text'],
       ['bar.height', 'number'],
       ['bar.font-size', 'number'],
       ['bar.color', 'color'],

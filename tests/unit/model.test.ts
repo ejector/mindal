@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Model, programName, treeOrder } from '../../src/core/model';
+import { Model, nextStatusMsg, programName, treeOrder } from '../../src/core/model';
 import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type EventMessage, type ErrorCode } from '../../src/core/protocol';
 
@@ -189,6 +189,7 @@ describe('sessions', () => {
       cwd: '/p/w',
       mode: 'shell',
       exec: null,
+      shell: null,
       owner: 'user',
       parent: null,
       folded: false,
@@ -200,6 +201,7 @@ describe('sessions', () => {
       bar: [],
       split: null,
       splitPlace: null,
+      viewer: null,
     });
     expect(s.id).toMatch(/^s_/);
     expect(events).toEqual([
@@ -259,6 +261,48 @@ describe('sessions', () => {
     expect(s.exec).toBe('claude --help');
     expect(s.cwd).toBe('/tmp/x');
     expect(model.createSession({ workspace: 'w', exec: '  ' }).mode).toBe('shell');
+  });
+
+  it('keeps a given shell as the session\'s own, trimmed; refuses an empty one and one with exec', () => {
+    const { model, events } = setup();
+    model.createWorkspace({ name: 'w' });
+    events.length = 0;
+    const s = model.createSession({ workspace: 'w', shell: '  /bin/zsh -l ' });
+    expect(s).toMatchObject({ mode: 'shell', exec: null, shell: '/bin/zsh -l' });
+    expect(events[0]).toEqual({ event: 'session.created', data: s });
+    expect(model.getSession(s.id)!.shell).toBe('/bin/zsh -l');
+    expect(model.createSession({ workspace: 'w', shell: 'default' }).shell).toBe('default');
+    expect(model.createSession({ workspace: 'w', shell: null }).shell).toBeNull();
+    // An exec session never has a shell of its own; an empty exec is no exec.
+    expect(model.createSession({ workspace: 'w', exec: 'top' }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', exec: ' ', shell: 'cmd' }).shell).toBe('cmd');
+    const count = model.listSessions().length;
+    for (const shell of ['', '  ']) {
+      expect(() => model.createSession({ workspace: 'w', shell })).toThrow('shell must not be empty');
+    }
+    expectError(() => model.createSession({ workspace: 'w', shell: 3 }), 'invalid_params');
+    expect(() => model.createSession({ workspace: 'w', exec: 'top', shell: '/bin/sh' })).toThrow('Give either exec or shell, not both');
+    expectError(() => model.createSession({ workspace: 'w', exec: 'top', shell: '/bin/sh' }), 'invalid_params');
+    expect(model.listSessions()).toHaveLength(count);
+  });
+
+  it('gives a split the own shell of the session it splits, unless a shell is given', () => {
+    const { model } = setup();
+    model.createWorkspace({ name: 'w' });
+    const own = model.createSession({ workspace: 'w', shell: '/bin/zsh' });
+    const follows = model.createSession({ workspace: 'w' });
+    const exec = model.createSession({ workspace: 'w', exec: 'top' });
+    // The window's Split Session (after + splitOf) and an agent's --split-of (splitOf alone).
+    expect(model.createSession({ workspace: 'w', after: own.id, splitOf: own.id }).shell).toBe('/bin/zsh');
+    expect(model.createSession({ workspace: 'w', splitOf: own.id }).shell).toBe('/bin/zsh');
+    expect(model.createSession({ workspace: 'w', splitOf: follows.id }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', splitOf: exec.id }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', splitOf: own.id, shell: 'default' }).shell).toBe('default');
+    // A split that runs a program has no shell.
+    expect(model.createSession({ workspace: 'w', splitOf: own.id, exec: 'top' }).shell).toBeNull();
+    // Only a split inherits: a child or a session placed after one does not.
+    expect(model.createSession({ workspace: 'w', after: own.id }).shell).toBeNull();
+    expect(model.createSession({ workspace: 'w', parent: own.id }).shell).toBeNull();
   });
 
   it('sets the owner from an existing caller session and locks input', () => {
@@ -439,6 +483,195 @@ describe('statuses', () => {
   });
 });
 
+describe('status messages', () => {
+  function withSession() {
+    const ctx = setup();
+    ctx.model.createWorkspace({ name: 'w' });
+    const s = ctx.model.createSession({ workspace: 'w' });
+    const id = s.id;
+    const set = (state: string, extra: Record<string, unknown> = {}) =>
+      ctx.model.setStatus({ session: id, state, ...extra }).status.msg;
+    const hook = (state: string) => set(state, { keepMsg: true });
+    return { ...ctx, id, set, hook };
+  }
+
+  it('nextStatusMsg: a given msg wins, a plain report clears, keepMsg keeps by state', () => {
+    const working = { state: 'working' as const, msg: 'm', at: 0 };
+    const done = { state: 'done' as const, msg: 'm', at: 0 };
+    const empty = { state: 'idle' as const, msg: null, at: 0 };
+    expect(nextStatusMsg(working, null, 'working', 'new', true)).toBe('new');
+    expect(nextStatusMsg(working, null, 'working', '', true)).toBe('');
+    expect(nextStatusMsg(working, 'k', 'working', undefined, false)).toBeNull();
+    for (const state of ['working', 'blocked', 'error'] as const) {
+      expect(nextStatusMsg(working, 'k', state, undefined, true)).toBe('m');
+      expect(nextStatusMsg(empty, 'k', state, undefined, true)).toBe('k');
+      expect(nextStatusMsg(empty, null, state, undefined, true)).toBeNull();
+    }
+    // `kept` exists only while the session is idle: from another state without a message, nothing comes back.
+    const bare = { state: 'working' as const, msg: null, at: 0 };
+    expect(nextStatusMsg(bare, null, 'working', undefined, true)).toBeNull();
+    expect(nextStatusMsg(working, null, 'idle', undefined, true)).toBeNull();
+    expect(nextStatusMsg(empty, 'k', 'idle', undefined, true)).toBeNull();
+    expect(nextStatusMsg(working, null, 'done', undefined, true)).toBeNull();
+    expect(nextStatusMsg(empty, 'k', 'done', undefined, true)).toBeNull();
+    expect(nextStatusMsg(done, null, 'done', undefined, true)).toBe('m');
+    // A done message tells what ended: a working, blocked or error hook report after it shows none.
+    for (const state of ['working', 'blocked', 'error'] as const) {
+      expect(nextStatusMsg(done, null, state, undefined, true)).toBeNull();
+    }
+    // A message stored with idle is not kept: idle shows no line, so a hook report does not revive it.
+    const idleMsg = { state: 'idle' as const, msg: 'x', at: 0 };
+    for (const state of ['working', 'blocked', 'error'] as const) {
+      expect(nextStatusMsg(idleMsg, null, state, undefined, true)).toBeNull();
+      expect(nextStatusMsg(idleMsg, 'k', state, undefined, true)).toBe('k');
+    }
+  });
+
+  it('a keepMsg report does not bring back a message set with idle', () => {
+    const { set, hook } = withSession();
+    expect(set('idle', { msg: 'x' })).toBe('x');
+    expect(hook('working')).toBeNull();
+  });
+
+  it('a keepMsg report keeps the message while working or blocked', () => {
+    const { set, hook } = withSession();
+    expect(set('working', { msg: 'running the tests' })).toBe('running the tests');
+    expect(hook('working')).toBe('running the tests');
+    expect(hook('blocked')).toBe('running the tests');
+    expect(hook('working')).toBe('running the tests');
+    expect(hook('error')).toBe('running the tests');
+    expect(set('working', { msg: 'next step', keepMsg: true })).toBe('next step');
+  });
+
+  it('a keepMsg report clears it on done or idle from another state, keeps it on done from done, keeps no done message', () => {
+    const { set, hook } = withSession();
+    set('working', { msg: 'm' });
+    expect(hook('done')).toBeNull();
+    set('done', { msg: 'finished' });
+    expect(hook('done')).toBe('finished');
+    // An agent's `done --msg` mid-turn, then one more tool call (PostToolUse): no "working: finished".
+    expect(hook('working')).toBeNull();
+    set('done', { msg: 'finished' });
+    expect(hook('blocked')).toBeNull();
+    set('working', { msg: 'm' });
+    expect(hook('idle')).toBeNull();
+    set('idle', { msg: 'x' });
+    expect(hook('idle')).toBeNull();
+  });
+
+  it('a plain report without msg clears it, and msg "" too', () => {
+    const { set, hook } = withSession();
+    set('working', { msg: 'm' });
+    expect(set('working')).toBeNull();
+    expect(hook('working')).toBeNull();
+    set('working', { msg: 'm' });
+    expect(set('working', { msg: '' })).toBe('');
+  });
+
+  it('markSeen or agentInput of a blocked session puts the message aside for the next keepMsg report', () => {
+    const { model, id, set, hook } = withSession();
+    for (const state of ['working', 'blocked'] as const) {
+      set('blocked', { msg: 'waiting for the answer' });
+      expect(model.markSeen({ session: id }).status).toMatchObject({ state: 'idle', msg: null });
+      expect(model.getSession(id)?.status.msg).toBeNull();
+      expect(hook(state)).toBe('waiting for the answer');
+    }
+    set('blocked', { msg: 'asked the orchestrator' });
+    expect(model.agentInput(id).status).toMatchObject({ state: 'idle', msg: null });
+    expect(hook('working')).toBe('asked the orchestrator');
+  });
+
+  it('keeps the message across two blocked reports each followed by markSeen, and across a press', () => {
+    const { model, id, set, hook } = withSession();
+    set('working', { msg: 'editing' });
+    hook('blocked');
+    model.markSeen({ session: id });
+    expect(hook('blocked')).toBe('editing');
+    model.markSeen({ session: id });
+    expect(hook('working')).toBe('editing');
+
+    hook('blocked');
+    model.agentInput(id);
+    expect(hook('working')).toBe('editing');
+  });
+
+  it('a plain report drops the kept message; the kept one is used once', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    // A plain blocked report without msg drops the kept message.
+    set('blocked');
+    model.markSeen({ session: id });
+    expect(hook('working')).toBeNull();
+
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    expect(hook('working')).toBe('m');
+    set('working');
+    expect(hook('working')).toBeNull();
+  });
+
+  it('blocked seen, then an idle hook, then a working hook gives no message', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    expect(hook('idle')).toBeNull();
+    expect(hook('working')).toBeNull();
+  });
+
+  it('the kept message is dropped by a plain set', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    set('working', { msg: 'other' });
+    expect(set('working')).toBeNull();
+    expect(hook('working')).toBeNull();
+  });
+
+  it('a done message is never put aside by markSeen or agentInput', () => {
+    const { model, id, set, hook } = withSession();
+    for (const reset of [() => model.markSeen({ session: id }), () => model.agentInput(id)]) {
+      set('done', { msg: 'finished' });
+      expect(reset().status).toMatchObject({ state: 'idle', msg: null });
+      expect(hook('working')).toBeNull();
+    }
+  });
+
+  it('dropKeptMsg (the end of the command line) drops the kept message', () => {
+    const { model, id, set, hook } = withSession();
+    set('blocked', { msg: 'm' });
+    model.markSeen({ session: id });
+    model.dropKeptMsg(id);
+    expect(hook('working')).toBeNull();
+  });
+
+  it('a done session seen loses its message for good', () => {
+    const { model, id, set, hook } = withSession();
+    set('working', { msg: 'm' });
+    set('done', { msg: 'finished' });
+    model.markSeen({ session: id });
+    expect(hook('working')).toBeNull();
+  });
+
+  it('the kept message never shows on the wire', () => {
+    const { model, events, id, set } = withSession();
+    set('blocked', { msg: 'secret' });
+    events.length = 0;
+    model.markSeen({ session: id });
+    expect(JSON.stringify(events)).not.toContain('secret');
+    expect(JSON.stringify(model.listSessions({}))).not.toContain('secret');
+    expect(JSON.stringify(model.exportState())).not.toContain('secret');
+  });
+
+  it('keepMsg must be a boolean', () => {
+    const { model, id } = withSession();
+    for (const keepMsg of ['yes', 1, null, {}]) {
+      expectError(() => model.setStatus({ session: id, state: 'working', keepMsg }), 'invalid_params');
+    }
+    expect(model.setStatus({ session: id, state: 'working', keepMsg: false }).status.msg).toBeNull();
+  });
+});
+
 describe('input lock', () => {
   it('locks and unlocks agent-owned sessions; user sessions stay unlocked', () => {
     const { model, events } = setup();
@@ -539,6 +772,27 @@ describe('Model state export and load', () => {
     expect(model.resolveSession({ session: 'shell', workspace: 'w' }).id).toBe(a.id);
     // New sessions continue normally after a load.
     expect(model.createSession({ workspace: 'w' }).name).toBe('shell-3');
+  });
+
+  it('saves and loads a session\'s own shell; a state without it follows the setting', () => {
+    const { model: source } = setup();
+    const ws = source.createWorkspace({ name: 'w', cwd: '/w' });
+    const own = source.createSession({ workspace: ws.id, shell: 'git-bash' });
+    const follows = source.createSession({ workspace: ws.id });
+    const state = source.exportState();
+    expect(state.sessions.map((s) => s.shell)).toEqual(['git-bash', null]);
+
+    const { model } = setup();
+    model.load(state);
+    expect(model.getSession(own.id)!.shell).toBe('git-bash');
+    expect(model.getSession(follows.id)!.shell).toBeNull();
+
+    // A state of an older Mindal: sessions without the field.
+    const old = structuredClone(state);
+    for (const s of old.sessions) delete (s as { shell?: unknown }).shell;
+    const { model: fromOld } = setup();
+    fromOld.load(old);
+    expect(fromOld.listSessions().map((s) => s.shell)).toEqual([null, null]);
   });
 
   it('refuses to load into a model that has state', () => {
@@ -1056,6 +1310,89 @@ describe('session tree', () => {
     // A new child of a re-parented session still goes after its block.
     make('n', a1x);
     expect(shape()).toBe('a1x .n a1y a2 b');
+  });
+
+  it('closing with withHelpers closes the whole subtree, deepest and last rows first, the session last', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    const a1x = make('a1x', a1);
+    const a1y = make('a1y', a1);
+    const a2 = make('a2', a);
+    const b = make('b');
+    const b1 = make('b1', b);
+    expect(model.descendants(a)).toEqual([a1, a1x, a1y, a2]);
+    expect(model.descendants(a1)).toEqual([a1x, a1y]);
+    expect(model.descendants(b1)).toEqual([]);
+    expect(model.descendants('s_zzzz')).toEqual([]);
+    events.length = 0;
+    expect(model.closeSession({ session: a1, withHelpers: true })).toMatchObject({ id: a1, name: 'a1', parent: a });
+    expect(shape()).toBe('a .a2 b .b1');
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'a1y'],
+      ['session.closed', 'a1x'],
+      ['session.closed', 'a1'],
+      ['workspace.updated', 'w'],
+    ]);
+    // Closed IDs are retired and every helper is gone; sessions outside keep their parents.
+    for (const id of [a1, a1x, a1y]) {
+      expect(model.getSession(id)).toBeUndefined();
+      expect(model.isIdTaken(id)).toBe(true);
+    }
+    expect(model.getSession(a2)?.parent).toBe(a);
+    expect(model.getSession(b1)?.parent).toBe(b);
+    events.length = 0;
+    model.closeSession({ session: 'a', workspace: 'w', withHelpers: true });
+    expect(shape()).toBe('b .b1');
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'a2'],
+      ['session.closed', 'a'],
+      ['workspace.updated', 'w'],
+    ]);
+  });
+
+  it('withHelpers on a session without children closes it alone; false or absent moves children up', () => {
+    const { model, events, make, shape } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    make('a1x', a1);
+    const lone = make('lone');
+    events.length = 0;
+    model.closeSession({ session: lone, withHelpers: true });
+    expect(events.map((e) => e.event)).toEqual(['session.closed', 'workspace.updated']);
+    expect(shape()).toBe('a .a1 ..a1x');
+    model.closeSession({ session: a1, withHelpers: false });
+    expect(shape()).toBe('a .a1x');
+    model.closeSession({ session: a });
+    expect(shape()).toBe('a1x');
+  });
+
+  it('refuses a withHelpers that is not a boolean and closes nothing', () => {
+    const { model, make, shape } = tree();
+    const a = make('a');
+    make('a1', a);
+    expectError(() => model.closeSession({ session: a, withHelpers: 'yes' }), 'invalid_params');
+    expectError(() => model.closeSession({ session: a, withHelpers: 1 }), 'invalid_params');
+    expectError(() => model.closeSession({ session: a, withHelpers: null }), 'invalid_params');
+    expect(shape()).toBe('a .a1');
+  });
+
+  it('withHelpers unfolds a folded parent left without children and sends one session.updated', () => {
+    const { model, events, make } = tree();
+    const a = make('a');
+    const a1 = make('a1', a);
+    make('a1x', a1);
+    model.foldSession({ session: a, folded: true });
+    model.foldSession({ session: a1, folded: true });
+    events.length = 0;
+    model.closeSession({ session: a1, withHelpers: true });
+    expect(events.map((e) => [e.event, (e.data as { name?: string }).name])).toEqual([
+      ['session.closed', 'a1x'],
+      ['session.closed', 'a1'],
+      ['session.updated', 'a'],
+      ['workspace.updated', 'w'],
+    ]);
+    expect(model.getSession(a)?.folded).toBe(false);
   });
 
   it('closing a workspace closes parents and children without re-parenting events', () => {

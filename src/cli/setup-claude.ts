@@ -147,17 +147,22 @@ export function isMindalHandler(handler: unknown): boolean {
  * The `SKILL.md` text. Claude Code's `!`command`` injection would run `mindal skill show` when the
  * skill loads, but a command that fails (outside a Mindal session) or is not allowed by the
  * permission rules aborts the whole skill, so the skill tells the agent to run it instead; both
- * forms of that command (inside a session and by the shim's path) are pre-approved.
+ * forms of that command (inside a session and by the shim's path) are pre-approved, and so is
+ * `status set` in both forms: the skill asks for a status message at each step, which must not
+ * raise a permission prompt (that would mark the session `blocked`).
  */
 export function skillFile(shim: string): string {
   const showOutside = `${shQuote(shim)} skill show`;
+  const statusOutside = `${shQuote(shim)} status set`;
   return [
     '---',
     `name: ${SKILL_NAME}`,
-    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done), open sessions side by side in a split, and change the session bar (the line under the terminal with the Claude plan, limits or cost). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or when the user asks to change the session bar or mentions Mindal or mindal.',
+    'description: Drive Mindal, the terminal for agents, through the `mindal` CLI - create workspaces and sessions, start other Claude Code (or Codex) agents in them, type into sessions, press keys, read their output and wait for their statuses (working, blocked, done), open sessions side by side in a split, show the user a markdown file, an HTML report, a plan, a diff or a dev server\'s page over the session\'s terminal (`mindal view open`), and change the session bar (the line under the terminal with the Claude plan, limits or cost). Use when running inside a Mindal session (MINDAL_SESSION_ID is set) and the task needs another terminal session or another agent, or the user should see a report, a plan, a diff or a page rendered, or when the user asks to change the session bar or mentions Mindal or mindal.',
     'allowed-tools:',
     '  - Bash(mindal skill show)',
     `  - ${JSON.stringify(`Bash(${showOutside})`)}`,
+    '  - Bash(mindal status set:*)',
+    `  - ${JSON.stringify(`Bash(${statusOutside}:*)`)}`,
     '---',
     '',
     '# Mindal',
@@ -271,7 +276,7 @@ export function mergeHooks(settings: Record<string, unknown>, shim: string): Rec
  * The file to write for `path`: the end of its symlink chain when it is a symlink (whether or not
  * that target exists), else `path` itself.
  */
-function writeTarget(path: string): string {
+export function writeTarget(path: string): string {
   let current = path;
   for (let hops = 0; hops < 40; hops++) {
     let link: string;
@@ -287,7 +292,8 @@ function writeTarget(path: string): string {
   throw new SettingsError(`${path}: too many levels of symbolic links`);
 }
 
-function readIfExists(path: string): string | null {
+/** A file's text, or null when it does not exist. */
+export function readIfExists(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
   } catch (error) {

@@ -10,6 +10,7 @@ import {
   launchApp,
   mindal,
   mindalJson,
+  pressShortcut,
   readySelectedSession,
   removeTempDir,
   screenshot,
@@ -20,7 +21,6 @@ import {
   type LaunchedApp,
 } from './helpers';
 
-const mac = process.platform === 'darwin';
 let launched: LaunchedApp | null = null;
 const extraDirs: string[] = [];
 
@@ -29,11 +29,6 @@ test.afterEach(async () => {
   launched = null;
   for (const dir of extraDirs.splice(0)) removeTempDir(dir);
 });
-
-/** Presses an app shortcut: `macKeys` on macOS, `otherKeys` on Windows and Linux. */
-async function pressShortcut(window: Page, macKeys: string, otherKeys: string): Promise<void> {
-  await window.keyboard.press(mac ? macKeys : otherKeys);
-}
 
 /** `session new` in the default workspace, run as an agent in `caller` when given. */
 async function newSession(dataDir: string, name: string, caller?: string, extra: string[] = []): Promise<Session> {

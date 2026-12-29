@@ -1,14 +1,16 @@
 // The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
 // new workspaces from the folder picker, the page menu, the window state and the close confirmation.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { DEFAULT_SETTINGS_TEXT, parseSettings } from '../../src/core/settings';
 import { defaultSettings } from '../../src/core/settings-table';
-import { DARK_THEME } from '../../src/core/terminal-theme';
+import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
+import { viewerFileUrl } from '../../src/core/viewer';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
@@ -407,11 +409,190 @@ describe('WindowBridge', () => {
 
   it("serves the window's state", async () => {
     let fullScreen = false;
-    const { bridge } = await setup({ windowState: () => ({ fullScreen }) });
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    const { bridge } = await setup({ windowState: () => ({ fullScreen, focused: true }) });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: true });
     fullScreen = true;
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true });
-    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true, focused: true });
+    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: false });
+  });
+
+  it("gives the URL a session's viewer frame loads, null without a viewer", async () => {
+    const { bridge, session, root } = await setup();
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: null });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // The file's absolute path under a random token of the viewer.
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\//);
+    expect(url).toBe(viewerFileUrl(new URL(url).hostname, join(docs, 'plan.md')));
+    // A URL viewer's frame loads its target.
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000' });
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: 'http://127.0.0.1:3000/' });
+    await bridge.invoke('view.close', { session: session.id });
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: null });
+    await expect(bridge.invoke('app.viewerFrame', { session: 's_nope' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it("reloads a file viewer's frame when it shows the opened file, else leaves the load to the window", async () => {
+    const frames: Array<{ url: string; session: string | null; reloads: number }> = [];
+    const handles = () => frames.map((frame) => ({ url: frame.url, session: frame.session, reload: async () => (frame.reloads++, true) }));
+    const { bridge, session, root } = await setup({ viewerFrames: handles });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    writeFileSync(join(docs, 'other.md'), '# Other\n');
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // Not loaded yet: the window loads the page itself.
+    frames.push({ url: 'about:blank', session: session.id, reloads: 0 });
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    // Showing the opened file (also with the window's `?r=` query): main reloads it.
+    frames[0]!.url = url;
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: true });
+    frames[0]!.url = `${url}?r=3`;
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: true });
+    // The same page however its path is percent-encoded (Chromium's `WebFrameMain.url`).
+    frames[0]!.url = url.replace(/plan\.md$/, '%70lan.md');
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: true });
+    expect(frames[0]!.reloads).toBe(3);
+    // Another page of its folder (after a link): the window loads the opened file again.
+    frames[0]!.url = url.replace(/plan\.md$/, 'other.md');
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    // Another viewer's frame on the same file is never reloaded for this one.
+    frames[0]!.url = url.replace(/\/\/[0-9a-f]{32}\//, `//${'0'.repeat(32)}/`);
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    expect(frames[0]!.reloads).toBe(3);
+    // A URL viewer is loaded again by the window.
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000/' });
+    frames[0]!.url = 'http://127.0.0.1:3000/';
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+  });
+
+  it('opens the page a viewer shows in the default browser: a file by its file address, a web page as it is', async () => {
+    const opened: string[] = [];
+    const frames: Array<{ url: string; session: string | null }> = [];
+    const { bridge, session, root } = await setup({
+      openExternal: (url) => void opened.push(url),
+      viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
+    });
+    await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
+    // Its real path: a served file's path is resolved (macOS's temp folder is a link).
+    const docs = join(realpathSync.native(root), 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'report.html'), '<h1>Report</h1>');
+    writeFileSync(join(docs, 'details.html'), '<h1>Details</h1>');
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'report.html') });
+    // Before the frame has loaded: the opened file.
+    await bridge.invoke('app.openViewer', { session: session.id });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // After a link: the page shown, by its own file address (never the viewer URL).
+    frames.push({ url: url.replace(/report\.html$/, 'details.html'), session: session.id });
+    await bridge.invoke('app.openViewer', { session: session.id });
+    // A helper page (a file outside the folder): the opened file.
+    frames[0]!.url = url.replace(/docs\/report\.html$/, 'outside.html');
+    await bridge.invoke('app.openViewer', { session: session.id });
+    expect(opened).toEqual([
+      pathToFileURL(join(docs, 'report.html')).href,
+      pathToFileURL(join(docs, 'details.html')).href,
+      pathToFileURL(join(docs, 'report.html')).href,
+    ]);
+    // A URL viewer: the page its frame shows now, else its target.
+    opened.length = 0;
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000/' });
+    frames[0]!.url = 'http://127.0.0.1:3000/docs/page';
+    await bridge.invoke('app.openViewer', { session: session.id });
+    frames[0]!.url = 'http://127.0.0.1:3000/other';
+    await bridge.invoke('app.openViewer', { session: session.id });
+    frames.length = 0;
+    await bridge.invoke('app.openViewer', { session: session.id });
+    expect(opened).toEqual(['http://127.0.0.1:3000/docs/page', 'http://127.0.0.1:3000/other', 'http://127.0.0.1:3000/']);
+  });
+
+  it('opens no linked script, program, folder or link to one by its address: the opened file instead', async () => {
+    const opened: string[] = [];
+    const frames: Array<{ url: string; session: string | null }> = [];
+    const { bridge, session, root } = await setup({
+      openExternal: (url) => void opened.push(url),
+      viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
+    });
+    const docs = join(realpathSync.native(root), 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'report.html'), '<a href="tool.command">Tool</a>');
+    writeFileSync(join(docs, 'tool.command'), '#!/bin/sh\necho ran\n');
+    writeFileSync(join(docs, 'run.exe'), 'MZ');
+    writeFileSync(join(docs, 'notes.md'), '# Notes\n');
+    mkdirSync(join(docs, 'Thing.app'));
+    mkdirSync(join(docs, 'folder.html'));
+    symlinkSync(join(docs, 'tool.command'), join(docs, 'page.html'));
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'report.html') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    frames.push({ url, session: session.id });
+    for (const name of ['tool.command', 'run.exe', 'Thing.app/', 'folder.html/', 'page.html', 'notes.md']) {
+      frames[0]!.url = url.replace(/report\.html$/, name);
+      await bridge.invoke('app.openViewer', { session: session.id });
+    }
+    const report = pathToFileURL(join(docs, 'report.html')).href;
+    // A linked markdown file too (the system would open it in an editor): the opened file.
+    expect(opened).toEqual([report, report, report, report, report, report]);
+  });
+
+  it("finds a URL viewer's frame by the session it belongs to, never another frame of its origin", async () => {
+    const opened: string[] = [];
+    const frames: Array<{ url: string; session: string | null }> = [];
+    const { bridge, session } = await setup({
+      openExternal: (url) => void opened.push(url),
+      viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
+    });
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000/' });
+    // Another session's frame on the same origin (whatever its page renamed it to) is never this viewer's.
+    frames.push({ url: 'http://127.0.0.1:3000/theirs', session: 's_other' });
+    frames.push({ url: 'http://127.0.0.1:3000/unknown', session: null });
+    await bridge.invoke('app.openViewer', { session: session.id });
+    frames.push({ url: 'http://127.0.0.1:3000/mine', session: session.id });
+    await bridge.invoke('app.openViewer', { session: session.id });
+    expect(opened).toEqual(['http://127.0.0.1:3000/', 'http://127.0.0.1:3000/mine']);
+  });
+
+  it("reloads every file viewer's frame in place, whatever page it shows, when the terminal theme changes", async () => {
+    const frames: Array<{ url: string; session: string | null; reloads: number }> = [];
+    const handles = () => frames.map((frame) => ({ url: frame.url, session: frame.session, reload: async () => (frame.reloads++, true) }));
+    const { bridge, core, session, root } = await setup({ viewerFrames: handles });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    writeFileSync(join(docs, 'report.html'), '<h1>Report</h1>');
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    const web = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    await bridge.invoke('view.open', { session: other, target: join(docs, 'report.html') });
+    await bridge.invoke('view.open', { session: web, target: 'http://127.0.0.1:3000/' });
+    const planUrl = ((await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string }).url;
+    const reportUrl = ((await bridge.invoke('app.viewerFrame', { session: other })) as { url: string }).url;
+    // The markdown viewer after a link to another page, the HTML viewer on a linked markdown file.
+    frames.push({ url: planUrl.replace(/plan\.md$/, 'other.md'), session: session.id, reloads: 0 });
+    frames.push({ url: reportUrl.replace(/report\.html$/, 'notes.md'), session: other, reloads: 0 });
+    frames.push({ url: 'http://127.0.0.1:3000/', session: web, reloads: 0 });
+    const revisions = () => core.model.listSessions().map((s) => s.viewer?.revision);
+    const before = revisions();
+    // Settings without a new theme reload nothing.
+    core.model.setSettings(core.model.getSettings());
+    expect(frames.map((frame) => frame.reloads)).toEqual([0, 0, 0]);
+    core.model.setSettings({ ...core.model.getSettings(), terminalTheme: { ...LIGHT_THEME } });
+    // The file viewers' frames are reloaded where they are; no revision bump sends them back.
+    expect(frames.map((frame) => frame.reloads)).toEqual([1, 1, 0]);
+    expect(revisions()).toEqual(before);
+  });
+
+  it('passes on whether the window shows a split', async () => {
+    const shown: boolean[] = [];
+    const { bridge } = await setup({ splitShown: (value) => void shown.push(value) });
+    expect(await bridge.invoke('app.splitShown', { shown: true })).toEqual({ ok: true });
+    await bridge.invoke('app.splitShown', { shown: false });
+    expect(shown).toEqual([true, false]);
+    await expect(bridge.invoke('app.splitShown', { shown: 'yes' })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
   it('passes on what the window shows and the badge it drew', async () => {
@@ -550,21 +731,40 @@ describe('WindowBridge', () => {
   });
 
   describe('closing from the window', () => {
-    /** A `confirmClose` that records the questions and answers them with `answer` (a pending promise: never). */
-    function asker(answer: boolean | 'pending' = true) {
+    /** The answers of a Close / Cancel question: the buttons' indices. */
+    const CLOSE = 0;
+    const CANCEL = 1;
+    /**
+     * A `confirmClose` that records the questions and answers them with the button index `answer`
+     * (a pending promise: never).
+     */
+    function asker(answer: number | 'pending' = CLOSE) {
       const asked: Array<{ question: CloseQuestion; signal: AbortSignal }> = [];
       const confirmClose = vi.fn((question: CloseQuestion, signal: AbortSignal) => {
         asked.push({ question, signal });
         if (answer !== 'pending') return Promise.resolve(answer);
-        // Like Electron's message box: an aborted question is answered as cancelled.
-        return new Promise<boolean>((resolve) => signal.addEventListener('abort', () => resolve(false)));
+        // Like Electron's message box: an aborted question is answered as cancelled (its last button).
+        return new Promise<number>((resolve) => signal.addEventListener('abort', () => resolve(question.buttons.length - 1)));
       });
       return { asked, confirmClose };
     }
+
+    /** `lead` with a child `child` and a grandchild `grand`, then a top-level `other`. */
+    async function tree(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' | 'sendOutput'>> = {}) {
+      const done = await setup(options);
+      const { core, session } = done;
+      const lead = core.model.renameSession({ session: session.id, name: 'lead' });
+      const child = core.model.createSession({ workspace: session.workspace, parent: session.id, name: 'child' });
+      const grand = core.model.createSession({ workspace: session.workspace, parent: child.id, name: 'grand' });
+      const other = core.model.createSession({ workspace: session.workspace, name: 'other' });
+      return { ...done, lead, child, grand, other };
+    }
+
+    const buttons = ['Close', 'Cancel'];
     const ids = (core: Core) => core.model.listSessions().map((s) => s.id);
 
     it('closes an idle shell without asking', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, bridge, session } = await setup({ confirmClose });
       expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: true });
       expect(asked).toEqual([]);
@@ -572,29 +772,29 @@ describe('WindowBridge', () => {
     });
 
     it('asks before closing a session a program runs in: Cancel keeps it, Close closes it', async () => {
-      let answer = false;
+      let answer = CANCEL;
       const confirmClose = vi.fn(async () => answer);
       const { core, bridge, session, pty } = await setup({ confirmClose });
       pty.foregroundName = 'claude';
       expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: false });
       expect(confirmClose).toHaveBeenCalledWith(
-        { message: 'Close session "shell"?', detail: '"claude" is still running.' },
+        { message: 'Close session "shell"?', detail: '"claude" is still running.', buttons },
         expect.any(AbortSignal),
       );
       expect(ids(core)).toEqual([session.id]);
       expect(pty.written).toEqual([]);
 
-      answer = true;
+      answer = CLOSE;
       expect(await bridge.invoke('app.closeSession', { session: 'shell', workspace: 'default' })).toEqual({ closed: true });
       expect(ids(core)).toEqual([]);
     });
 
     it('asks for a running exec session and a program found only by the OSC 133 marks', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, backend, bridge, pty, session } = await setup({ confirmClose });
       const exec = (await core.dispatch('session.create', { workspace: 'default', exec: 'sleep 100' })) as Session;
       expect(await bridge.invoke('app.closeSession', { session: exec.id })).toEqual({ closed: false });
-      expect(asked[0]!.question).toEqual({ message: 'Close session "sleep"?', detail: '"sleep" is still running.' });
+      expect(asked[0]!.question).toEqual({ message: 'Close session "sleep"?', detail: '"sleep" is still running.', buttons });
 
       // The foreground is unknown (Windows): a command line between C and D counts, name unknown.
       pty.foregroundName = undefined;
@@ -610,7 +810,7 @@ describe('WindowBridge', () => {
     });
 
     it('asks before closing a workspace, naming what runs in it', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, backend, bridge, pty } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       const agent = (await core.dispatch('session.create', { workspace: ws.id, name: 'agent' })) as Session;
@@ -620,7 +820,7 @@ describe('WindowBridge', () => {
 
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
       expect(asked.map((a) => a.question)).toEqual([
-        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".', buttons },
       ]);
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
 
@@ -630,19 +830,20 @@ describe('WindowBridge', () => {
       expect(asked.at(-1)!.question).toEqual({
         message: 'Close workspace "main"?',
         detail: 'Its 2 sessions will be closed.',
+        buttons,
       });
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
       expect(core.model.getSession(agent.id)).toBeDefined();
     });
 
     it('asks before closing an idle or an empty workspace, and closes it once the user confirms', async () => {
-      const { asked, confirmClose } = asker(true);
+      const { asked, confirmClose } = asker(CLOSE);
       const { core, bridge } = await setup({ confirmClose });
       const idle = (await core.dispatch('workspace.create', { name: 'idle' })) as Workspace;
       await core.dispatch('session.create', { workspace: idle.id });
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'idle' })).toEqual({ closed: true });
       expect(asked.map((a) => a.question)).toEqual([
-        { message: 'Close workspace "idle"?', detail: 'Its session will be closed.' },
+        { message: 'Close workspace "idle"?', detail: 'Its session will be closed.', buttons },
       ]);
       expect(core.model.getWorkspace(idle.id)).toBeUndefined();
 
@@ -651,12 +852,13 @@ describe('WindowBridge', () => {
       expect(asked.at(-1)!.question).toEqual({
         message: 'Close workspace "empty"?',
         detail: 'The workspace has no sessions.',
+        buttons,
       });
       expect(core.model.getWorkspace(empty.id)).toBeUndefined();
     });
 
     it('closes a workspace once the user confirms', async () => {
-      const { asked, confirmClose } = asker(true);
+      const { asked, confirmClose } = asker(CLOSE);
       const { core, backend, bridge } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
@@ -669,7 +871,7 @@ describe('WindowBridge', () => {
     });
 
     it('asks again when a program the question did not name runs once Close is confirmed', async () => {
-      const answers: Array<() => Promise<boolean>> = [];
+      const answers: Array<() => Promise<number>> = [];
       const asked: CloseQuestion[] = [];
       const confirmClose = vi.fn((question: CloseQuestion) => {
         asked.push(question);
@@ -685,20 +887,20 @@ describe('WindowBridge', () => {
       answers.push(async () => {
         await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
         backend.spawned.at(-1)!.foregroundName = 'npm';
-        return true;
+        return CLOSE;
       });
-      answers.push(async () => false);
+      answers.push(async () => CANCEL);
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
       expect(asked).toEqual([
-        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".' },
-        { message: 'Close workspace "main"?', detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).' },
+        { message: 'Close workspace "main"?', detail: '"claude" is still running in session "agent".', buttons },
+        { message: 'Close workspace "main"?', detail: 'Programs are still running in 2 sessions: "agent" (claude), "build" (npm).', buttons },
       ]);
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
 
       // A named program that ended meanwhile, or the same programs again, ask no more: closed.
       answers.push(async () => {
         backend.spawned.at(-1)!.foregroundName = null;
-        return true;
+        return CLOSE;
       });
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
       expect(asked).toHaveLength(3);
@@ -728,7 +930,7 @@ describe('WindowBridge', () => {
     });
 
     it('counts a session that vanished during the check or the close as closed', async () => {
-      const { asked, confirmClose } = asker(true);
+      const { asked, confirmClose } = asker(CLOSE);
       const { core, bridge, session, pty } = await setup({ confirmClose });
       pty.foregroundName = 'claude';
       // Closed by an agent while the programs were being checked: no question.
@@ -743,10 +945,14 @@ describe('WindowBridge', () => {
 
       // The close itself finds nothing: closed.
       const other = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
-      vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('not_found', 'gone'));
+      vi.spyOn(core.model, 'closeSession').mockImplementationOnce(() => {
+        throw new MindalError('not_found', 'gone');
+      });
       expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: true });
       // Other errors still fail the request; an unknown session is not found, as before.
-      vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('internal', 'broken'));
+      vi.spyOn(core.model, 'closeSession').mockImplementationOnce(() => {
+        throw new MindalError('internal', 'broken');
+      });
       await expect(bridge.invoke('app.closeSession', { session: other.id })).rejects.toMatchObject({ code: 'internal' });
       await expect(bridge.invoke('app.closeSession', { session: 's_none' })).rejects.toMatchObject({ code: 'not_found' });
       await expect(bridge.invoke('app.closeWorkspace', { workspace: 'nope' })).rejects.toMatchObject({ code: 'not_found' });
@@ -774,8 +980,165 @@ describe('WindowBridge', () => {
       expect(core.model.getSession(session.id)).toBeDefined();
     });
 
+    describe('a session with helpers', () => {
+      const helperButtons = ['Close All', 'Close Only This Session', 'Cancel'];
+      const CLOSE_ALL = 0;
+      const CLOSE_ONLY = 1;
+      const CANCEL_HELPERS = 2;
+
+      it('asks also when nothing runs; Cancel keeps all of them', async () => {
+        const { asked, confirmClose } = asker(CANCEL_HELPERS);
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked.map((a) => a.question)).toEqual([
+          {
+            message: 'Close session "lead"?',
+            detail: 'This session has 2 helper sessions. Close them too?',
+            buttons: helperButtons,
+          },
+        ]);
+        expect(ids(core)).toEqual([lead.id, child.id, grand.id, other.id]);
+
+        // One helper: worded for one.
+        expect(await bridge.invoke('app.closeSession', { session: child.id })).toEqual({ closed: false });
+        expect(asked[1]!.question.detail).toBe('This session has 1 helper session. Close it too?');
+        expect(ids(core)).toEqual([lead.id, child.id, grand.id, other.id]);
+      });
+
+      it('Close Only This Session closes the session alone: its children move up', async () => {
+        const { asked, confirmClose } = asker(CLOSE_ONLY);
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(asked).toHaveLength(1);
+        expect(ids(core)).toEqual([child.id, grand.id, other.id]);
+        expect(core.model.getSession(child.id)!.parent).toBeNull();
+        expect(core.model.getSession(grand.id)!.parent).toBe(child.id);
+      });
+
+      it('Close All closes the whole subtree, nothing outside it', async () => {
+        const { asked, confirmClose } = asker(CLOSE_ALL);
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        const close = vi.spyOn(core.model, 'closeSession');
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(asked).toHaveLength(1);
+        expect(close).toHaveBeenCalledWith({ session: lead.id, withHelpers: true }, 'window');
+        expect(ids(core)).toEqual([other.id]);
+        for (const id of [lead.id, child.id, grand.id]) expect(core.model.getSession(id)).toBeUndefined();
+      });
+
+      it('names the programs that run in the session and its helpers', async () => {
+        const { asked, confirmClose } = asker(CANCEL_HELPERS);
+        const { core, backend, bridge, lead, other } = await tree({ confirmClose });
+        // Spawned in order: lead, child, grand, other.
+        backend.spawned[0]!.foregroundName = 'claude';
+        backend.spawned[2]!.foregroundName = 'npm';
+        backend.spawned[3]!.foregroundName = 'vim'; // outside the subtree: not named
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked[0]!.question.detail).toBe(
+          'This session has 2 helper sessions. Close them too?\n\n' +
+            'Programs are still running in 2 sessions: "lead" (claude), "grand" (npm).',
+        );
+        backend.spawned[0]!.foregroundName = null;
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked[1]!.question.detail).toBe(
+          'This session has 2 helper sessions. Close them too?\n\n"npm" is still running in session "grand".',
+        );
+        expect(core.model.getSession(other.id)).toBeDefined();
+      });
+
+      it('a session without helpers closes as before: a child without children of its own too', async () => {
+        const { asked, confirmClose } = asker('pending');
+        const { core, backend, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: grand.id })).toEqual({ closed: true });
+        expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: true });
+        expect(asked).toEqual([]);
+        expect(ids(core)).toEqual([lead.id, child.id]);
+        // A program runs in it: the Close / Cancel question.
+        backend.spawned[1]!.foregroundName = 'claude';
+        const closing = bridge.invoke('app.closeSession', { session: child.id });
+        await vi.waitFor(() => expect(asked).toHaveLength(1));
+        expect(asked[0]!.question).toEqual({ message: 'Close session "child"?', detail: '"claude" is still running.', buttons });
+        bridge.dispose();
+        expect(await closing).toEqual({ closed: false });
+      });
+
+      it("an agent's close takes the question away; another close meanwhile is refused", async () => {
+        const { asked, confirmClose } = asker('pending');
+        const { core, bridge, lead, child, grand, other } = await tree({ confirmClose });
+        const closing = bridge.invoke('app.closeSession', { session: lead.id });
+        await vi.waitFor(() => expect(asked).toHaveLength(1));
+        // One question at a time: the second close (of a helper itself with a helper) is refused.
+        expect(await bridge.invoke('app.closeSession', { session: child.id })).toEqual({ closed: false });
+        expect(asked).toHaveLength(1);
+        // A helper closed by an agent leaves the question open.
+        await core.dispatch('session.close', { session: grand.id });
+        expect(asked[0]!.signal.aborted).toBe(false);
+        // The session itself closed by an agent: the question goes, and counts as closed.
+        await core.dispatch('session.close', { session: lead.id });
+        expect(asked[0]!.signal.aborted).toBe(true);
+        expect(await closing).toEqual({ closed: true });
+        expect(ids(core)).toEqual([child.id, other.id]);
+      });
+
+      it('helpers closed while the programs are checked: the plain close, no helpers question', async () => {
+        const { asked, confirmClose } = asker(CANCEL);
+        const { core, backend, bridge, lead, child, other } = await tree({ confirmClose });
+        /** The next program check closes `helper` with its own helpers, as an agent would. */
+        const closeDuringCheck = (helper: string): void => {
+          const check = core.runningPrograms.bind(core);
+          vi.spyOn(core, 'runningPrograms').mockImplementationOnce(async (sessionIds) => {
+            const running = await check(sessionIds);
+            await core.dispatch('session.close', { session: helper, withHelpers: true });
+            return running;
+          });
+        };
+        // A program runs in the session: the Close / Cancel question; Cancel keeps it.
+        backend.spawned[0]!.foregroundName = 'claude';
+        closeDuringCheck(child.id);
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(asked.map((a) => a.question)).toEqual([
+          { message: 'Close session "lead"?', detail: '"claude" is still running.', buttons },
+        ]);
+        expect(ids(core)).toEqual([lead.id, other.id]);
+
+        // Nothing runs: it closes without asking.
+        const second = core.model.createSession({ workspace: lead.workspace, parent: lead.id, name: 'child' });
+        backend.spawned[0]!.foregroundName = null;
+        closeDuringCheck(second.id);
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(asked).toHaveLength(1);
+        expect(ids(core)).toEqual([other.id]);
+      });
+
+      it('closes the subtree as it is when the user answers', async () => {
+        let added: Session | undefined;
+        const confirmClose = vi.fn(async () => {
+          // An agent adds a helper under the grandchild meanwhile.
+          added = core.model.createSession({ workspace: lead.workspace, parent: grand.id, name: 'late' });
+          return CLOSE_ALL;
+        });
+        const { core, bridge, lead, grand, other } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(added).toBeDefined();
+        expect(ids(core)).toEqual([other.id]);
+      });
+
+      it('without a confirmation, closes the whole subtree (the default button)', async () => {
+        const { core, bridge, lead, other } = await tree();
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
+        expect(ids(core)).toEqual([other.id]);
+      });
+
+      it('an answer outside the buttons keeps everything', async () => {
+        const confirmClose = vi.fn(async () => 7);
+        const { core, bridge, lead } = await tree({ confirmClose });
+        expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
+        expect(ids(core)).toHaveLength(4);
+      });
+    });
+
     it('closes without asking when there is no confirmation, and through the agent methods', async () => {
-      const { asked, confirmClose } = asker(false);
+      const { asked, confirmClose } = asker(CANCEL);
       const { core, backend, bridge, pty } = await setup({ confirmClose });
       pty.foregroundName = 'claude';
       // `session.close` / `workspace.close` (the agent API's methods) never ask.
@@ -791,6 +1154,74 @@ describe('WindowBridge', () => {
       plain.pty.foregroundName = 'claude';
       expect(await plain.bridge.invoke('app.closeSession', { session: plain.session.id })).toEqual({ closed: true });
       expect(ids(plain.core)).toEqual([]);
+    });
+
+    describe('reopening', () => {
+      const byOf = (core: Core, id: string) => core.model.closedEntry({ session: id }).by;
+
+      it('records every close of the window as a window close, the agent methods as agent closes', async () => {
+        // Close (no question), Close Only This Session, Close All.
+        const plain = await setup({ confirmClose: asker(CLOSE).confirmClose });
+        await plain.bridge.invoke('app.closeSession', { session: plain.session.id });
+        expect(byOf(plain.core, plain.session.id)).toBe('window');
+
+        for (const [answer, closed] of [
+          [1, ['lead']],
+          [0, ['lead', 'child', 'grand']],
+        ] as const) {
+          const { core, bridge, lead, child, grand } = await tree({ confirmClose: asker(answer).confirmClose });
+          await bridge.invoke('app.closeSession', { session: lead.id });
+          const entry = core.model.closedEntry({ session: lead.id });
+          expect(entry.by).toBe('window');
+          const names = new Map([lead, child, grand].map((s) => [s.id, s.name]));
+          expect(entry.sessions.map((s) => names.get(s.id))).toEqual(closed);
+        }
+
+        // The agent API's method, also when it is sent through the window's bridge and says `window`.
+        const agent = await setup();
+        const other = (await agent.core.dispatch('session.create', { workspace: 'default' })) as Session;
+        await agent.bridge.invoke('session.close', { session: agent.session.id });
+        await agent.bridge.invoke('session.close', { session: other.id, by: 'window' });
+        expect(byOf(agent.core, agent.session.id)).toBe('agent');
+        expect(byOf(agent.core, other.id)).toBe('agent');
+      });
+
+      it('app.reopenSession brings back the newest window close, never an agent close; null without one', async () => {
+        const { core, bridge, session, events } = await setup();
+        expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();
+
+        const agentClosed = (await core.dispatch('session.create', { workspace: 'default', name: 'agent-closed' })) as Session;
+        await core.dispatch('session.close', { session: agentClosed.id });
+        // Only an agent's close: nothing for the window.
+        expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();
+
+        await bridge.invoke('app.closeSession', { session: session.id });
+        const later = (await core.dispatch('session.create', { workspace: 'default', name: 'later' })) as Session;
+        await core.dispatch('session.close', { session: later.id }); // an agent's close after the window's
+        events.length = 0;
+        const reopened = (await bridge.invoke('app.reopenSession', undefined)) as Session;
+        expect(reopened).toMatchObject({ id: session.id, name: session.name, workspace: session.workspace });
+        expect(core.model.getSession(session.id)).toBeDefined();
+        expect(core.model.getSession(agentClosed.id)).toBeUndefined();
+        expect(core.model.getSession(later.id)).toBeUndefined();
+        // The window hears of it as of any new session.
+        expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+
+        // Nothing of the window's left: null again; the agent's closes stay listed.
+        expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();
+        expect(byOf(core, later.id)).toBe('agent');
+
+        // Closed and reopened again under the same ID.
+        await bridge.invoke('app.closeSession', { session: session.id });
+        expect(((await bridge.invoke('app.reopenSession', undefined)) as Session).id).toBe(session.id);
+      });
+
+      it('app.reopenSession fails with other errors', async () => {
+        const { core, bridge, session } = await setup();
+        await bridge.invoke('app.closeSession', { session: session.id });
+        vi.spyOn(core, 'dispatch').mockRejectedValueOnce(new MindalError('internal', 'broken'));
+        await expect(bridge.invoke('app.reopenSession', undefined)).rejects.toMatchObject({ code: 'internal' });
+      });
     });
   });
 

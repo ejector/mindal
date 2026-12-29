@@ -17,7 +17,7 @@ core IDs, Model and Protocol, the PTY backend, shell selection, session environm
 SessionHost, the shell-integration scripts, readiness, `write` and `press`, persistence and
 restore, the headless core (`startCore`, its dispatch), the `run-core` runner, the API server,
 the CLI shim writer, the `mindal` CLI with its skill text and `setup claude` (the Claude Code
-skill and status hooks, nested-agent guard), and the Electron app: main runs the core with the API and the shim, the IPC
+skill and status hooks, nested-agent guard) and `setup codex` (Codex's status hooks), and the Electron app: main runs the core with the API and the shim, the IPC
 bridge, and the window with its sidebar and one xterm.js per opened session, the input lock and
 its lock line, statuses in the sidebar, the app menu and the keyboard shortcuts, and the
 lifecycle: the tray, closing the window without quitting, the quit confirmation, crash reload
@@ -32,11 +32,19 @@ font, size, theme and zoom, notifications and the badge, and the restore of comm
 a restart (OSC 633 E, `restore.ts`, typing the saved lines; plan and decisions in
 `docs/plans/2026-12-11-v0-2-features.md`). Splits (several sessions side by side; plan and
 decisions in `docs/plans/2026-12-12-splits.md`): in the Model, `state.json`, the dispatch,
-the CLI (`session new --split-of`, `session unsplit`), the window's state (`state.ts`,
+the CLI (`session new --split-of`, `session unsplit`, `session join`), the window's state (`state.ts`,
 `split-layout.ts`) and the terminal area's panes side by side (`terminal-view.ts`,
 `split-sash.ts`), the user's split commands (`app.splitSession`, Split Session, the pane
-focus keys, Move Out of Split), the sidebar's split marks, and the README and the skill's
-"Splits" section.
+focus keys, Move Out of Split, Split With: `session.join` from the context menu; plan and decisions
+in `docs/plans/2026-12-19-join-split.md`), the sidebar's split marks, and the README and the skill's
+"Splits" section. The HTML and markdown viewer (`mindal view open` / `view close`: a markdown file,
+an HTML file or a web page over a session's terminal in a sandboxed frame; plan and decisions in
+`docs/plans/2026-12-19-viewer.md`): the content modules (`viewer-target.ts`, `viewer.ts`,
+`markdown.ts`), the Model's `Session.viewer`, the core's `view.open` / `view.close` with their
+tokens and file watchers, the CLI, main's `mindal-view:` scheme and frame rules
+(`viewer-protocol.ts`, `viewer-scroll.ts`, `window.ts`), the bridge's viewer methods, the window's
+viewer over a pane's terminal (`viewer.ts`, `viewer-view.ts`), the README's "Showing pages over a
+session" and the skill's "Showing a page to the user".
 
 ## Processes
 
@@ -85,23 +93,24 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
 | Process table | `src/core/process-table.ts` | pid, parent pid and full command line of every process: `ps -A -ww -o pid=,ppid=,args=` on macOS/Linux, PowerShell's `Get-CimInstance Win32_Process` on Windows (`processTableCommand`, the parsers `parsePsOutput`, `parseWindowsOutput`); `createProcessTableReader` reads asynchronously with a 1 s cache (counted from the read's end, failures cached too) and one shared read in flight, `readFresh()` gives a table read at most 200 ms before or after the call (concurrent ones share one read), `clear()` forgets it; `hook-guard.ts` uses its `ps` arguments and parser; host-free | **implemented** |
 | Settings | `src/core/settings-table.ts`, `src/core/settings.ts`, `src/renderer/app-settings.ts` | the app settings in `<dataDir>/settings.yaml` (the `yaml` package): the table of settings (`SETTINGS`: key, default, check, comment; whole numbers, hex colours, booleans, strings and lists of words; `bar.*`, `restore.*`, `notifications.*`, `terminal.*`), their defaults (`defaultSettings`, built from the table), how a value is shown (`showValue`: a list as `[a, b]`) and compared (`sameValue`: a list by its items) and the messages about the whole file or a section (`fileDefaultsProblem`, `sectionDefaultsProblem`, the refusals `unparsedRefusal`, `rootRefusal`, `sectionRefusal`; recognised by `isFileRefusal` and `problemRefusesWrites` for the settings window) in `settings-table.ts` (no Node APIs, no YAML: the Model's defaults come from there), parsing with errors (`parseSettings`; a YAML sequence reaches a check as an array; a file without newer keys gives them their defaults), the default file (`DEFAULT_SETTINGS_TEXT`), reading and creating it (`readSettingsChoice`, `ensureSettingsFile`), the terminal theme `terminal.theme` names (`parseSettings` gives a built-in one, else `dark`; `withTerminalTheme` reads `<dataDir>/themes/<name>.json`, `dark` and a problem when it is missing or no JSON object; `readSettingsChoice` and the CLI's `settings`/`settings set` use it; `themeFileName`), the file a write goes to through a symbolic link (`linkTarget`), editing one value in place (`setSettingInText`; a list is written as a flow sequence `[a, b]`, a missing key is added under its section), writing one setting into the file (`writeSetting`: the default text when there is none, atomically through a link with the file's mode; `mindal settings set` and the settings window use it), the problems with the setting each is about (`settingsProblems`: a wrong value its key, a theme file's problem `terminal.theme`, the rest none), the theme files `terminal.theme` can name (`themeNames`) and the whole-number settings' limits (`SettingSpec.min`/`max`); the window's CSS variables, message and terminal zoom (`TerminalZoom`: a step added to `terminal.font-size`, kept within 6–48, ended by a new `terminal.font-size`) from them (`app-settings.ts`, no DOM) | **implemented** |
 | Terminal theme | `src/core/terminal-theme.ts` | `TerminalTheme` (background, foreground, cursor, selection, optional `cursorAccent`, `selectionForeground` and 16 ANSI colours), the built-in `DARK_THEME` (Mindal's colours before themes were a setting) and `LIGHT_THEME` (VS Code's Light+ terminal colours and palette), `builtInTheme`, `themeColor`, `relativeLuminance` and `parseThemeFile` (xterm.js theme keys; `#rgb`/`#rrggbb`; unknown keys and wrong colours as problems, the rest kept; the keys left out and the wrong ones come from the file's base: `"base": "dark"`/`"light"`, else `light` for a background with a relative luminance above 0.5 and `dark` otherwise, which the problem names; no JSON object: no theme). No Node APIs: the renderer and `terminal-queries.ts` import it | **implemented** |
+| Viewer content | `src/core/viewer-target.ts`, `src/core/viewer.ts`, `src/core/markdown.ts` | what `mindal view open` shows: a target's kind (`viewerKind`: `.md`/`.markdown`, `.html`/`.htm`, an absolute `http(s)` URL; `viewer-target.ts`, no Node APIs, for the CLI's check before it connects); a file page's scope (`viewerScope`: the file's folder, null for the root, a drive's root or the home folder; `scopedPath`: a request path, the file's absolute path (`requestedFile`), refused out of the scope before and after `realpath`, the opened file itself always served (also as a symbolic link out of its folder), only that file when the scope resolves to a root or the home folder); the responses of the `mindal-view://<token>/<absolute path>` scheme (`viewerFileUrl`: each part URL-encoded, Windows paths as `/C:/…`, UNC paths as `/UNC/<server>/<share>/…`, so a page's `../` link names the real file; `viewerResponse`: an open viewer's token only, 403/404/415 helper pages in the theme's colours, markdown rendered up to 8 MB, other files streamed by the type of the name asked for with `Range` support, HTML and CSS UTF-8 unless they name their encoding, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, `Referrer-Policy: no-referrer`, a CSP that runs scripts only with `--js`); `renderMarkdown` (`markdown.ts`: markdown-it CommonMark with tables and strikethrough, raw HTML as text, `diff` fences coloured, the page in the terminal theme's colours) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
-| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
+| Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts`, `src/core/terminal-queries.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133/633 E, replies to terminal queries, exit | **implemented** |
-| Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): each takes the line's `LineSyntax` (`posix`: zsh, bash, fish quoting; `pwsh`: PowerShell's backtick escapes, `''`/`""` inside quotes, `\` a plain character, no `VAR=value` prefixes); a substitution (`$(…)`, `` `…` ``, PowerShell's `(…)`/`@(…)`) is part of its word, quotes and nesting followed; `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, `claude --cloud`, `claude -w`/`--worktree`, a `claude` line with an unquoted redirection, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>`, `--from-pr [value]`, `--teleport [session]` dropped, `--resume <id>` added; `claude attach …` unchanged; line continuations removed), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) ; `isClaudeAttachLine` (a `claude attach …` line, typed again as it is) | **implemented** |
-| Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim and `setup claude`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
+| Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): each takes the line's `LineSyntax` (`posix`: zsh, bash, fish quoting; `pwsh`: PowerShell's backtick escapes, `''`/`""` inside quotes, `\` a plain character, no `VAR=value` prefixes); a substitution (`$(…)`, `` `…` ``, PowerShell's `(…)`/`@(…)`) is part of its word, quotes and nesting followed; `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, `claude --cloud`, `claude -w`/`--worktree`, a `claude` line with an unquoted redirection, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>`, `--from-pr [value]`, `--teleport [session]` dropped, `--resume <id>` added; `claude attach …` unchanged; line continuations removed), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) ; `isClaudeAttachLine` (a `claude attach …` line, typed again as it is); `withoutAssignments` (the line from its program word on: a closed session's line saved while restore is off) | **implemented** |
+| Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim, `setup claude` and `setup codex`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
-| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/settings-window.ts`, `src/main/app-page.ts` | data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the settings window (one at a time, closing destroys it), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
+| Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/settings-window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts`, `src/main/viewer-scroll.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), a file viewer's scroll position kept over its reload (`viewer-scroll.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the settings window (one at a time, closing destroys it), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
-| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item (Settings…, ⌘, / Ctrl+,, in the macOS app menu and in File elsewhere, opens the settings window from main; the window's page runs the key as `app.openSettings`); its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table shared by main and the window | **implemented** |
-| Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
+| Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item (Settings…, ⌘, / Ctrl+,, in the macOS app menu and in File elsewhere, opens the settings window from main; the window's page runs the key as `app.openSettings`); its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table and its key matcher (`commandFor`) shared by main and the window | **implemented** |
+| Title bar | `src/main/title-bar.ts`, `src/renderer/title-bar.ts`, `src/renderer/menu-model.ts`, `src/renderer/title.ts`, `src/preload/messages.ts` | the window frame per OS (no Electron values: `titleBarOptions`, `pageDrawsMenu`); the bar the page draws (icon or traffic-light gap, page menu, title, the Split Session button); the page menu's state (`MenuModel`, no DOM); the bar's and the OS window's title and the Split Session button's tooltip (no DOM); the shared constants (`TITLE_BAR_HEIGHT`, `TITLE_BAR_COLOR`, `TRAFFIC_LIGHT_X`, `TRAFFIC_LIGHT_GAP`) and the `PageMenu` types | **implemented** |
 | Attention | `src/main/attention.ts`, `src/main/index.ts`, `src/renderer/badge-image.ts` | system notifications when a session not looked at becomes a status `notifications.statuses` lists, their click (show, focus, select), the badge with the number of blocked and done sessions; the rules and `AttentionWatch` without Electron values | **implemented** |
-| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close question's texts, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
-| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the session tree's rows (`tree.ts`), dragging rows to reorder (`drag-order.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`), the panes a selection shows and the widths a divider drag gives (`split-layout.ts`), the dividers between panes (`split-sash.ts`); the settings window's page (`settings.html`, `settings-page.ts`, `settings.css`; its fields from `settings-form.ts`, no DOM) |
-| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); the nested-claude guard of `status set --hook` (`hook-guard.ts`); where a hook or status line report goes (`report-target.ts`: background routing, stale run ids); `bar report`'s plan detection (`claude-plan.ts`) and bar template (`src/core/bar-template.ts`, no Node APIs; `bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there) |
+| Lifecycle | `src/main/tray.ts`, `src/main/lifecycle.ts`, `src/main/resources.ts`, `resources/` | the tray icon and its menu; `resourcePath()` gives the icon paths; the rules (no Electron values): close → hide/minimize per OS, tray icon file and menu, the quit question, the close questions' texts and buttons, crash-reload limit, the corrupted-state notice; icons drawn by `scripts/make-icons.mjs` | **implemented** |
+| Renderer | `src/renderer/*` | title bar, sidebar, terminal views, lock line, shortcuts | **implemented**: title bar, its Split Session button, page menu and title (`title-bar.ts`, `menu-model.ts`, `menu-list.ts`, `title.ts`), state and selection (`state.ts`), navigation rules (`navigation.ts`), sidebar with statuses, keyboard and context menus (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), the sidebar's activity line (`activity.ts`), the session tree's rows (`tree.ts`), dragging rows to reorder (`drag-order.ts`), the sidebar's drag handle and width (`sidebar-sash.ts`, `sidebar-width.ts`), the terminal's column changes paced during a drag (`column-pacer.ts`), terminal views (`terminal-view.ts`, `output-gate.ts`), file drops (`drop.ts`), lock line (`lock-line.ts`), session bar (`session-bar.ts`), shortcut matching and Shift+Enter's bytes (`shortcuts.ts`), wheel rows for programs that track the mouse (`wheel.ts`), the panes a selection shows, the widths a divider drag gives and Split With's choices (`split-layout.ts`), the dividers between panes (`split-sash.ts`), the settings window's page (`settings.html`, `settings-page.ts`, `settings.css`; its fields from `settings-form.ts`, no DOM), a session's viewer over its pane's terminal (`viewer.ts`: the strip's name, Open in Browser, the frame's sandbox, what a viewer change does; `viewer-view.ts`: the strip and the frame at `app.viewerFrame`'s URL, a new frame for another target, the reload through `app.reloadViewer`, the error panel, the keyboard focus in its frame) |
+| CLI | `src/cli/*` | parser, commands, socket client, `setup claude`, `setup codex`, skill text | **implemented**: parser, commands, client, exit codes (`main.ts`, `client.ts`); the skill text (`skill.md`); `setup claude` (`setup-claude.ts`); `setup codex` (`setup-codex.ts`: Codex's status hooks in `hooks.json`); the nested-agent guard of `status set --hook` (`hook-guard.ts`: a `claude` or `codex` run by another agent); where a hook or status line report goes (`report-target.ts`: background routing, stale run ids); `bar report`'s plan detection (`claude-plan.ts`) and bar template (`src/core/bar-template.ts`, no Node APIs; `bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there) |
 
 ## Model
 
@@ -112,10 +121,28 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   of the workspace shown side by side, left to right, and their widths as fractions (each > 0,
   summing to 1). A session is in at most one split. The pane order is the split's own: moving
   sidebar rows never reorders panes.
-- Session: `{id, workspace, name, cwd, mode: 'shell'|'exec', exec, owner: 'user'|SessionId,
+- Session: `{id, workspace, name, cwd, mode: 'shell'|'exec', exec, shell, owner: 'user'|SessionId,
   parent: SessionId|null, folded, userInput: 'locked'|'unlocked', state: 'running'|'exited', exitCode, title, status: {state, msg, at},
-  bar: BarItem[], split: SplitId|null, splitPlace: number|null}`; `split` and `splitPlace` (1-based, left to right)
-  are derived from the workspace's `splits`, never saved.
+  bar: BarItem[], split: SplitId|null, splitPlace: number|null, viewer: Viewer|null}`; `split` and `splitPlace` (1-based, left to right)
+  are derived from the workspace's `splits`, never saved. `viewer` (`{kind: 'markdown'|'html'|'url',
+  target, js, revision}`, the page shown over the terminal by `mindal view open`) is live only:
+  never saved, null for created, loaded and reopened sessions, left out of the reopen record and
+  cleared when the session closes (`session.closed` carries `viewer: null`). `openViewer {session,
+  workspace?, kind, target, js?}` (an exited session too; `kind` one of `VIEWER_KINDS`, `target`
+  not empty, `js` a boolean, true only for `html`, else `invalid_params`; the core checks the
+  target itself first) sets a new viewer at `revision: 1`, or for the same kind, target and `js`
+  keeps it with `revision + 1`; `closeViewer {session, workspace?}` clears it (no viewer: the
+  session unchanged, no event); `bumpViewer(id, target)` (internal: the core's file
+  watcher) adds 1 to the revision of a viewer still showing `target`. Each change emits
+  `session.viewer` with the session; `session.wait` ignores it.
+- Own shell: `shell` is the session's own shell choice (a value as `terminal.shell` takes it,
+  trimmed), or null when it follows `terminal.shell` (and for exec sessions). `createSession`'s
+  `shell` (a non-empty string; with an `exec` → `invalid_params` `Give either exec or shell, not
+  both`) sets it; without it a shell session made with `splitOf` (the window's Split Session
+  too) copies the own `shell` of that session (null stays null), any other gets null. The Model
+  does not check that the shell exists (the core does, before it calls `createSession`). There
+  is no workspace shell. Saved in `state.json` and in the closed sessions, so a restart and a
+  reopen keep it; a saved session without the field loads with null.
 - Splits: `createSession`'s `splitOf` (a session of the workspace by ID or name) puts the new
   session right after that session in its split, or makes a new split `[splitOf, new]`; the
   widths become equal. `after` (a session of the workspace; excludes `parent` and `top`) gives
@@ -128,7 +155,14 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   is the user's. A session of another workspace given to either is `invalid_params`.
   `unsplitSession` (`session.unsplit {session, workspace?}`) takes a session out of its split
   (nothing when it is in none); closing a session does the same: the other panes share its width
-  in proportion, and a split left with one session ends (its ID retired). `resizeSplit`
+  in proportion, and a split left with one session ends (its ID retired). `joinSession`
+  (`session.join {session, splitOf, workspace?}`) joins an open session into the split of
+  `splitOf` (a session of the same workspace, by ID or name; another workspace's or the session
+  itself is `invalid_params`), right after it, or into a new split `[splitOf, session]`; the
+  widths of that split become equal. A session in another split leaves it first (as
+  `unsplitSession`: only the session moves, two splits are never merged); one already in that
+  split changes nothing and sends nothing. Only splits change: order, tree, owners and locks
+  stay. `resizeSplit`
   (`split.resize {split, sizes}`) sets the widths (one number above 0 per pane, normalised; else
   `invalid_params`) and returns the split. Every split change emits `session.updated` for each
   session whose `split`/`splitPlace` changed (a member that left, one whose place shifted, the
@@ -143,7 +177,16 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   and its descendants) among its siblings (`to` counts siblings, `before`/`after` must name a
   sibling, else `invalid_params`) and returns its display `position`. Closing a session moves its
   children up to its parent in place (`session.updated` each, before `workspace.updated`); a
-  closing workspace closes them with the parent they had. `foldSession` (`session.fold {session, folded}`, the
+  closing workspace closes them with the parent they had. `session.close {session, workspace?,
+  withHelpers: true}` (`withHelpers` a boolean when given, else `invalid_params`) closes the
+  session's whole block instead (it and its descendants, its helpers): in reverse order, the
+  deepest and last rows first and the session itself last, each leaving its split and getting
+  `session.closed`; nothing moves up; then the folded parent left without children is unfolded,
+  surviving sessions whose split fields changed get `session.updated`, and one `workspace.updated`
+  follows (`finishClose`, shared with the plain close). The window moves its selection at each
+  `session.closed`, so this order leaves it on a session outside the block in the end; on the way
+  it can pass through sessions of the block that close next (a closed row's parent, its neighbour
+  pane), each shown for a moment. `descendants(id)` gives a session's helpers in tree order. `foldSession` (`session.fold {session, folded}`, the
   window's fold arrow) sets `folded` (`session.updated` on a change, saved); a session without
   children stays unfolded (folding it changes nothing), and one that loses its last child is
   unfolded (`session.updated`), so a child created later is never hidden. `session.select
@@ -152,12 +195,58 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   ancestors); without `onSelect` (run-core) it fails with `no_window` `Mindal has no window` (exit 1).
   `treeOrder(ids,
   parentOf)` puts a list in pre-order (also used when loading `state.json`).
+- Closed sessions (`Model.closed`, newest first): every `closeSession(params, by)` records one
+  `ClosedEntry {by, at, sessions}` before it removes anything: `sessions` in tree order, the top
+  first, each a `ClosedSession` (the session as it is saved, with its recorded line and Claude id,
+  plus for the top `prev`/`next`, its siblings before and after it, and `movedChildren`, the
+  children that moved up a level on a plain close). A with-helpers close is one entry with the
+  whole block. `by` is a second argument, never a param: the agent API's `session.close` always
+  records `agent`; only the bridge passes `'window'` (it calls the Model directly). The line
+  recorded is `ModelOptions.reopenLine(id)` when given (the core's: the running `claude` line as
+  its resume line, a `claude attach` line as it is, else none; with the Claude id the line
+  resumes, which the entry keeps as its Claude id), otherwise the restore line; a
+  restore line or Claude id still the one `load` read stays out. Each kind keeps its newest
+  `MAX_CLOSED_PER_KIND` = 20 entries; `closeWorkspace` records nothing and drops that workspace's
+  entries; dropped entries go to `ModelOptions.onClosedDropped(ids)`. Closed IDs stay in
+  `retired` while listed. `isListedClosed(id)`; `closedEntry({session?, by?})` (a copy: the entry
+  holding a closed ID, `not_found` `Closed session not found: <id>`, or the newest, of kind `by`
+  when given, `not_found` `No closed session to reopen`); `reopenSession({session?, by?})` takes
+  that entry out of the list and its IDs out of `retired` and brings its sessions back under
+  their IDs: the top under its saved parent when that is live in the workspace (else top level),
+  after `prev`'s block when `prev` is still a sibling, else before `next`, else last; the inner
+  sessions after it in their saved tree; moved-up children still under the parent they moved to
+  back under it as whole blocks (the top then where the first of them was). Each comes back a
+  running shell (`mode: 'shell'`, no `exec`, no title; its own `shell` kept, null for one that ran
+  a program), `idle`, an empty bar, in no split, its name made unique, owner and input lock kept, folded only with children; no restore line or
+  Claude id. Events: `session.created` per session in tree order, `session.updated` per child
+  moved back, one `workspace.updated`; it returns the named session or the top.
 - Statuses: `working`, `blocked`, `done`, `error`, `idle`. `blocked`/`done` reset to `idle` when
   the user opens the session (`markSeen`) and when an agent writes or presses a key. A
   server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
   backs `session wait --status`.
+- Status message (`status.msg`, the sidebar's activity line): `session.setStatus {state, msg?,
+  keepMsg?}` follows `nextStatusMsg` in `model.ts`. A given `msg` wins (`''` included). Without
+  one, a plain report clears it; a report with the internal boolean `keepMsg` (anything else is
+  `invalid_params`; `status set --hook` sends it) gives `null` for `idle`, keeps the message on
+  `done` only from `done`, and for `working`/`blocked`/`error` keeps the current message, none
+  from `done` (a `done` message tells what ended), or from `idle` brings back the kept-aside one
+  (a message stored with `idle` is not kept). `status set
+  --hook` sends no `keepMsg` for the UserPromptSubmit hook's `working` (its JSON's
+  `hook_event_name`): a new prompt starts a new turn, so the message and the kept-aside one go
+  (also after a turn stopped with Esc or a denied prompt, which send no Stop hook). Kept aside: the reset of a `blocked` session (by
+  `markSeen` or an agent's write/press) moves its message into a private `keptMsg` map; every
+  `setStatus`, the shell's own end of the session's command line (`Model.dropKeptMsg`, from the
+  core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one, also
+  when the later one's UserPromptSubmit hook could not read its JSON on stdin and so sent
+  `keepMsg`; not
+  when the restore line is kept for a live job: a job-control stop, Ctrl+Z, after which `fg`
+  resumes the same program, the end of a `jobs`/`bg` line, or `fg %9` for no such job) and
+  the session's close drop the entry, so one exists only while the session is `idle` after a
+  `blocked` reset. When the hooks report one permission prompt twice, the second `blocked` report
+  brings the kept message back and its reset puts it aside again. The kept message is never on the
+  wire (`session.status`, `session.list`, `--json`) nor saved.
 - Operations: `workspace.list|create|rename|move|close`,
-  `session.list|get|create|rename|move|close|fold|unsplit|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
+  `session.list|get|create|rename|move|close|fold|unsplit|join|write|press|read|setStatus|setUserInput|markSeen|setBar|getBar|wait`,
   `split.resize`, `events.subscribe`, `app.ping`.
 - Events: `workspace.created|updated|closed`, `session.created|updated|exited|closed`,
   `session.status`, `session.bar`, `workspaces.reordered` (`{order: WorkspaceId[]}`, the full
@@ -183,7 +272,8 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   `session.press` call to clear `reported` and reset `blocked`/`done`.
 - `exportState()` / `load(state)`: the persistent state (workspaces with their splits and
   sessions in sidebar order, sessions without `status`, `bar`, `split` and `splitPlace`,
-  `retiredIds`, and `retiredSplitIds` when a split has ended); `load` fills an empty model without events,
+  `retiredIds`, `retiredSplitIds` when a split has ended, and `closed` when the list of closed
+  sessions holds any); `load` fills an empty model without events,
   every session `idle` with an empty bar and its split fields from its workspace's splits.
 - Defaults: workspace cwd = the given `cwd` (the CLI passes its own cwd) or the home folder;
   session cwd = the workspace's; name = `--name` (rejected with `invalid_params` when taken in
@@ -256,9 +346,39 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
 
 ## Sessions and processes
 
-- **Shell:** the default is the user's login shell (`$SHELL`, else the account's shell, else
-  `/bin/sh`) with `-l` on macOS/Linux; on Windows `pwsh` from PATH, else Windows PowerShell,
-  with `-NoLogo`. A shell override (tests) is a command line used as is, without login args.
+- **Shell:** a shell session starts its own `shell`, else `terminal.shell` of the moment it starts
+  (the core's `shellFor`, asked by the SessionHost at each start: a new session, a restart, a
+  reopen). `resolveShellChoice(value, lookup)` (`shell.ts`) turns a choice into a program and
+  arguments, or null when it cannot be found here:
+  - `default`: the user's login shell (`$SHELL`, else the account's shell, else `/bin/sh`) with
+    `-l` on macOS/Linux; on Windows `pwsh` from PATH, else Windows PowerShell, with `-NoLogo`
+    (`defaultShell`). A shell override (tests: `MINDAL_TEST_SHELL`, `startCore({shellOverride})`)
+    is a command line used as is, without login args, and stands for `default` only.
+  - `pwsh` (`-NoLogo`; macOS/Linux `-l -NoLogo`, a login shell) from the PATH; on Windows only `powershell` (System32's Windows PowerShell,
+    `-NoLogo`), `cmd` (`%ComSpec%` when it exists, else System32's `cmd.exe`), `git-bash`
+    (`gitBashPath`, as VS Code: `Git\bin\bash.exe` under `%ProgramW6432%`, `%ProgramFiles%`,
+    `%ProgramFiles(x86)%`, `%LocalAppData%\Programs`, then next to `git.exe` on the PATH; never a
+    bare `bash`; `--login -i`), `wsl` (System32's `wsl.exe`). These are `SHELL_CHOICES`.
+  - Any other value is a command line: the whole value when it is an existing file's absolute
+    path (a path with spaces given alone), else `splitCommandLine` (quotes). A program with a path
+    separator must be an existing absolute path (executable on macOS/Linux); a bare name is looked
+    up on the PATH of the captured login environment (macOS/Linux), then of the app's
+    environment (`shellEnv`). Without arguments: `-l` on macOS/Linux, `-NoLogo` for a PowerShell
+    on Windows, else none; given arguments are used as given.
+
+  The core resolves a choice whose program is looked up on a PATH (`choiceSearchesPath`: `pwsh`
+  and a bare name; macOS/Linux) only once the login environment is captured (`shellFor` then
+  returns a promise); any other at once. A choice not found starts the default shell
+  (`defaultShellChoice`) with the notice `mindal: shell not found: <value>; started the default
+  shell` written into the terminal before the spawn. `session.create` with a `shell` (and no
+  `exec`) resolves it first (after the login environment when it needs it) and answers
+  `invalid_params` `Shell not found: <value>` without making a session. A resolution (a walk over
+  the PATH's folders with synchronous file checks) is kept per trimmed value for `SHELL_CACHE_MS`
+  (5 s; `CoreOptions.shellCacheMs` in tests), dropped once older at the next lookup that misses,
+  and all dropped when the login environment is captured and at each read of `settings.yaml`;
+  `session.create`'s check looks a choice cached as missing up again. A bare name is looked up
+  only in a PATH's absolute folders (`findExecutable(…, absoluteOnly)`): a relative entry would
+  name a different program per session folder.
 - **Exec:** `/bin/sh -c` runs a script that first checks the program (`command -v`; missing →
   `mindal: command not found: <program>` and exit 127), then `exec <command>` for a simple
   command (plain `<command>` for compound commands or leading `VAR=value`). Windows:
@@ -284,6 +404,25 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   clears, else the OSC 133 marks), or null where the session cannot tell (no PTY foreground, no
   pending OSC 133 C: cmd.exe, PowerShell without PSReadLine); `session.route` uses `rootPids()` and
   `commandActivity()`. `runningProgram()` (the close confirmation) always reads the foreground anew.
+- **A session's shell:** the SessionHost has no shell of its own: `SessionHostOptions.shellFor(spec)`
+  (`SessionSpec` carries the session's `shell`) gives `ShellStart = {shell, notice}` at once or
+  as a promise; the spawn waits for a promise with the same checks as an exec session waiting for
+  the login environment (closed or replaced meanwhile → given up), writes the `notice` before the
+  spawn, and a `shellFor` that throws or rejects ends the session with `mindal: failed to start
+  the shell: <message>` and exit code 1. Each `HostedSession` keeps what it started: `shell` (the
+  program and arguments; null for exec sessions and before the spawn), `shellKind` from it
+  (`runningShellKind`: zsh, bash, fish, pwsh, or null for an unknown shell and WSL's `bash.exe`)
+  and `integrated` (its `shellIntegration` was injected); `whenSpawned()` resolves once the
+  process started or its start was given up (at once for a session restored as exited). The
+  core's line quoting (`syntaxOf`), the restart's and reopen's typed lines (after `whenSpawned`,
+  only when `integrated`) and the bridge's line clearing read them per session, so a running
+  session keeps the shell it started with whatever `terminal.shell` becomes. Where the shell does
+  not run yet (a reopen's exec Claude line on Windows, the closed sessions' lines without their
+  `VAR=value` words) the core's `choiceSyntax(choice)` takes the kind of the shell that choice
+  would start now.
+- **OSC 7 on Windows** (`parseOsc7`): `/C:/…` → `C:/…`; Git Bash's `/c/…`, WSL's `/mnt/c/…` and
+  Cygwin's `/cygdrive/c/…` → `C:/…`; a UNC path (`//server/share/…`) stays; any other path (WSL's
+  `/home/u`) is no Windows folder and is ignored (the cwd stays).
 - **Terminal queries** (`src/core/terminal-queries.ts`): the headless terminal answers the
   program's queries and its replies go straight to the PTY, whether or not the session is shown
   or locked: DA1/DA2 (`CSI c`, `CSI > c`), DSR and cursor position (`CSI 5n`, `CSI 6n`,
@@ -305,16 +444,24 @@ focus keys, Move Out of Split), the sidebar's split marks, and the README and th
   given that folder (`shellIntegrationDir`). zsh: `ZDOTDIR` → `<dir>/zsh`, whose `.zshenv`,
   `.zprofile` and `.zshrc` load the user's files from their ZDOTDIR (`MINDAL_USER_ZDOTDIR`,
   empty: HOME) and put ZDOTDIR back in `.zshrc` (so the user's `.zlogin` and child shells are
-  normal). bash: `--rcfile <dir>/bash/mindal.bash` instead of `-l`; the script loads
+  normal). bash: `--rcfile <dir>/bash/mindal.bash` instead of `-l` (on Windows the path with
+  forward slashes, which Git Bash reads); the script loads
   `/etc/profile` + the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` for a login
   shell (`MINDAL_SHELL_LOGIN`), else `~/.bashrc`, honouring `--noprofile` / `--norc`. fish:
   `<dir>/fish` first on `XDG_DATA_DIRS` (a vendor conf file that restores the variable).
   PowerShell: `-NoExit -Command` that runs the script's text as a script block (not subject to
-  the execution policy). Only plain interactive starts are injected (other arguments, e.g. `-c`
-  or a script, leave the shell alone). Every script emits OSC 133 `A` (prompt start), `B`
+  the execution policy). Only plain interactive starts are injected: a shell started with
+  arguments other than those `KEEPS_INTEGRATION` lists for its kind (zsh and fish `-l`,
+  `--login`, `-i`, `--interactive`; bash `-l`, `--login`, `-i`, `--noprofile`, `--norc`;
+  PowerShell `-NoLogo`, `-NoProfile`, `-Login`, `-l`, any case), e.g. `-c` or a script, is left
+  alone, and so are other shells (`cmd.exe`, `wsl.exe`, `sh`, …) and WSL's System32 `bash.exe`
+  (`isWslBash`). Every script emits OSC 133 `A` (prompt start), `B`
   (prompt end; not fish), `C` (command output start), `D;<exit>;<nonce>` (command end, with the session's nonce) and OSC 7
   (percent-encoded `file://host/path`), and puts `MINDAL_BIN` first on PATH again after the
-  user's startup files and at every prompt. Right before `C` each sends OSC 633
+  user's startup files and at every prompt (bash under MSYS or Cygwin, i.e. Git Bash, when
+  `cygpath` exists and `MINDAL_BIN` is a Windows path: `cygpath -u` of it, converted once per
+  value, while the exported `MINDAL_BIN` stays the Windows path for the Windows programs that read
+  it). Right before `C` each sends OSC 633
   `E;<line>;<nonce>`, the command line and the session's nonce, which each script reads from
   `MINDAL_NONCE` and unsets before the user's startup files run (bash at the top of
   `mindal.bash`, zsh in `.zshenv`, fish in its vendor conf file); PowerShell runs its profiles
@@ -397,14 +544,49 @@ shim there), installs the shell-integration scripts
 into `<dataDir>/shell-integration`, writes `<dataDir>/settings.yaml` with the defaults and comments
 when there is none (`ensureSettingsFile`; a failure is logged), creates the Model (default
 settings), the Persistence and the SessionHost
-(shell = the override or the default shell; exec sessions use the login environment captured
-once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), loads the saved state,
+(`shellFor`: a shell session starts its own shell or `terminal.shell` of that moment, the shell
+override standing for `default`, a name looked up on the PATH after the login environment is
+captured, the default shell with a notice when not found; exec sessions use the login environment
+captured once; `MINDAL_SOCKET` = `socketPath`, default `socketPathFor(dataDir)`), loads the saved state,
 then starts watching `settings.yaml` (below; after the steps that may throw, before the first
 read, so a change saved during the start is not missed) and gives the Model the settings read
 from it (`readSettingsChoice`), wires them, and at the end starts serving the API (`core.api`):
 
-- Model events drive the SessionHost: `session.created` → `host.start`, `session.closed` →
-  `host.close` + the snapshot file deleted. Every event except `session.status`, `session.bar`, `settings.changed` and a
+- Model events drive the SessionHost: `session.created` → `host.start` (with the reopen's
+  prelude, below), `session.closed` → `host.close` + the snapshot file deleted; for a session the
+  Model lists as closed (`isListedClosed`) instead `host.close(id, {history: true})`, whose
+  snapshot of the output before the kill is written to `history/<id>.snap` in the snapshot chain
+  (after the snapshot writes before it; the pending write kept by ID, skipped when the session
+  left the list meanwhile). `onClosedDropped` deletes the dropped entries' snapshots in the same
+  chain; a snapshot round's "closed while writing" delete skips listed and reopened sessions.
+- `session.reopen {session?, by?}` (a closure of `startCore` handed to the dispatch; reopens run
+  one at a time): `model.closedEntry(params)`, then it waits for the entry's history writes,
+  finds the entry again by the asked ID (or its top's), sets each session's prelude =
+  `history/<id>.snap` + `\x1b[0m\r\n` + `reopenSeparator(now)` (`── reopened · YYYY-MM-DD HH:MM
+  ──`, local time) + `\r\n` and calls `model.reopenSession`, whose `session.created` starts each
+  host with its prelude. In the background (`typeReopenLines`, `whenReopened()` for tests),
+  whatever `restore.enabled` and `restore.commands` say: a recorded `claude` line with a Claude id
+  whose conversation file Claude still has (`claudeRestoreText`) is typed as its resume line at
+  the new shell's first prompt mark (`RESTORE_READY_TIMEOUT_MS`), then `setClaudeSession`; a
+  `claude attach` line as it is; nothing else; nothing when the user ran a command or typed at the
+  prompt first, nor into a shell Mindal does not inject. The core keeps the `claude` line running
+  in each session in memory (`claudeLines`, for any `restore.*`: set as the restore line, cleared
+  at every end of the line but a job stop's, a killed `claude` included; the line of the last
+  `claude` job stopped by Ctrl+Z, with its Claude id, in `stoppedClaude` until the end of an
+  `fg`/`%…` that resumed a job, used when no `claude` line runs) for
+  `ModelOptions.reopenLine`, which records it as its resume line (no prompt reaches `state.json`;
+  while `restore.enabled` is false its leading `VAR=value` words are dropped too,
+  `withoutAssignments`), only with a Claude id of this run; for a running exec session whose
+  program is `claude` (`execClaudeLine`) it records the exec line's resume line the same way, and
+  the reopened shell types it. A startup with restore turned off (`restoreTurnedOff`) removes the
+  `VAR=value` words of the closed sessions' lines too (`closedWithoutAssignments`), and so does a
+  settings reload that turns it off (`Model.rewriteClosedLines`, which schedules a save), each line
+  read with the quoting of the shell its session would start (`dropClosedAssignments`; a line whose
+  shell is a name looked up on the login PATH waits until the login environment is captured, then
+  the closed lines are rewritten again while restore is still off). Caveat: a
+  report from the closed session's dying processes (e.g. Claude's SessionEnd hook) can reach the
+  session reopened under the same ID moments after the close (not filtered; see the reopen plan's
+  Decisions). Every event except `session.status`, `session.bar`, `settings.changed` and a
   `session.updated` that only changes the title (programs animate their titles) schedules a
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown.
@@ -510,6 +692,30 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   Other hook and status line reports skip `session.route` and pass `MINDAL_RUN_ID` as the internal `runId` of `session.setStatus`,
   `session.getBar` and `session.setBar`, which answer `{skipped: true}` (no error, the session not
   even resolved) when it is not `core.runId`.
+- Viewers: `view.open {session, workspace?, target, js?}` → the session with its viewer, after
+  the session is resolved and the target checked again (`viewerKind`; a file an absolute path of
+  a regular file, normalized with `resolve`; a URL kept as its `href`, refused when its origin is
+  in `CoreOptions.refusedViewerOrigins`, which main fills with the dev server's origin under
+  `npm run dev`; `js` only for an HTML file; all `invalid_params`), then `Model.openViewer`.
+  `view.close {session, workspace?}` → the session (`Model.closeViewer`). Following
+  `session.viewer` and `session.closed`, the core keeps for each file viewer a random token
+  (`randomBytes(16)` hex, the host of its `mindal-view://<token>/<absolute path>` URLs; never in the
+  Session, events or the CLI), its scope (`viewerScope(file, home)`) and an `fs.watchFile`
+  watcher of its file (`viewerWatchIntervalMs`, default 500 ms, not persistent): a change of the
+  file's mtime, ctime, size or inode (a write, a rename over it, a delete, a re-create) calls
+  `bumpViewer`. The same file with the same `js` keeps its token and watcher; another target or
+  `js` gets new ones and the old token's URLs answer 404; a URL viewer has neither. A terminal
+  theme change (`settings.yaml` read again with other colours) bumps no viewer: rendered markdown
+  and the helper pages are answered in the new colours, and the window's bridge reloads the file
+  viewers' frames in place on the `settings.changed` event.
+  `session.viewer` schedules no save. Exported for main: `viewerFrameUrl(session)` (a file
+  viewer's `viewerFileUrl`, a URL viewer's target, null without a viewer),
+  `viewerResponse(url, range?)` (`viewerResponse` with the token's entry, the active theme and
+  the core's `home`), `viewerPath(url)` (the file a viewer URL names, null when unknown, out of
+  scope or missing), `viewerSession(url)` (the session whose open file viewer a viewer URL's
+  token belongs to, null otherwise: where a viewer's popup goes) and `openViewers()`
+  (`{session, kind, target}` of each viewer, from the Model's `openViewers()`, which clones no
+  session). The watchers stop at shutdown.
 - `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
   what closing those sessions would stop, checked in parallel: a running exec session's program
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
@@ -608,7 +814,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   SessionEnd hook (`status set <s> idle --hook`) also sends `session.setBar []` unless the hook's
   JSON says `reason: "clear"`; the session's exit clears the bar in the Model.
   Both commands do nothing for a `claude` started by another `claude` in the session (the
-  nested-claude guard). `bar.txt` is read from the data folder of the shim in `settings.json`,
+  nested-agent guard). `bar.txt` is read from the data folder of the shim in `settings.json`,
   i.e. of the Mindal that ran `setup claude` last (the shim sets `MINDAL_DATA_DIR` to its own
   folder): with two Mindal instances (two data folders), `bar customize` in the other one writes
   a `bar.txt` the status line never reads. Nothing orders `bar report` runs against each other
@@ -632,11 +838,25 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   an empty bar. A nested `claude` inside a background session inherits `CLAUDE_JOB_DIR` but has
   another session id, so it is not background; it runs under the supervisor, never in a Mindal
   session (session envs never carry `CLAUDE_JOB_DIR`), so its report is dropped without the
-  nested-claude guard (which, on Windows, always lets a report through). The hook and
+  nested-agent guard (which, on Windows, always lets a report through). The hook and
   status line commands start the CLI only with `MINDAL_SESSION_ID` set, so a supervisor started
   outside Mindal reports nothing (way out: `claude daemon stop`, start it again from a Mindal
   session). Measured on macOS with Claude Code 2.1.341; plan in
   [`docs/plans/2026-12-10-background-claude-status.md`](docs/plans/2026-12-10-background-claude-status.md).
+- **Viewer:** `mindal view open <s> report.html` → the CLI checks the target (`viewTarget`: its
+  kind, the file exists, `--js` with an HTML file only) → `view.open {session, target, js}` →
+  the core checks again, `Model.openViewer` → `session.viewer` (the session with `{kind, target,
+  js, revision}`); the core keeps the file viewer's token, scope and watcher → the bridge forwards
+  the event → the renderer's state → `TerminalArea.setViewer` → the pane's `ViewerView` asks
+  `app.viewerFrame` → `{url: 'mindal-view://<token>/<the file's absolute path>'}` (a URL viewer's
+  target itself) → its sandboxed iframe loads it → main's `protocol.handle('mindal-view')` →
+  `core.viewerResponse(url, Range)` (token, scope, type, CSP). The file changes → the watcher
+  (`fs.watchFile`, 500 ms) → `bumpViewer` → `session.viewer` with a new revision → the window
+  asks `app.reloadViewer`: main reloads the frame that shows the opened file, keeping its scroll
+  position (`viewer-scroll.ts`), else the window sets the frame's `src` to the opened file's URL
+  with `?r=<revision>`. `view close`, the strip's Close or Close Session on the focused pane →
+  `view.close` → `Model.closeViewer` → `session.viewer` with `viewer: null`; the core forgets the
+  token (its URLs answer 404) and stops the watcher; closing the session does the same.
 
 ## Window and IPC
 
@@ -675,17 +895,32 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `autoHideMenuBar`, which a lone Alt would bring back). Left to right the bar holds the app
   icon and the page menu (Windows, Linux) or the traffic lights' gap (macOS,
   `TRAFFIC_LIGHT_GAP`; dropped in full screen, where macOS hides the lights), the title in the
-  middle, and on the right the space of the window buttons: the bar's content keeps to
-  `env(titlebar-area-x/width)`. A three-column grid keeps the title centred while it fits and
-  cuts it with an ellipsis after the left part and before the window buttons. The bar, its
-  empty parts and the title drag the window (`-webkit-app-region: drag`; a double-click
-  maximizes it as the OS does); the icon, the menu and the open list do not, and while a list is
+  middle, the Split Session button at the right end of the content area, and on the right the
+  space of the window buttons: the bar's content keeps to `env(titlebar-area-x/width)`, so off
+  macOS the button sits left of them. A three-column grid (`minmax(auto, 1fr) minmax(0, auto)
+  minmax(auto, 1fr)`) keeps the title centred while it fits and cuts it with an ellipsis after
+  the left part and before the button. The bar, its empty parts and the title drag the window
+  (`-webkit-app-region: drag`; a double-click maximizes it as the OS does); the icon, the menu,
+  the button and the open list do not, and while a list is
   open the whole bar does not (`menu-open`), so a press on it reaches the page and closes the
   list. `main.ts` sets the CSS variables `--titlebar-height`, `--sidebar-bg` and
   `--traffic-light-gap` from the constants in `src/preload/messages.ts`, which the window
   options use too, so the page and the frame cannot drift. Full screen comes from
   `app.windowState` at start and `mindal:window-state` after (`enter-full-screen` /
   `leave-full-screen`); a message that arrives first wins.
+- **Split Session button** (`src/renderer/title-bar.ts`, like VS Code's Split Terminal button):
+  an icon-only `<button>` (an inline SVG drawn in the project: a rounded rectangle with one
+  vertical line, `currentColor`) in `.titlebar-right`, on every OS. Its click runs
+  `actions.splitSession()` (`main.ts`: `setSplitHandler`), the same path as Cmd+\ /
+  Ctrl+Shift+5 and View → Split Session (`app.splitSession`; main, preload and core have no
+  button code): a new shell right of the selected session (in a split, the focused pane), selected
+  and focused. Its native `title` tooltip is `splitButtonTooltip(platform)` (`title.ts`): the
+  `session.split` entry of `SHORTCUTS` with its accelerator as the OS shows it (`shortcutText`:
+  on macOS modifier symbols in macOS's order, `Split Session (⌘\)`; elsewhere the accelerator,
+  `Split Session (Ctrl+Shift+5)`). It is disabled (dimmed, no action) while `state.selected` is
+  null, i.e. while no terminal is shown (`setSplitEnabled` at setup and on every state change).
+  It never takes the keyboard focus (`tabIndex = -1`, `mousedown` prevented), and its hover
+  highlight is the menu tops' on every OS.
 - **Title** (`src/renderer/title.ts`): the middle of the bar shows `<session> — <workspace>`
   for the selected session (the sidebar's names, not the program's terminal title), or `Mindal`
   with none selected; the OS window title (taskbar, Alt+Tab, Mission Control) is the same text
@@ -750,28 +985,51 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   - Closing a session or workspace from the window (its `×`, the Close Session shortcut and app
     menu item, the sidebar's context menu, which all end in the renderer's `actions.closeSession` / `closeWorkspace`) goes
     through the bridge's `app.closeSession` / `app.closeWorkspace`. The bridge asks the core's
-    `runningPrograms()` about the session, or every session of the workspace. A session in which
-    nothing runs (idle shell, exited session) closes at once; a session with a running program,
-    and any workspace (also an empty or idle one), asks `confirmClose` (like the
-    quit question: `index.ts` shows a message box with Close / Cancel, Close the default as in
-    VS Code's question before killing a terminal's process, Esc cancels; a sheet on the window
-    on macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
+    `runningPrograms()` about the session, or every session of the workspace. A session with
+    helpers (the Model's `descendants(id)` is not empty) always asks, also when nothing runs (see
+    below). Another session in which nothing runs (idle shell, exited session) closes at once; a
+    session with a running program, and any workspace (also an empty or idle one), asks
+    `confirmClose` (like the quit question: `index.ts` shows a message box with the question's
+    `buttons`, here Close / Cancel, the first one the default as in VS Code's question before
+    killing a terminal's process, the last one Cancel for Esc, `noLink` so Windows shows custom
+    labels as buttons; it resolves with the chosen button's index; a sheet on the window on
+    macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
     window is closed to the tray) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
     running.` (`A program is still running.` when the name is unknown), or `Close workspace
     "main"?` / `"claude" is still running in session "agent".` (nothing running: `The workspace has no
     sessions.`, `Its session will be closed.` or `Its 3 sessions will be closed.`; several programs: `Programs are still
-    running in 2 sessions: "agent" (claude), "build" (npm).`). Cancel → `{closed: false}`, and
+    running in 2 sessions: "agent" (claude), "build" (npm).`). A session with helpers
+    (`closeHelpersQuestion`): `Close session "lead"?` / `This session has 3 helper sessions. Close
+    them too?` (`1 helper session` / `Close it too?`), then, when programs run in the session or
+    its helpers (`runningPrograms()` over all of them), a blank line and the running programs
+    worded as the workspace question words them; buttons `Close All` (the default),
+    `Close Only This Session`, `Cancel`. `Close All` → a close `{session, withHelpers: true}`
+    (the subtree as it is at answer time), `Close Only This Session` → a plain close (the helpers
+    move up). Every session close of the window goes to the Model directly,
+    `core.model.closeSession(params, 'window')`, so it is listed as a `window` close (the agent
+    API's `session.close` records `agent`). Cancel → `{closed: false}`, and
     the renderer gives the focus back to the element that had it (the terminal after the
     shortcut). For a workspace, a confirmed Close checks its programs again: a program the
     question did not name (a session added or a program started meanwhile) asks again with the
-    new list. Close → the core's `session.close` / `workspace.close`; a `not_found` from it
+    new list. Close → the Model's `closeSession` (see above) / the core's `workspace.close`; a `not_found` from it
     (closed meanwhile) counts as closed. One question at a time per window: another
     `app.close*` that would ask while one is open returns `{closed: false}` at once (an idle
     session still closes). The model's `session.closed` / `workspace.closed` for the question's
     target (an agent closed it) aborts the message box (`showMessageBox`'s `signal`) and the
     request returns `{closed: true}` without closing anything; a target already gone after the
-    check closes without a question. `MINDAL_TEST_AUTO_CONFIRM=1` answers Close. The agent
+    check closes without a question. `MINDAL_TEST_AUTO_CONFIRM=1`, and a bridge without
+    `confirmClose` (unit tests), answer the default button (Close, Close All). The agent
     API's `session.close` / `workspace.close` (the CLI, agents) never ask.
+  - The window's reopen: Reopen Closed Session (the File menu item, ⌘⇧T / Ctrl+Alt+Shift+T) runs
+    the renderer's `actions.reopenSession`, which asks the bridge's `app.reopenSession`: the core's
+    `session.reopen {by: 'window'}` brings back the newest `window` close (never an agent's),
+    and a `not_found` (none listed) answers null, on which the window does nothing (no dialog).
+    On a session the renderer adds it to its state (its `session.created` events come too),
+    unfolds its folded ancestors (`reveal`), selects it and focuses its terminal. Renderer state
+    keyed by session ID takes a session that comes back under an ID it removed: the close's
+    `session.closed` dropped its row, view and the bridge's attachment, so the reopened session
+    gets a new view that attaches with a snapshot (its history, the `── reopened ·` separator and
+    the new shell).
   - A crashed renderer (`render-process-gone`) reloads the window: the IPC bridge forgets what
     it had attached, and the new renderer reads `app.state` and re-attaches the sessions it
     shows with snapshots; the sessions never stop. At most 3 reloads a minute
@@ -810,7 +1068,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   data, firstSeq, lastSeq}` or `{kind: 'resync', session}`); `mindal:ack` (window → main:
   `(session, chars)` parsed); `mindal:command` (main → window: an `AppCommand` from the menu,
   `src/preload/commands.ts`); `mindal:window-state` (`WINDOW_STATE_CHANNEL`, main → window:
-  `{fullScreen}` when the window enters or leaves full screen; the preload's `onWindowState`);
+  `{fullScreen, focused, viewerFocused}` (whether a viewer's frame has the keyboard) when the window enters or leaves full screen or gains or loses the
+  focus (`BrowserWindow` `focus` / `blur`); the preload's `onWindowState`);
   `mindal:select` (`SELECT_CHANNEL`, main → window: `{session, shown}` from `mindal session
   select`, `shown` when main has just shown the hidden or minimized window; the preload's
   `onSelect`: the renderer waits for the session to be known (only the latest request is
@@ -818,7 +1077,14 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   follows the usual rule (the sidebar keeps it), except that with `shown` the terminal takes it
   unless a text field has it (a window shown by `showInactive()` moves the page's focus to its
   first button); selected by an agent, its blocked/done counts as seen only while the window has
-  the focus).
+  the focus); `mindal:viewer` (`VIEWER_CHANNEL`, main → window: a `ViewerMessage`, `{session,
+  url}` for a viewer page's popup to one of its own `mindal-view:` URLs, which the viewer shows,
+  `{session, failed: {url, error}}` for its page that could not be loaded, or `{session, focused:
+  true}` when a mouse press gave its frame the keyboard focus (`FrameFocusWatch`), which selects
+  its pane; checked by `viewerMessage`; the preload's `onViewer`). A new terminal theme in
+  `settings.changed` makes the bridge reload every file viewer's frame in place first, whatever
+  page of the viewer it shows, its scroll position kept (`reloadForTheme`; no revision bump, so a
+  frame showing a linked page keeps it).
   One `WindowBridge` per window contents; a reload (a main-frame
   `did-start-navigation` to that contents' own page) or a crashed renderer resets it, its destruction
   disposes it. The settings page's bridge sends only `settings.changed` (`IpcPage.events`,
@@ -827,24 +1093,85 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `index.html` and `settings.html`, or the dev server's pages, origin and path, when unpackaged) get an error or
   are ignored.
 - **The window's page** (`src/main/window.ts`, `src/main/app-page.ts`): the window shows only
-  the app's page, which alone gets the preload's `window.mindal`. Navigation a page starts
+  the app's page, which alone gets the preload's `window.mindal`. Navigation the main frame starts
   (`will-navigate`, `will-frame-navigate`: a link, a file dropped where the renderer does not
   take it) is cancelled unless it goes to the app's page itself, and `setWindowOpenHandler`
-  denies new windows (`keepToPage()`, used by the settings window too). Loads from main and
-  reloads (View → Reload, the crash reload) are not affected.
+  denies new windows. Loads from main and reloads (View → Reload, the crash reload) are not
+  affected. The page's CSP allows frames of `mindal-view:`, `http:` and `https:` only. Web
+  permissions (camera, microphone, geolocation, storage access, …) are granted by the default
+  session's permission request and check handlers (`index.ts`) only as `permissionGranted`
+  (`app-page.ts`) allows: only to the app's page and only those in `APP_PAGE_PERMISSIONS` (none);
+  a viewer's page and the frames nested in it get none (Electron grants every request without a
+  handler).
 - **The settings window** (`src/main/settings-window.ts`, `index.ts`'s `openSettings()`): its own
   BrowserWindow showing `settings.html` (a second renderer input in `electron.vite.config.ts`),
   with the system frame and title bar on every OS, titled "Settings", 640×720 (min 480×400), the
-  main window's preload and webPreferences, no menu bar off macOS (`removeMenu()`), and the same
-  navigation rules for its own page (`keepToPage()`). Main keeps one: a second open restores,
-  shows and focuses it (one before the window has first shown does nothing: it shows itself,
-  focused, once painted). Closing it destroys it (no hide to the tray); it never holds up a quit.
+  main window's preload and webPreferences, no menu bar off macOS (`removeMenu()`), and kept
+  to its own page (`keepToPage()` of `window.ts`: no navigation in any frame, no new windows).
+  Main keeps one: a second open restores, shows and focuses it (one before the window has first
+  shown does nothing: it shows itself, focused, once painted). Closing it destroys it (no hide to the tray); it never holds up a quit.
+- **Viewer frames** (`src/main/viewer-protocol.ts`, no Electron values; `window.ts`, `index.ts`):
+  the sub-frames of the window are the viewers' frames and the frames nested in their pages; a
+  navigation of one (`will-frame-navigate`) and a server's redirect of one (`will-redirect`) never
+  go to the app's page and are allowed by `viewerNavigationAllowed(target, {nested, current})`: a
+  `mindal-view:` URL, `about:blank` / `about:srcdoc`, an `http(s)` URL whose origin is an open URL
+  viewer's target origin (`core.openViewers()`) when the frame shows nothing yet (`about:blank`,
+  its first load) or already shows that origin (`current`, the frame's `WebFrameMain.url`; for a
+  redirect still the page before it), so a file page's frame never goes onto the web and a URL
+  page's link or redirect to another origin is refused; and in a nested frame (its parent is not
+  the main frame) any `http(s)`, `data:` or `blob:` URL. A refused navigation or redirect and every
+  popup (`setWindowOpenHandler` denies all) to an `http(s)` URL open in the default browser
+  (`shell.openExternal`) only when `ExternalOpens.take` allows it: within `EXTERNAL_OPEN_WINDOW_MS`
+  (1 s, `opensExternally`) of the user's last input, which is the last `mouseDown`/`mouseUp` of
+  the window seen by `before-mouse-event` (a viewer's frame runs out of process: `input-event`
+  never sees its clicks), and the last `keyDown`/`rawKeyDown` of `before-input-event` while
+  `contents.focusedFrame` is a sub-frame, and only when the input went to the very viewer frame
+  the navigation or redirect comes from (`OpenSource`: the viewer frame holding
+  `contents.focusedFrame` when it comes, as a press in a frame focuses it, equals the navigating
+  frame's viewer frame, a frame nested in it included); a popup, whose opener Electron does not
+  name, needs the focus in some viewer frame. A press in the sidebar, a terminal or the title bar
+  thus never lets a page's own redirect through. An external open uses the input up, so one input
+  opens at most one browser tab, and a page's own redirect opens nothing.
+  A popup to a `mindal-view:` URL of an open file viewer (`core.viewerSession`: a local
+  `target="_blank"` link or `window.open`) is denied too and sent to the window on
+  `VIEWER_CHANNEL` as `{session, url}`, which shows it in that viewer. A viewer frame's
+  `did-fail-load` (nothing listens at a URL, a server refuses to be framed; Electron leaves a
+  sub-frame blank; a cancelled navigation, `ERR_ABORTED`, is none) goes to the window as
+  `{session, failed: {url, error}}` for each session `failedViewerSessions` names, and so does a
+  viewer frame's redirect that is refused and not opened outside (Chromium reports no failed load
+  for it; `url` is the URL that redirected, kept per frame from `did-start-navigation` and each
+  followed redirect, `error` is `Redirected to <url>, which the viewer does not follow.`): a file viewer's
+  by the token in the URL, a URL viewer's when the failing frame belongs to its session and its
+  target has the URL's origin. The session of each viewer frame (`ViewerFrameSessions`, by frame
+  tree ID) is taken from the frame's `name`, which the window sets to `mindal-viewer:<session>`
+  (`viewerFrameName`), once, at the frame's first navigation, before any page ran in it: a page
+  that renames its frame later (even to another session's name) changes nothing. `viewerFramesOf`
+  finds a URL viewer's frames by that session, a file viewer's by the token in their URL; main's
+  bridge reads the sessions through `viewerFrameSession(contents, id)` (`ipc.ts`). The kept URLs
+  and sessions of frames that are gone (closed or replaced, even mid-load) are dropped at the next
+  viewer frame navigation, and a frame's kept URL also at its `did-fail-load`. Focus: after each
+  `mouseDown`, `FrameFocusWatch` reads `contents.focusedFrame` every `FOCUS_POLL_MS` (25 ms) for at
+  most `FOCUS_WATCH_MS` (1 s) until it moves, and a move into a viewer frame goes to the window as
+  `{session, focused: true}`: a press from one viewer's frame straight into another's sends the
+  app's page no event (`before-mouse-event` gives a press in a frame in that frame's own
+  coordinates, so the point cannot tell the frame). Keys: while `contents.focusedFrame` is a sub-frame (a viewer's page has the keyboard
+  focus, whose keys never reach the app page's key handler), `before-input-event` matches each key
+  with `shortcutForInput(input, platform, splitShown)` (Electron's `Input` → `KeyLike` →
+  `commandFor` of `src/preload/commands.ts`; key downs only, never during an IME composition;
+  copy, paste, reload, developer tools and quit are none, so the menu's roles act on the focused
+  frame and copy copies the page's selection; `splitShown` from the window's `app.splitShown`), and
+  a match is cancelled (`preventDefault`, which also keeps the menu's accelerator from running it
+  again) and sent on `mindal:command` as the menu sends it. The scheme `mindal-view` is registered as
+  privileged before `ready` (`VIEWER_SCHEME_PRIVILEGES`: standard, secure, fetch, CORS, streams)
+  and answered by `protocol.handle` from `core.viewerResponse(request.url, Range header)`; a
+  streamed body goes out through `Readable.toWeb`, a failure answers 500. Under `npm run dev` main
+  passes the dev server's origin to the core as `refusedViewerOrigins`.
 - **Bridge** (`src/main/bridge.ts`, no Electron imports): `invoke` serves `app.state`
   (`{workspaces, sessions, notice}`), `app.dismissNotice` → `{ok}`, `app.openLink {url}` → `{ok}`
   (http, https and mailto only, through Electron's `shell.openExternal`), `app.menu` → the
   page menu's description (`PageMenu`) or null when the page draws none (macOS),
   `app.runMenuItem {id}` → `{ok}` (a missing or empty id → `invalid_params`, an id no enabled
-  item has → `not_found`), `app.windowState` → `{fullScreen}` (the request's window; `ipc.ts`
+  item has → `not_found`), `app.windowState` → `{fullScreen, focused}` (the request's window; `ipc.ts`
   binds `runMenuItem` and `windowState` to the request's contents and its window through
   `windowOf`), `app.viewState {selected, focused}` → `{ok}` (passed to main with the request's
   window: what it shows, for the notifications), `app.badgeImage {count, image}` → `{ok}` (a
@@ -861,7 +1188,27 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (the folder picker, `MINDAL_TEST_PICK_FOLDER` in tests → a workspace named after the
   folder's basename with one shell session, `{workspace, session}`; null when cancelled),
   `app.closeSession {session, workspace?}` / `app.closeWorkspace {workspace}` → `{closed}` (the
-  close confirmation, under Lifecycle), `app.claudeSessions {workspace?|session?}` →
+  close confirmation, under Lifecycle), `app.reopenSession` → the reopened session or null (the
+  window's reopen, under Lifecycle), `app.viewerFrame {session}` → `{url}` (the URL the session's
+  viewer frame loads, `core.viewerFrameUrl`: a file viewer's `mindal-view://<token>/<the file's absolute path>`, a URL
+  viewer's target; null without a viewer), `app.reloadViewer {session}` → `{reloaded}` (a file
+  viewer's frames that show its opened file, `sameViewerPage` (token and decoded path, the
+  window's `?r=` query ignored), reloaded through the `viewerFrames` option that `ipc.ts` fills
+  from `contents.mainFrame.frames`, each reload keeping the page's scroll position
+  (`reloadKeepingScroll` of `viewer-scroll.ts`: `scrollX`/`scrollY` read before `frame.reload()`
+  and set again after the frame's next `did-frame-finish-load`, both through `webContents.debugger`
+  in an isolated world of the frame's out-of-process target found by its URL, attached only for
+  the step; a step that gets no answer within 3 s ends with nothing and detaches the debugger at
+  once, so it never holds the steps after it; Chromium restores no scroll position for a page with an opaque origin, and a file page
+  without `--js` runs no scripts); `{reloaded: false}` for a URL viewer, a frame on another page
+  or none, and the window then loads the opened page itself), `app.openViewer {session}` →
+  `{ok}` (Open in Browser: the page the viewer's frame shows now, found by `viewerFramesOf`; a
+  viewer URL by `core.viewerPath` as a `file://` URL only when it is a regular HTML file
+  (`viewerKind`, its resolved path, `stat().isFile()`; never a markdown file, which the system
+  opens in an editor, nor a script, a program or an app bundle, which the system would run), a web URL as is, else the opened file (its `file://` URL)
+  or URL; `file:`, `http:` and `https:` only, through `openExternal`), `app.splitShown {shown}` →
+  `{ok}` (whether the window shows a split: `before-input-event`'s pane keys; kept per window
+  contents in `index.ts`), `app.claudeSessions {workspace?|session?}` →
   `{rows: [{id, title, mtime, open}]}` (the recent Claude sessions of the workspace's folder, or of
   the session's, the workspace's when its own is empty; `open` = the Mindal session that runs it
   now, else null; for a Claude session running in the background, the newest Mindal session with
@@ -912,9 +1259,12 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   change, each kept at least `MIN_PANE_WIDTH` = 100 px, capped at half the width divided by the
   pane count so any number of panes can be dragged; a pane that starts narrower only cannot get
   narrower, so a press with no movement changes nothing) and `splitNumbers` (each split's sessions
-  mapped to the split's 1-based place in its workspace's `splits`, for the sidebar's marks).
+  mapped to the split's 1-based place in its workspace's `splits`, for the sidebar's marks),
+  `joinCandidates` (the sessions Split With lists for a row) and `menuJoin` (which of the two
+  sessions joins the other's split).
   `Sidebar` (`sidebar.ts`) renders workspaces (name, `+` new session, `×` close) and sessions
-  (name, title as secondary text, `×` close; exited sessions dimmed); click selects, double-click
+  (name, title as secondary text, or the status message in its place (the activity line, see
+  Statuses), `×` close; exited sessions dimmed); click selects, double-click
   renames inline (Enter or leaving the field saves, Esc cancels; renders wait while a name is
   edited); the header's `+` opens the folder picker. Its elements are kept per workspace and
   session ID across renders, which only change their text, classes and order, so a click is
@@ -982,10 +1332,15 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   session's split, so `--split-of` on the selected session (or a pane of the shown split) shows
   the new pane at once, `session unsplit` of the selected session shows it alone, of another
   pane drops it from the shown split, and the selection and the focus stay. The user splits with
-  Split Session (⌘\ / Ctrl+Shift+5, the View menu, the sidebar's context menu: `app.splitSession`,
-  the new pane selected and focused), moves between panes with Focus Next / Previous Pane and
-  takes a session out with the context menu's Move Out of Split (see Shortcuts and Sidebar
-  context menu). A divider is a 1 px
+  Split Session (⌘\ / Ctrl+Shift+5, the View menu, the title bar's Split Session button, the
+  sidebar's context menu: `app.splitSession`, the new pane selected and focused), moves between
+  panes with Focus Next / Previous Pane and
+  takes a session out with the context menu's Move Out of Split and joins an open session with
+  its Split With (see Shortcuts and Sidebar context menu). A join (`session.join`, from the CLI or
+  Split With) reaches the window as the `session.updated` / `workspace.updated` events of the
+  changed split fields; the panes follow the selected session's split, so an agent's join shows
+  only when the selected session's split changes, and Split With then selects the right-clicked
+  session itself (its pane focused). A divider is a 1 px
   line (`--border`) with a 5 px grip that shows `--sash-hover` after a 300 ms hover or while
   dragging; a primary-button press captures the pointer (`mousedown` prevented: the focus stays
   in the terminal), the move sets the panes' widths live from `dragSizes` (the sizes at the press,
@@ -1000,7 +1355,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   changes (`session.resize`) and keystrokes (`session.input`), and re-attaches on `resync`. One
   `ResizeObserver` on every pane's `.terminal-view` refits the shown terminals once per frame:
   window resizes, the sidebar's and the dividers' drags, a bar coming or going. Files dropped on
-  a pane (like VS Code's terminal) type their paths into its session as user input (`session.input`, so the agent lock applies): each path
+  a pane (like VS Code's terminal; not a pane that shows a viewer, which takes no drops) type their paths into its session as user input (`session.input`, so the agent lock applies): each path
   from `window.mindal.pathForFile` (Electron's `webUtils.getPathForFile`), quoted for the
   default shell by `drop.ts` (as is when plain, else single quotes; PowerShell's `''` on
   Windows), separated by spaces, no Enter. File drags are cancelled everywhere else in the
@@ -1038,6 +1393,50 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   shown pane has its line `body.has-session-bar` lifts the error message above it (by
   `--session-bar-height`). A click on the line does not take the keyboard focus (it selects the
   pane's session; the terminal then takes the focus as for any newly focused pane).
+- **Viewer** (`viewer-view.ts`, rules in `viewer.ts`, no DOM): a session's `viewer` (from
+  `app.state`, so a reloaded or crashed window shows it again, and `session.viewer` events) is
+  drawn by `TerminalArea.setViewer` → `Pane.setViewer` as a `ViewerView` (`.viewer`) in the
+  pane's first grid cell, over its `.terminal-view` (the lock line too); the session bar in the
+  second row stays. The terminal is never hidden or resized for it (the PTY keeps its size), but
+  it is `inert` while covered, so Tab out of the page never lands in its text area. A pane made
+  later takes the viewer then (`viewerOf`), so a viewer opened on a session that is not shown
+  appears when it is; the selection never changes for it. The strip (`.viewer-strip`, in the
+  title bar's colours): the name (`viewerLabel`: a file's base name, or the URL; never the frame's
+  URL, whose host is the token), a button that loads the opened page again (after a link); Open in
+  Browser (`opensInBrowser`: HTML files and URLs) → `app.openViewer`; Close (`×`) → `view.close`.
+  The frame (`.viewer-frame`): `sandbox` by `frameSandbox` (a file page `allow-popups`, plus
+  `allow-scripts` with `js`; a URL page `allow-scripts allow-same-origin allow-forms
+  allow-popups`), `referrerpolicy="no-referrer"`, `name` `viewerFrameName(session)` (how main tells
+  a viewer frame's session, read once at its first navigation), its `src` from `app.viewerFrame`; an HTML or URL page on a white
+  background, a markdown page on the theme's. What a change does (`viewerChange`): another kind,
+  target or `js` replaces the frame (main lets a frame onto a web origin only from `about:blank` or
+  that origin, and a sandbox applies from a frame's next load); a new revision calls
+  `app.reloadViewer` (main reloads the frame that shows the opened file, keeping its scroll
+  position), and when that answers `{reloaded: false}` sets `src` to the opened file's URL with
+  `?r=<revision>` (`revisionUrl`; a URL viewer loads its URL again). `VIEWER_CHANNEL` messages:
+  `{session, url}` sets that viewer's `src` (a local `target="_blank"` link); `{session, failed}`
+  shows Mindal's error panel (`.viewer-failure`, `failureText`: the URL and Chromium's error, in
+  the strip's colours) over the frame, only when it belongs to the page loaded now
+  (`failureBelongs`: a URL viewer's target origin, a file viewer's frame token), until the next
+  load the window starts. The keyboard focus: `Pane.focus()` gives it to the viewer when the pane
+  has one (its frame element and the frame's own `window.focus()`, as focusing the element alone
+  leaves the keys with the app's page; the error panel while it is shown), and every path that
+  focused a pane's terminal uses it (`TerminalArea.focus`, the pane's `mousedown` fallback, the
+  selection's activation), while the sidebar keeps the focus during its own arrow-key navigation
+  (`!sidebar.hasFocus()`); a viewer that appears while its terminal has the focus takes it, a
+  frame focused in the page takes it again after a new page loaded (a new frame process drops it),
+  or, loaded while the window was behind, when the window comes back (`viewerFocused` false),
+  and a viewer that goes while it has the focus gives it back to the terminal. A focus inside a
+  frame (the window's `blur` with the frame as `document.activeElement`; a cross-origin frame
+  sends no `mousedown`/`focusin`), or main's `{session, focused: true}` (a press from one viewer's
+  frame straight into another's, where the page sees no `blur`; `TerminalArea.viewerFocused`),
+  selects its pane's session. Close Session (`runCommand
+  ('session.close')`) closes the focused pane's viewer (`terminals.focusedViewer()`) instead of
+  the session, and Close and Close Session then focus the terminal. A pane with a viewer takes
+  no dropped files. The renderer tells main whether a split is shown (`app.splitShown`, sent when
+  it changes) for the pane keys of a focused frame. `mindalDebug.viewer(session)` (shown, the
+  strip's name, the frame's `src` and `sandbox`, the error panel's text, whether it has the focus)
+  and `mindalDebug.knownViewer(session)` (the state's viewer) serve E2E.
 - **App settings** (`main.ts`, `app-settings.ts`): the settings from `app.state` and each
   `settings.changed` (one that arrives before the `app.state` answer wins over it) set
   `--session-bar-height`, `--session-bar-font-size`, `--session-bar-color`, `--terminal-font`
@@ -1063,7 +1462,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the settings window's page. At the top the file's path and "Open settings.yaml"
   (`app.openSettingsFile`; a failure shows its message), then the file's problems that are about
   no one setting (`problemsByKey`: those with `key: null`), then the groups of `SETTINGS_FORM`
-  (no DOM; a field per `SETTINGS` key): Terminal (font family, font size, theme), Session bar
+  (no DOM; a field per `SETTINGS` key): Terminal (font family, font size, theme, shell), Session bar
   (height, text size, colour), Notifications (the statuses as a group of boxes, sound), Restore
   (on/off, programs). Controls per kind: whole numbers as text fields (`inputmode=numeric`) with
   their range beside them, text fields (a list as `a, b`), checkboxes, a theme `<select>`
@@ -1079,20 +1478,31 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   being edited. A file that does not parse shows its problem at the top, the fields the defaults
   in use, and a change is refused (the file is never rewritten over it); the refusal goes once
   the file reads again (a section that is not a map: once that section is a map). Tab out of an
-  edited field writes it once (its `change`; `confirmWrite` skips text being written). The terminal zoom is not a setting: the font size field shows the file's
-  value, and a change of it ends the zoom. Keys: Cmd/Ctrl+, does nothing here (the window is open);
+  edited field writes it once (its `change`; `confirmWrite` skips text being written). The
+  terminal zoom is not a setting: the font size field shows the file's value, and a change of it ends the zoom. Keys: Cmd/Ctrl+, does nothing here (the window is open);
   on macOS the page closes its window on Cmd+W.
 - **Statuses:** each session row has a status element (`data-state`): `working` a spinner,
   `blocked` a filled amber badge (and an amber row edge), `done` an outlined green badge,
-  `error` a red badge, `idle` nothing; the status message is its tooltip. The window calls
+  `error` a red badge, `idle` nothing; the status message is its tooltip (`state: msg`). The
+  activity line: the session's own status message (`activityText` in `activity.ts`, DOM-free:
+  nothing for `idle` or a null or blank message, each run of whitespace one space, trimmed) shows
+  in `.session-activity`, a dim 11 px line under the name cut to the row's width with an ellipsis;
+  while it shows, the row has `has-activity`, which hides the terminal-title line, so a row keeps
+  two lines at most (the title stays in the row's tooltip). A folded row's line is its own
+  session's, never a hidden descendant's (the badge carries that). The window calls
   `session.markSeen` for the shown session when it is `blocked`/`done` and the user opened it
   (click, shortcut, sidebar keyboard) or the window has the focus (a status arriving for the
-  shown session, the window coming to the front); `navigation.ts` holds the rule. Next /
+  shown session, the window coming to the front); `navigation.ts` holds the rule. "The window has
+  the focus" is `document.hasFocus()` or main's last `focused` (`mindal:window-state`), which also
+  runs the check again (and `app.viewState`): while a viewer's frame has the keyboard focus, the
+  page gets no `focus` event when the window comes back to the front. Next /
   previous and ⌘1…9 walk the visible rows (`AppState.visibleFlat()`, `visibleSessions()`; a
   hidden selected session steps from the row it shows under); ⌘J walks every session and
   unfolds the folded ancestors of the one it selects (`session.fold false`).
 - **Shortcuts** (`src/preload/commands.ts`, the design doc's table): new session ⌘T /
-  Ctrl+Shift+T, close session ⌘W / Ctrl+Shift+W, new workspace ⌘⇧N / Ctrl+Shift+N, next /
+  Ctrl+Shift+T, close session ⌘W / Ctrl+Shift+W, reopen closed session ⌘⇧T / Ctrl+Alt+Shift+T
+  (File: Reopen Closed Session right after Close Session; off macOS Ctrl+Shift+T is New Session,
+  so Alt is added; see the window's reopen under Lifecycle), new workspace ⌘⇧N / Ctrl+Shift+N, next /
   previous session ⌘⇧] ⌘⇧[ / Ctrl+Tab Ctrl+Shift+Tab (wrapping), session N of the selected
   workspace ⌘1…9 / Alt+1…9, next `blocked`/`done` session after the selected one ⌘J /
   Ctrl+Shift+J, copy/paste ⌘C ⌘V / Ctrl+Shift+C Ctrl+Shift+V (menu roles on xterm.js's
@@ -1124,7 +1534,10 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   custom key handler sends it on keydown through `terminal.input(data, true)` (typed input: it
   scrolls to the bottom, a locked session drops it and flashes the lock line, it does not
   unlock) and cancels the keydown and keypress, so xterm.js sends no `\r`; while an IME composes
-  the key is left to xterm.js. In a shell Shift+Enter no longer runs the command.
+  the key is left to xterm.js. In a shell Shift+Enter no longer runs the command. While a
+  viewer's page has the keyboard focus its keys never reach the window's listener: main matches
+  them in `before-input-event` against the same table (`shortcutForInput`, see Viewer frames) and
+  sends the command, and Close Session there closes the viewer.
 - **Sidebar keyboard:** clicking a workspace row or the list's empty space focuses the sidebar
   list; Up/Down move a cursor over workspaces and the visible sessions (a session is selected as
   the cursor reaches it, the terminal keeps its place), Left folds a session with children or
@@ -1151,10 +1564,13 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   fires `dragend` with no drop: nothing is called. Rows are never recreated during a drag.
 - **Sidebar context menu** (`sidebar.ts`, `context-menu.ts`, `popup-menu.ts`), drawn by the page
   on every OS (on macOS too, where the app menu stays native): right-click on a session row shows
-  `Rename…`, `Split Session` (`app.splitSession`, the new pane selected and focused), for a
-  session in a split `Move Out of Split` (`session.unsplit`: it is shown alone when it is the
-  selected one, otherwise the shown split loses that pane), `Close Session`
-  (`sessionMenu(inSplit)`); on a workspace row
+  `Rename…`, `Split Session` (`app.splitSession`, the new pane selected and focused), a submenu
+  `Split With ▸` (the other sessions of the row's workspace in sidebar order, without the
+  members of the row's session's split, folded and exited ones too, each named by the session:
+  `joinCandidates` in `split-layout.ts`; items `splitWith:<id>`, `splitWithPick`; disabled with no
+  session to list), for a session in a split `Move Out of Split` (`session.unsplit`: it is shown
+  alone when it is the selected one, otherwise the shown split loses that pane), `Close Session`
+  (`sessionMenu(inSplit, splitWith)`); on a workspace row
   `New Session`, `Rename…`, `Close Workspace` (the lists are `PageMenuItem[]` in
   `context-menu.ts`, no DOM). The right button's `mousedown` (on macOS a Ctrl+click's too) is
   cancelled, so the row is not selected and the focus stays where it was (the terminal); the row
@@ -1162,6 +1578,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   edited. An item picked after an agent closed its session or workspace does nothing.
   Both menus end, after a separator, with a submenu `Claude Sessions ▸` (see below), always shown
   (a folder without Claude sessions: only `New`).
+  A Split With pick of B on row A runs `actions.joinFromMenu(A, B)`: `session.join` with
+  `menuJoin(splits, A, B)` (A joins B's split right after B when A is in no split and B is in one,
+  so a lone session's pick never breaks up a split; otherwise B joins A's split right after A, or
+  a new split `[A, B]`), then A is selected and its pane focused. The sidebar's rows keep their
+  order.
   The picked item runs as the row's own controls do: `startRename`, `actions.closeSession` /
   `closeWorkspace` (a session asks while a program runs, a workspace always),
   `actions.newSession`. The menu opens at once, without asking main first (`main.ts`'s
@@ -1219,7 +1640,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     target is chosen; the typing goes on in the background (an error is logged): wait until the
     shell is ready, clear the line of an idle shell (Ctrl+E then Ctrl+U for bash, zsh, fish and
     PowerShell outside Windows; Esc alone, then the text after 50 ms, for PowerShell on Windows;
-    nothing for an unknown shell; text typed there and not sent is lost), then `claude --resume
+    nothing for a shell without Mindal's integration: an unknown shell, or a known one with other
+    arguments; text typed there and not sent is lost), then `claude --resume
     <uuid>` (`claude attach <jobId>` for a Claude session running in the background, which
     `--resume` refuses) and Enter through `Core.typeLine` (the host's write and press, not
     `session.write`/`session.press`: the user's own typing, so a blocked/done status stays and no
@@ -1291,7 +1713,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   is reported and skipped, a line over 16 MiB stops the decoder (the connection is closed).
   `events.subscribe` streams `{event, data}` lines on the same connection. A result of
   `undefined` is sent as `null`.
-- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear|report|customize`, `events`, `settings`, `settings set`, `skill show`, `setup claude`;
+- CLI: `mindal workspace …`, `session …`, `status set`, `bar set|show|clear|report|customize`, `events`, `settings`, `settings set`, `skill show`, `setup claude`, `setup codex`;
   `--json` everywhere; exit codes 0 ok, 1 error/timeout, 2 bad arguments, 3 not found/ambiguous,
   4 not running.
 
@@ -1313,34 +1735,47 @@ Mindal is not running.
 | `workspace new <name> [--cwd dir]` | `workspace.create` (cwd resolved against the CLI's folder, default the CLI's folder) | the ID |
 | `workspace rename <W> <name>` / `close <W>` | `workspace.rename` / `workspace.close` | nothing |
 | `workspace move <W> (--to N\|last \| --before X \| --after X)` | `workspace.move` (exactly one of the three, checked before connecting: none, several, `--to` 0, negative or not a number exit 2; `to` is the final 1-based position) | nothing; `--json` the moved workspace with its `position`, also when nothing moved |
-| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty); `--json` adds a 1-based `position` to each session (within its workspace) and carries `split` (`sp_…` or null) and `splitPlace` (1-based, left to right, or null) |
-| `session new --workspace W [--name] [--cwd] [--exec] [--parent s \| --top] [--split-of s]` | `session.create` with `owner = MINDAL_SESSION_ID` (cwd resolved against the CLI's folder) and `parent` = `--parent` resolved in `--workspace` (`session.get` first: unknown or another workspace's exit 3), else `MINDAL_SESSION_ID` (top-level when that session is in another workspace); `--top` sends `top: true`; `--parent` with `--top` exits 2 before connecting; `--split-of` sends `splitOf` as given (the Model resolves a name in `--workspace`; another workspace's ID exits 2 `--split-of names a session of another workspace`, an unknown one exit 3); with `--split-of` and neither `--parent` nor `--top` no `parent` is sent (not `MINDAL_SESSION_ID`), so the Model places it as the window's split of that session (its parent, right after its block) and owns it by that parent or the user | the ID; `--json` the session with its `split` and `splitPlace` |
+| `session list [--workspace W]` | `session.list` (+ `workspace.list` for names in the plain table) | table `ID WORKSPACE NAME STATE STATUS TITLE` (nothing when empty); `--json` adds a 1-based `position` to each session (within its workspace) and carries `split` (`sp_…` or null), `splitPlace` (1-based, left to right, or null), `shell` (the session's own shell, null when it follows `terminal.shell`) and `viewer` (`{kind, target, js, revision}` of the page shown over it, or null) |
+| `session new --workspace W [--name] [--cwd] [--exec \| --shell] [--parent s \| --top] [--split-of s]` | `session.create` with `owner = MINDAL_SESSION_ID` (cwd resolved against the CLI's folder) and `parent` = `--parent` resolved in `--workspace` (`session.get` first: unknown or another workspace's exit 3), else `MINDAL_SESSION_ID` (top-level when that session is in another workspace); `--top` sends `top: true`; `--parent` with `--top` exits 2 before connecting; `--split-of` sends `splitOf` as given (the Model resolves a name in `--workspace`; another workspace's ID exits 2 `--split-of names a session of another workspace`, an unknown one exit 3); with `--split-of` and neither `--parent` nor `--top` no `parent` is sent (not `MINDAL_SESSION_ID`), so the Model places it as the window's split of that session (its parent, right after its block) and owns it by that parent or the user; `--shell` sends `shell` as given (`--exec` with `--shell`, or an empty `--shell`, exits 2 before connecting; the core answers a shell it cannot find with `invalid_params` `Shell not found: <value>`, exit 2, and makes no session; without `--shell` a `--split-of` session gets the own `shell` of the session it splits) | the ID; `--json` the session with its `split`, `splitPlace` and `shell` (the own shell, null when it follows `terminal.shell`) |
 | `session read <s> [--lines N]` | `session.read` | the text (nothing when empty) |
 | `session write <s> <text> [--timeout sec]` | `session.write` (never presses Enter) | nothing |
 | `session press <s> <key>` | `session.press` | nothing |
 | `session wait <s> (--status a,b \| --exit) [--timeout sec]` | `session.wait` | the status reached, or the exit code (`unknown` when there is none) |
-| `session rename <s> <name>` / `close <s>` | `session.rename` / `session.close` | nothing |
+| `session rename <s> <name>` | `session.rename` | nothing |
+| `session close <s> [--workspace W] [--with-helpers]` | `session.close` (`--with-helpers` sends `withHelpers: true`: the session and its descendants close; without it its children move up a level; never asks) | nothing; `--json` the closed session |
+| `session reopen [<s>]` | `session.reopen` (`{session}` with `<s>`, `{}` without: the newest close of either kind); `<s>` must be ID-shaped (`s_…`), a name exits 2 before connecting (`session reopen takes a closed session's ID (s_…), not a name`); nothing listed or an unknown ID exits 3 (`No closed session to reopen` / `Closed session not found: <id>`); the window's selection does not change | the ID of `<s>`, or of the entry's top session; `--json` that session |
 | `session unsplit <s> [--workspace W]` | `session.unsplit` (the session leaves its split, the other panes share its width, a split of one ends; nothing for a session in none) | nothing; `--json` the session |
+| `session join <s> --split-of <s> [--workspace W]` | `session.join` (`{session, splitOf, workspace?}`: `<s>` goes right after the `--split-of` session in its split, or into a new split of the two, widths made equal; a session in another split leaves it, a split of one ends; nothing when already in that split; a `--split-of` name is looked up in the session's workspace). `--split-of` missing or empty exits 2 before connecting; the same session or one of another workspace exits 2 (`--split-of names a session of another workspace: <ref>`), an unknown one 3; the window's selection does not change | nothing; `--json` the joined session with its `split` and `splitPlace` |
 | `session select <s> [--workspace W]` | `session.select` (the window selects it, unfolding its parents, and shows itself without the focus when hidden; exit 1 `Mindal has no window` under run-core) | nothing; `--json` the session |
 | `session move <s> [--workspace W] (--to N\|last \| --before X \| --after X)` | `session.move` (as `workspace move`, among the session's siblings: `--to` is the place among them, not its `position`; `X` must be a sibling, else exit 2; the session moves with its descendants) | nothing; `--json` the moved session with its display `position` |
-| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested `claude`; a background Claude session's report goes to its `claude attach` sessions with the internal `background: true` and the job's `jobId`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`) | nothing |
+| `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested agent (a `claude` or `codex` run by another agent) or, for any state, a hook JSON with `transcript_path: null` (a Codex run without a transcript: its internal threads, `--ephemeral`); the hooks of Claude Code (`setup claude`) and Codex (`setup codex`; its Interrupt hook is an `idle --hook` too); a background Claude session's report goes to its `claude attach` sessions with the internal `background: true` and the job's `jobId`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`; `--hook` without `--msg` sends the internal `keepMsg: true`, so the hooks keep the agent's message, except a `working` whose stdin JSON has `hook_event_name: "UserPromptSubmit"` (a new turn: no `keepMsg`, the message goes), see "Status message") | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
 | `bar show <s>` | `session.get` | `barText(items, now)`: the items shown now (`from ≤ now < until`), in the CLI's local time; a run of spacers between items as two spaces; or `(empty)` when no item but separators and spacers is shown (`barShown`); `--json` all the items |
 | `bar clear <s>` | `session.setBar` with `items: []` | nothing |
 | `bar report` | — without `MINDAL_SESSION_ID` and `CLAUDE_JOB_DIR`, for a nested `claude`, a stale `MINDAL_RUN_ID` or a background Claude session attached nowhere; else, per session (`$MINDAL_SESSION_ID` with the internal `runId: $MINDAL_RUN_ID`, dropped by the core when stale; or the `claude attach` sessions `session.route` gives for a background Claude session, with `background: true` and the job's `jobId`), `session.getBar` (the previous report's limit windows, `memo.limits`), then `session.setBar` with `memo: {limits}`, the status line's `session_id` as `claudeSession` (internal; not for a background report) and the items of the bar template filled in from the status line JSON on stdin (not JSON: exit 2) and the Claude plan | nothing |
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
+| `view open <s> <target> [--workspace W] [--js]` | `view.open` with `target` (a `<scheme>://…` target as given, else the path made absolute against the CLI's folder) and `js`; checked before connecting (`viewTarget`, with `viewer-target.ts`'s `viewerKind`): a kind other than markdown (`.md`, `.markdown`), HTML (`.html`, `.htm`) or an http(s) URL, a missing file or a folder, `--js` with anything but an HTML file exit 2; the core checks again (also a refused origin, exit 2); an unknown session exit 3 | `<kind> <target>` (a URL as the core normalized it); `--json` the viewer `{kind, target, js, revision}` (never its token; `js` is true only for an HTML file opened with `--js`; a URL page runs its scripts all the same) |
+| `view close <s> [--workspace W]` | `view.close` (succeeds without a viewer) | nothing; `--json` the viewer after the close: `null` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
 | `settings set <key> <value>` | — (`<value>`: `true`/`false` for a boolean, comma-separated words or `[a, b]` for a list, `''` or `[]` for the empty list; edits `<dataDir>/settings.yaml`, or the default text when it is missing, with `setSettingInText` and `atomicWrite`, keeping the file's mode; a symbolic link stays and its file is written (`linkTarget`); a running Mindal picks the change up through its watcher) | `<key> set in <path>`, then the file's other problems; an unknown key, a wrong value, or a file that does not parse (named with its YAML problem and line, left as it is) is a usage error (exit 2) |
 | `skill show` | — | `src/cli/skill.md` |
 | `setup claude` | — | what was installed |
+| `setup codex` | — (writes `<codex home>/hooks.json`; works without Mindal; a `hooks.json` it cannot merge: exit 1, nothing written) | what was installed and the trust step; `--json`: `{installed, changed, codexHome, shim, hooks: {path, changed, backup}, inlineHooks, message}` |
 
 **Claude Code integration.** `skill show` prints `src/cli/skill.md` (bundled as text): the
 explicit-session rule, creating workspaces and sessions, `write` + `press enter`, starting a
 child `claude "<task>"`, waiting with `--status done,blocked --timeout 540` (on a timeout read
 the session first: a question such as the folder trust prompt, or a shell prompt, means telling
 the user instead of waiting again; after `blocked` tell the user and wait for `working,done`), follow-up messages, `read`,
-`status set`, the session bar (the `bar` commands, the item format, the bar template with its
+a Codex child (`codex "<task>"`, waited on the same way; its statuses need `mindal setup codex`
+and Mindal's hooks trusted in `/hooks`; after a timed-out wait "hooks need review", Codex's
+folder-trust question or Codex back at its input box with its answer mean reading the result or
+telling the user instead of waiting again; under Codex's auto review a short `blocked` can be
+the reviewer, so `session read` the child first, and when it shows the reviewer wait for
+`working,done`, then `done,blocked` again, without telling the user), `status set` (Claude Code and Codex report
+through hooks: `mindal setup claude`, `mindal setup codex`; `tests/unit/skill-status.test.ts`
+checks the setup commands and the Codex lines), the session bar (the `bar` commands, the item format, the bar template with its
 kinds, blocks, colours, escapes and settings (`meter style: graphic` for drawn meters, `▰▱` in
 `bar show`), a check of an edit by feeding `bar report` a JSON, example edits, the recipe for a status line of the user's own; the app settings (`settings.yaml`,
 `mindal settings`, the keys, where each bar setting lives); `tests/unit/skill-bar.test.ts`
@@ -1351,23 +1786,44 @@ after the named session, the helper's sidebar place as the window's Split Sessio
 level of the session it splits) and its owner (the session it is shown under, `<s>`'s parent, so
 the agent only when `<s>` is its child, or the user; the owner only decides the input lock),
 `--parent`/`--top` bringing back the caller as owner, closing a finished helper by ID (no session
-closes with the one that made it) or `unsplit`, the
+closes with the one that made it) or `unsplit`, `session join` to show an already open session beside another (only
+when the user wants it, never rearranging the user's splits unasked; the place, leaving an old
+split, the sidebar place, parent, owner and lock kept), the
 `split`/`splitPlace` JSON fields, agent commands never moving the user's selection; the general
 ownership and tree rules name the split helper as their exception; `tests/unit/skill-split.test.ts`
 parses its commands and checks the options and fields it names, the placement, owner and
-close-by-ID statements and the exception),
+close-by-ID statements, the join statements (only when the user wants it, leaving an old split,
+place, parent, owner and lock kept) and the exception),
+showing a page to the user (`view open "$MINDAL_SESSION_ID" <file|url>` for a report, a plan, a
+diff or a dev server's page, not every file; the kinds and refusals, a `diff` fence, one viewer
+per session, the file scope and the root/home rule, `--js` for HTML files only and no
+`localStorage` or cookies even then, the following of the file's changes, URL pages, the
+selection never changing, telling the user how to close it, `view close` succeeding without a
+viewer; `tests/unit/skill-viewer.test.ts` parses its commands and checks their targets' kinds,
+the fields, exit codes, scope and Close Session keys it names),
 `--json` and exit codes. `setup claude` (`src/cli/setup-claude.ts`, works without
 a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
 
-- `skills/mindal/SKILL.md` (frontmatter `name`, `description`, `allowed-tools`: `Bash(mindal
-  skill show)` and `Bash('<shim>' skill show)`) tells the agent to run `mindal skill show`, or
-  `'<shim>' skill show` outside a session.
+- `skills/mindal/SKILL.md` (frontmatter `name`, `description` (what the skill does, showing the
+  user a markdown file, an HTML report, a plan, a diff or a dev server's page with `mindal view
+  open` among it, so Claude Code loads the skill for such requests; a plain YAML scalar of at most
+  1024 characters), `allowed-tools`: `Bash(mindal
+  skill show)`, `Bash('<shim>' skill show)`, `Bash(mindal status set:*)` and `Bash('<shim>'
+  status set:*)`, so the status messages the skill asks for raise no permission prompt) tells
+  the agent to run `mindal skill show`, or `'<shim>' skill show` outside a session.
 - `settings.json` gets one synchronous command hook per event (timeout 10 s):
   `UserPromptSubmit`, `PostToolUse` → `working`; `Notification` (matcher `permission_prompt`),
   `PermissionRequest` → `blocked`; `Stop` → `done`; `SessionEnd` → `idle` (verified against
   Claude Code 2.1.337). The command is
   `{ [ -z "$MINDAL_SESSION_ID" ] || '<shim>' status set "$MINDAL_SESSION_ID" <state> --hook; } >/dev/null 2>&1; exit 0`:
-  silent and exit 0 always. The shim is `$MINDAL_BIN/mindal` in a session, else
+  silent and exit 0 always. It passes no `--msg`, so `status set --hook` sends `keepMsg: true`
+  with each `session.setStatus` (routed background reports too), except for the UserPromptSubmit
+  hook (`working`, told apart by the `hook_event_name` of the JSON on stdin), which sends none:
+  a new prompt clears the message and the kept-aside one. `working` (PostToolUse) and `blocked` keep
+  the message an agent set with `--msg` (the PostToolUse hook of the Bash call that set it would
+  otherwise wipe it at once) or bring back the one a `blocked` reset put aside, `done` from
+  another state (Stop) and `idle` (SessionEnd) clear it (the rule: "Status message" above). The
+  hooks never write a message of their own. The shim is `$MINDAL_BIN/mindal` in a session, else
   `<dataDir>/bin/mindal`. The merge keeps every other setting and hook, recognizes Mindal's
   handlers by the end of the command it writes (`…/mindal' status set "$MINDAL_SESSION_ID"
   <state> --hook; } >/dev/null 2>&1; exit 0`), so a second run changes nothing, a handler with
@@ -1393,17 +1849,22 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   already feeds the bar when it runs this shim's `bar report` (a recipe naming another shim is
   given again for this one); only then does the message say sessions
   report their session bar.
-- The SessionEnd hook's `status set <s> idle --hook` also clears the session bar after the same
-  nested-claude check. It reads the hook's JSON from stdin only when stdin is not a terminal,
+- The SessionEnd hook's `status set <s> idle --hook` (for Codex also its Interrupt hook, Esc in a
+  turn) also clears the session bar after the same nested-agent check. Every `--hook` reads the hook's JSON from stdin only when stdin is not a terminal,
   for at most 500 ms (then it uses what came in by then); `reason: "clear"` (`/clear`) keeps the
   bar, anything else (also empty, cut or invalid input) clears it, so a hand-run
   `status set idle --hook` never hangs.
 - Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
-  (read for a hook only with `CLAUDE_JOB_DIR` set or for `idle`, same 500 ms bound; any other
-  hook reads no stdin) or the status line JSON gives `session_id`. A
+  (read for every `--hook` state, same 500 ms bound, parsed once; Claude Code and Codex close
+  stdin after it, so the read waits for nothing; its `hook_event_name` tells UserPromptSubmit's
+  new turn) or the status line JSON gives `session_id`. A hook JSON with
+  `"transcript_path": null` (`isEphemeralHook`: a Codex run without a transcript, i.e. Codex's
+  ephemeral internal threads, such as memory consolidation, which send prompt and tool events
+  but never `Stop`, and a user's `codex --ephemeral` / `codex exec --ephemeral` run) reports
+  nothing for any state (`{skipped: true}`, no connection), so such a run shows no status at all. A
   background report (`CLAUDE_JOB_DIR`'s last part, lower case, is a valid job id —
   `isClaudeJobId`, the rule `backgroundClaudeJobs` uses — and equals the first 8 characters of
-  `session_id`, lower case) skips the nested-claude guard and goes to every session `session.route
+  `session_id`, lower case) skips the nested-agent guard and goes to every session `session.route
   {background, claudeSession, jobId}` returns (with `background: true` and `jobId` on the setStatus/setBar
   calls; a routed session that exited or closed meanwhile, `exited`/`not_found`, is skipped and
   the others still get the report); any other report with `CLAUDE_JOB_DIR` (a nested `claude` in a
@@ -1418,19 +1879,73 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   supervisor (`claude --bg`, `/bg`, `←`) from a Mindal session.
 - `status set --hook` (`src/cli/hook-guard.ts`) reads `ps -A -ww -o pid=,ppid=,comm=` (`args=` on
   Linux; the arguments and parser of `src/core/process-table.ts`) and walks from its parent up to the session's root process (whose parent is
-  `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate `claude` runs on the
-  way (a `claude` whose parent is a `claude`, as `claude rc` starts its sessions, is the same
-  run), and when the walk reaches pid 1 without meeting `MINDAL_APP_PID` (tmux, screen or nohup
-  started in a session: outside Mindal). A process is `claude` by its executable (`claude`, the
-  native `…/claude/versions/<v>`) or, for `node`/`bun`, by its script (`…/claude`,
-  `@anthropic-ai/claude-code/cli.js`; on macOS `args=` is read for that when the chain has a
-  runtime). An unreadable chain reports; Windows always reports (unverified).
+  `MINDAL_APP_PID`). It does nothing and exits 0 with two or more separate agent runs (Claude
+  Code or Codex) on the way (`countAgentRuns`: every agent process starts a run, except a `claude`
+  directly under a `claude`, as `claude rc` starts its sessions, and the native `codex` directly
+  under Codex's npm launcher `node …/codex.js`; Codex execs its command shell and sandbox
+  wrappers, so a `claude` or `codex` it starts is its direct child and still a separate run; so
+  `codex exec` run by Claude's Bash tool, or a `claude` run by Codex, leaves the outer agent's
+  status alone), and when the walk reaches pid 1 without meeting
+  `MINDAL_APP_PID` (tmux, screen or nohup started in a session, Codex's shared background
+  app-server: outside Mindal). A process is `claude` by its executable (`claude`, the native
+  `…/claude/versions/<v>`) or, for `node`/`bun`, by its script (`…/claude`,
+  `@anthropic-ai/claude-code/cli.js`); it is Codex (`isCodexProcess`) by its executable's name
+  `codex` (the npm/Homebrew `…/vendor/<triple>/…/codex`, the desktop app's
+  `…/CodexCLI.app/Contents/MacOS/codex`; not `codex-linux-sandbox`) or, for `node`/`bun`, by its
+  script (`…/codex`, `@openai/codex/bin/codex.js`); on macOS `args=` is read for a script when the
+  chain has a runtime. An unreadable chain reports; Windows always reports (unverified).
+
+**Codex integration.** `setup codex` (`src/cli/setup-codex.ts`, works without a running Mindal)
+installs Mindal's status hooks into Codex's user hooks file `<codex home>/hooks.json`, where
+`<codex home>` is `CODEX_HOME` (resolved against the current folder) or `<home>/.codex` (the
+home as `setup claude` finds it: `USERPROFILE` on Windows, `HOME` elsewhere). Codex's hooks
+(stable and on by default; verified against codex-cli 0.177.4) have the shape of Claude Code's
+settings hooks, run each command through a POSIX shell as a child of the `codex` process with
+its environment (so `MINDAL_SESSION_ID` of the session) and the hook's JSON on stdin:
+
+- One synchronous command handler per event, in a group without a matcher: `UserPromptSubmit`,
+  `PreToolUse`, `PostToolUse` → `working` (`PreToolUse` takes a session out of `blocked` after a
+  denied approval); `PermissionRequest` → `blocked`; `Stop` → `done`; `Interrupt` (Esc in a
+  turn, which no `Stop` follows) → `idle`; `SessionEnd` → `idle`. Timeout 10 s, 3 s for
+  `Interrupt` (Codex's maximum for it). No `SessionStart` (its `compact` source fires in the
+  middle of a turn). The command is `setup claude`'s (`hookCommand`): silent, always exit 0,
+  starts nothing outside a Mindal session; `status set --hook` does the rest (the nested-agent
+  guard, the `transcript_path: null` skip, the message rules).
+- The merge (`mergeCodexHooks`) keeps every other key and hook where it is: Codex keys a hook's
+  trust by its file, event, group index and handler index, so every Mindal handler of an event
+  (recognized by its command as in `setup claude`; duplicates too) is rewritten in place when its
+  shim, state or timeout differs, nothing is removed, and a missing one is appended as a group at
+  the end of the event's list. Events
+  Mindal does not install are left alone. A second run changes nothing. The file is written as
+  `setup claude` writes `settings.json` (`writeTarget`: a symlink's target; the mode kept, `0600`
+  for a new file; `atomicWrite`), the original copied once to `hooks.json.mindal-backup`; a
+  file that is not a JSON object, or whose `hooks` is not an object or has an event that is not a
+  list, stops it (exit 1, nothing written).
+- Trust: Codex runs a new or changed hook only after the user trusts it in `/hooks` ("N hooks
+  need review before they can run"); Codex keeps the trust in `config.toml` (`[hooks.state]`).
+  Mindal never writes it: the message gives the step, with the number of Mindal hooks that were
+  added or rewritten (all seven the first time, again after the shim path changes); Codex's own
+  count covers every untrusted hook, the user's too, so the message does not quote it.
+- `config.toml` is never written (Codex rewrites it itself) and `notify` is not used (one
+  program for the whole config, only at the end of a turn); `config.toml` is read only to note
+  inline hooks (`inlineHooks`, `hasInlineHooks`: a line scan for `[[hooks.<Event>]]`, an event
+  key of a `[hooks]` table, a top-level `hooks.<Event> = …` or `hooks = { <Event> = … }`, bare
+  or quoted CamelCase event names; the trust's `state` and other lowercase keys do not count), which make Codex warn that it loads hooks from both files:
+  harmless. A shim that does not exist yet is noted as in `setup claude`. On Windows (the
+  platform `setupCodex` is given, by default the process's) the message adds that Codex hooks
+  there are not verified and use POSIX shell syntax.
+- Limits: hooks that Codex runs in its shared background app-server run outside Mindal's process
+  tree and report nothing (way out: `codex --no-daemon`, or `codex features disable
+  daemon_auto_start` then `codex app-server daemon stop`); a run without a transcript
+  (`--ephemeral`) shows no status; Codex's auto review (`--approve-for-me`) fires
+  `PermissionRequest` too, so an auto-reviewed approval shows a short `blocked`; Windows is
+  unverified (no `commandWindows`). No Codex session bar, sessions submenu or restore.
 
 Sessions take `<s>` = an ID or a name with `--workspace W`. With `--json` a success prints the
 result object (the items for `bar show`, `{reported}` for `bar report`, `{path, created}` for
 `bar customize`, `{path, values, errors}` for `settings` and `settings set`, `{text}` for `read` and `skill show`, `{ok: true}` for
 `write`/`press`, `{status}` or `{exitCode}` for `wait`, `{skipped: true}` for a
-`status set --hook` the nested-claude guard skipped), an error prints
+`status set --hook` the nested-agent guard or the `transcript_path: null` check skipped), an error prints
 `{"error": {"code", "message"}}` on stdout; without it errors go to stderr as
 `mindal: <message>` (usage errors add a pointer to `--help`). Error codes are the protocol's plus
 `not_running`; exit codes: `invalid_params` 2, `not_found` and `ambiguous` 3, `not_running` 4,
@@ -1462,7 +1977,7 @@ its own files there too.
 
 ## Persistence and restore
 
-- `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended)}`, written
+- `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended), closed (the list of closed sessions, newest first, when it holds any)}`, written
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
   statuses, bars and titles (titles are written with the next other change), debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
@@ -1475,7 +1990,8 @@ its own files there too.
   absolute cwds) and the cross-references (every session listed by its workspace and vice
   versa); unknown keys are ignored (a `usage` key written by an earlier build loads and is
   dropped). `parent` and `folded` are optional (a 0.1.1 file has neither: top-level, unfolded,
-  `version` stays 1); a parent that is not a session listed before the child in the same
+  `version` stays 1); so is a session's `shell` (a file without it: null, the session follows
+  `terminal.shell`; else null, or a non-empty string on a shell session, kept trimmed); a parent that is not a session listed before the child in the same
   workspace is dropped (the session becomes top-level) without making the file corrupt, and each
   workspace's list is then put in pre-order; a folded session without children is loaded unfolded.
   `splits` and `retiredSplitIds` are optional too (a 0.2.0 file has neither); ended split IDs
@@ -1484,7 +2000,12 @@ its own files there too.
   object, has no `sp_…` ID or repeats an earlier one is dropped, sessions not listed in its
   workspace or already in an earlier split (or earlier in the same one) are dropped from it, a
   split left with fewer than 2 is dropped, and widths that are not one number above 0 per
-  session become equal (then normalised). Invalid JSON or any other failed check counts as corrupted: the file is copied to
+  session become equal (then normalised). `closed` is optional and read leniently too: not an
+  array gives an empty list; an entry with no sessions, a `by` other than `window`/`agent`,
+  sessions that do not check as saved sessions, an ID that is live or listed twice, or a workspace
+  that is not in the state is dropped; past 20 entries of a kind only the newest 20 load, and a
+  listed ID missing from `retiredIds` is added there (an older Mindal ignores the key and never
+  hands the IDs out). Invalid JSON or any other failed check counts as corrupted: the file is copied to
   `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`
   folder is moved to `history.corrupt-<same suffix>` and the core starts like a first launch. A
   state with no workspaces is restored as it is (empty).
@@ -1496,7 +2017,11 @@ its own files there too.
   below it), written atomically without blocking
   the event loop (own temp file `<id>.snap.<pid>-<n>.tmp` per write, fsync, rename) on shutdown,
   on demand and every 30 s for sessions with new output; deleted when the session closes (also
-  when it closes while its snapshot is being written).
+  when it closes while its snapshot is being written), unless the close is listed for a reopen:
+  then it is written once more at the close (`SessionHost.close(id, {history: true})`: the output
+  received before the kill, without the exit line) and kept until the entry is reopened (the live
+  session's snapshots take over the file) or dropped (past its kind's cap, or its workspace
+  closed). The startup prune keeps the snapshots of live and listed closed sessions.
 - Restore lines: each running session may hold the command line a restart types again
   (`Model.restoreLines`, `SavedSession.restoreLine = {line, cwd}`), and its Claude session id
   (`SavedSession.claudeSession`); both are only in `state.json`, never in the wire shape or
@@ -1508,7 +2033,8 @@ its own files there too.
   a logout or system shutdown signals the programs and Mindal at once; a stopped job's D, e.g.
   after Ctrl+Z, keeps it too, and `fg`, `%…`, `bg`, `jobs` leave it as it is); `setExited` and a close
   drop both. A line started while `restore.enabled` is false is not kept (its prompt and
-  `VAR=value` words never reach `state.json`); a kept `claude` line sets the Claude id either way.
+  `VAR=value` words never reach `state.json`); a running `claude` line sets the Claude id either
+  way, whatever `restore.commands` says.
   `Model.setSettings` with `restoreOff` clears every session's restore line (Claude ids stay):
   the core passes `restoreTurnedOff(text)` (`settings.ts`, through `readSettingsChoice`), true
   only when the file parses as YAML and its `restore` map holds `enabled` set to the boolean
@@ -1548,8 +2074,8 @@ its own files there too.
   does the same after the usual readiness. Nothing is typed or dropped once the shutdown has
   started (also when it starts during the wait), nothing is typed into a session closed or exited
   meanwhile (no error logged), nothing once the user turned `restore.enabled` off, nothing into a
-  shell Mindal does not inject (`SessionHost.injectsShells` false: it shows no prompt mark; the
-  line and Claude id are dropped), nothing into a session where a command started since startup
+  shell Mindal does not inject (`HostedSession.integrated` false, read once the session's shell
+  has started (`whenSpawned`): it shows no prompt mark; the line and Claude id are dropped), nothing into a session where a command started since startup
   (the user ran one first; per-session `commandStarts`: the taken line and Claude id are
   dropped), nothing, the same way, into a session the user typed into from the window after its
   shell's first prompt mark (`HostedSession.typedAtPrompt`, set by the bridge's input with
@@ -1564,7 +2090,8 @@ its own files there too.
   after a second restart with no Claude report in between.
 - Restore per session: a new headless terminal gets the snapshot, `ESC[0m`, then
   `\r\n── restarted · <YYYY-MM-DD HH:mm> ──\r\n` (local time). Shell sessions that were running
-  get a new shell in their last cwd (home fallback), title cleared. On Windows a process started
+  get a new shell in their last cwd (home fallback), title cleared: their own `shell`, else
+  `terminal.shell` of now (`default` resolved again). On Windows a process started
   after text was written to its terminal (this prelude, the missing-folder notice) gets ConPTY's
   `PSEUDOCONSOLE_INHERIT_CURSOR` (node-pty `conptyInheritCursor`, as VS Code does for initial
   text): ConPTY would clear the screen; it asks for the cursor position, which the headless
@@ -1608,10 +2135,10 @@ its own files there too.
 
 | Layer | Tool | Location | Covers now |
 | --- | --- | --- | --- |
-| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, letters and `,` by the layout's character and by the physical key only for another script, the per-OS shortcut table, the split keys and Alt+Left/Right taken off macOS only while a split is shown, which keys xterm.js lets through, the rename key, Shift+Enter's bytes from `keyInput`), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included; an id on every item, F11 off macOS only; the View menu's zoom items), the zoom keys (`=`, `-`, `0` by physical key, Shift+= and the keypad's + and - as alternates), the page menu's description of the installed menu for `win32` and `linux` (`pageMenu`: menus, items, separators, labels, accelerators and enabled state in order, the macOS app menu (id `app`) dropped, path ids; Settings… after About on macOS and in File elsewhere, Edit's items staying roles, the macOS app menu skipped by id), `findMenuItem` and the `roleAction` table, the window frame per OS and `pageDrawsMenu` (`src/main/title-bar.ts`), the page menu's state (`menu-model.ts`: clicks, hover, keys, disabled items), the sidebar's context menu items and the popup's state (`context-menu.ts`: pointer, Up/Down, Home/End, Enter, Escape, disabled items and separators), the bar's and the OS window's title (`title.ts`), the bridge's `app.splitSession` (folder, sidebar place and parent, place in the split), `app.menu`, `app.runMenuItem` and `app.windowState`, the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app), path quoting for dropped files (`drop.ts`), wheel movement into rows (`wheel.ts`), the sidebar's width rules (`sidebar-width.ts`: clamping, the saved value, the drag's width), the drop position of a dragged sidebar row (`drag-order.ts`: down, up, same place, last position, whole-group targets, another workspace's session, siblings only in a tree with `to` counting siblings), the session tree's rows (`tree.ts`: depths, fold arrows, hidden rows, a folded row's status, ancestors, descendants, `shownAs`), the column pacing during a sidebar drag (`column-pacer.ts`: the first change at once, later ones held to one per 100 ms with one refit scheduled, a refit at once at the drag's end), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load, the bar's memo and the session tree: children after their parent's block, `top`, sibling moves with the block, children moved up on close, fold, `treeOrder`), splits (`split-model.test.ts`: `splitOf` making and growing a split with equal widths, `splitOf` alone placing the session as the window does (a top-level session's right after its block and owned by the user, a child's under that child's parent right after the child's block, owned by that parent and locked; the `owner` param ignored), `splitOf` with `parent` or `top` placed and owned as those say, `after`'s parent and place, foreign and unknown sessions refused, `unsplitSession` and closing with proportional widths and a split of one ended, `resizeSplit`, the events of each change, export and load, and over `startCore` the dispatch of `session.create {splitOf, after}`, `split.resize`, `session.unsplit` and splits kept across a restart), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots, a 0.1.1 file without `parent`/`folded`, bad parents dropped and the order re-sorted, a 0.2.0 file without splits, splits saved and read back, bad splits dropped and bad widths made equal), the window's splits (`split-layout.test.ts`: `splitOf` and `panesFor` (the selected session's split left to right with sizes summing to 1, a session in none alone, unknown panes left out and fewer than 2 known shown alone, bad sizes made equal), `stepPane` (next and previous, wrapping, nothing without a split), `paneAfterClose` (the right neighbour, else the left, panes already gone skipped), `dragSizes` (only the two panes beside the divider, the minimum width and its cap at half the width per pane, a pane below the minimum not pushed up, the pointer's total movement from the sizes at the press, a bad divider or width changing nothing) and `splitNumbers` (each split's number in its workspace, a session named twice keeping its first); `renderer-state.test.ts`: splits from `app.state` and `workspace.updated`, a pane the window does not know yet left out, a closed selected pane's selection going to its neighbour pane (also under a folded session), an unselected closed pane keeping the selection, a closed workspace with a split leaving the selection in another workspace), run-core arguments, shell selection and exec plans, shell-integration injection and install, keys, session environments, `setup claude` (merge, idempotence, backup, errors) and the nested-claude guard over process tables, SessionHost with a fake PTY (incl. readiness, write, press, `writeLine` as one task and cancelled during its wait), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, replies from the active theme also after it changed, none from a terminal with `swallowQueries`), terminal themes (`terminal-theme.test.ts`: the built-in themes, `themeColor`, `relativeLuminance`, `parseThemeFile` with the base its background picks or it names, unknown keys, wrong colours and a wrong base naming the base, and no JSON object; `core-theme.test.ts` over a fake PTY: OSC 11 answered from the built-in and file themes, a theme file followed when it changes, made later (its folder too, waiting for the settings read the folder causes), in a `themes/` folder removed and made again, as a symbolic link into another folder (an edit of the target), or named anew, a broken file giving `dark` and the problem), session bars (`bar.test.ts`: items checked and normalized (a spacer's extra keys dropped, a meter's `style` kept, left out when absent or unknown), meter and countdown text, spacers in `barText` (between items, runs, the ends, next to hidden items), `barShown` and `nextBarChange` ignoring them; `bar-template.test.ts`: the default template per plan (a leading spacer, the model and its effort, the model alone without effort), every block (`{effort}`'s five levels, an unknown one, none), the settings `meters`, `meter width` and `meter style` (`text` the items of today without `style`, `graphic` on every meter incl. the estimates and the context, a wrong value and a second line red), level colours in both modes, the reset estimate (ahead, passed, without a reset time), the limits given, colours (names and hex), dropped parts, spacers (part boundaries, trimmed text next to them, leading, trailing and neighbouring spacers kept, `{spacer|red}` a mistake), the space a block without data takes, escapes, mistakes as red items, `withBarErrors` cutting past a spacer; `cli.test.ts`: `reportedBarItems` and `reportedLimits` with the previous report's windows (kept until the old reset, the estimate after, ignored by an API-key line and when malformed); `bar-template-file.test.ts`: `bar.txt` or the default (an error before the default's leading spacer without a `│`), `customizeBar`; `claude-plan.test.ts`: plan detection; `skill-bar.test.ts`: the skill's session bar section against the code; `skill-split.test.ts`: the skill's Splits section (its commands parse, the options `--split-of` works with parse with it, the split fields, the placement, owner and close-by-ID statements, the session commands it names; the ownership and tree rules' split-helper exception)), app settings (`settings.test.ts`: the table and the default file, `parseSettings` with each kind of problem, reading and creating the file, `setSettingInText` keeping comments, the comment column and unknown keys and refusing bad keys, values, broken YAML and non-map sections, the Model's `settings.changed`, the terminal theme from `terminal.theme` and `themes/<name>.json` (missing, broken, unknown keys), the window's CSS variables and `TerminalZoom`, `writeSetting` (comments and unknown keys kept, through a symbolic link, no file, a wrong value or an unparsable file leaving the file), `settingsProblems` for each kind of problem, `themeNames`, the whole-number limits; `bridge.test.ts`: `app.state`'s settings and `settings.changed` after a write to `settings.yaml`, `app.settings`, `app.setSetting`'s writes and refusals, `app.openSettingsFile` and its fallback, `app.openSettings`); the settings page's form (`settings-form.test.ts`: every `SETTINGS` key has exactly one field, the text per kind (`#fff` → `#ffffff` for the picker, lists), the problems by key, the theme choices with a missing file, which refusals are about the file and when they go (`fileRefusal`, `refusalOutdated`: broken YAML, a root or a section that is not a map, not a value shared through a YAML anchor), what Enter or leaving a field writes (`confirmWrite`: nothing while its `change` is coming or its text is being written)); the resume menu (`claude-sessions.test.ts`: `claudeProjectDir`, `parseClaudeSession`'s title priority, first-message rules and 60-character cut, `listClaudeSessions` with order, the 200-row limit, the 500-file cap, broken, empty, unreadable and non-UUID files, a missing folder and the cache; a grown file read only from the old end (counted bytes) with the rows of a fresh read, a half-written last line, a multi-byte character across a chunk and across two reads, CRLF lines, a shrunk, a replaced (other inode) and a rewritten-in-place file read in full; `model.test.ts`: the Claude id kept, ignored when not a UUID, surviving `bar clear`/`bar set`, dropped on close and exit; `bridge-claude.test.ts`: `app.claudeSessions` (and its test gate, `fileGate`), `app.newClaude` and every branch of `app.resumeClaude` over a fake PTY (open or not, workspace, idle session with the per-shell line clearing, running program, exited, locked, uppercase id, bad id, target closed meanwhile, typing errors logged); `context-menu.test.ts`: `ago`, `claudeSubmenu` (with `Loading…`), `PopupModel`'s submenu keys and state, `setSubmenuItems`, `fillClaudeSubmenu` (rows, none, a failure, a menu closed meanwhile); `menu-model.test.ts`: the title bar's keys unchanged with a submenu member; the background routing: `process-table.test.ts` (macOS/Linux `ps` and Windows PowerShell output, the cache, the shared read and shared fresh reads), `claude-attach.test.ts` (`parseClaudeAttach` for the native binary, the versions path, `node`/`bun` scripts, Windows quoting, options before `attach`, prompts with several words after `attach`; `refMatches`' prefix rules; `attachedSessions`), `report-target.test.ts` (the background check, the guard skipped for it, a nested claude with `CLAUDE_JOB_DIR` dropped without the guard, `MINDAL_RUN_ID` passed on as `runId` without `session.route`), `claude-sessions.test.ts` (`backgroundClaudeJobs`, the 500 newest files by mtime), `pty-backend.test.ts` (`cachedReader`), `bridge-claude.test.ts` (a background session open where its attach client runs, else `claude attach <jobId>` typed), `cli.test.ts` (the `socket-path` fallback for a dead `MINDAL_SOCKET`), `session-select.test.ts` (`session.select` hands the resolved session to `onSelect`, by ID or name; `not_found` without calling it; `Mindal has no window` without it), `attention.test.ts` (`lookedAt`, `shouldNotify` per status change, listed status and view, `badgeCount`, `badgeText`, the notification's title, body and `silent`; `AttentionWatch`: one notification per change, none for a session looked at, notifications kept until released, outdated or closed, the badge set when its number changes and after a settings change), `bridge.test.ts` (`app.viewState` and `app.badgeImage` checked and passed on), `restore.test.ts` (`programOf`, `isChained`, `keptLine`, `claudeLineId`, `claudeResumeLine`, `isClaudeAttachLine`, command substitutions, PowerShell lines), `core-restore.test.ts` (the restore line and Claude id kept, saved and cleared over a fake PTY; no line saved with restore off; a PowerShell session's quoting), `restore-typing.test.ts` (a restart over a fake PTY: the resume line typed with a reported id that has a conversation file, again after a second restart from the line's own `--resume`, nothing without an id, without the file, after the user exited the program or with restore off (also once it is turned on later), `claude attach` and another listed program typed as they were, a locked session typed into, the taken line and Claude id kept in `state.json` until the decision, a quit before the restored shell's first prompt typing nothing and keeping them for the next launch, nothing typed or logged for a session closed before its prompt, a program removed from `restore.commands` not typed and dropped, nothing typed into a shell where the user started a command first, a failed typing keeping the line and dropping its Claude id, the lines of an exec session and an exited shell dropped and not typed; `Core.typeLine` leaving a blocked status) |
-| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight, `session.create {splitOf, owner}` placed as the window splits that session and owned by its parent or the user whatever `owner` says) and the shim; the bundled CLI against the bundled run-core (every command, a session tree from the calling session, `--parent`, `--top`, sibling moves and `session.fold`, `--split-of` (by ID and name, with `--exec`, `--cwd`, `--top`, `--parent`; another workspace's session exit 2; on a child: under the child's parent right after its block, owned by that parent and locked, the same from inside the child and from outside any session) and `session unsplit` down to a split's end, `session select` failing with exit 1 without a window, plain and `--json` output (`bar set` with a spacer, `bar show` printing it as two spaces, a bar of spacers alone `(empty)`; a graphic meter printed as `▰▱` with its `style` kept in `--json`, `"style": "round"` dropped: a text meter), exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder; run-core writing the default `settings.yaml` and sending `settings.changed` to a subscriber after `settings set` and a hand edit; `settings` and `settings set` without Mindal: plain and `--json` output, refusals that write nothing, a file that does not parse left as it is, a missing or broken theme file named); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone); the status line command and the SessionEnd hook with `claudeEnv()` (`bar-report.test.ts`: a Max `.claude.json` with limits (the default line with the reset times in a fixed `TZ`, a leading spacer, `Opus ◕ high` from `effort.level`; without `effort` the model alone), a reset already passed drawn as the estimate, a report without `five_hour` keeping the previous report's 5h part (until a report has it again or the bar is cleared), `meters: left` and `meter width: 6` in `bar.txt` and a wrong setting as a red item, the default meters without `style` and `meter style: graphic` in `bar.txt` giving `style: 'graphic'` (still `▰▱` in `bar show`), an API key's cost, a changed-format `.claude.json`, no session ID (the guard starts no CLI, also in the note's command), silent and exit 0 without Mindal, for input that is not JSON and for a closed session, the note's command for a status line of the user's own, an edited `bar.txt` after `bar customize` with an unknown block, SessionEnd clearing with any input but `reason: "clear"` and without waiting for input that never ends, keeping the bar for `reason: "clear"` on a stdin left open, a fake nested `claude` changing nothing); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries; `bar-report.test.ts` also checks that `bar report` hands the status line's `session_id` to the Model and that neither the CLI help nor `skill.md` mentions it; `session-route.test.ts` (`session.route` over run-core: refused without `background: true`, background routing to a fake `claude attach` client by job id, UUID and prefix until it ends) and `background-report.test.ts` (`status set --hook` / `bar report` as Claude Code runs them: a stale run id changes nothing, background reports reach only the attached sessions, a nested claude in a background session is not routed, the reset to `idle` with an empty bar when the attach client ends and a late routed report dropped); `cli.test.ts`: `session list` with a dead `MINDAL_SOCKET` and the data folder's `socket-path`; `process-table.test.ts` (the real process table of this OS: this process, its parent and command line) |
+| Unit | vitest project `unit` | `tests/unit/` | the window bridge over a core with a fake PTY (snapshots and sequence numbers, batching, flow control, resync, input and the agent lock, resize, `workspace.new`), the renderer's state and output gate, sidebar navigation (next/previous, session by number, the next `blocked`/`done` session, when to mark the shown session seen), shortcut matching (accelerator parsing, letters and `,` by the layout's character and by the physical key only for another script, the per-OS shortcut table, the split keys and Alt+Left/Right taken off macOS only while a split is shown, which keys xterm.js lets through, the rename key, Shift+Enter's bytes from `keyInput`), `isAppCommand`, the app menu template per OS (no Ctrl+<letter> accelerator on Windows and Linux, role defaults included; an id on every item, F11 off macOS only; the View menu's zoom items), the zoom keys (`=`, `-`, `0` by physical key, Shift+= and the keypad's + and - as alternates), the page menu's description of the installed menu for `win32` and `linux` (`pageMenu`: menus, items, separators, labels, accelerators and enabled state in order, the macOS app menu (id `app`) dropped, path ids; Settings… after About on macOS and in File elsewhere, Edit's items staying roles, the macOS app menu skipped by id), `findMenuItem` and the `roleAction` table, the window frame per OS and `pageDrawsMenu` (`src/main/title-bar.ts`), the page menu's state (`menu-model.ts`: clicks, hover, keys, disabled items), the sidebar's context menu items and the popup's state (`context-menu.ts`: pointer, Up/Down, Home/End, Enter, Escape, disabled items and separators; the Split With submenu after Split Session, its items in the given order, disabled and skipped with none, a pick run from it and `splitWithPick`), the bar's and the OS window's title (`title.ts`), the bridge's `app.splitSession` (folder, sidebar place and parent, place in the split), `app.menu`, `app.runMenuItem` and `app.windowState`, the lifecycle rules (close behaviour per OS, tray icon and menu, the quit question, the crash-reload limit, the corrupted-state notice) and the bridge's notice, the app's page (`app-page.ts`: which frame URLs count as the app, `permissionGranted`), path quoting for dropped files (`drop.ts`), wheel movement into rows (`wheel.ts`), the sidebar's width rules (`sidebar-width.ts`: clamping, the saved value, the drag's width), the drop position of a dragged sidebar row (`drag-order.ts`: down, up, same place, last position, whole-group targets, another workspace's session, siblings only in a tree with `to` counting siblings), the session tree's rows (`tree.ts`: depths, fold arrows, hidden rows, a folded row's status, ancestors, descendants, `shownAs`), the activity line's text (`activity.ts`: nothing for `idle` or a blank message, whitespace runs as one space), the column pacing during a sidebar drag (`column-pacer.ts`: the first change at once, later ones held to one per 100 ms with one refit scheduled, a refit at once at the drag's end), which input flashes the lock line, postinstall script, CLI parsing, help, exit codes, output formatting and socket discovery, socket paths, `session.wait` semantics, CLI shim content, IDs, Model (incl. export/load, the bar's memo and the session tree: children after their parent's block, `top`, sibling moves with the block, children moved up on close, a subtree closed with `withHelpers` (deepest and last rows first, the session last, a folded parent unfolded, a non-boolean refused), `descendants`, fold, `treeOrder`), splits (`split-model.test.ts`: `splitOf` making and growing a split with equal widths, `splitOf` alone placing the session as the window does (a top-level session's right after its block and owned by the user, a child's under that child's parent right after the child's block, owned by that parent and locked; the `owner` param ignored), `splitOf` with `parent` or `top` placed and owned as those say, `after`'s parent and place, foreign and unknown sessions refused, `unsplitSession` and closing with proportional widths and a split of one ended, a subtree close ending a split of its sessions and keeping a mixed split's other panes, `resizeSplit`, the events of each change, export and load, and over `startCore` the dispatch of `session.create {splitOf, after}`, `split.resize`, `session.unsplit` and splits kept across a restart), Protocol, persistence (atomic writes, debounce, validation, corrupt files, snapshots, a 0.1.1 file without `parent`/`folded`, bad parents dropped and the order re-sorted, a 0.2.0 file without splits, splits saved and read back, bad splits dropped and bad widths made equal), the window's splits (`split-layout.test.ts`: `splitOf` and `panesFor` (the selected session's split left to right with sizes summing to 1, a session in none alone, unknown panes left out and fewer than 2 known shown alone, bad sizes made equal), `stepPane` (next and previous, wrapping, nothing without a split), `paneAfterClose` (the right neighbour, else the left, panes already gone skipped), `dragSizes` (only the two panes beside the divider, the minimum width and its cap at half the width per pane, a pane below the minimum not pushed up, the pointer's total movement from the sizes at the press, a bad divider or width changing nothing), `splitNumbers` (each split's number in its workspace, a session named twice keeping its first), `joinCandidates` (the workspace's other sessions in sidebar order without the session's split, none when alone or all in its split) and `menuJoin` (the picked session joins the row's split or a new one; a lone row session joins the picked session's split); `renderer-state.test.ts`: splits from `app.state` and `workspace.updated`, a pane the window does not know yet left out, a closed selected pane's selection going to its neighbour pane (also under a folded session), an unselected closed pane keeping the selection, a closed workspace with a split leaving the selection in another workspace, the selection after a subtree close (a Model's events fed in) on a session outside the subtree), run-core arguments, shell selection and exec plans (`shell.test.ts`: `resolveShellChoice` per OS over fake lookups, every named choice, Git Bash's candidates in order, the `-l` rule, quoted and whole-value paths, the login PATH before the app's, the null cases, the override for `default`), shell-integration injection and install (Git Bash's forward-slash rcfile, WSL's `bash.exe` not injected), `parseOsc7`'s Windows drive mappings, the per-session shell over a fake PTY (`core-shell.test.ts`: `terminal.shell` and the override for `default`, the not-found notice, a setting changed while a session runs keeping its kind and line syntax, `session.create`'s shell errors and split inheritance, a bare name waiting for the login environment, a restored session's Claude line typed after such a wait, the closed lines' quoting per closed session, restart and reopen of following and own shells; `session-host.test.ts`: `shellFor` per session, the notice, the async start, `whenSpawned`, kind and integration per session), keys, session environments, `setup claude` (merge, idempotence, backup, errors), `setup codex` (`setup-codex.test.ts`: `codexHome`; `mergeCodexHooks` keeping other keys and the user's handlers at their indexes, rewriting another shim's or state's handler and its duplicates in place with every index kept, the `review` count, idempotent, bad shapes; `hasInlineHooks` for each TOML form and the trust's `state` alone; `setupCodex` on a temp `CODEX_HOME`: the new file and its mode, the backup once, a symlink kept, invalid JSON writing nothing, `config.toml` unchanged and its inline-hooks note, the trust step) and the nested-agent guard over process tables (`isCodexProcess` for the native binary, the desktop app's CLI and the npm launcher, `codex-linux-sandbox` not; claude and codex runs counted together, the npm launcher with its binary as one run), SessionHost with a fake PTY (incl. readiness, write, press, `writeLine` as one task and cancelled during its wait), terminal query replies (`terminal-queries.ts`: one reply per query with a real headless terminal, colour sets and restores, replies from the active theme also after it changed, none from a terminal with `swallowQueries`), terminal themes (`terminal-theme.test.ts`: the built-in themes, `themeColor`, `relativeLuminance`, `parseThemeFile` with the base its background picks or it names, unknown keys, wrong colours and a wrong base naming the base, and no JSON object; `core-theme.test.ts` over a fake PTY: OSC 11 answered from the built-in and file themes, a theme file followed when it changes, made later (its folder too, waiting for the settings read the folder causes), in a `themes/` folder removed and made again, as a symbolic link into another folder (an edit of the target), or named anew, a broken file giving `dark` and the problem), session bars (`bar.test.ts`: items checked and normalized (a spacer's extra keys dropped, a meter's `style` kept, left out when absent or unknown), meter and countdown text, spacers in `barText` (between items, runs, the ends, next to hidden items), `barShown` and `nextBarChange` ignoring them; `bar-template.test.ts`: the default template per plan (a leading spacer, the model and its effort, the model alone without effort), every block (`{effort}`'s five levels, an unknown one, none), the settings `meters`, `meter width` and `meter style` (`text` the items of today without `style`, `graphic` on every meter incl. the estimates and the context, a wrong value and a second line red), level colours in both modes, the reset estimate (ahead, passed, without a reset time), the limits given, colours (names and hex), dropped parts, spacers (part boundaries, trimmed text next to them, leading, trailing and neighbouring spacers kept, `{spacer|red}` a mistake), the space a block without data takes, escapes, mistakes as red items, `withBarErrors` cutting past a spacer; `cli.test.ts`: `reportedBarItems` and `reportedLimits` with the previous report's windows (kept until the old reset, the estimate after, ignored by an API-key line and when malformed); `bar-template-file.test.ts`: `bar.txt` or the default (an error before the default's leading spacer without a `│`), `customizeBar`; `claude-plan.test.ts`: plan detection; `skill-bar.test.ts`: the skill's session bar section against the code; `skill-status.test.ts`: the skill's Statuses section (its commands parse, `session list`'s STATUS text, both setup commands) and its Codex lines (`codex "<task>"`, the wait, the trust step, when to stop waiting); `skill-split.test.ts`: the skill's Splits section (its commands parse, the options `--split-of` works with parse with it, the split fields, the placement, owner and close-by-ID statements, the join statements (only when the user wants it, leaving an old split, place, parent, owner and lock kept), the session commands it names; the ownership and tree rules' split-helper exception; `--with-helpers` in the ownership rule); `skill-shell.test.ts`: the skill's `--shell` paragraph (its command parses, every shell choice, the `shell` field, the error, not with `--exec`, the split rule, WSL); `cli.test.ts`: `session new --shell` sent as `shell`, with `--exec` or empty a usage error before connecting, the help listing the shell choices), app settings (`settings.test.ts`: the table and the default file, `parseSettings` with each kind of problem, reading and creating the file, `setSettingInText` keeping comments, the comment column and unknown keys and refusing bad keys, values, broken YAML and non-map sections, the Model's `settings.changed`, the terminal theme from `terminal.theme` and `themes/<name>.json` (missing, broken, unknown keys), the window's CSS variables and `TerminalZoom`, `writeSetting` (comments and unknown keys kept, through a symbolic link, no file, a wrong value or an unparsable file leaving the file), `settingsProblems` for each kind of problem, `themeNames`, the whole-number limits; `bridge.test.ts`: `app.state`'s settings and `settings.changed` after a write to `settings.yaml`, `app.settings`, `app.setSetting`'s writes and refusals, `app.openSettingsFile` and its fallback, `app.openSettings`); the settings page's form (`settings-form.test.ts`: every `SETTINGS` key has exactly one field, the text per kind (`#fff` → `#ffffff` for the picker, lists), the problems by key, the theme choices with a missing file, which refusals are about the file and when they go (`fileRefusal`, `refusalOutdated`: broken YAML, a root or a section that is not a map, not a value shared through a YAML anchor), what Enter or leaving a field writes (`confirmWrite`: nothing while its `change` is coming or its text is being written)); the resume menu (`claude-sessions.test.ts`: `claudeProjectDir`, `parseClaudeSession`'s title priority, first-message rules and 60-character cut, `listClaudeSessions` with order, the 200-row limit, the 500-file cap, broken, empty, unreadable and non-UUID files, a missing folder and the cache; a grown file read only from the old end (counted bytes) with the rows of a fresh read, a half-written last line, a multi-byte character across a chunk and across two reads, CRLF lines, a shrunk, a replaced (other inode) and a rewritten-in-place file read in full; `model.test.ts`: the Claude id kept, ignored when not a UUID, surviving `bar clear`/`bar set`, dropped on close and exit; `bridge-claude.test.ts`: `app.claudeSessions` (and its test gate, `fileGate`), `app.newClaude` and every branch of `app.resumeClaude` over a fake PTY (open or not, workspace, idle session with the per-shell line clearing, running program, exited, locked, uppercase id, bad id, target closed meanwhile, typing errors logged); `context-menu.test.ts`: `ago`, `claudeSubmenu` (with `Loading…`), `PopupModel`'s submenu keys and state, `setSubmenuItems`, `fillClaudeSubmenu` (rows, none, a failure, a menu closed meanwhile); `menu-model.test.ts`: the title bar's keys unchanged with a submenu member; the background routing: `process-table.test.ts` (macOS/Linux `ps` and Windows PowerShell output, the cache, the shared read and shared fresh reads), `claude-attach.test.ts` (`parseClaudeAttach` for the native binary, the versions path, `node`/`bun` scripts, Windows quoting, options before `attach`, prompts with several words after `attach`; `refMatches`' prefix rules; `attachedSessions`), `report-target.test.ts` (the background check, the guard skipped for it, a nested claude with `CLAUDE_JOB_DIR` dropped without the guard, `MINDAL_RUN_ID` passed on as `runId` without `session.route`), `claude-sessions.test.ts` (`backgroundClaudeJobs`, the 500 newest files by mtime), `pty-backend.test.ts` (`cachedReader`), `bridge-claude.test.ts` (a background session open where its attach client runs, else `claude attach <jobId>` typed), `cli.test.ts` (the `socket-path` fallback for a dead `MINDAL_SOCKET`), `session-select.test.ts` (`session.select` hands the resolved session to `onSelect`, by ID or name; `not_found` without calling it; `Mindal has no window` without it), `attention.test.ts` (`lookedAt`, `shouldNotify` per status change, listed status and view, `badgeCount`, `badgeText`, the notification's title, body and `silent`; `AttentionWatch`: one notification per change, none for a session looked at, notifications kept until released, outdated or closed, the badge set when its number changes and after a settings change), `bridge.test.ts` (`app.viewState` and `app.badgeImage` checked and passed on; `app.viewerFrame`: a file viewer's `mindal-view://<token>/<the file's absolute path>`, a URL viewer's target, null without one), `viewer-protocol.test.ts` (the scheme's privileges; `viewerNavigationAllowed`: the scheme, `about:blank`, an open URL viewer's origin and no other, nested frames; `opensExternally` with and without recent input, web URLs only; `ExternalOpens`: one open per input, only for the viewer frame the input went to; `FrameFocusWatch` over fake timers: a move into a viewer frame reported once, none to the app page, without a move or too late; `shortcutForInput` per OS, the pane keys with a split shown, copy, paste, reload, developer tools and quit not matched, key downs only; `ViewerFrameSessions`: the session of a frame's first name, a later rename ignored, gone frames forgotten; `viewerFramesOf` and `failedViewerSessions`: a frame by its token or its session, a failure only to its frame's session on that viewer's origin; `viewerMessage`), the viewer's content (`viewer.test.ts`: `viewerKind`; `viewerScope` and `scopedPath` on POSIX and Windows paths, symbolic links out of the scope, the root/home rule as given and resolved; `viewerFileUrl`, `viewerUrlToken`, `sameViewerPage`; `viewerResponse`: types, text by extension or content, helper pages and their statuses (403, 404, 415), encodings, streams and `Range`, the markdown size limit, the headers and the CSP with and without `js`; `markdown.test.ts`: raw HTML as text, tables, strikethrough, code and pictures, no linkify, `javascript:` links dropped, `diff` line classes, the theme's colours), the Model's viewer (`model-viewer.test.ts`: open, same-target bump, replace, exited sessions, `closeViewer` without a viewer, `bumpViewer`, gone with its session and its helpers, not saved, not in the reopen record), the core's (`core-viewer.test.ts`: `view.open`'s checks and normalized targets, `view.close`, tokens and frame URLs, the home-folder scope, unknown and closed tokens answering 404, a token kept for the same target, `viewerPath`, `viewerSession`, `openViewers`, the watcher's bumps after a write, a rename over, a delete and a re-create, none for another file, stopped with the viewer or its session, a theme change rendering markdown anew without a bump), the window's (`renderer-viewer.test.ts`: `viewerLabel`, `opensInBrowser`, `frameSandbox`, `viewerChange`, `revisionUrl`, `failureText`, `failureBelongs`), the scroll kept over a reload (`viewer-scroll.test.ts`: `FrameScroll` over a fake debugger, in an isolated world, attached only meanwhile, one step at a time, never throwing; `reloadKeepingScroll`), the bridge's `app.reloadViewer`, `app.openViewer` and `app.splitShown`, and its reload of the file viewers' frames on a new theme (`bridge.test.ts`), `view open`'s argument checks before connecting (`cli.test.ts`) and the skill's viewer section (`skill-viewer.test.ts`: its commands parse with targets the viewer shows, the kinds, fields, exit codes, scope and Close Session keys) and the installed skill's description naming the viewer (`setup-claude.test.ts`), `restore.test.ts` (`programOf`, `isChained`, `keptLine`, `claudeLineId`, `claudeResumeLine`, `isClaudeAttachLine`, command substitutions, PowerShell lines), `core-restore.test.ts` (the restore line and Claude id kept, saved and cleared over a fake PTY; no line saved with restore off; a PowerShell session's quoting), `restore-typing.test.ts` (a restart over a fake PTY: the resume line typed with a reported id that has a conversation file, again after a second restart from the line's own `--resume`, nothing without an id, without the file, after the user exited the program or with restore off (also once it is turned on later), `claude attach` and another listed program typed as they were, a locked session typed into, the taken line and Claude id kept in `state.json` until the decision, a quit before the restored shell's first prompt typing nothing and keeping them for the next launch, nothing typed or logged for a session closed before its prompt, a program removed from `restore.commands` not typed and dropped, nothing typed into a shell where the user started a command first, a failed typing keeping the line and dropping its Claude id, the lines of an exec session and an exited shell dropped and not typed; `Core.typeLine` leaving a blocked status); the list of closed sessions (`model-reopen.test.ts`: entries, kinds and caps, placement, moved-back helpers, events; `persistence.test.ts`: `closed` round-trip and lenient loading; `core-reopen.test.ts` over a fake PTY: the history written at the close without the exit line and shown on reopen above the `── reopened ·` separator, reopens one at a time, a with-helpers close back whole, dropped entries' snapshots deleted, the Claude resume line typed with `restore.enabled` false and no prompt saved, nothing typed without the conversation file, for other lines or after the user ran a command, `claude attach` typed as it was, a reopen after a restart; `session-host.test.ts`: `close(id, {history: true})`; `bridge.test.ts`: the window's closes recorded as `window` (Close, Close Only This Session, Close All), the agent method's as `agent`, `app.reopenSession` bringing back the newest window close or null; `shortcuts.test.ts` / `menu.test.ts`: Reopen Closed Session's keys and File menu place) |
+| Integration | vitest project `integration` (global setup bundles `out/cli/mindal.js` and `out/core/run-core.js`) | `tests/integration/`, `tests/scenario/` | node-pty under Node and under Electron as Node; SessionHost with real node-pty and a clean bash; shell integration, readiness, write and press with a clean and a login bash, zsh with a temp ZDOTDIR/HOME and the real login `$SHELL`; under a fake `cygpath` the bash script putting the MSYS form of a Windows `MINDAL_BIN` first on PATH; `terminal.shell` against real shells (`shell-choice.test.ts`: a zsh path with prompt marks and the OSC 7 folder, a clean bash with arguments that keep the integration, `/bin/sh` not injected (input after the quiet period, a normal exit), a missing path giving the default shell and the notice, fish only when installed); login-env capture with a temp HOME; the core (first launch, dispatch, restore after a restart, the separator below output a program left the cursor above, corrupt state, snapshots) and the bundled `run-core`; the API server over a real socket (requests, errors, events, waits, timeouts, mode `0600`, stale/live sockets, long-path fallback, requests before serving, half-closed and departed clients, subscription replacement, the 16 MiB drop, shutdown with requests in flight, `session.create {splitOf, owner}` placed as the window splits that session and owned by its parent or the user whatever `owner` says) and the shim; the bundled CLI against the bundled run-core (every command, a session tree from the calling session, `--parent`, `--top`, sibling moves and `session.fold`, `session close --with-helpers` closing a subtree (a session without helpers alone; without it the children move up), `session reopen` (same ID, name and folder, the old output, the `── reopened ·` separator and a new prompt, `--json`, a helper's ID bringing back a with-helpers close, the errors, after a run-core restart, a fake `claude` resumed with `--resume <id>` with `restore.enabled` false), `--split-of` (by ID and name, with `--exec`, `--cwd`, `--top`, `--parent`; another workspace's session exit 2; on a child: under the child's parent right after its block, owned by that parent and locked, the same from inside the child and from outside any session) and `session unsplit` down to a split's end, `session join` (a new split, by name into a split right after the target with equal widths, leaving an old split that ends, a no-op join, rows, parents, owners and locks unchanged; `--split-of` missing or empty exit 2 before connecting, the same session and another workspace's session exit 2, an unknown one 3), `session new --shell` (`/bin/sh` running as `$0` with `shell` in `--json` and `session list --json`, a `--split-of` session getting it, `--shell` winning over the split's, a missing path or name exit 2 `Shell not found` with no session made, `--exec` with `--shell` exit 2), `session select` failing with exit 1 without a window, plain and `--json` output (`bar set` with a spacer, `bar show` printing it as two spaces, a bar of spacers alone `(empty)`; a graphic meter printed as `▰▱` with its `style` kept in `--json`, `"style": "round"` dropped: a text meter), exit codes 1–4, `MINDAL_SOCKET` and data-folder discovery, `setup claude` into a temp config folder, `setup codex` into a temp `CODEX_HOME` (text, `--json`, exit 1 for invalid JSON); run-core writing the default `settings.yaml` and sending `settings.changed` to a subscriber after `settings set` and a hand edit; `settings` and `settings set` without Mindal: plain and `--json` output, refusals that write nothing, a file that does not parse left as it is, a missing or broken theme file named); the Claude Code hook commands (silent and exit 0 without a session ID, without Mindal and for a closed session; a fake nested `claude` leaves the status alone; after a plain `status set working --msg` the `working` and `blocked` hooks keep the message, the `done` and `idle` hooks clear it, and after `session.markSeen` of a blocked session a `working` hook brings it back; the `working` hook fed UserPromptSubmit's JSON clears the message and the kept-aside one, fed PostToolUse's keeps it); the status line command and the SessionEnd hook with `claudeEnv()` (`bar-report.test.ts`: a Max `.claude.json` with limits (the default line with the reset times in a fixed `TZ`, a leading spacer, `Opus ◕ high` from `effort.level`; without `effort` the model alone), a reset already passed drawn as the estimate, a report without `five_hour` keeping the previous report's 5h part (until a report has it again or the bar is cleared), `meters: left` and `meter width: 6` in `bar.txt` and a wrong setting as a red item, the default meters without `style` and `meter style: graphic` in `bar.txt` giving `style: 'graphic'` (still `▰▱` in `bar show`), an API key's cost, a changed-format `.claude.json`, no session ID (the guard starts no CLI, also in the note's command), silent and exit 0 without Mindal, for input that is not JSON and for a closed session, the note's command for a status line of the user's own, an edited `bar.txt` after `bar customize` with an unknown block, SessionEnd clearing with any input but `reason: "clear"` and without waiting for input that never ends, keeping the bar for `reason: "clear"` on a stdin left open, a fake nested `claude` changing nothing); the Codex hook commands (`codex-hooks.test.ts`: read back from the `hooks.json` `setupCodex` wrote under a temp `CODEX_HOME`, run as Codex runs them, `/bin/sh -c` under a fake `codex` with Codex's hook JSON: each event's status, silent and exit 0 also without a session ID and without Mindal, `transcript_path: null` changing nothing, a codex under a fake `claude` and a claude under a fake `codex` (through a shell) changing nothing); `status-hook.test.ts` (`status set --hook` in process, outside the background supervisor, with the real process table for the nested-agent guard: a `transcript_path: null` JSON reports nothing for any state, one with a transcript path or no JSON reports to the session named with its run id); the scenario (`tests/scenario/`): a fake agent in a session creates a workspace and a session, starts a fake agent script there, waits for its `done`, reads its output, and its next `write` clears the old `done`; a locked session no window shows answers cursor position, DA1 and OSC 11 queries; `bar-report.test.ts` also checks that `bar report` hands the status line's `session_id` to the Model and that neither the CLI help nor `skill.md` mentions it; `session-route.test.ts` (`session.route` over run-core: refused without `background: true`, background routing to a fake `claude attach` client by job id, UUID and prefix until it ends) and `background-report.test.ts` (`status set --hook` / `bar report` as Claude Code runs them: a stale run id changes nothing, background reports reach only the attached sessions, a nested claude in a background session is not routed, the reset to `idle` with an empty bar when the attach client ends and a late routed report dropped); `cli.test.ts`: `session list` with a dead `MINDAL_SOCKET` and the data folder's `socket-path`; `process-table.test.ts` (the real process table of this OS: this process, its parent and command line); `cli.test.ts`: `view open` / `view close` against run-core (markdown by a relative path, HTML, a URL, the same target again, `--json` without a token, `session list --json`'s `viewer`, exit 2 for a missing file, a `.txt` file, an `ftp://` URL and `--js` with markdown, exit 3 for an unknown session, `view close` without a viewer) |
 | Real Claude | vitest project `real-claude` (`npm run test:real-claude`; skipped unless `MINDAL_REAL_CLAUDE=1`, not in `npm test`, which names `--project unit --project integration`) | `tests/real-claude/` | `background.test.ts`, against the real `claude` with the real login, config and `HOME` (the one exception to the isolation rules; still no inherited `MINDAL_*`, `CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_JOB_DIR`, `CLAUDE_CONFIG_DIR`): run-core; session A trusts the temp folder (Claude's trust prompt in a PTY, written to `~/.claude.json`) and starts the supervisor with `claude --bg --model haiku --settings <temp json>` (its own hooks and status line naming this core's shim; `settings.json` is never edited); the core restarts on the same data folder; session B runs `claude attach <jobId>` and sends a prompt; B gets `working`, then `done` and a non-empty bar, A gets no `session.status` or `session.bar` event. Skipped off macOS/Linux and while a supervisor runs (`claude daemon status`). Cleanup: `claude stop` of its sessions; the supervisor it started exits by itself, else `claude daemon stop --any` only when `claude agents --json` lists no other background session. Passed on macOS with Claude Code 2.1.341 |
-| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash; on Windows `USERPROFILE` = the temp home too and `pwsh -NoLogo -NoProfile`, prompts matched per shell) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; Shift+Enter delivers `ESC CR` and Enter `CR` to a raw-mode `cat -v`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; the wheel over a program that tracks the mouse sends one SGR wheel report per two rows scrolled (a large event several, small steps added up, up and down); a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; Shift+Enter in a locked session flashes the lock line, keeps it locked and reaches no program; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not; the title bar (`title-bar.spec.ts`): the window frame (off macOS `navigator.windowControlsOverlay` with the bar's height and no native menu bar after launch, a lone Alt and F10; on macOS the centred traffic lights), the title and the window title following the selection, a CLI rename and closing every session, drag and no-drag regions, the title centred and, at 600 px, cut with an ellipsis between the left part and the window buttons, full screen dropping the traffic lights' gap (macOS), the notice bar below the bar; the page menu (with `MINDAL_TEST_PAGE_MENU=1` on every OS) equal to `pageMenu()` of the installed menu, File → New Session, Go → Next Session, Edit → Copy / Paste on the terminal (the clipboard saved and restored), hover switching, keys, Esc and presses outside closing it with the focus back in the terminal, no key opening it (Alt, F10 and Alt+F reach `cat -v`); the sidebar's drag handle (`sidebar-resize.spec.ts`): 240 px at first launch, `ew-resize` on its border, a 100 px drag widening the sidebar by 100 px with fewer terminal columns and the keyboard still in the terminal, 160 px far left, the terminal area's 300 px far right, a double-click back to 240, a press on the scrolling list's right edge not resizing, the page menu's File list keeping its click over the border, the width kept across a relaunch, a drag going on over the title bar with no mouse report reaching a program tracking the mouse (`cat -v` under SGR any-motion tracking; not on Windows), the sidebar shrinking to 399 px in a 700 px window and back to its chosen 400 px when the window grows; off macOS only (CI, not run locally), the native menu's accelerators with its bar hidden through `webContents.sendInputEvent` (Ctrl+Shift+Q, F11 from a sidebar row, Ctrl+Shift+C/V); closing from the window (`close-confirm.spec.ts`, the native question replaced in main): a running program makes the ×, the shortcut and the context menu ask (Cancel keeps, Close closes), idle shells close at once, a workspace always asks (also with idle shells), the CLI never asks, an agent's close takes an open question away, a hidden window is shown first; the sidebar's context menu (drawn by the page; `MINDAL_TEST_PAGE_MENU=1` for the page menu the tests use too): its items, the outlined row and the unchanged selection, Esc and a press outside closing it with the focus back in the terminal (also when the right-click closed the page menu's open list), Rename… and the keys, Close Session, New Session and Close Workspace; on macOS without `MINDAL_TEST_PAGE_MENU` the page-drawn menu all the same (right-click and Ctrl+click, an item runs; screenshot `context-menu-macos.png`); the session bar (`session-bar.spec.ts`): two sessions fed by `mindal bar report` (a Max `.claude.json` with limits, an API key with a cost) show their own lines and switching sessions switches the line, a shell session has none and keeps the full terminal height, the default line ending at the bar's right content edge (a leading spacer) with the model and its effort (`Opus ◕ high`, its tooltip) and 10-cell meters of the part used, the percentage and the local reset times, meters coloured yellow and red by the part used (the hidden estimate meters beside them), the line gone after the SessionEnd hook; `bar set` items switching at their `from`/`until` with a countdown in minutes and a hex colour; `bar set` spacers: `text, spacer, text` ending at the bar's right content edge (also after a window resize and back), two spacers around a middle text between equally wide texts centring it, a bar of spacers and separators alone drawing no line; the default line from `bar report` at the right edge, and in a 600 px window overflowing with its spacer at 0 px, the plan at the bar's left content edge, cut at the right (`text-overflow: ellipsis`) and back at the right edge when the window grows; graphic meters from `bar set` (as long as a `▰▱` meter of the same width (±1 px), the painted fill in the level colour 42 % of the track (±2 px: antialiased ends at a device pixel ratio of 1) for 0.42, none for 0, at least 2 px for 0.01 (1 px at a device pixel ratio of 1) and less than for 0.08, `▰▱` in `mindalDebug.bar()` and `bar show`) and the default lines with `meter style: graphic` in a window that ends in the middle of a meter (the `…` painted, no meter pixels on its middle row past it), with screenshots `session-bar-graphic-meters` and `session-bar-graphic-narrow`; a `bar.txt` line with `{plan|#ff8800}` and `{5h.reset}` (minutes), switching to the estimate (`0%`, the next clock time) when the 5-hour reset passes while shown, on the sidebar's background, 28px high; `mindal settings set bar.height 40`, `bar.font-size 16`, `bar.color '#ffffff'` changing the open window's bar (the terminal refits above it), a hand-written wrong value in `settings.yaml` showing the message and the fix hiding it, with screenshots; the terminal's look (`terminal-look.spec.ts`): `settings set terminal.font-size 16` giving fewer columns and rows at once, `terminal.font-family` (and `--terminal-font`), `terminal.theme light` (a white page and terminal, an OSC 11 query from bash answered `rgb:ffff/ffff/ffff`), a theme file applied and followed when it changes, a broken one giving `dark` and the message; a `light` theme in `settings.yaml` before the start giving the window's background and the page's `terminalBackground` `#ffffff`, and a change to `dark` moving the window's background and bringing the shown terminal a new snapshot; ⌘/Ctrl `=`, ⇧`=`, `-`, `0` zooming every terminal (one opened later too, not the sidebar, the typed `abc` on the shell's line left as it is) and a new `terminal.font-size` ending the zoom; screenshots `terminal-look-light.png`, `terminal-look-theme-error.png`, `terminal-look-zoomed.png`; the session tree (`session-tree.spec.ts`): children and a grandchild made by `session new` with `MINDAL_SESSION_ID` shown under their parent indented 14 px a level, fold arrows only on parents, folding hiding them with the parent showing a hidden blocked status, the fold kept across a relaunch, closing the parent moving its children up in place, `--top`; ⌘J selecting a session two folds deep and unfolding both parents, next/previous and ⌘N over the visible rows; Left/Right folding, unfolding and walking the tree, a fold moving the selection to the folded session; dragging among siblings only, a parent dragged with its children, with screenshots `session-tree.png`, `session-tree-folded.png`, `session-tree-parent-closed.png`; `mindal session select` (`session-select.spec.ts`): a session two folds deep selected with its parents unfolded (and saved), by name with `--json`, an unknown one exit 3; a hidden window shown unfocused with the keyboard in the selected terminal, a minimized one restored, screenshots `session-select.png`, `session-select-shown.png`; notifications (`notifications.spec.ts`, recorded through `MINDAL_TEST_NOTIFICATIONS=1`): none by default, `notifications.statuses blocked` giving one `default / agent` / `Waiting for you` silent notification per change into blocked (none for a session already blocked or blocked again), none for done, the badge counting the blocked and done sessions, a click showing the hidden window and selecting the session, `notifications.sound true` with `blocked,done` giving a `Done` notification with sound, an empty list clearing the badge, screenshots `notifications-badge.png`, `notifications-clicked.png`; the resume submenu (`claude-resume.spec.ts`, page-drawn menus, a temp `CLAUDE_CONFIG_DIR` with prepared `.jsonl` files and a fake `claude` script first on `PATH` that prints a marker; skipped on Windows where it needs the script): with the listing held back (`MINDAL_TEST_CLAUDE_SESSIONS_GATE`) the menu opens at once with `New` and a disabled `Loading…`, and the rows replace it in the open submenu once the gate file is created, also with the submenu on the left of the menu and the pointer on `Loading…` (same side, still under the pointer); opened by hover (after a wait) and by Right, closed by Left, a diagonal move from the row into it keeping it, its rows and ages; a workspace click opening a new session that runs the command; a session click typing into an idle shell and opening a new session while `sleep` runs; an already open Claude session (id reported by `bar report` with `claudeEnv()`) switched to with nothing typed; a long title cut and a custom title preferred; a long list ten rows high scrolling by wheel and keys; without history the submenu holds only `New`, and clicking it opens a session running the fake `claude`; screenshots `claude-loading.png`, `claude-loading-rows.png`, `claude-loading-left.png`, `claude-resume-submenu.png`, `claude-resume-submenu-scroll.png` and `claude-new-only.png`); restore (`restore.spec.ts`, a fake `claude` and `worker` on `PATH`, a prepared conversation file, skipped on Windows): `claude --model opus "task"` coming back as `claude --model opus --resume <id>` after quit and relaunch and again after a second relaunch with no report in between, after a `SIGKILL` of the app, nothing after the user exited claude, for an unlisted program or with restore off (also after turning it on), a listed `worker` line typed as it was; screenshot `restore-claude-resumed.png`; splits (`split.spec.ts`): `session new --split-of` on the selected session shows a second pane at its right with the selection and the keyboard unchanged, on a session not shown changes nothing; each pane with its own terminal, bar and sidebar status; typing reaching the focused pane only; a click in the other pane's terminal selecting it; selecting a pane in the sidebar showing its whole split; a file dropped on the unfocused pane typed into its session; a divider drag changing the two panes' widths and column counts (the third pane unchanged, the keyboard staying), the widths in `workspace list --json` and after a relaunch; a closed middle pane's width going to the others in proportion; `session unsplit` of the selected session showing it alone with the rest still a split, of an unselected pane dropping it from the shown split; `blocked` on an unfocused pane kept until a click focuses it; screenshots `split-two-panes.png`, `split-drop.png`, `split-dragged.png`, `split-pane-closed.png`, `split-unsplit-selected.png`, `split-unsplit-other.png`, `split-blocked-unfocused.png`; ⌘\ / Ctrl+Shift+5 opening a focused pane in the session's current folder (after a `cd`), right of it in the split and the sidebar, and the pane keys moving the focus with wrapping; Alt+Right reaching `cat -v` without a split (off macOS moving the pane focus with one, on macOS still the program's; not on Windows); the page-drawn context menu's Split Session and Move Out of Split (selected: shown alone, the rest still a split; unselected: dropped from the shown split); screenshots `split-shortcut.png`, `split-move-out.png`; an agent's `--split-of` (`MINDAL_SESSION_ID` set) landing at the sidebar place and depth of ⌘\ on the same session: on a top-level session after its block, top-level, the user's and without a lock line, shown beside it at once; on a child after the child's block (after a grandchild), under its parent, owned by the parent with the lock line, where ⌘\ gives the user's unlocked session; screenshot `split-agent-placement.png`; the sidebar's split marks (two splits in one workspace numbered 1 and 2, a child pane indented under its parent's fold arrow, a session in no split unmarked but keeping the mark's width so the badges line up, the marks beside blocked/done badges), the shown split's rows highlighted and following the selection to the other split, the focused pane outlined and a session shown alone not; screenshots `split-marks.png`, `split-marks-second.png`; the settings window (`settings-window.spec.ts`): Cmd/Ctrl+, in the main window and Settings… (clicked from main by id) open one window and bring it forward (a minimized one restored), the key in the settings window changes nothing, closed it is gone, Cmd+W closes it on macOS (no session closed); a menu command from it brings the hidden main window forward; font size 16 and theme light set in the window change the main window's terminal and `settings.yaml` holds them with every default comment; `mindal settings set bar.height 30` shows 30; a wrong `bar.color` and `bar.font-size` in the file show their errors under their fields, choosing a colour and Enter on the default shown fix them; `bar.height 99` typed is refused with its reason, the file left; text pasted (the paste role from main on macOS, Ctrl+V off it) lands in the field, not the terminal; a value refused because the file did not parse recovers once it is fixed; "Open settings.yaml" with `shell.openPath` / `shell.showItemInFolder` replaced in main (opened, and the failure shown with the file shown in its folder); screenshots `settings-window-*.png` |
+| E2E | Playwright `_electron` (`MINDAL_DATA_DIR` temp, `CODEX_HOME` = `<dataDir>/codex` for the app and the test's CLI runs, `HOME` = `<dataDir>/home` with `SHELL=/bin/bash`, `MINDAL_TEST_SHELL` = a clean bash; on Windows `USERPROFILE` = the temp home too and `pwsh -NoLogo -NoProfile`, prompts matched per shell) | `tests/e2e/` | the app launches with a temp data folder; first launch with the default workspace and its shell selected, typing `echo hi`; Shift+Enter delivers `ESC CR` and Enter `CR` to a raw-mode `cat -v`; heavy output reaches the window complete and in order; a session created by the CLI from inside a session appears in the sidebar; rename and close of sessions and workspaces; new session and new workspace (stubbed folder picker); a second launch on the same data folder exits; the wheel over a program that tracks the mouse sends one SGR wheel report per two rows scrolled (a large event several, small steps added up, up and down); a locked agent session shows the lock line below its terminal (not over it), drops a letter, Enter unlocks it without being sent, then typing works; Shift+Enter in a locked session flashes the lock line, keeps it locked and reaches no program; status indicators and the reset on opening; the jump, next/previous, number, new and close shortcuts; renaming from the focused sidebar; closing the window keeps the app and its sessions running (the CLI answers, the session runs commands) and the dock / a second launch shows it again; the quit question (the native dialog replaced in main) with Cancel and Quit, as a sheet on the shown window and an app dialog with the window closed, a second quit ignored while it is open; a `SIGTERM` quits without the question and saves; closing a full-screen window (macOS) leaves full screen and hides it; quit and relaunch restores workspaces, sessions, output, the separator, a working new shell, an exec session exited by the restart and a kept lock; a crashed renderer reloads with the same running sessions and their output (driven from main: Playwright's page stays crashed); a corrupted state starts with the default workspace and the dismissable notice; a reloaded window shows its sessions' output again and new output after it; a file dropped on the terminal types its quoted path (a file input gives a disk-backed `File`), and a navigation the page starts is cancelled (the app page and its output stay); a Claude Code hook command (`status set --hook`) run inside an app session sets that session's status; a shown session gets exactly one reply per terminal query, locked or not; the title bar (`title-bar.spec.ts`): the window frame (off macOS `navigator.windowControlsOverlay` with the bar's height and no native menu bar after launch, a lone Alt and F10; on macOS the centred traffic lights), the title and the window title following the selection, a CLI rename and closing every session, drag and no-drag regions, the title centred and, at 600 px, cut with an ellipsis between the left part and the window buttons, full screen dropping the traffic lights' gap (macOS), the notice bar below the bar; the page menu (with `MINDAL_TEST_PAGE_MENU=1` on every OS) equal to `pageMenu()` of the installed menu, File → New Session, Go → Next Session, Edit → Copy / Paste on the terminal (the clipboard saved and restored), hover switching, keys, Esc and presses outside closing it with the focus back in the terminal, no key opening it (Alt, F10 and Alt+F reach `cat -v`); the sidebar's drag handle (`sidebar-resize.spec.ts`): 240 px at first launch, `ew-resize` on its border, a 100 px drag widening the sidebar by 100 px with fewer terminal columns and the keyboard still in the terminal, 160 px far left, the terminal area's 300 px far right, a double-click back to 240, a press on the scrolling list's right edge not resizing, the page menu's File list keeping its click over the border, the width kept across a relaunch, a drag going on over the title bar with no mouse report reaching a program tracking the mouse (`cat -v` under SGR any-motion tracking; not on Windows), the sidebar shrinking to 399 px in a 700 px window and back to its chosen 400 px when the window grows; off macOS only (CI, not run locally), the native menu's accelerators with its bar hidden through `webContents.sendInputEvent` (Ctrl+Shift+Q, F11 from a sidebar row, Ctrl+Shift+C/V); closing from the window (`close-confirm.spec.ts`, the native question replaced in main): a running program makes the ×, the shortcut and the context menu ask (Cancel keeps, Close closes), idle shells close at once, a workspace always asks (also with idle shells), the CLI never asks, an agent's close takes an open question away, a hidden window is shown first; the window's reopen (`reopen.spec.ts`): a session closed by the shortcut back by ⌘⇧T / Ctrl+Alt+Shift+T at its row, selected, with its history, the `── reopened ·` separator and a new prompt; `Close All` on a three-level tree, then one reopen, brings the three back in their tree; close → reopen twice of one session; the File menu item (page menu); an agent's close in between neither comes back on the shortcut nor changes what does; the sidebar's context menu (drawn by the page; `MINDAL_TEST_PAGE_MENU=1` for the page menu the tests use too): its items, the outlined row and the unchanged selection, Esc and a press outside closing it with the focus back in the terminal (also when the right-click closed the page menu's open list), Rename… and the keys, Close Session, New Session and Close Workspace; on macOS without `MINDAL_TEST_PAGE_MENU` the page-drawn menu all the same (right-click and Ctrl+click, an item runs; screenshot `context-menu-macos.png`); the session bar (`session-bar.spec.ts`): two sessions fed by `mindal bar report` (a Max `.claude.json` with limits, an API key with a cost) show their own lines and switching sessions switches the line, a shell session has none and keeps the full terminal height, the default line ending at the bar's right content edge (a leading spacer) with the model and its effort (`Opus ◕ high`, its tooltip) and 10-cell meters of the part used, the percentage and the local reset times, meters coloured yellow and red by the part used (the hidden estimate meters beside them), the line gone after the SessionEnd hook; `bar set` items switching at their `from`/`until` with a countdown in minutes and a hex colour; `bar set` spacers: `text, spacer, text` ending at the bar's right content edge (also after a window resize and back), two spacers around a middle text between equally wide texts centring it, a bar of spacers and separators alone drawing no line; the default line from `bar report` at the right edge, and in a 600 px window overflowing with its spacer at 0 px, the plan at the bar's left content edge, cut at the right (`text-overflow: ellipsis`) and back at the right edge when the window grows; graphic meters from `bar set` (as long as a `▰▱` meter of the same width (±1 px), the painted fill in the level colour 42 % of the track (±2 px: antialiased ends at a device pixel ratio of 1) for 0.42, none for 0, at least 2 px for 0.01 (1 px at a device pixel ratio of 1) and less than for 0.08, `▰▱` in `mindalDebug.bar()` and `bar show`) and the default lines with `meter style: graphic` in a window that ends in the middle of a meter (the `…` painted, no meter pixels on its middle row past it), with screenshots `session-bar-graphic-meters` and `session-bar-graphic-narrow`; a `bar.txt` line with `{plan|#ff8800}` and `{5h.reset}` (minutes), switching to the estimate (`0%`, the next clock time) when the 5-hour reset passes while shown, on the sidebar's background, 28px high; `mindal settings set bar.height 40`, `bar.font-size 16`, `bar.color '#ffffff'` changing the open window's bar (the terminal refits above it), a hand-written wrong value in `settings.yaml` showing the message and the fix hiding it, with screenshots; the terminal's look (`terminal-look.spec.ts`): `settings set terminal.font-size 16` giving fewer columns and rows at once, `terminal.font-family` (and `--terminal-font`), `terminal.theme light` (a white page and terminal, an OSC 11 query from bash answered `rgb:ffff/ffff/ffff`), a theme file applied and followed when it changes, a broken one giving `dark` and the message; a `light` theme in `settings.yaml` before the start giving the window's background and the page's `terminalBackground` `#ffffff`, and a change to `dark` moving the window's background and bringing the shown terminal a new snapshot; ⌘/Ctrl `=`, ⇧`=`, `-`, `0` zooming every terminal (one opened later too, not the sidebar, the typed `abc` on the shell's line left as it is) and a new `terminal.font-size` ending the zoom; screenshots `terminal-look-light.png`, `terminal-look-theme-error.png`, `terminal-look-zoomed.png`; the activity line (`activity-line.spec.ts`): the status message as a dim line under the name (screenshot `activity-line.png`), a long message on one line with an ellipsis and the row no taller, a shell-set title hidden while the message shows and back after a `status set` without `--msg`, no line for `idle --msg`, opening a `done` session clearing it, opening a `blocked` one hiding it until a `working --hook` report (under `claudeEnv()`) brings it back, a folded parent never showing a hidden child's message; the session tree (`session-tree.spec.ts`): children and a grandchild made by `session new` with `MINDAL_SESSION_ID` shown under their parent indented 14 px a level, fold arrows only on parents, folding hiding them with the parent showing a hidden blocked status, the fold kept across a relaunch, closing the parent moving its children up in place, `--top`; ⌘J selecting a session two folds deep and unfolding both parents, next/previous and ⌘N over the visible rows; Left/Right folding, unfolding and walking the tree, a fold moving the selection to the folded session; dragging among siblings only, a parent dragged with its children, with screenshots `session-tree.png`, `session-tree-folded.png`, `session-tree-parent-closed.png`; `mindal session select` (`session-select.spec.ts`): a session two folds deep selected with its parents unfolded (and saved), by name with `--json`, an unknown one exit 3; a hidden window shown unfocused with the keyboard in the selected terminal, a minimized one restored, screenshots `session-select.png`, `session-select-shown.png`; notifications (`notifications.spec.ts`, recorded through `MINDAL_TEST_NOTIFICATIONS=1`): none by default, `notifications.statuses blocked` giving one `default / agent` / `Waiting for you` silent notification per change into blocked (none for a session already blocked or blocked again), none for done, the badge counting the blocked and done sessions, a click showing the hidden window and selecting the session, `notifications.sound true` with `blocked,done` giving a `Done` notification with sound, an empty list clearing the badge, screenshots `notifications-badge.png`, `notifications-clicked.png`; Codex statuses (`codex-status.spec.ts`, a temp `CODEX_HOME`, `notifications.statuses: [blocked, done]` in `settings.yaml` before the launch, skipped on Windows): `mindal setup codex` through the app's shim, and a fake `codex` script in an unselected session running the written PermissionRequest and Stop commands as Codex does (`/bin/sh -c` as its child, the hook JSON on stdin) giving `blocked`, then `done` in the sidebar, a `Waiting for you` and a `Done` notification, the hooks silent with exit 0; screenshot `codex-status.png`; the resume submenu (`claude-resume.spec.ts`, page-drawn menus, a temp `CLAUDE_CONFIG_DIR` with prepared `.jsonl` files and a fake `claude` script first on `PATH` that prints a marker; skipped on Windows where it needs the script): with the listing held back (`MINDAL_TEST_CLAUDE_SESSIONS_GATE`) the menu opens at once with `New` and a disabled `Loading…`, and the rows replace it in the open submenu once the gate file is created, also with the submenu on the left of the menu and the pointer on `Loading…` (same side, still under the pointer); opened by hover (after a wait) and by Right, closed by Left, a diagonal move from the row into it keeping it, its rows and ages; a workspace click opening a new session that runs the command; a session click typing into an idle shell and opening a new session while `sleep` runs; an already open Claude session (id reported by `bar report` with `claudeEnv()`) switched to with nothing typed; a long title cut and a custom title preferred; a long list ten rows high scrolling by wheel and keys; without history the submenu holds only `New`, and clicking it opens a session running the fake `claude`; screenshots `claude-loading.png`, `claude-loading-rows.png`, `claude-loading-left.png`, `claude-resume-submenu.png`, `claude-resume-submenu-scroll.png` and `claude-new-only.png`); restore (`restore.spec.ts`, a fake `claude` and `worker` on `PATH`, a prepared conversation file, skipped on Windows): `claude --model opus "task"` coming back as `claude --model opus --resume <id>` after quit and relaunch and again after a second relaunch with no report in between, after a `SIGKILL` of the app, nothing after the user exited claude, for an unlisted program or with restore off (also after turning it on), a listed `worker` line typed as it was; screenshot `restore-claude-resumed.png`; splits (`split.spec.ts`): `session new --split-of` on the selected session shows a second pane at its right with the selection and the keyboard unchanged, on a session not shown changes nothing; each pane with its own terminal, bar and sidebar status; typing reaching the focused pane only; a click in the other pane's terminal selecting it; selecting a pane in the sidebar showing its whole split; a file dropped on the unfocused pane typed into its session; a divider drag changing the two panes' widths and column counts (the third pane unchanged, the keyboard staying), the widths in `workspace list --json` and after a relaunch; a closed middle pane's width going to the others in proportion; `session unsplit` of the selected session showing it alone with the rest still a split, of an unselected pane dropping it from the shown split; `blocked` on an unfocused pane kept until a click focuses it; screenshots `split-two-panes.png`, `split-drop.png`, `split-dragged.png`, `split-pane-closed.png`, `split-unsplit-selected.png`, `split-unsplit-other.png`, `split-blocked-unfocused.png`; ⌘\ / Ctrl+Shift+5 opening a focused pane in the session's current folder (after a `cd`), right of it in the split and the sidebar, and the pane keys moving the focus with wrapping; Alt+Right reaching `cat -v` without a split (off macOS moving the pane focus with one, on macOS still the program's; not on Windows); the page-drawn context menu's Split Session and Move Out of Split (selected: shown alone, the rest still a split; unselected: dropped from the shown split); screenshots `split-shortcut.png`, `split-move-out.png`; the context menu's Split With (the other sessions in sidebar order; A → B giving `[A, B]` with equal widths, A selected and focused, the rows' order unchanged and both marked as one split; B no longer listed on A; a lone session → a session in a split joining that split right after it, typing reaching it; with every session in the row's split the submenu row disabled), screenshots `split-with-menu.png`, `split-with-joined.png`, `split-with-lone-joins.png`; `session join` from the CLI (two sessions not shown: marked in the sidebar, view, selection and focus unchanged; into the selected session's split: the pane shown at once, selection and focus kept; a session leaving its split, which ends), kept after a relaunch, screenshots `split-join-cli.png`, `split-join-relaunch.png`; an agent's `--split-of` (`MINDAL_SESSION_ID` set) landing at the sidebar place and depth of ⌘\ on the same session: on a top-level session after its block, top-level, the user's and without a lock line, shown beside it at once; on a child after the child's block (after a grandchild), under its parent, owned by the parent with the lock line, where ⌘\ gives the user's unlocked session; screenshot `split-agent-placement.png`; the sidebar's split marks (two splits in one workspace numbered 1 and 2, a child pane indented under its parent's fold arrow, a session in no split unmarked but keeping the mark's width so the badges line up, the marks beside blocked/done badges), the shown split's rows highlighted and following the selection to the other split, the focused pane outlined and a session shown alone not; screenshots `split-marks.png`, `split-marks-second.png`; the settings window (`settings-window.spec.ts`): Cmd/Ctrl+, in the main window and Settings… (clicked from main by id) open one window and bring it forward (a minimized one restored), the key in the settings window changes nothing, closed it is gone, Cmd+W closes it on macOS (no session closed); a menu command from it brings the hidden main window forward; font size 16 and theme light set in the window change the main window's terminal and `settings.yaml` holds them with every default comment; `mindal settings set bar.height 30` shows 30; a wrong `bar.color` and `bar.font-size` in the file show their errors under their fields, choosing a colour and Enter on the default shown fix them; `bar.height 99` typed is refused with its reason, the file left; text pasted (the paste role from main on macOS, Ctrl+V off it) lands in the field, not the terminal; a value refused because the file did not parse recovers once it is fixed; "Open settings.yaml" with `shell.openPath` / `shell.showItemInFolder` replaced in main (opened, and the failure shown with the file shown in its folder); screenshots `settings-window-*.png`; choosing the shell (`shell-choice.spec.ts`): `settings set terminal.shell <zsh>` through the app's shim (waited for in main's settings), then a session from New Session running zsh with its prompt and its folder after `cd`, Split Session opening there in zsh, the session started before still in bash, screenshots `shell-choice-zsh.png`, `shell-choice-split.png`; on Windows only (CI, not run locally) `terminal.shell: cmd` giving a cmd.exe session that runs a command and a `--shell git-bash` session (skipped without Git Bash) following `cd` as a Windows path and running `mindal session list` typed in it; the viewer (`viewer.spec.ts`): a markdown file by a relative path in the theme's colours with its table, code block and picture, the terminal's size unchanged, screenshot `viewer-markdown.png`; an HTML page with its CSS, picture and web font, a file outside its folder (`../`, `..%2F`) not loaded, its links (`details.html`, a `.txt` file, an outside page), screenshot `viewer-html.png`; isolation probes in the frame (`window.mindal`, `require`, `parent.document`) and inline scripts only with `--js`, a `--js` module script `fetch`ing a JSON file; a URL page from a local server with its same-origin module script, screenshot `viewer-url.png`; a split with a viewer over one pane (the other takes typed text), screenshot `viewer-split.png`; Close, `view close`, a second open replacing it, a closed session taking it along, a reloaded window showing it again; the keyboard (the frame focused where the terminal would be, Tab through a page and typing reaching nothing, Close Session and Next Session sent from main while the frame has the focus, sidebar arrow keys past it, the terminal focused and typed into after Close); web links, a `target="_blank"` link and Open in Browser recorded through a replaced `shell.openExternal`, a local `target="_blank"` link opening in the viewer, a page's own navigation or popup opening nothing (also while typing in another pane and right after a click in the other pane's terminal, the sidebar or, for a navigation, another viewer's page), one click on a web link right after the other pane's terminal opening it, screenshot `viewer-html-strip.png`; in a split of two viewers a click from one page straight into the other selecting that pane, and Close Session from there closing that viewer; a new terminal theme redrawing a linked markdown page where it is, no revision bump; a rewrite and a rename over the file updating it, after a link a change and a click on the strip's name bringing the opened file back; Mindal's error panel for a URL nothing listens on and one refusing to be framed, screenshot `viewer-url-failed.png`; copy of the page's selection; the scroll position kept over a file change (markdown, HTML renamed over, with and without `--js`), screenshot `viewer-scroll-kept.png` |
 | Packaged | Playwright `_electron` with the packaged executable (`npm run test:packaged`, after `npm run dist`; the release workflow on every OS) | `tests/packaged/` | the packaged app's name is `mindal` and `isPackaged`; its window shows the default session; the `mindal` shim (`mindal.cmd` on Windows) lists it, types `echo mindal-smoke` and presses Enter; `session read` and the window show the output line; `mindal settings --json` reads the `settings.yaml` the app created (the `yaml` package loads) |
 | Perf | Playwright `_electron` (`npm run perf`, `tests/perf/playwright.config.ts`) | `tests/perf/` | the app with 20 sessions (the default shell plus 19 created through the CLI), 10 printing heavy output and one of them shown in the window: main's event-loop delay (`monitorEventLoopDelay`, minus its 1 ms interval), RSS, CPU and the app's total memory, idle and under load, printed as a table and written to `test-results/perf/`; the table's formatting is unit-tested (`report.ts`) |
 

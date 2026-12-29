@@ -167,3 +167,4 @@ settings page ──invoke('app.setSetting', {key, value})──▶ WindowBridge
 - Enter confirming the default shown counts as done only once the write succeeds. Why: a refused fix must be retried with Enter.
 - The E2E tests follow a hand-written `settings.yaml` through the watcher's `settings.changed` and poll for it. Why: window focus re-reads the Model, which only the watcher updates.
 - Not done: the acceptance criterion "E2E tests cover the above with screenshots on every OS; typecheck, unit, integration and E2E pass" is met on macOS only (typecheck, 1302 unit and integration tests, 111 E2E with the settings-window screenshots pass); Ubuntu and Windows have not run. Why: they run in CI, which needs the branch pushed, and pushing is the owner's decision.
+- `terminal.shell` is a text field "Shell" in the Terminal group. Why: every setting has exactly one field, and the value may be a path or a command line, which a list of choices cannot hold.

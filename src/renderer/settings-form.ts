@@ -48,6 +48,7 @@ export const SETTINGS_FORM: readonly FormGroup[] = [
       field('terminal.font-family', 'text', 'Font family', 'The terminal fonts, the first one installed is used (a CSS font-family list).'),
       field('terminal.font-size', 'number', 'Font size', 'The terminal text size. Zoom In and Zoom Out change it until it is set again.', 'spec'),
       field('terminal.theme', 'theme', 'Theme', 'The terminal colours: dark, light or a theme file themes/<name>.json in the data folder.'),
+      field('terminal.shell', 'text', 'Shell', "The shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line."),
     ],
   },
   {

@@ -69,6 +69,9 @@ afterEach(async () => {
 const RESTORE_ON = 'restore:\n  enabled: true\n';
 
 /** A core over a temp data folder with `settings` (default: restore on) and its one session's fake PTY. */
+/** The folder the core keeps for a shell's `/w…`: on Windows it is a Git Bash path, drive W. */
+const folder = (path: string): string => (process.platform === 'win32' ? `W:${path.slice(2) || '/'}` : path);
+
 async function setup(settings: string = RESTORE_ON, shell = '/bin/sh'): Promise<{ core: Core; dataDir: string; pty: FakePty; id: SessionId }> {
   const root = mkdtempSync(join(tmpdir(), 'mindal-restore-'));
   roots.push(root);
@@ -119,8 +122,8 @@ describe('the restore line in the core', () => {
   it('keeps a listed line with its folder while it runs, saved in state.json; its end clears it', async () => {
     const { core, dataDir, pty, id } = await setup();
     pty.run('claude --model opus "fix; it"', '/w/p');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus "fix; it"', cwd: '/w/p' }));
-    await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus "fix; it"', cwd: '/w/p' } }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus "fix; it"', cwd: folder('/w/p') }));
+    await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus "fix; it"', cwd: folder('/w/p') } }));
     // The status line reports the Claude session id: saved too.
     await core.dispatch('session.setBar', { session: id, items: [], claudeSession: ID1 });
     await vi.waitFor(() => expect(savedFields(dataDir, id).claudeSession).toBe(ID1));
@@ -132,12 +135,12 @@ describe('the restore line in the core', () => {
   it("only the shell's own end (D with the nonce) clears the line: marks a program prints do not", async () => {
     const { core, pty, id } = await setup();
     pty.run('claude', '/w');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: '/w' }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: folder('/w') }));
     // Passed through by the program (ssh, tmux, cat of a log): a D, a D with another nonce, an A,
     // then a C without a line of the session's nonce.
     pty.output(`\x1b]133;D;0\x07\x1b]133;D;0;guess\x07\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;A\x07${pty.lineMark('ls', 'guess')}\x1b]133;C\x07`);
     await core.host.get(id)!.flush();
-    expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: '/w' });
+    expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude', cwd: folder('/w') });
     // The shell's own end, also after a program's mark ended the command earlier.
     pty.output(`\x1b]133;D;0;${pty.nonce}\x07`);
     await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toBeNull());
@@ -267,7 +270,7 @@ describe('the restore line in the core', () => {
     await core.host.get(id)?.flush();
     await stopped;
     cores.splice(cores.indexOf(core), 1);
-    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude', cwd: '/w' } });
+    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude', cwd: folder('/w') } });
   });
 
   it('follows restore.commands', async () => {
@@ -277,7 +280,7 @@ describe('the restore line in the core', () => {
     expect(core.model.restoreLineOf(id)).toBeNull();
     pty.end();
     pty.run('cc --model opus', '/w');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'cc --model opus', cwd: '/w' }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'cc --model opus', cwd: folder('/w') }));
     // An alias line is no claude line: the Claude session id is not touched.
     expect(core.model.claudeSessionOf(id)).toBeNull();
   });
@@ -297,7 +300,7 @@ describe('the restore line in the core', () => {
     expect(core.model.restoreLineOf(id)).toBeNull();
     pty.end();
     pty.run('claude --model opus', '/w');
-    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: '/w' }));
+    await vi.waitFor(() => expect(core.model.restoreLineOf(id)).toEqual({ line: 'claude --model opus', cwd: folder('/w') }));
   });
 
   it('splits a PowerShell session\'s lines with PowerShell\'s quoting', async () => {
@@ -316,7 +319,7 @@ describe('the restore line in the core', () => {
     await core.dispatch('session.setBar', { session: id, items: [], claudeSession: ID1 });
     await core.shutdown();
     cores.splice(cores.indexOf(core), 1);
-    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus', cwd: '/w/p' }, claudeSession: ID1 });
+    expect(savedFields(dataDir, id)).toEqual({ restoreLine: { line: 'claude --model opus', cwd: folder('/w/p') }, claudeSession: ID1 });
   });
 
   it('an exited session keeps neither', async () => {
@@ -330,5 +333,78 @@ describe('the restore line in the core', () => {
     pty.exit(0);
     await vi.waitFor(() => expect(core.model.getSession(id)?.state).toBe('exited'));
     await vi.waitFor(() => expect(savedFields(dataDir, id)).toEqual({}));
+  });
+});
+
+describe('the kept status message in the core', () => {
+  it("the shell's own end of the line drops it: a claude killed without its idle hook leaves no message", async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+    await core.dispatch('session.markSeen', { session: id });
+    // A D a program prints (no nonce) is no end of the line: the message stays kept.
+    pty.output('\x1b]133;D;0\x07');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+    await core.dispatch('session.markSeen', { session: id });
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', keepMsg: true });
+    await core.dispatch('session.markSeen', { session: id });
+    // claude is killed: the shell ends the line, no hook runs.
+    pty.end(137);
+    await core.host.get(id)!.flush();
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBeNull();
+  });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('a job-control stop keeps it: Ctrl+Z, then fg brings the same claude back', async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+    await core.dispatch('session.markSeen', { session: id });
+    // Ctrl+Z: the shell ends the line with 128 + SIGTSTP, the program is still alive.
+    pty.end([...JOB_STOP_EXIT_CODES][0]);
+    await core.host.get(id)!.flush();
+    pty.run('fg', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+  });
+
+  it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('jobs, bg and fg for no such job keep it while the stopped claude lives; its end drops it', async () => {
+    const { core, pty, id } = await setup();
+    const hook = async (state: string) =>
+      ((await core.dispatch('session.setStatus', { session: id, state, keepMsg: true })) as { status: { msg: string | null } }).status.msg;
+    const keepAside = async (): Promise<void> => {
+      await core.dispatch('session.setStatus', { session: id, state: 'blocked', msg: 'm' });
+      await core.dispatch('session.markSeen', { session: id });
+    };
+    pty.run('claude', '/w');
+    await core.host.get(id)!.flush();
+    await keepAside();
+    pty.end([...JOB_STOP_EXIT_CODES][0]);
+    await core.host.get(id)!.flush();
+    for (const line of ['jobs', 'bg']) {
+      pty.run(line, '/w');
+      pty.end();
+      await core.host.get(id)!.flush();
+    }
+    // The shell's "no such job" (1): the stopped claude is still alive.
+    pty.run('fg %9', '/w');
+    pty.end(1);
+    await core.host.get(id)!.flush();
+    pty.run('fg', '/w');
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBe('m');
+    // The resumed claude ends: the message goes.
+    await keepAside();
+    pty.end(0);
+    await core.host.get(id)!.flush();
+    expect(await hook('working')).toBeNull();
   });
 });

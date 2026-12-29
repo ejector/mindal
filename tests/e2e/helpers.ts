@@ -5,12 +5,23 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import type { Viewer } from '../../src/core/types';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
 export const repoRoot = join(__dirname, '..', '..');
 export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
 export const windows = process.platform === 'win32';
+export const mac = process.platform === 'darwin';
+
+/** New Session and Split Session as Playwright presses them. */
+export const NEW_SESSION_KEY = mac ? 'Meta+T' : 'Control+Shift+T';
+export const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
+
+/** Presses an app shortcut: `macKeys` on macOS, `otherKeys` on Windows and Linux. */
+export async function pressShortcut(window: Page, macKeys: string, otherKeys: string): Promise<void> {
+  await window.keyboard.press(mac ? macKeys : otherKeys);
+}
 
 /** PowerShell 7's `pwsh.exe` on PATH (Windows). */
 function findPwsh(): string {
@@ -80,6 +91,8 @@ export function isolatedEnv(dataDir: string, extra: Record<string, string> = {})
   env.MINDAL_DATA_DIR = dataDir;
   // The sidebar's context menu reads Claude's session folder: never the real one.
   env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');
+  // `mindal setup codex` writes Codex's hooks there: never the real `~/.codex`.
+  env.CODEX_HOME = join(dataDir, 'codex');
   env.MINDAL_TEST_AUTO_CONFIRM = '1';
   // Notifications are recorded in main, never shown (`globalThis.mindalTestNotifications`).
   env.MINDAL_TEST_NOTIFICATIONS = '1';
@@ -153,14 +166,17 @@ export interface CliResult {
  * it runs what `mindal.cmd` runs (Electron as Node with the bundled CLI and the data folder):
  * Node starts a `.cmd` only through cmd.exe, whose quoting would change the arguments. Sessions
  * there run `mindal.cmd` itself. `input` is its stdin (empty when not given), e.g. the status line
- * JSON for `bar report`.
+ * JSON for `bar report`. `CODEX_HOME` is `<dataDir>/codex`, as in the app (`isolatedEnv()`).
+ * `cwd` is the folder it runs in (a relative path argument is resolved against it).
  */
-export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<CliResult> {
+export function mindal(dataDir: string, args: string[], env: Record<string, string> = {}, input?: string, cwd?: string): Promise<CliResult> {
   const [file, fileArgs, shimEnv]: [string, string[], Record<string, string>] = windows
     ? [require('electron') as unknown as string, [join(repoRoot, 'out', 'cli', 'mindal.js'), ...args], { ELECTRON_RUN_AS_NODE: '1', MINDAL_DATA_DIR: dataDir }]
     : [join(dataDir, 'bin', 'mindal'), args, {}];
+  // `sanitizedEnv()` drops CODEX_HOME: `setup codex` would write the real ~/.codex without it.
+  const codexHome = { CODEX_HOME: join(dataDir, 'codex') };
   return new Promise((resolve) => {
-    const child = execFile(file, fileArgs, { env: { ...sanitizedEnv(), ...shimEnv, ...env } }, (error, stdout, stderr) => {
+    const child = execFile(file, fileArgs, { cwd, env: { ...sanitizedEnv(), ...codexHome, ...shimEnv, ...env } }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -190,6 +206,37 @@ interface MindalDebug {
   paneWidths(): number[];
   /** The font, text size and background colour of the session's terminal (null when the window has not opened it). */
   look(session: string): TerminalLook | null;
+  /** The session's viewer as the window shows it, null without one (or when the window has not opened the session). */
+  viewer(session: string): ViewerDebug | null;
+  /** The session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
+  knownViewer(session: string): Viewer | null;
+}
+
+/** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`, its error panel and focus. */
+export interface ViewerDebug {
+  shown: boolean;
+  label: string;
+  src: string | null;
+  sandbox: string;
+  /** The error panel's text while it is shown (the page could not be loaded), else null. */
+  failure: string | null;
+  /** Whether the keyboard focus is in the viewer (its frame or its strip). */
+  focused: boolean;
+}
+
+/** The session's viewer as the window shows it (null without one, or when the window has not opened the session). */
+export function viewerState(window: Page, session: string): Promise<ViewerDebug | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.viewer(id), session);
+}
+
+/** The session's viewer as the window's state knows it, shown or not (null without one). */
+export function knownViewer(window: Page, session: string): Promise<Viewer | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.knownViewer(id), session);
+}
+
+/** The frame of a session's viewer, for locators inside the page. */
+export function viewerFrame(window: Page, session: string) {
+  return window.frameLocator(`.pane[data-session="${session}"] .viewer-frame`);
 }
 
 export interface TerminalLook {
@@ -217,13 +264,14 @@ export async function terminalText(window: Page, session: string): Promise<strin
   return lines === null ? '' : lines.join('\n');
 }
 
+/** The columns and rows of the session's terminal in the window (null when the window has not opened it). */
+export function terminalSize(window: Page, session: string): Promise<{ cols: number; rows: number } | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.terminalSize(id), session);
+}
+
 /** The rows of the session's terminal in the window (0 when the window has not opened it). */
 export async function terminalRows(window: Page, session: string): Promise<number> {
-  const size = await window.evaluate(
-    (id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.terminalSize(id),
-    session,
-  );
-  return size?.rows ?? 0;
+  return (await terminalSize(window, session))?.rows ?? 0;
 }
 
 /** A session's bar text as the window shows it, by default the selected session's ('' when hidden). */
