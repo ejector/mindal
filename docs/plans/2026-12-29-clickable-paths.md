@@ -88,8 +88,8 @@ A developer who works with coding agents (mostly Claude Code) in Mindal's termin
 ### Not changed
 The CLI's commands, `mindal-view:` serving, scopes, frame rules and focus rules.
 
-### Likely conflicts with PR #44 (`viewer-keyboard`)
-The PR is in `main` (848a75a) but not in this branch, which starts before it (e304f12). It edits `src/renderer/terminal-view.ts` (`holdViewerKeyboard`), `src/renderer/main.ts` (the terminal area's options, `onWindowState`), `src/renderer/viewer-view.ts` (`KeyboardHold`), `src/main/bridge.ts` (`app.windowState`), `src/preload/messages.ts`, `tests/unit/bridge.test.ts`, `tests/e2e/viewer.spec.ts`, `AGENTS.md` and `ARCHITECTURE.md`. This work adds lines near those in `terminal-view.ts`, `main.ts`, `bridge.ts` and the two documents: at most small textual conflicts, no shared logic. A viewer opened by a click takes the keyboard from the terminal as any viewer does, so it gets that PR's fix once both are together.
+### The viewer's keyboard focus (PR #44)
+The PR is part of `main` (848a75a), on which this branch is based. A viewer opened by a click takes the keyboard from the terminal as any viewer does, so `KeyboardHold` covers it; nothing here changes the focus rules.
 
 ### Unverified
 Only macOS is tried. On Linux and Windows these stay unverified until CI or a person runs them: Ctrl+click, showing a file in Explorer or the Linux file manager, links in ConPTY's wrapped rows, and Git Bash, WSL, Cygwin and network paths (unit tests with an injected platform only).
@@ -141,7 +141,7 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Links are looked up on hover with or without the modifier, with main's answers kept and refreshed in the background. Why: like VS Code; the underline then follows the modifier at once and does not blink under busy output.
 - On Windows a network path in any spelling is looked up only when the workspace's folder is on the same server; the session's current folder is held to the same rule. Why: looking it up sends the user's credentials to a server that printed text (also OSC 7) can name.
 - Git Bash's, WSL's and Cygwin's drive paths are mapped as OSC 7 folders are; other Linux paths of WSL are no links. Why: the distribution's name is not known, and the current-folder rule already ignores them.
-- PR #44 is in local `main` (848a75a) and not merged here. Why: the task allows no merges.
+- The branch is rebased on `main` with PR #44 (848a75a). Why: this work changes code beside the viewer's keyboard focus, and one history without conflicts is easier to merge.
 - Not done: scrolling to the line, line numbers, highlighting and following logs. Why: the next feature.
 - Not done: Linux and Windows are not tried (see Architecture, Unverified). Why: only macOS is at hand.
 - Not done: the text colours of a text file linked from an HTML page in the viewer (probably white on white in the app's dark scheme). Why: beyond the task.
