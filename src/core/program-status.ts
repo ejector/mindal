@@ -76,18 +76,17 @@ interface Stated {
   records: Map<string, { state: StatusState; app: App }>;
   /**
    * The agent's turn: `question` (it only asked so far, e.g. whether to trust the folder), `running`,
-   * or `left` (a question cleared without another statement).
+   * `left` (a question cleared without another statement), or `unknown` (a job resumed whose
+   * records were not kept: it may be an agent in mid-turn).
    */
-  turn: 'none' | 'question' | 'running' | 'left';
+  turn: 'none' | 'question' | 'running' | 'left' | 'unknown';
   /** A Stop hook said that only background shells are left: the next root `working` ends the turn. */
   shellsLeft: boolean;
-  /** A hook reported while nothing was stated: an agent, though it states nothing (yet). */
-  hooked: boolean;
 }
 
 const MAX_RECORDS = 64;
 
-const nothingStated = (): Stated => ({ records: new Map(), turn: 'none', shellsLeft: false, hooked: false });
+const nothingStated = (): Stated => ({ records: new Map(), turn: 'none', shellsLeft: false });
 
 /** The state the records state together, or null. */
 function statedBy(records: Stated['records']): StatusState | null {
@@ -99,15 +98,12 @@ function statedBy(records: Stated['records']): StatusState | null {
 /** The states one session's programs stated, and what they mean for its status. */
 export class ProgramStatus {
   private now = nothingStated();
-  /** What the job stopped last (Ctrl+Z), the shell's current one, had stated, until `fg` takes it back. */
-  private stopped: Stated | null = null;
-  /** An agent whose records are not kept may be stopped too, so a job named by an `fg` may be that one. */
-  private unknownAgent = false;
-  /**
-   * The line is an `fg` for the current job or a named one, `stopped` was there, and nothing was
-   * stated since: the job may not exist, and a named one may be another than the one `stopped` is of.
-   */
-  private resuming: 'current' | 'named' | null = null;
+  /** How many jobs are stopped (Ctrl+Z) in this shell. */
+  private stoppedJobs = 0;
+  /** What the stopped job had stated while there is exactly one: with more the shell does not say which one an `fg` resumes. */
+  private aside: Stated | null = null;
+  /** An `fg` resumed a job, and nothing was stated since: the job may not exist. Holds `aside` as it was before. */
+  private resuming: { aside: Stated | null } | null = null;
 
   /** The state stated now, or null. */
   get stated(): StatusState | null {
@@ -121,7 +117,7 @@ export class ProgramStatus {
     if (report.state === 'clear') return this.clear(report.id, before, ends);
     const app = report.app ?? this.inheritedApp(report.id);
     if (app === null) return null;
-    this.heard();
+    this.resuming = null;
     const { records } = this.now;
     records.delete(report.id);
     records.set(report.id, { state: report.state, app });
@@ -156,86 +152,54 @@ export class ProgramStatus {
         this.now.turn = 'running';
         this.now.shellsLeft = false;
       }
-    } else {
-      this.now.hooked = true;
     }
     if (state === 'done' || state === 'error' || state === 'idle') this.closeTurn();
     return true;
   }
 
   /**
-   * The shell runs `fg` or `%…`. The `current` job is the one stopped last: it goes on. Whether it
-   * exists shows only at the line's end; when it does not, a status set here stays. A `named` one
-   * (`fg %1`) may be another job, e.g. an editor: hooks are judged by what was put aside (not when
-   * the job may be another agent), but nothing is set before the job states something.
+   * The shell runs `fg` or `%…`: a stopped job goes on. Whether it exists shows only at the line's
+   * end; when it does not, a status set here stays.
    */
-  resumed(job: 'current' | 'named'): Effect {
-    if (!this.stopped) return null;
-    this.resuming = job;
-    if (job === 'named' && this.unknownAgent) return null;
-    this.now = this.stopped;
-    this.stopped = null;
-    if (job === 'named') return null;
+  resumed(): Effect {
+    if (this.stoppedJobs === 0) return null;
+    this.stoppedJobs--;
+    this.resuming = { aside: this.aside };
+    this.now = this.aside ?? { ...nothingStated(), turn: 'unknown' };
+    this.aside = null;
     const stated = statedBy(this.now.records);
     const open = this.now.turn === 'running' || this.now.turn === 'question';
     return open && (stated === 'working' || stated === 'blocked') ? { set: stated } : null;
   }
 
-  /**
-   * The shell's command line ended. An `fg` that ended as `noJob` had a job after all if one stated
-   * something since. A named job that ended without a word was another one, as far as is known.
-   */
+  /** The shell's command line ended. An `fg` that ended as `noJob` had a job after all if one stated something since. */
   lineEnded(how: LineEnd): Effect {
     if (how === 'stopped') {
-      this.jobStopped();
-      return null;
-    }
-    if (this.resuming === 'named' || (how === 'noJob' && this.resuming === 'current')) {
-      this.stopped ??= this.now;
-      this.now = nothingStated();
-      this.resuming = null;
-      return null;
-    }
-    return this.programEnded();
-  }
-
-  /**
-   * Puts what the job stated aside. With a second job stopped the shell does not tell which one a
-   * later `fg` resumes, so nothing is kept then, nor of a named job that did not show whose it was.
-   */
-  private jobStopped(): void {
-    const { records, turn, hooked } = this.now;
-    const stated = records.size > 0 || turn !== 'none';
-    if (this.stopped !== null || this.resuming === 'named') {
-      this.stopped = null;
-      this.unknownAgent = true;
-    } else if (stated) {
-      this.stopped = this.now;
-    } else if (hooked) {
-      this.unknownAgent = true;
+      this.stoppedJobs++;
+      this.aside = this.stoppedJobs === 1 ? this.now : null;
+    } else if (how === 'noJob' && this.resuming) {
+      this.stoppedJobs++;
+      this.aside = this.resuming.aside;
+    } else {
+      return this.programEnded();
     }
     this.now = nothingStated();
     this.resuming = null;
+    return null;
   }
 
-  /** The program at the terminal stated something, so a job named by `fg` is an agent: what is still aside may be its own. */
-  private heard(): void {
-    if (this.resuming === 'named') this.stopped = null;
-    this.resuming = null;
-  }
-
-  /** The session's process exited: a stopped job is gone too. */
+  /** The session's process exited: the stopped jobs are gone too. */
   exited(): Effect {
-    this.stopped = null;
-    this.unknownAgent = false;
+    this.stoppedJobs = 0;
+    this.aside = null;
     return this.programEnded();
   }
 
   private programEnded(): Effect {
-    const open = this.now.turn !== 'none';
+    const { turn } = this.now;
     this.now = nothingStated();
     this.resuming = null;
-    return open ? { set: 'idle' } : null;
+    return turn === 'none' || turn === 'unknown' ? null : { set: 'idle' };
   }
 
   /**
@@ -260,9 +224,8 @@ export class ProgramStatus {
       records.delete(key);
       app = record.app;
     }
-    // While records are aside, one that finds none tells of an agent too, e.g. at its exit.
-    if (app !== null || this.stopped !== null) this.heard();
     if (app === null) return null;
+    this.resuming = null;
     const after = statedBy(records);
     if (after === before) return null;
     if (before === 'blocked' && this.now.turn === 'question') this.now.turn = 'left';
@@ -294,6 +257,8 @@ export class ProgramStatus {
     this.closeTurn();
     if (turn === 'running' || turn === 'question') return { set: state };
     if (turn === 'left') return { settle: true };
+    // Claude Code states only changes; Codex states its state again after every `fg`, so it may be old.
+    if (turn === 'unknown') return this.now.records.get('')?.app === 'codex' ? { settle: true } : { set: state };
     // An `idle` before the first turn is no news, nor is an old result (`claude attach`).
     return state === 'idle' && (before === 'done' || before === 'error') ? { settle: true } : null;
   }

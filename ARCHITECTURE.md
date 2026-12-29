@@ -258,7 +258,7 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
 - Stated status (OSC 7501; plan, rules and decisions in
   `docs/plans/2026-12-29-accurate-statuses.md`): Claude Code and Codex state `working`, `blocked`,
   `done`, `error` and `idle` themselves, at once; other programs' reports change nothing. The core
-  keeps a `ProgramStatus` per session (`programs`, from its first report to its exit or close) and
+  keeps a `ProgramStatus` per session (`programs`, from its first report or job stop to its exit or close) and
   tells it the reports (with whether the program's end will be seen: the shell announced the line
   that runs, an `--exec` session, or unknown), the shell's own end of a line (`lineEnded`: a job
   stop, `fg` for no such job, or an end; not of a `jobs`/`bg` line), a started `fg`/`%…` and the
@@ -269,9 +269,8 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   kept-aside one; `reported` keeps `done` and `error` (the `idle` after a `done`), and `blocked` or
   `working` becomes null (after a question before the first turn). So a program that ends in mid-turn, also killed, leaves `idle`; Ctrl+Z leaves the
   status, and `fg` sets a stated `working` or `blocked` again. The shell does not say which job an
-  `fg` resumes: a line that names one (`fg %1`; `resumesCurrentJob` tells it from a plain `fg`) sets
-  nothing until the job states something, and a second job stopped while an agent's records are
-  aside makes the core forget them, so hooks apply until an agent's next statement.
+  `fg` resumes, so `ProgramStatus` counts the stopped jobs: with more than one it keeps the records
+  of none, and an `fg` then sets nothing and lets hooks apply until the agent's next statement.
 - Hooks yield to the stated status: `session.setStatus` with the internal boolean `hook` (anything
   else is `invalid_params`; `status set --hook` sends it) first asks `ProgramStatus.hook`, as a
   hook arrives through a process, later than the terminal's output. While nothing is stated it

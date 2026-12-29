@@ -81,14 +81,14 @@ Records: only `claude-code` and `codex` count; a child without `app` takes its n
 
 Stated state: `blocked` when any record is, else the root's, else (children only) `working` when one works, else none.
 
-Turn: `none`, `question` (only questions so far), `running`, `left` (cleared while a turn or question was open).
+Turn: `none`, `question` (only questions so far), `running`, `left` (a question cleared without another statement), `unknown` (a resumed job whose records were not kept: it may be an agent in mid-turn).
 
 | The stated state | Effect | Turn after |
 | --- | --- | --- |
 | becomes `working` | set | `running` |
 | becomes `blocked`, or a report that itself says `blocked` repeats it (the next prompt of a queue) | set | `running` stays, else `question` |
-| becomes `idle` | turn `running` or `question`: set (stopped or denied); `left`: settle; `none`: settle after a stated `done`/`error`, else nothing | `none` |
-| becomes `done` or `error` | turn `running` or `question`: set; `left`: settle; `none`: nothing (an old result, e.g. at `claude attach`) | `none` |
+| becomes `idle` | turn `running` or `question`: set (stopped or denied); `left`: settle; `unknown`: set for Claude Code, settle for Codex; `none`: settle after a stated `done`/`error`, else nothing | `none` |
+| becomes `done` or `error` | turn `running` or `question`: set; `left`: settle; `unknown`: set for Claude Code, settle for Codex; `none`: nothing (an old result, e.g. at `claude attach`) | `none` |
 | becomes none by a `clear`, Claude Code | `running`: set `idle`; `question`: settle | `running` → `none`, `question` → `left` |
 | becomes none by a `clear`, Codex | `ends` known: nothing, the status stays until the next statement or the end; unknown: `running`: set `idle`, `question`: settle | `running` stays (`none` when `ends` is unknown), `question` → `left` |
 | becomes none by a report (only children that are `idle`, `done` or `error` are left, no root) | nothing, the status stays | stays |
@@ -97,10 +97,11 @@ Turn: `none`, `question` (only questions so far), `running`, `left` (cleared whi
 - A `clear` that removes the last `blocked` record of a `question` first makes the turn `left`, and only then the table applies: Codex's trust question (a child record) beside a root that already states `idle` settles, it does not set.
 - Marked turn end (background shells): a `done` hook with `shellsLeft` while `working` is stated and the turn is `running` sets the mark. The next root report `working` then sets `done` and the turn is `none`; any change of the stated state and any `working` hook drops the mark. Later `working` reports of the root change nothing.
 - `hook(state, shellsLeft)`: nothing stated: applies, as today. Else `working` applies when `working` is stated (and the turn is `running` again: a new prompt while a shell still runs), `blocked` when `blocked` is stated, `idle` unless `working` or `blocked` is stated, `error` always, `done` never. An applied `done`, `error` or `idle` closes the turn (`none`).
-- End of the program (line end, process exit): turn not `none`: set `idle`; the current records, turn and mark are forgotten, not those a Ctrl+Z put aside (another line, `ls`, may end before `fg`).
-- Job stop (Ctrl+Z): records, turn and mark are put aside, the status stays. They stay aside until `fg`/`%…` takes them back, a second job stops, or the session exits or closes. When another job stops while they are aside (also one that stated nothing, e.g. an editor), nothing is kept of either: nothing counts as stated, hooks apply, and the status shown does not change. A job that stated nothing leaves nothing aside, so an agent stopped after an editor keeps its records.
-- `fg` for the current job (`fg`, `%`, `%%`, `%+`): they come back; `working` or `blocked` is set when the turn is `running` or `question`; `done`, `error` and `idle` are never set again. The end of a `jobs`/`bg` line is not told and changes nothing. `fg` for no such job (`noJob`): the job stays aside, and a status set by the `fg` stays. That `fg` and a resumed job that failed both end with 1: a job that stated something since the `fg` was there, so it ended.
-- `fg` for a named job (`fg %1`, `%vim`, `%-`), which may be another one: they come back without an effect, and hooks are judged by them; a statement before the line ends confirms them. A line that ends without one (with any exit code) puts them aside again and sets nothing; a job stopped again without one leaves nothing aside. When an agent whose records are not kept may be stopped too (a second job stopped before, or an agent that only hooks told of), they stay aside meanwhile and hooks apply; a statement then drops them, as they may be the other agent's.
+- End of the program (line end, process exit): turn neither `none` nor `unknown`: set `idle`; the current records, turn and mark are forgotten.
+- Job stop (Ctrl+Z): the count of stopped jobs goes up, the status stays and nothing counts as stated. While exactly one job is stopped, its records, turn and mark are kept aside, also when it stated nothing; with a second one nothing is kept of either, as the shell does not say which one an `fg` resumes.
+- `fg`/`%…` with a job stopped: the count goes down. What is aside comes back, and a stated `working` or `blocked` is set when the turn is `running` or `question`; `done`, `error` and `idle` are never set again. With nothing aside nothing is set, and the turn is `unknown`.
+- `fg` for no such job (`noJob`) is undone: the count and what was aside are as before, but a status it set stays. That `fg` and a resumed job that failed both end with 1: a job that stated something since the `fg` was there, so it ended. Any other line leaves the count and what is aside alone; the end of a `jobs`/`bg` line is not told.
+- The exit of the process forgets the stopped jobs.
 
 ### Data flow
 Claude asks `OSC 7501 ; ?` → main's headless terminal answers → Claude writes `state=…` at each change → `session-host` parses it → the core keeps the record and sets the Model's status → `session.status` event → sidebar, `session wait`, notifications. Hooks arrive in parallel through the CLI (about 100 ms later) and are checked against the record.
@@ -165,4 +166,6 @@ Claude asks `OSC 7501 ; ?` → main's headless terminal answers → Claude write
 - The files of `tests/real-claude/` run one after the other. Why: one starts a Claude supervisor, and each skips itself while one runs.
 - Not done: the cleanup check of `tests/real-claude/background.test.ts` logs "unexpected `claude agents --json` shape" with Claude Code 2.1.358 and would then leave a supervisor it started running. Why: it was so before this change and is outside the task.
 - `TMUX` and `TMUX_PANE` that Mindal itself inherited stay in a session's environment. Why: measured with Claude Code 2.1.358, a session with an inherited `TMUX` still gets its query answered and states its status; only a real tmux in between keeps the query from Mindal.
-- With several jobs stopped by Ctrl+Z in one shell, the records come back only when it is certain whose they are; else nothing counts as stated until the agent's next statement, and hooks apply as without the protocol. Why: the shell does not say which job an `fg` resumes, and records of another job would give a wrong `idle` or drop true hooks.
+- With one job stopped by Ctrl+Z in a shell its records come back with any `fg`; with several nothing is kept, hooks apply as without the protocol, and the next statement of the resumed Claude Code counts whatever it is. Why: the shell does not say which job an `fg` resumes, records of another job would give a wrong `idle` or drop true hooks, and one count is a rule simple enough for a rare case.
+- A resumed Codex whose records were not kept only settles by its first `idle`, `done` or `error`. Why: it states its state again after every `fg`, so that may be an old `done`; when it works it says so first.
+- Not done: noticing that a stopped job was killed (`kill %1`) or went on by `bg` and ended. Why: the shell does not announce it; the count of stopped jobs stays too high then, which only means that records are not kept.

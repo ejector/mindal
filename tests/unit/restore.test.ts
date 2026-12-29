@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, jobControlLine, keptLine, programOf, resumesCurrentJob, withoutAssignments } from '../../src/core/restore';
+import { claudeLineId, claudeResumeLine, isChained, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments } from '../../src/core/restore';
 
 const ID = '0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f';
 const OTHER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -48,13 +48,6 @@ describe('jobControlLine', () => {
     for (const line of ['fg', ' fg %1 ', '%', '%1', '%+', '%claude']) expect(jobControlLine(line), line).toBe('foreground');
     for (const line of ['bg', 'bg %2', 'jobs', 'jobs -l']) expect(jobControlLine(line), line).toBe('other');
     for (const line of ['', 'claude', 'fgrep x', 'fg; ls', '%1 &', 'FOO=1 fg', '"fg"x']) expect(jobControlLine(line), line).toBeNull();
-  });
-});
-
-describe('resumesCurrentJob', () => {
-  it('tells the current job from a named one', () => {
-    for (const line of ['fg', ' fg ', '%', '%%', '%+', 'fg %', 'fg %%', 'fg %+']) expect(resumesCurrentJob(line), line).toBe(true);
-    for (const line of ['fg %1', '%1', '%-', 'fg %-', 'fg 2', '%vim', 'fg %?vi', 'fg %1 %2', '%+ x']) expect(resumesCurrentJob(line), line).toBe(false);
   });
 });
 

@@ -349,7 +349,7 @@ describe('ProgramStatus: ends and stopped jobs', () => {
     // Nothing is stated now: hooks apply, and other lines end without a word.
     expect(status.hook('done')).toBe(true);
     expect(status.lineEnded('ended')).toBeNull();
-    expect(status.resumed('current')).toEqual(set('working'));
+    expect(status.resumed()).toEqual(set('working'));
     expect(states('done')).toEqual([set('done')]);
   });
 
@@ -357,12 +357,12 @@ describe('ProgramStatus: ends and stopped jobs', () => {
     const blocked = session();
     blocked.states('blocked');
     blocked.status.lineEnded('stopped');
-    expect(blocked.status.resumed('current')).toEqual(set('blocked'));
+    expect(blocked.status.resumed()).toEqual(set('blocked'));
     for (const state of ['idle', 'done', 'error']) {
       const { status, states } = session();
       states('working', state);
       status.lineEnded('stopped');
-      expect(status.resumed('current'), state).toBeNull();
+      expect(status.resumed(), state).toBeNull();
       expect(states('working'), state).toEqual([set('working')]);
     }
   });
@@ -373,10 +373,10 @@ describe('ProgramStatus: ends and stopped jobs', () => {
     status.hook('done', true);
     // The mark is put aside with the rest.
     status.lineEnded('stopped');
-    expect(status.resumed('current')).toEqual(set('working'));
+    expect(status.resumed()).toEqual(set('working'));
     expect(states('working')).toEqual([set('done')]);
     status.lineEnded('stopped');
-    expect(status.resumed('current')).toBeNull();
+    expect(status.resumed()).toBeNull();
   });
 
   it('`fg` for no such job leaves the stopped one aside, and the status it set', () => {
@@ -384,141 +384,143 @@ describe('ProgramStatus: ends and stopped jobs', () => {
     expect(states('working')).toEqual([set('working')]);
     expect(status.lineEnded('stopped')).toBeNull();
     // Set before the shell says that there is no such job, and not taken back.
-    expect(status.resumed('current')).toEqual(set('working'));
+    expect(status.resumed()).toEqual(set('working'));
     expect(status.lineEnded('noJob')).toBeNull();
-    expect(status.resumed('current')).toEqual(set('working'));
+    expect(status.resumed()).toEqual(set('working'));
     // A job that stated something was there: `noJob` is its end.
     expect(states('blocked')).toEqual([set('blocked')]);
     expect(status.lineEnded('noJob')).toEqual(set('idle'));
-    expect(status.resumed('current')).toBeNull();
+    expect(status.resumed()).toBeNull();
   });
 
   it('`fg` for no such job changes nothing when no job was put aside', () => {
     const { status, states } = session();
-    expect(status.resumed('current')).toBeNull();
+    expect(status.resumed()).toBeNull();
     expect(status.lineEnded('noJob')).toBeNull();
     expect(status.hook('done')).toBe(true);
     expect(states('working')).toEqual([set('working')]);
   });
 
-  it('a second job stop leaves nothing aside, and the exit of the session drops it', () => {
+  it('a job resumed by `fg`, stopped again and killed: its records stay with it', () => {
     const { status, states } = session();
     states('working');
     status.lineEnded('stopped');
-    // E.g. an editor.
+    status.resumed();
     expect(status.lineEnded('stopped')).toBeNull();
-    expect(status.resumed('current')).toBeNull();
-    expect(status.hook('done')).toBe(true);
-    expect(status.lineEnded('ended')).toBeNull();
-    // The agent, resumed: hooks tell its status until it states it again.
-    expect(status.resumed('current')).toBeNull();
-    expect(status.hook('working')).toBe(true);
-    states('working');
+    expect(status.resumed()).toEqual(set('working'));
+    expect(states('idle', 'working')).toEqual([set('idle'), set('working')]);
     status.lineEnded('stopped');
-    expect(status.exited()).toBeNull();
-    expect(status.resumed('current')).toBeNull();
+    status.resumed();
+    expect(status.lineEnded('ended')).toEqual(set('idle'));
+    expect(status.resumed()).toBeNull();
+  });
+
+  it('the exit of the session forgets the stopped jobs', () => {
+    const { status, states } = session();
+    for (const jobs of [1, 2]) {
+      states('working');
+      for (let i = 0; i < jobs; i++) status.lineEnded('stopped');
+      expect(status.exited()).toBeNull();
+      expect(status.resumed()).toBeNull();
+      expect(states('done')).toEqual([null]);
+      status.lineEnded('ended');
+    }
   });
 });
 
-describe('ProgramStatus: two jobs in one shell', () => {
-  it('an editor resumed by its number does not end the stopped agent', () => {
-    const { status, states } = session();
-    // The editor was stopped first: the agent is the current job.
-    status.lineEnded('stopped');
-    states('working');
-    status.lineEnded('stopped');
-    for (const end of ['ended', 'noJob'] as const) {
-      expect(status.resumed('named')).toBeNull();
-      expect(status.lineEnded(end)).toBeNull();
-    }
-    expect(status.resumed('current')).toEqual(set('working'));
-    expect(states('done', 'working')).toEqual([set('done'), set('working')]);
-    expect(status.lineEnded('ended')).toEqual(set('idle'));
-  });
+describe('ProgramStatus: several stopped jobs', () => {
+  /** An agent in mid-turn and another job (an editor, or an agent whose turn is over) are stopped, and one is resumed. */
+  function resumed(order: 'agent, editor' | 'editor, agent' | 'agent, agent', app = 'claude-code') {
+    const s = session(app);
+    if (order === 'editor, agent') s.status.lineEnded('stopped');
+    s.states('working');
+    s.status.lineEnded('stopped');
+    if (order === 'agent, agent') s.states('working', 'done');
+    if (order !== 'editor, agent') s.status.lineEnded('stopped');
+    expect(s.status.resumed()).toBeNull();
+    expect(s.status.stated).toBeNull();
+    return s;
+  }
 
-  it('an agent resumed by its number is judged by its records, and shows whose they are by a statement', () => {
-    const { status, states } = session();
-    states('working');
-    status.lineEnded('stopped');
-    expect(status.resumed('named')).toBeNull();
-    expect(status.hook('done')).toBe(false);
-    expect(states('idle', 'working')).toEqual([set('idle'), set('working')]);
-    // Stopped again they are kept, and its end is seen.
-    status.lineEnded('stopped');
-    status.resumed('named');
-    expect(states('blocked')).toEqual([set('blocked')]);
-    expect(status.lineEnded('noJob')).toEqual(set('idle'));
-    expect(status.resumed('current')).toBeNull();
-  });
+  describe.each(['agent, editor', 'editor, agent', 'agent, agent'] as const)('%s', (order) => {
+    it.each(['idle', 'done', 'error'] as const)('the first stated `%s` of Claude Code is set, once', (state) => {
+      expect(resumed(order).states(state, 'idle')).toEqual([set(state), state === 'idle' ? null : SETTLE]);
+    });
 
-  it('a named job stopped again without a statement: not known whose records they are, so they are forgotten', () => {
-    const { status, states } = session();
-    states('working');
-    status.lineEnded('stopped');
-    status.resumed('named');
-    expect(status.lineEnded('stopped')).toBeNull();
-    expect(status.resumed('current')).toBeNull();
-    expect(status.hook('done')).toBe(true);
-    expect(status.lineEnded('ended')).toBeNull();
-  });
+    it('a question and its denial are set, and a turn that goes on', () => {
+      expect(resumed(order).states('blocked', 'idle')).toEqual([set('blocked'), set('idle')]);
+      expect(resumed(order).states('working', 'done')).toEqual([set('working'), set('done')]);
+    });
 
-  it('two stopped agents: neither gets the records of the other', () => {
-    for (const how of ['current', 'named'] as const) {
-      const { status, states } = session();
+    it('hooks apply, and a `done` stated after its hook is no second one', () => {
+      for (const state of ['done', 'error', 'idle'] as const) {
+        const { status, states } = resumed(order);
+        for (const applied of ['working', 'blocked', state] as const) expect(status.hook(applied)).toBe(true);
+        expect(states('done', 'working')).toEqual([null, set('working')]);
+      }
+    });
+
+    it('the end of a job that stated nothing sets nothing, and the other one is resumed as unknown too', () => {
+      const { status, states } = resumed(order);
+      expect(status.lineEnded('ended')).toBeNull();
+      expect(status.resumed()).toBeNull();
+      expect(states('idle')).toEqual([set('idle')]);
+    });
+
+    it('a job that stated something ends its turn', () => {
+      const { status, states } = resumed(order);
       states('working');
-      status.lineEnded('stopped');
-      states('working', 'done');
-      expect(status.lineEnded('stopped')).toBeNull();
-      expect(status.resumed(how)).toBeNull();
-      expect(status.hook('working')).toBe(true);
-      expect(status.hook('done')).toBe(true);
-      // Stated after its Stop hook: no news.
-      expect(states('done', 'working')).toEqual([null, set('working')]);
-    }
+      expect(status.lineEnded('noJob')).toEqual(set('idle'));
+    });
+
+    it('Codex states its state again: an old one only settles, a turn that goes on is set', () => {
+      for (const state of ['idle', 'done', 'error']) expect(resumed(order, 'codex').states(state)).toEqual([SETTLE]);
+      expect(resumed(order, 'codex').states('working', 'done')).toEqual([set('working'), set('done')]);
+      expect(resumed(order, 'codex').states('blocked', 'idle')).toEqual([set('blocked'), set('idle')]);
+    });
   });
 
-  it('a named job beside a forgotten agent: hooks apply, and a statement drops what is aside', () => {
-    /** One agent forgotten, the other one stopped as `done`. */
-    const stopped = () => {
-      const s = session();
-      s.states('working');
-      s.status.lineEnded('stopped');
-      s.status.lineEnded('stopped');
-      s.status.resumed('current');
-      s.states('working', 'done');
-      s.status.lineEnded('stopped');
-      return s;
-    };
-    for (const report of ['working', 'clear']) {
-      const { status, states } = stopped();
-      expect(status.resumed('named')).toBeNull();
-      expect(status.hook('working')).toBe(true);
-      states(report);
-      status.lineEnded('ended');
-      status.resumed('current');
-      expect(status.stated, report).toBeNull();
-    }
-    // Nothing stated: the current job is still the one it was, unless the other one stopped again.
-    const { status } = stopped();
-    status.resumed('named');
+  it('stopped again it stays unknown, also when it is the only one left', () => {
+    const { status, states } = resumed('agent, editor');
+    status.lineEnded('stopped');
+    // The editor ends.
+    status.resumed();
     status.lineEnded('ended');
-    status.resumed('current');
-    expect(status.stated).toBe('done');
+    status.resumed();
     status.lineEnded('stopped');
-    status.resumed('named');
-    status.lineEnded('stopped');
-    status.resumed('current');
-    expect(status.stated).toBeNull();
+    expect(status.resumed()).toBeNull();
+    expect(states('idle')).toEqual([set('idle')]);
   });
 
-  it('an agent that only hooks tell of counts too', () => {
+  it('`fg` for no such job is undone: the next one is judged as before it', () => {
     const { status, states } = session();
-    status.hook('working');
+    states('working');
     status.lineEnded('stopped');
-    states('working', 'done');
     status.lineEnded('stopped');
-    status.resumed('named');
-    expect(status.hook('working')).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      expect(status.resumed()).toBeNull();
+      expect(status.lineEnded('noJob')).toBeNull();
+    }
+    for (let i = 0; i < 2; i++) {
+      status.resumed();
+      expect(states('idle')).toEqual([set('idle')]);
+      status.lineEnded('ended');
+    }
+    // Both ended.
+    status.resumed();
+    expect(states('idle')).toEqual([null]);
+  });
+
+  it('once all have ended, a job stopped alone keeps its records', () => {
+    const { status, states } = resumed('agent, editor');
+    status.lineEnded('ended');
+    status.resumed();
+    status.lineEnded('ended');
+    states('working');
+    status.lineEnded('stopped');
+    expect(status.resumed()).toEqual(set('working'));
+    expect(status.hook('done')).toBe(false);
+    expect(status.lineEnded('ended')).toEqual(set('idle'));
   });
 });
 
@@ -581,7 +583,7 @@ describe('ProgramStatus: what the agents send', () => {
     expect(states('idle', 'working', 'clear', 'working')).toEqual([null, set('working'), null, set('working')]);
     expect(states('clear')).toEqual([null]);
     status.lineEnded('stopped');
-    expect(status.resumed('current')).toBeNull();
+    expect(status.resumed()).toBeNull();
     expect(states('working', 'done', 'idle')).toEqual([set('working'), set('done'), SETTLE]);
     expect(states('clear')).toEqual([null]);
     expect(status.lineEnded('ended')).toBeNull();

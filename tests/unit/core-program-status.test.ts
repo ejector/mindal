@@ -227,8 +227,9 @@ describe('the status a program states', () => {
     expect([t.status, t.reported]).toEqual(['idle', 'idle']);
   });
 
-  it('an editor and an agent stopped in one shell: the end of the editor leaves the agent its status', async () => {
+  it('an editor and an agent stopped in one shell: either may be resumed, so nothing is set before the agent states it', async () => {
     const t = await setup();
+    // Stopped before anything was stated, the editor counts too.
     await t.run('vim notes');
     await t.end(JOB_STOP);
     await t.run('claude');
@@ -236,23 +237,16 @@ describe('the status a program states', () => {
     await t.end(JOB_STOP);
     await t.run('fg %1');
     await t.end();
+    expect(t.statuses).toEqual(['working']);
     await t.run('fg');
-    expect([t.status, t.statuses]).toEqual(['working', ['working']]);
-    await t.state('done');
-    expect(t.status).toBe('done');
-    // Stopped after the agent, the editor is the current job: nothing is known of the agent then.
+    await t.state('idle');
+    expect([t.status, t.reported]).toEqual(['idle', 'idle']);
+    // The only stopped job by now.
     await t.state('working');
     await t.end(JOB_STOP);
-    await t.run('vim notes');
-    await t.end(JOB_STOP);
-    for (const line of ['fg', '%claude']) {
-      await t.run(line);
-      expect(t.status).toBe('working');
-      if (line === 'fg') await t.end();
-    }
-    await t.core.dispatch('session.setStatus', { session: t.id, state: 'done', hook: true });
-    await t.state('done');
-    expect([t.status, t.reported]).toEqual(['done', 'done']);
+    await t.run('fg %1');
+    await t.end(137);
+    expect(t.statuses).toEqual(['working', 'idle', 'working', 'idle']);
   });
 
   it('the end of a jobs line is the end of no program', async () => {

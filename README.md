@@ -330,10 +330,10 @@ The sidebar, the badge, the notifications and `mindal session wait` show what an
 
 An agent that states its status and ends or is killed in mid-turn leaves the session `idle`; with
 hooks alone a killed one keeps its last status. An agent stopped with Ctrl+Z keeps its status and
-goes on with it after `fg`; when several programs are stopped in one shell, only the hooks may tell
-its status until it states the next one. As Claude Code states its status this way, it no longer
-puts its `✳` or spinner at the start of the terminal title, so the title under a session's name
-starts with its text.
+goes on with it after `fg`; when several programs were stopped in one shell, `fg` sets no status,
+and only the hooks may tell it until the agent states the next one. As Claude Code states its
+status this way, it no longer puts its `✳` or spinner at the start of the terminal title, so the
+title under a session's name starts with its text.
 
 Limits:
 

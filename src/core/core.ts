@@ -24,7 +24,7 @@ import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
-import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, resumesCurrentJob, withoutAssignments, type LineSyntax } from './restore';
+import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { ClaudeSearch } from './claude-search';
 import { agentSessions, attachedSessions } from './claude-attach';
@@ -413,8 +413,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * (`reopenLine`), so a Claude stopped, then a command, then `fg`, is still resumed by a reopen.
    */
   const stoppedClaude = new Map<SessionId, { line: RestoreLine; claudeId: string | null }>();
-  /** What each session's programs stated (OSC 7501), from the first report on. */
+  /** What each session's programs stated (OSC 7501), from the first report or job stop on. */
   const programs = new Map<SessionId, ProgramStatus>();
+  const programStatus = (id: SessionId): ProgramStatus => {
+    let program = programs.get(id);
+    if (!program) programs.set(id, (program = new ProgramStatus()));
+    return program;
+  };
   /** Sessions where a command line runs that the shell itself announced (OSC 633 E): its end will be seen. */
   const announced = new Set<SessionId>();
   /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
@@ -426,10 +431,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     else model.settleIdle(id);
   };
   const programStated = (id: SessionId, report: ProgramReport): void => {
-    let program = programs.get(id);
-    if (!program) programs.set(id, (program = new ProgramStatus()));
     const ends: ProgramEnds = model.getSession(id)?.mode === 'exec' ? 'exec' : announced.has(id) ? 'line' : 'unknown';
-    applyEffect(id, program.report(report, ends));
+    applyEffect(id, programStatus(id).report(report, ends));
   };
   /**
    * Resets a routed session (its command ended); the caller clears the process-table cache. A turn
@@ -478,7 +481,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const job = jobControlLine(line, syntax);
     if (job !== null) {
       jobLines.set(id, job);
-      if (job === 'foreground') applyEffect(id, programs.get(id)?.resumed(resumesCurrentJob(line, syntax) ? 'current' : 'named'));
+      if (job === 'foreground') applyEffect(id, programs.get(id)?.resumed());
       return;
     }
     jobLines.delete(id);
@@ -508,7 +511,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // stopped job is still alive, so its line stays.
     const noSuchJob = job === 'foreground' && exitCode === FG_NO_SUCH_JOB_EXIT_CODE;
     // No program at the terminal ended with a `jobs`/`bg` line.
-    if (job !== 'other') applyEffect(id, programs.get(id)?.lineEnded(jobStop ? 'stopped' : noSuchJob ? 'noJob' : 'ended'));
+    if (jobStop) programStatus(id).lineEnded('stopped');
+    else if (job !== 'other') applyEffect(id, programs.get(id)?.lineEnded(noSuchJob ? 'noJob' : 'ended'));
     // The program that set a kept-aside status message is gone (also when it ended without its
     // hooks; the fallback for a later `claude` whose UserPromptSubmit hook could not read its JSON
     // and so sent `keepMsg`), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
