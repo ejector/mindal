@@ -1,0 +1,102 @@
+// Over real xterm.js buffers (the headless build has the window's buffer API).
+import * as headlessModule from '@xterm/headless';
+import { describe, expect, it } from 'vitest';
+import { MAX_LINK_TEXT } from '../../src/core/terminal-links';
+import { linkText, type CellRange, type TextBuffer } from '../../src/renderer/link-text';
+
+type HeadlessExports = typeof import('@xterm/headless');
+const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;
+
+async function buffer(output: string, cols: number, options: { rows?: number; scrollback?: number } = {}): Promise<TextBuffer> {
+  const terminal = new Terminal({ cols, rows: options.rows ?? 10, scrollback: options.scrollback ?? 1000, allowProposedApi: true });
+  await new Promise<void>((resolve) => terminal.write(output, resolve));
+  return terminal.buffer.active;
+}
+
+const range = (x1: number, y1: number, x2: number, y2: number): CellRange => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
+
+/** The cells of `part` in the text of row `y`. */
+function cellsOf(read: ReturnType<typeof linkText>, part: string): CellRange | null {
+  const start = read!.text.indexOf(part);
+  expect(start).toBeGreaterThanOrEqual(0);
+  return read!.cells(start, start + part.length);
+}
+
+describe('linkText', () => {
+  it('one row: offsets are cells', async () => {
+    const read = linkText(await buffer('see src/a.ts:4 now', 40), 0, 40);
+    expect(read!.text.trimEnd()).toBe('see src/a.ts:4 now');
+    expect(cellsOf(read, 'src/a.ts:4')).toEqual(range(5, 1, 14, 1));
+  });
+
+  it('joins soft-wrapped rows, the same from each of them', async () => {
+    const rows = await buffer('first\r\nsee src/long/name.ts:42 now\r\nlast', 10);
+    for (const y of [1, 2, 3]) {
+      const read = linkText(rows, y, 10)!;
+      expect(read.text.trimEnd()).toBe('see src/long/name.ts:42 now');
+      expect(read.row).toEqual({ start: (y - 1) * 10, end: y * 10 });
+      expect(cellsOf(read, 'src/long/name.ts:42')).toEqual(range(5, 2, 3, 4));
+    }
+    expect(linkText(rows, 0, 10)!.text.trimEnd()).toBe('first');
+    expect(linkText(rows, 4, 10)!.text.trimEnd()).toBe('last');
+  });
+
+  it('a link that ends at the last cell of a row', async () => {
+    const read = linkText(await buffer('ab src/a.t next', 10), 0, 10);
+    expect(cellsOf(read, 'src/a.t')).toEqual(range(4, 1, 10, 1));
+  });
+
+  it('lines a program broke itself stay separate', async () => {
+    const rows = await buffer('https://a.com/\r\nrest', 14);
+    expect(linkText(rows, 0, 14)!.text).toBe('https://a.com/');
+  });
+
+  it('wide, combined and astral characters', async () => {
+    const read = linkText(await buffer('日本 e\u0301/語.md 🎉 a.ts', 40), 0, 40);
+    expect(read!.text.trimEnd()).toBe('日本 e\u0301/語.md 🎉 a.ts');
+    expect(cellsOf(read, 'e\u0301/語.md')).toEqual(range(6, 1, 12, 1));
+    expect(cellsOf(read, '語')).toEqual(range(8, 1, 9, 1));
+    expect(cellsOf(read, 'a.ts')).toEqual(range(16, 1, 19, 1));
+  });
+
+  it('leaves out the blank cell before a wrapped wide character', async () => {
+    // Nine cells taken: the wide character does not fit in the tenth.
+    const read = linkText(await buffer('docs/file語.md', 10), 1, 10);
+    expect(read!.text.trimEnd()).toBe('docs/file語.md');
+    expect(cellsOf(read, 'docs/file語.md')).toEqual(range(1, 1, 5, 2));
+  });
+
+  it('no row, and offsets outside the text', async () => {
+    const rows = await buffer('a.ts', 10, { rows: 2 });
+    expect(linkText(rows, 99, 10)).toBeNull();
+    const read = linkText(rows, 0, 10)!;
+    expect(read.cells(0, 0)).toBeNull();
+    expect(read.cells(-1, 2)).toBeNull();
+    expect(read.cells(0, 11)).toBeNull();
+  });
+
+  it('keeps the text around the row of a very long line, and no link cut at its edge', async () => {
+    const rows = await buffer('x'.repeat(30_000), 100);
+    const read = linkText(rows, 150, 100)!;
+    expect(read.text.length).toBeLessThanOrEqual(MAX_LINK_TEXT);
+    expect(read.text.length).toBeGreaterThan(MAX_LINK_TEXT - 200);
+    expect(read.row.start).toBeGreaterThan(3000);
+    expect(read.text.length - read.row.end).toBeGreaterThan(3000);
+    expect(read.cells(0, 5)).toBeNull();
+    expect(read.cells(read.text.length - 5, read.text.length)).toBeNull();
+    expect(read.cells(1, 5)).not.toBeNull();
+    // The line's own ends are no cuts.
+    expect(linkText(rows, 0, 100)!.cells(0, 5)).toEqual(range(1, 1, 5, 1));
+  });
+
+  it('a line whose start the scrollback dropped', async () => {
+    const rows = await buffer('x'.repeat(100), 10, { rows: 2, scrollback: 3 });
+    const read = linkText(rows, 1, 10)!;
+    expect(read.text).toHaveLength(50);
+    expect(read.cells(0, 10)).toBeNull();
+    expect(read.cells(40, 50)).toEqual(range(1, 5, 10, 5));
+    // The last row does not go on in the first one.
+    expect(linkText(rows, 4, 10)!.text).toHaveLength(50);
+    expect(linkText(rows, -1, 10)).toBeNull();
+  });
+});

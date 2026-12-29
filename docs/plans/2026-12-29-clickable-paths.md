@@ -97,11 +97,11 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 ## Tasks
 
 ### Task 1: Find links in text and look paths up
-- [ ] `src/core/terminal-links.ts`: `findLinkCandidates` and `pickLinks` as the Architecture says, linear and bounded
-- [ ] `src/core/terminal-paths.ts`: `terminalPathCandidates`, `gitRoot`, `findTerminalPath`; the drive mapping taken out of `parseOsc7` and shared with it, its behaviour unchanged
-- [ ] `src/renderer/link-text.ts`: soft-wrapped rows joined into one text, offsets turned into cells
-- [ ] Unit tests: every form, surrounding and position of the Specification, the text that Claude Code, `tsc`, `git diff`, `grep -n`, Python and `ls` print, wide characters and wrapping, URLs with brackets and trailing punctuation, a long line without separators in linear time; paths per OS (Git Bash, WSL, Cygwin, network, device paths, `file:` URLs with a host), git root, workspace folder, order, missing files, a FIFO; a current folder on another server causes no file system call
-- [ ] `ARCHITECTURE.md` and `AGENTS.md` (source layout, renderer modules tested without DOM, the link to this plan)
+- [x] `src/core/terminal-links.ts`: `findLinkCandidates` and `pickLinks` as the Architecture says, linear and bounded
+- [x] `src/core/terminal-paths.ts`: `terminalPathCandidates`, `gitRoot`, `findTerminalPath`; the drive mapping taken out of `parseOsc7` and shared with it, its behaviour unchanged
+- [x] `src/renderer/link-text.ts`: soft-wrapped rows joined into one text, offsets turned into cells
+- [x] Unit tests: every form, surrounding and position of the Specification, the text that Claude Code, `tsc`, `git diff`, `grep -n`, Python and `ls` print, wide characters and wrapping, URLs with brackets and trailing punctuation, a long line without separators in linear time; paths per OS (Git Bash, WSL, Cygwin, network, device paths, `file:` URLs with a host), git root, workspace folder, order, missing files, a FIFO; a current folder on another server causes no file system call
+- [x] `ARCHITECTURE.md` and `AGENTS.md` (source layout, renderer modules tested without DOM, the link to this plan)
 
 ### Task 2: Open a path through main
 - [ ] Viewer kind `file`, `line` and `column` in `types.ts` and `Model.openViewer`; every place that switches on a viewer's kind checked (`bridge.ts`, `viewer-protocol.ts`, `cli/main.ts`, `renderer/viewer.ts`); `mindal view open` refuses the same targets as before
@@ -142,3 +142,10 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Not done: scrolling to the line, line numbers, highlighting and following logs. Why: the next feature.
 - Not done: Linux and Windows are not tried (see Architecture, Unverified). Why: only macOS is at hand.
 - Not done: the text colours of a text file linked from an HTML page in the viewer (probably white on white in the app's dark scheme). Why: beyond the task.
+- `findLinkCandidates` takes an optional `within` (a part of the text) and gives only the candidates that touch it. Why: a long wrapped line has more words than `MAX_PATH_CANDIDATES`, and only the hovered row's are asked for.
+- `terminalPathContext` builds the context of `terminalPathCandidates`. Why: the rule that a current folder on another server is dropped before `gitRoot` reads the disk is then in one tested place.
+- `path#L42` and `path#L42-50` are positions too. Why: file mentions (`@src/a.ts#L42-50`) and links to code on the web are written so, and without it the whole text would be no link.
+- A backslash ends a URL. Why: it is no URL character, and JSON printed in a string has `\"` or `\n` right after the URL.
+- A separator right after a closing `>`, bracket or quote starts no path (`<dir>/bin`, `${HOME}/bin`, `"$DIR"/bin`), nor does the text before an opening bracket or `<` end one at a separator (`src/{a,b}.ts`). Why: it is a part of a path whose rest is unknown, and `/bin` would be a wrong link.
+- A link that touches the edge of a cut text (a line over `MAX_LINK_TEXT`, or one whose start left the scrollback) is dropped. Why: it may be half of another path or URL.
+- On Windows names of devices (`NUL`, `COM1`) and of file streams (`a.ts:x`) are no paths. Why: they name no regular file, and opening a device can have effects.
