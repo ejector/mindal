@@ -58,6 +58,8 @@ const OPENERS = '([{';
 const CLOSERS = ')]}';
 /** Separate paths inside a word (outside brackets); a path that contains one is tried whole first. */
 const SEPARATORS = ",;:='&，；：。、（）【】「」『』";
+/** Prose puts them between words without spaces: a path may end before one and start after it. */
+const DASHES = '—–';
 const TRAILING = ".,;:!?'*…@=&，；：。、（）【】「」『』！？";
 const LEADING = "',;:!*=&，；：。、（）【】「」『』";
 const URL_TRAILING = '.,;:!?*…([{';
@@ -277,8 +279,8 @@ class LinkScanner {
 
   /**
    * The readings of a word without spaces, from the widest: the whole word, what unmatched brackets
-   * leave of it (`Read(app/[id]/a.ts`), the parts between commas, colons and `key=`, the pieces
-   * around brackets, and the same inside each pair of brackets.
+   * leave of it (`Read(app/[id]/a.ts`), the parts between commas, colons and `key=`, what follows a
+   * dash in them, the pieces around brackets, and the same inside each pair of brackets.
    */
   private readWord(from: number, to: number, depth: number): void {
     const [start, end] = this.trim(from, to);
@@ -311,6 +313,7 @@ class LinkScanner {
       if (i === end || this.isWordSeparator(i)) {
         if (piece > part) this.readPiece(piece, i);
         this.readTrimmed(part, i);
+        this.readAfterDashes(part, i);
         if (i < end && text[i] === '=' && !keyed) {
           keyed = true;
           this.readTrimmed(i + 1, end);
@@ -329,6 +332,27 @@ class LinkScanner {
     }
   }
 
+  /**
+   * What follows the dashes of prose in a part (`docs—src/a.ts`): all of it after the first dash,
+   * whose name may hold more of them, and each stretch up to the next one. The brackets of a part
+   * are all paired; the dashes inside them are read with their content.
+   */
+  private readAfterDashes(start: number, end: number): void {
+    let from: number | null = null;
+    for (let i = start; i < end; i++) {
+      if (this.escaped[i]) continue;
+      if (this.isBracket(i)) {
+        i = this.match[i]!;
+        continue;
+      }
+      if (!DASHES.includes(this.text[i]!)) continue;
+      if (from === null) this.readTrimmed(i + 1, end);
+      else this.readTrimmed(from, i);
+      from = i + 1;
+    }
+    if (from !== null) this.readTrimmed(from, end);
+  }
+
   /** A stretch beside brackets; the `src/` of `src/{a,b}.ts` is only a part of a path. */
   private readPiece(start: number, end: number): void {
     if (end > start && !(OPENERS.includes(this.text[end] ?? ' ') && this.isSeparator(end - 1))) this.readTrimmed(start, end);
@@ -344,7 +368,8 @@ class LinkScanner {
   /**
    * The path `start..end`, and the paths that a position inside it or right after it ends, or the
    * `\n` or `\t` of a printed string (`"src/a.ts\nnext"`), or what prose and markdown put right
-   * after a path (`isAfterPath`). Of several such places the first and the last are read.
+   * after a path (`isAfterPath`). Of several such places the first and the last are read, and the
+   * first `#`: the name before a heading's anchor and the anchor may both hold dashes.
    */
   private readSpan(start: number, end: number, literal = false): void {
     if (start >= end || !this.canStart(start)) return;
@@ -354,11 +379,13 @@ class LinkScanner {
     let stringEscape: number | null = null;
     let firstAfter: number | null = null;
     let lastAfter: number | null = null;
+    let firstAnchor: number | null = null;
     for (let i = start + 1; i <= end; i++) {
       const ch = this.text[i];
       if (i < end && this.isAfterPath(i, end)) {
         firstAfter ??= i;
         lastAfter = i;
+        if (ch === '#') firstAnchor ??= i;
       }
       if (stringEscape === null && i < end && this.escaped[i] && /[\p{L}\p{N}]/u.test(ch!)) stringEscape = i - 1;
       if ((ch !== ':' && ch !== '(' && ch !== '#') || this.escaped[i]) continue;
@@ -370,7 +397,7 @@ class LinkScanner {
     }
     if (first !== null) this.add(start, first, readPosition(this.text, first), literal);
     if (last !== null && last !== first) this.add(start, last, readPosition(this.text, last), literal);
-    for (const cut of new Set([stringEscape, firstAfter, lastAfter])) {
+    for (const cut of new Set([stringEscape, firstAfter, lastAfter, firstAnchor])) {
       if (cut === null) continue;
       const [from, to] = this.trim(start, cut);
       if (from === start && to > start) this.add(start, to, null, literal);
@@ -385,14 +412,12 @@ class LinkScanner {
   private isAfterPath(i: number, end: number): boolean {
     const { text } = this;
     if (this.escaped[i]) return false;
+    if (DASHES.includes(text[i]!)) return true;
     switch (text[i]) {
-      case '—':
-      case '–':
-        return true;
       case '#':
         return !this.isSeparator(i - 1); // `src/#a.ts#` names no folder `src/`
       case "'":
-        return text[i + 1] === 's' && (i + 2 === end || '—–#'.includes(text[i + 2] ?? ' '));
+        return text[i + 1] === 's' && (i + 2 === end || `${DASHES}#`.includes(text[i + 2] ?? ' '));
       default:
         return false;
     }

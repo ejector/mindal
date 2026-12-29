@@ -291,6 +291,34 @@ describe('surroundings', () => {
     },
   );
 
+  it('a path right after a dash of prose', () => {
+    const b = 'src/b.ts';
+    for (const dash of ['—', '–', '——']) {
+      expect(links(`src/a.ts${dash}src/b.ts`, [A, b]), dash).toEqual([
+        [A, A],
+        [b, b],
+      ]);
+      for (const text of [`docs${dash}src/a.ts`, `${dash}src/a.ts`, `x${dash}src/a.ts${dash}y`, `x,docs${dash}src/a.ts.`, `(docs${dash}src/a.ts)`, `f(x)${dash}src/a.ts's`, `docs${dash}@src/a.ts`]) {
+        expect(links(text, [A]), text).toEqual([[A, A]]);
+      }
+    }
+    expect(links('see docs—README.md', ['README.md'])).toEqual([['README.md', 'README.md']]);
+    expect(links('src/a.ts:4—src/b.ts:5:6', [A, b])).toEqual([
+      ['src/a.ts:4', 'src/a.ts|4'],
+      ['src/b.ts:5:6', 'src/b.ts|5|6'],
+    ]);
+    // The name after it may hold a dash too, and a longer name wins.
+    expect(links('docs—src/a–b.md', ['src/a–b.md', 'b.md'])).toEqual([['src/a–b.md', 'src/a–b.md']]);
+    expect(links('x,src/a—b.ts', ['src/a—b.ts', 'src/a', 'b.ts'])).toEqual([['src/a—b.ts', 'src/a—b.ts']]);
+    // What follows brackets there is still a part of a path.
+    expect(links('src/{a–b}/c.ts <dir–x>/c.ts', ['/c.ts', 'src/'])).toEqual([]);
+  });
+
+  it('an anchor after a name with a dash', () => {
+    expect(links('docs/a–b.md#x–y', ['docs/a–b.md'])).toEqual([['docs/a–b.md', 'docs/a–b.md']]);
+    expect(links('see [x](docs/a–b.md#x–y-z—w).', ['docs/a–b.md', 'docs/a'])).toEqual([['docs/a–b.md', 'docs/a–b.md']]);
+  });
+
   it('a position before or after them', () => {
     expect(links("src/a.ts:42's src/a.ts:4—x", [A])).toEqual([
       ['src/a.ts:42', 'src/a.ts|42'],
@@ -380,7 +408,7 @@ describe('bounds', () => {
 
   const repeated = [
     ...['a', '/', '(', ')', '[a', 'a]', '(a)', ':1', 'a:1', "'", '"', '"a ', '”', '“a”', '.', '\\', '\\ ', '\\n', 'a\\n', '=', 'a=', '(a ', '@', '>/'],
-    ...['—', 'a—', '#', 'a#', "a's", "'s—", 'a.—', '.*—'],
+    ...['—', 'a—', '#', 'a#', "a's", "'s—", 'a.—', '.*—', '(a)—', 'a—b,', 'a—#'],
     ...['https://', 'https://a(', 'https://a，', '#L1', 'a(1)', "b'a", '\\"a b'],
   ].map((unit): [string, (length: number) => string] => [`${unit}…`, (length) => unit.repeat(Math.ceil(length / unit.length))]);
   const nested = [

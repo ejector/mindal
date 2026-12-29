@@ -118,21 +118,21 @@ async function print(window: Page, id: string, ...lines: string[]): Promise<void
   }
 }
 
-/** The middle of a cell of the session's terminal, in page coordinates (the scrollback is empty). */
+/** The middle of a cell of the session's terminal, in page coordinates; `row` counts from the viewport's top. */
 async function cellAt(window: Page, id: string, column: number, row: number): Promise<{ x: number; y: number }> {
   const box = (await window.locator(`.pane[data-session="${id}"] .xterm-screen`).boundingBox())!;
   const size = (await terminalSize(window, id))!;
   return { x: box.x + ((column + 0.5) * box.width) / size.cols, y: box.y + ((row + 0.5) * box.height) / size.rows };
 }
 
-/** The row that starts with `text` (the output, not the typed command). */
+/** The row that starts with `text` (the output, not the typed command); a viewport row only while the scrollback is empty. */
 async function rowOf(window: Page, id: string, text: string): Promise<number> {
   const row = (await terminalText(window, id)).split('\n').findIndex((line) => line.startsWith(text));
   expect(row, text).toBeGreaterThanOrEqual(0);
   return row;
 }
 
-/** Moves the pointer over the printed `text` (its character `at`). */
+/** Moves the pointer over the printed `text` (its character `at`); the scrollback must be empty (`rowOf`). */
 async function point(window: Page, id: string, text: string, at = 1): Promise<void> {
   const { x, y } = await cellAt(window, id, at, await rowOf(window, id, text));
   await window.mouse.move(x, y);

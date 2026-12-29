@@ -572,7 +572,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into
   a folder of the test's own. The pointer goes to a cell computed from `.xterm-screen`'s box and
-  `terminalSize` (only without scrollback); the modifier is held with `keyboard.down('Meta')`
+  `terminalSize`: `cellAt` takes a viewport row, `rowOf` and `point` find a row by its text only
+  while the scrollback is empty; the modifier is held with `keyboard.down('Meta')`
   (`'Control'` off macOS), so keys and mouse events both carry it. `link(window, session)` reads
   `mindalDebug.link`: the link under the pointer and whether it is underlined;
   `selection(window, session)` the terminal's selected text. Links come after
