@@ -306,6 +306,9 @@ function optionalCwd(params: Params): string | undefined {
   return cwd;
 }
 
+/** The parameters that say where a move puts its item. */
+const MOVE_PLACES = ['to', 'before', 'after'] as const;
+
 /**
  * Where `id` goes in `order` for the move parameters `to` / `before` / `after` (exactly one):
  * the new order, its final 1-based position and whether it differs from the old order.
@@ -318,7 +321,7 @@ function moveTarget(
   kind: 'workspace' | 'session',
   resolve: (ref: string) => string,
 ): { order: string[]; position: number; moved: boolean } {
-  const given = (['to', 'before', 'after'] as const).filter((k) => params[k] !== undefined && params[k] !== null);
+  const given = MOVE_PLACES.filter((k) => params[k] !== undefined && params[k] !== null);
   if (given.length !== 1) throw new MindalError('invalid_params', 'Give exactly one of to, before, after');
   const rest = order.filter((x) => x !== id);
   let index: number;
@@ -594,8 +597,10 @@ export class Model {
     const byId = this.sessions.get(ref);
     if (byId) {
       // The ID settles it: the workspace only has to be the session's own (by ID or name).
-      if (hasWorkspace && wsRef !== byId.workspace && this.workspaces.get(byId.workspace)?.name !== wsRef) {
-        throw new MindalError('not_found', `Session ${ref} is not in workspace ${String(wsRef)}`);
+      const own = this.workspaces.get(byId.workspace);
+      if (hasWorkspace && wsRef !== byId.workspace && own?.name !== wsRef) {
+        // It may have moved since the caller learned its workspace: say where it is now.
+        throw new MindalError('not_found', `Session ${ref} is not in workspace ${wsRef}: it is in ${own?.name ?? byId.workspace} (${byId.workspace})`);
       }
       return byId;
     }
@@ -853,7 +858,9 @@ export class Model {
   }
 
   /**
-   * `{session, workspace?, to? | before? | after?}`: as `moveWorkspace`, among the session's
+   * `{session, workspace?, toWorkspace?, to? | before? | after?}`. `toWorkspace` (ID or name)
+   * naming another workspace moves the session there (`moveToWorkspace`); naming its own one
+   * without a place, nothing changes. Otherwise as `moveWorkspace`, among the session's
    * siblings (the sessions of its parent, or the top-level sessions of its workspace): `to` is the
    * final 1-based place among them, `before` / `after` must name a sibling. The session moves with
    * its descendants. Emits `workspace.updated` (its `sessions` in the new order) unless nothing
@@ -862,6 +869,14 @@ export class Model {
   moveSession(params: Params): Session & { position: number } {
     const s = this.findSession(params);
     const ws = this.workspaces.get(s.workspace)!;
+    const toWorkspace = params?.toWorkspace;
+    if (toWorkspace !== undefined && toWorkspace !== null) {
+      const target = this.findWorkspace(toWorkspace);
+      const places = MOVE_PLACES.filter((key) => params?.[key] !== undefined && params[key] !== null).length;
+      if (places > 1) throw new MindalError('invalid_params', 'Give at most one of to, before, after');
+      if (target !== ws) return this.moveToWorkspace(s, ws, target, places === 0 ? { to: 'last' } : params!);
+      if (places === 0) return this.withPosition(s, ws);
+    }
     const isSibling = (id: SessionId): boolean => this.sessions.get(id)!.parent === s.parent;
     const siblings = ws.sessions.filter(isSibling);
     const target = moveTarget(siblings, s.id, params ?? {}, 'session', (ref) => {
@@ -883,7 +898,95 @@ export class Model {
       ws.sessions = order;
       this.emitEvent('workspace.updated', ws);
     }
+    return this.withPosition(s, ws);
+  }
+
+  /** A copy of the session with its 1-based `position` in the workspace's display order. */
+  private withPosition(s: Session, ws: Workspace): Session & { position: number } {
     return { ...clone(s), position: ws.sessions.indexOf(s.id) + 1 };
+  }
+
+  /**
+   * Moves the session with its descendants (its block) from `from` to another workspace `to`,
+   * where it becomes a top-level session at the place `place` gives (`to` / `before` / `after`,
+   * among the top-level sessions of `to`). An error leaves everything as it was.
+   * The block keeps its tree, order and folds, and each session its ID, owner, input lock and all
+   * else. A split whose sessions all move goes along as it is; any other moved session leaves its
+   * split (`dropFromSplit`). A name used in `to` becomes the first free `-2`, `-3` … A folded
+   * parent left behind without children is unfolded. Closed sessions whose parent moved
+   * (`takeClosedHelpers`) go along.
+   * Emits `workspace.updated` for `to`, `session.updated` for each moved session in tree order,
+   * then for every other changed session of `from`, then `workspace.updated` for `from`. The
+   * target goes first so that a reader that shows a session only under its own `workspace`
+   * (`AppState`) lists it exactly once after every event.
+   */
+  private moveToWorkspace(s: Session, from: Workspace, to: Workspace, place: Record<string, unknown>): Session & { position: number } {
+    const topLevel = to.sessions.filter((id) => this.sessions.get(id)!.parent === null);
+    const target = moveTarget([...topLevel, s.id], s.id, place, 'session', (ref) => {
+      const anchor = this.sessionInWorkspace(to, ref, place.before === ref ? 'before' : 'after');
+      if (anchor.parent !== null) {
+        throw new MindalError('invalid_params', `Session ${anchor.name} (${anchor.id}) is not a top-level session of workspace ${to.name}`);
+      }
+      return anchor.id;
+    });
+    // Nothing fails from here on.
+    const next = target.order[target.position];
+    const index = next === undefined ? to.sessions.length : to.sessions.indexOf(next);
+    const start = from.sessions.indexOf(s.id);
+    const ids = from.sessions.slice(start, this.blockEnd(from, s.id));
+    const moving = new Set(ids);
+    const block = ids.map((id) => this.sessions.get(id)!);
+
+    const whole = from.splits.filter((split) => split.sessions.every((id) => moving.has(id)));
+    from.splits = from.splits.filter((split) => !whole.includes(split));
+    to.splits.push(...whole);
+    for (const id of ids) this.dropFromSplit(from, id);
+
+    const used = to.sessions.map((id) => this.sessions.get(id)!.name);
+    block.forEach((moved, i) => {
+      // Not a name of the sessions moving along either: one rename must not cause the next.
+      const others = block.filter((_, j) => j !== i).map((other) => other.name);
+      moved.name = uniqueAmong(new Set([...used, ...others]), moved.name);
+    });
+
+    const parent = s.parent === null ? undefined : this.sessions.get(s.parent);
+    s.parent = null;
+    for (const moved of block) moved.workspace = to.id;
+    from.sessions.splice(start, ids.length);
+    to.sessions.splice(index, 0, ...ids);
+    this.takeClosedHelpers(moving, to.id);
+
+    const changed = new Set<Session>();
+    if (parent?.folded && !this.hasChildren(parent)) {
+      parent.folded = false;
+      changed.add(parent);
+    }
+    this.syncSplitFields(to);
+    for (const other of this.syncSplitFields(from)) changed.add(other);
+    this.emitEvent('workspace.updated', to);
+    for (const moved of block) this.emitEvent('session.updated', moved);
+    for (const other of changed) this.emitEvent('session.updated', other);
+    this.emitEvent('workspace.updated', from);
+    return this.withPosition(s, to);
+  }
+
+  /**
+   * Moves the closed sessions that belong under the moved sessions to the workspace `to`: every
+   * entry whose top session's parent is a moved session, or a session of an entry taken along.
+   * They reopen under their parent there, and closing the old workspace does not drop them.
+   */
+  private takeClosedHelpers(moved: ReadonlySet<SessionId>, to: WorkspaceId): void {
+    const parents = new Set(moved);
+    let rest = this.closed;
+    for (;;) {
+      const taken = rest.filter(({ sessions: [top] }) => top!.parent !== null && parents.has(top!.parent));
+      if (taken.length === 0) return;
+      rest = rest.filter((entry) => !taken.includes(entry));
+      for (const closed of taken.flatMap((entry) => entry.sessions)) {
+        closed.workspace = to;
+        parents.add(closed.id);
+      }
+    }
   }
 
   // -------------------------------------------------------------------------------------------

@@ -316,6 +316,106 @@ describe('AppState splits', () => {
   });
 });
 
+describe('AppState during a move to another workspace', () => {
+  /**
+   * A Model with the workspaces A and B and sessions made by `build` (workspace, name, extra
+   * params), and an AppState loaded from it. `move` runs a move and applies the Model's events one
+   * by one, checking after each that every session is listed exactly once and that the selected
+   * session stays; it returns the shown panes after each event.
+   */
+  function fed(build: (make: (workspace: string, name: string, extra?: Record<string, unknown>) => string) => void) {
+    const model = new Model({ defaultCwd: '/home/u', now: () => 1000 });
+    const a = model.createWorkspace({ name: 'A', cwd: '/a' }).id;
+    const b = model.createWorkspace({ name: 'B', cwd: '/b' }).id;
+    build((workspace, name, extra = {}) => model.createSession({ workspace, name, ...extra }).id);
+    const state = new AppState();
+    state.load({ workspaces: model.listWorkspaces(), sessions: model.listSessions() });
+    const queue: EventMessage[] = [];
+    model.subscribe((message) => queue.push(message));
+    const id = (name: string): string => model.listSessions().find((s) => s.name === name)!.id;
+    const move = (name: string, params: Record<string, unknown>): string[][] => {
+      const everyone = model.listSessions().map((s) => s.id).sort();
+      const selected = state.selected;
+      model.moveSession({ session: id(name), ...params });
+      return queue.splice(0).map((message) => {
+        state.apply(message);
+        expect(state.flat().map((s) => s.id).sort(), message.event).toEqual(everyone);
+        expect(state.selected, message.event).toBe(selected);
+        return state.panes().panes.map((pane) => pane.session);
+      });
+    };
+    const settled = (): void => {
+      expect(state.flat()).toEqual(model.listSessions());
+      expect(state.workspaceList()).toEqual(model.listWorkspaces());
+    };
+    return { state, a, b, id, move, settled };
+  }
+
+  it('shows every row once after each event; the selected workspace follows the selected session', () => {
+    const { state, a, b, id, move, settled } = fed((make) => {
+      const p = make('A', 'p');
+      const s = make('A', 's', { parent: p });
+      make('A', 's1', { parent: s });
+      make('B', 'x');
+    });
+    state.select(id('s1')); // a descendant of the moved session
+    expect(state.selectedWorkspace).toBe(a);
+    expect(move('s', { toWorkspace: 'B', to: 1 })).toHaveLength(4);
+    expect(state.selectedWorkspace).toBe(b);
+    expect(state.sessionsOf(b).map((s) => s.name)).toEqual(['s', 's1', 'x']);
+    settled();
+  });
+
+  it('keeps the workspace picked in the sidebar, and changes nothing when another session is selected', () => {
+    const { state, a, b, id, move, settled } = fed((make) => {
+      make('A', 's');
+      make('A', 'other');
+      make('B', 'x');
+    });
+    state.select(id('other'));
+    move('s', { toWorkspace: 'B' });
+    expect(state.selectedWorkspace).toBe(a);
+    state.selectWorkspace(b);
+    move('other', { toWorkspace: 'B' });
+    move('other', { toWorkspace: 'A' });
+    // Picked by hand or not, the selected workspace was the selected session's: it follows.
+    expect(state.selectedWorkspace).toBe(a);
+    state.selectWorkspace(b);
+    move('other', { toWorkspace: 'A', to: 1 });
+    expect(state.selectedWorkspace).toBe(b);
+    settled();
+  });
+
+  it.each(['s', 's1', 's2'])('a split moved whole stays shown whole after every event (%s selected)', (selected) => {
+    const { state, b, id, move, settled } = fed((make) => {
+      const s = make('A', 's');
+      const s1 = make('A', 's1', { parent: s, splitOf: s });
+      make('A', 's2', { parent: s, splitOf: s1 });
+      make('A', 'rest');
+    });
+    state.select(id(selected));
+    const whole = [id('s'), id('s1'), id('s2')];
+    expect(state.panes().panes.map((pane) => pane.session)).toEqual(whole);
+    const shown = move('s', { toWorkspace: 'B' });
+    expect(shown).toHaveLength(5);
+    for (const panes of shown) expect(panes).toEqual(whole);
+    expect(state.selectedWorkspace).toBe(b);
+    settled();
+  });
+
+  it('a pane that leaves its split is shown alone, and the others stay', () => {
+    const { state, id, move, settled } = fed((make) => {
+      const l = make('A', 'l');
+      const s = make('A', 's', { splitOf: l });
+      make('A', 'r', { splitOf: s });
+    });
+    state.select(id('s'));
+    expect(move('s', { toWorkspace: 'B' }).at(-1)).toEqual([id('s')]);
+    expect(state.panes(id('l')).panes.map((pane) => pane.session)).toEqual([id('l'), id('r')]);
+    settled();
+  });
+});
+
 describe('AppState after a close with helpers', () => {
   /** A Model whose events feed an AppState, as the window gets them; `build` makes the sessions before the load. */
   function fed(build: (make: (name: string, extra?: Record<string, unknown>) => string) => void) {

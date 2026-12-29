@@ -205,6 +205,7 @@ const MOVE_DETAILS = [
 ];
 /** `session move`'s options: its `--to` counts the session's siblings, not its `position`. */
 const SESSION_MOVE_OPTIONS: OptionSpec[] = [
+  { name: 'to-workspace', value: 'W', help: 'move it to this workspace (ID or name), last or at the place --to, --before or --after gives there' },
   { name: 'to', value: 'N|last', help: 'the final 1-based place among its siblings (a whole number from 1, or `last`)' },
   ...MOVE_OPTIONS.filter((option) => option.name !== 'to'),
 ];
@@ -222,6 +223,20 @@ function moveTarget(ctx: Context, help: string): Record<string, unknown> {
     throw new UsageError(`--to must be a whole number from 1, or last: ${value}`, help);
   }
   return { to: Number(value) };
+}
+
+/** `session move`'s target: as `moveTarget`, but with `--to-workspace` the position may be left out. */
+function sessionMoveTarget(ctx: Context): Record<string, unknown> {
+  const help = 'mindal session move';
+  const toWorkspace = stringOption(ctx, 'to-workspace');
+  const places = MOVE_OPTIONS.filter((option) => ctx.options[option.name] !== undefined).length;
+  if (toWorkspace === undefined) {
+    if (places === 0) throw new UsageError('Give --to-workspace, or exactly one of --to, --before and --after', help);
+    return moveTarget(ctx, help);
+  }
+  if (toWorkspace.trim() === '') throw new UsageError('--to-workspace needs a workspace', help);
+  if (places > 1) throw new UsageError('Give at most one of --to, --before and --after', help);
+  return { toWorkspace, ...(places === 1 ? moveTarget(ctx, help) : {}) };
 }
 
 /** Each object with its 1-based `position` in its group (`group` says which one). */
@@ -649,21 +664,32 @@ export const COMMANDS: Command[] = [
   {
     noun: 'session',
     verb: 'move',
-    summary: 'Move a session to another place among its siblings',
+    summary: 'Move a session to another place among its siblings, or to another workspace',
+    usage: 'mindal session move <s> [--workspace <W>] [--to-workspace <W>] [--to <N|last> | --before <X> | --after <X>] [--json]',
     details: [
-      'Give exactly one of --to, --before and --after. A session moves among its siblings (the',
-      'sessions with the same parent; for a top-level session, the top-level sessions) and takes its',
-      'descendants along. --to is always its place among its siblings after the move (1 is the',
-      "first), not the `position` that `session list --json` shows (the place in the workspace's",
-      'whole list, children included): the two are equal only in a workspace without children.',
+      'Without --to-workspace give exactly one of --to, --before and --after: the session moves among',
+      'its siblings (the sessions with the same parent; for a top-level session, the top-level',
+      'sessions) and takes its descendants along. --to is always its place among its siblings after',
+      'the move (1 is the first), not the `position` that `session list --json` shows (the place in',
+      "the workspace's whole list, children included): the two are equal only in a workspace without",
+      'children.',
       '--before/--after must name a sibling (exit 2 otherwise); given by name, they are looked up in',
       "the session's workspace (not_found otherwise). Prefer --before/--after to `list` + --to: the",
       'order can change between calls.',
+      '--to-workspace moves the session, with its descendants, to another workspace while its program',
+      'keeps running: ID, folder, status, owner and input lock stay. It becomes a top-level session',
+      'there: last, or at --to N|last, --before X or --after X (at most one) among the top-level',
+      'sessions of that workspace, where a name X is looked up. An X that is not a top-level session',
+      'of it is an error (exit 2), an unknown one too (exit 3); nothing moves then. --workspace still',
+      'says only where the name <s> is looked up. A split goes along when all its sessions move;',
+      'otherwise the moved ones leave it.',
+      'A name already used in that workspace gets the first free -2, -3 …, for the session and its',
+      'descendants: after a move give sessions by ID, or by the names `session list` shows then.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE, ...SESSION_MOVE_OPTIONS],
-    run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...moveTarget(ctx, 'mindal session move') })),
+    run: async (ctx) => silent(await ctx.call('session.move', { ...sessionRef(ctx), ...sessionMoveTarget(ctx) })),
   },
   {
     noun: 'session',
@@ -1051,6 +1077,8 @@ export const COMMANDS: Command[] = [
     details: [
       'Each line is {"event": "<name>", "data": <the workspace or session after the change>};',
       'settings.changed (without --workspace) carries {"values", "errors"} of settings.yaml.',
+      'With --workspace, a session that moves to another workspace shows as a workspace.updated whose',
+      '`sessions` no longer lists it; one that arrives, as workspace.updated and its session.updated.',
     ],
     args: [],
     options: [{ name: 'workspace', value: 'W', help: 'only the events of this workspace (ID or name)' }],

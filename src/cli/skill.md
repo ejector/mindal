@@ -30,6 +30,7 @@ mindal session new --workspace demo --shell bash   # runs this shell instead of 
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
+mindal session move <s> --to-workspace demo   # to another workspace; its program keeps running
 mindal session close <s>            # kills its processes; its children move up a level
 mindal session close <s> --with-helpers   # closes it with its helpers (its children, any depth)
 mindal session reopen <s>           # brings back a session you closed by mistake, under its ID
@@ -54,9 +55,10 @@ too (if that shell is no longer found by then, the split starts the default shel
 the output to go quiet instead of for a prompt, and inside `wsl` the `mindal` CLI does not work.
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
-`move` takes exactly one of `--to N|last`, `--before X`, `--after X`; for `workspace move`
+`move` takes exactly one of `--to N|last`, `--before X`, `--after X` (`session move` with
+`--to-workspace` at most one, see below); for `workspace move`
 `--to` is the final position after the move (for `session move` see the tree below). Prefer `--before`/`--after` to `list` + `--to N`: the user or another
-agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere). `--json` prints the moved object with its `position`.
+agent can reorder between your calls. A `--before`/`--after` session given by name is looked up in the moved session's own workspace (`not_found` if it exists only elsewhere), with `--to-workspace` in that one. `--json` prints the moved object with its `position`.
 
 Sessions you create belong to your session, and the user's keyboard input in them is locked until
 the user unlocks it. The exception is a split helper (`--split-of` without `--parent`/`--top`, see
@@ -78,6 +80,18 @@ ID. It prints the ID (`--json`: the session) and does not change what the window
 pass the ID you closed: without `<s>` it reopens the newest close of anyone, possibly a session
 the user closed on purpose. Mindal remembers the newest 20 closes made through the CLI, also
 across a restart; a closed workspace's sessions cannot be reopened.
+
+`mindal session move <s> --to-workspace <W>` moves a session with its helpers to another workspace
+(ID or name); its program keeps running, and its ID, folder, status, owner and input lock stay. It
+becomes a top-level session there: last, or at `--to N|last`, `--before X` or `--after X` among the
+top-level sessions of `<W>` (a name `X` is looked up in `<W>`; exit 2 when `X` is a child or a
+session of another workspace, exit 3 when it is unknown; nothing moves then). `--workspace` still
+says only where the name `<s>` is looked up. A name already used in `<W>` gets `-2`, `-3` …, for the
+helpers too: after a move name sessions by ID, or by the names `mindal session list` shows then.
+A split goes along only when all its sessions move; otherwise the moved ones leave it. In
+`mindal events --workspace <old>` the session is gone from `sessions` of the `workspace.updated`;
+`--workspace <W>` gets its `session.updated`. An ID given with a workspace the session has left is
+`not_found` (exit 3), and the message names the workspace it is in now.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,

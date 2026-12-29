@@ -52,7 +52,10 @@ function usage(argv: string[]): UsageError {
 }
 
 describe('move commands', () => {
-  async function runMove(argv: string[]) {
+  const notConnected = async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => {
+    throw new Error('connected');
+  };
+  async function runMove(argv: string[], call = notConnected) {
     const parsed = command(argv);
     return parsed.command.run({
       args: parsed.args,
@@ -62,9 +65,7 @@ describe('move commands', () => {
       cwd: '/',
       print: () => undefined,
       readStdin: async () => '',
-      call: async () => {
-        throw new Error('connected');
-      },
+      call,
       connection: async () => {
         throw new Error('connected');
       },
@@ -91,6 +92,13 @@ describe('move commands', () => {
       ['workspace', 'move', 'a', '--to', '1.5'],
       ['session', 'move', 's_ab12'],
       ['session', 'move', 's_ab12', '--to', 'first'],
+      ['session', 'move', 's_ab12', '--workspace', 'w'],
+      ['session', 'move', 's_ab12', '--to-workspace', ''],
+      ['session', 'move', 's_ab12', '--to-workspace', ' ', '--to', '1'],
+      ['session', 'move', 's_ab12', '--to-workspace', 'w', '--to', '0'],
+      ['session', 'move', 's_ab12', '--to-workspace', 'w', '--before', ''],
+      ['session', 'move', 's_ab12', '--to-workspace', 'w', '--to', '1', '--after', 'b'],
+      ['session', 'move', 's_ab12', '--to-workspace', 'w', '--before', 'a', '--after', 'b'],
     ];
     for (const argv of bad) {
       await expect(runMove(argv), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
@@ -99,6 +107,20 @@ describe('move commands', () => {
     for (const argv of [['workspace', 'move', 'a', '--to', 'last'], ['session', 'move', 's_ab12', '--after', 'b']]) {
       await expect(runMove(argv)).rejects.toThrow('connected');
     }
+  });
+
+  it('session move --to-workspace sends toWorkspace, with a place only when given', async () => {
+    const sent: unknown[] = [];
+    const call = async (method: string, params?: Record<string, unknown>) => sent.push([method, params]);
+    await runMove(['session', 'move', 's_ab12', '--to-workspace', 'demo'], call);
+    await runMove(['session', 'move', 'worker', '--workspace', 'old', '--to-workspace', 'demo', '--to', '2'], call);
+    await runMove(['session', 'move', 's_ab12', '--to-workspace', 'demo', '--before', 'x'], call);
+    expect(sent).toEqual([
+      ['session.move', { session: 's_ab12', toWorkspace: 'demo' }],
+      ['session.move', { session: 'worker', workspace: 'old', toWorkspace: 'demo', to: 2 }],
+      ['session.move', { session: 's_ab12', toWorkspace: 'demo', before: 'x' }],
+    ]);
+    expect(commandHelp(command(['session', 'move', 'x']).command)).toContain('--to-workspace <W>');
   });
 });
 

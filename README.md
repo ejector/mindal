@@ -79,7 +79,8 @@ line and a new shell in its folder (chosen as after a restart). When Claude Code
 as its `--exec` program), `claude … --resume <id>` is typed at the new shell's first prompt, whatever `restore.enabled`
 says; no other program is run again.
 Helpers closed with it (`Close All`, `--with-helpers`) come back with it in their tree, and helpers
-that moved up a level when it closed alone move back under it. Mindal remembers the newest 20
+that moved up a level when it closed alone move back under it (except one that has moved to
+another workspace since: it stays there). Mindal remembers the newest 20
 closes made in the window and, apart from them, the newest 20 made through the CLI, also across a
 restart; closing a workspace forgets the closes in it (a workspace cannot be reopened).
 
@@ -202,6 +203,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
+| `mindal session move <s> --to-workspace W [--to N\|last]` (or `--before X`, `--after X`) | move a session (with its children) to another workspace while its program keeps running: it becomes a top-level session there, last or at the given place among the top-level sessions of `W`. A name already used in `W` gets `-2`, `-3` … (children too), so use IDs after a move. A split goes along when all its sessions move; otherwise the moved ones leave it |
 | `mindal session close <s> [--with-helpers]` | close a session (its processes are stopped); its children move up a level, or, with `--with-helpers`, close with it at any depth. Never asks |
 | `mindal session reopen [<s>]` | bring back a closed session under its ID (`<s>`: the closed session's ID; without it the newest close): at its place, with its output, a `── reopened ·` line, a new shell and Claude Code resumed when it ran there; helpers closed with it come back too. Prints the ID of `<s>` (or of the close's top session); the window's selection stays |
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |

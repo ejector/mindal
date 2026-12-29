@@ -183,7 +183,8 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   otherwise); `top: true` excludes `parent` (`invalid_params`). A child goes after its parent's
   last descendant, a top-level session at the end. `moveSession` moves the session's block (it
   and its descendants) among its siblings (`to` counts siblings, `before`/`after` must name a
-  sibling, else `invalid_params`) and returns its display `position`. Closing a session moves its
+  sibling, else `invalid_params`) and returns its display `position`; with `toWorkspace` it moves
+  the block to another workspace (see "Move to another workspace"). Closing a session moves its
   children up to its parent in place (`session.updated` each, before `workspace.updated`); a
   closing workspace closes them with the parent they had. `session.close {session, workspace?,
   withHelpers: true}` (`withHelpers` a boolean when given, else `invalid_params`) closes the
@@ -203,6 +204,25 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   ancestors); without `onSelect` (run-core) it fails with `no_window` `Mindal has no window` (exit 1).
   `treeOrder(ids,
   parentOf)` puts a list in pre-order (also used when loading `state.json`).
+- Move to another workspace: `session.move {session, workspace?, toWorkspace, to? | before? |
+  after?}` (`toWorkspace` an ID or name; `workspace` only says where a session name is looked up).
+  The session's own workspace without a place changes nothing, with one it is the move among
+  siblings. For another workspace `moveToWorkspace` works out the place first, so an error changes
+  nothing: the session becomes top-level there, last by default, else at `to` / `before` / `after`
+  among the target's top-level sessions (an anchor that is a child or another workspace's session is
+  `invalid_params`, an unknown one `not_found`). Its block moves with its tree, order and folds; ID,
+  cwd, status, bar, viewer, title, owner and input lock stay, and the PTY and the terminal
+  attachments, keyed by session ID, see nothing of it. A split whose sessions all move goes along
+  (same ID and widths); any other moved session leaves its split as `unsplitSession` does. A name
+  taken in the target becomes the first free `-2`, `-3` …, for each session of the block, also
+  avoiding the names of the sessions moving along. The old parent, folded and left without
+  children, is unfolded. Closed entries whose top session's parent moved (or is in an entry taken
+  along) get the new workspace (`takeClosedHelpers`): they reopen there under their parent, and
+  closing the old workspace does not drop them; other entries stay with the workspace they were
+  closed in. Events: `workspace.updated` for the target, `session.updated` for the block in tree
+  order, then for the other sessions of the old workspace that changed (once each), then
+  `workspace.updated` for the old workspace. An ID given with a workspace it is not in is
+  `not_found` with the current one named: `Session s_x is not in workspace A: it is in B (ws_b)`.
 - Closed sessions (`Model.closed`, newest first): every `closeSession(params, by)` records one
   `ClosedEntry {by, at, sessions}` before it removes anything: `sessions` in tree order, the top
   first, each a `ClosedSession` (the session as it is saved, with its recorded line and Claude id,
@@ -223,7 +243,8 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   their IDs: the top under its saved parent when that is live in the workspace (else top level),
   after `prev`'s block when `prev` is still a sibling, else before `next`, else last; the inner
   sessions after it in their saved tree; moved-up children still under the parent they moved to
-  back under it as whole blocks (the top then where the first of them was). Each comes back a
+  back under it as whole blocks (the top then where the first of them was; one that has moved to
+  another workspace stays there). Each comes back a
   running shell (`mode: 'shell'`, no `exec`, no title; its own `shell` kept, null for one that ran
   a program), `idle`, an empty bar, in no split, its name made unique, owner and input lock kept, folded only with children; no restore line or
   Claude id. Events: `session.created` per session in tree order, `session.updated` per child
@@ -1271,7 +1292,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the session from it), else to the session that takes its place in the sidebar order; a window
   without a selection selects the first session that appears; sessions created elsewhere do not
   take it. The selected workspace (where new sessions go) is the selected session's or the one
-  clicked. Each workspace keeps its `splits` (from `app.state` and `workspace.updated`):
+  clicked; when the selected session moves to another workspace it follows, unless another one was
+  clicked. `sessionsOf(workspace)` leaves out a listed session whose own `workspace` is another
+  one, so during the events of a move between workspaces every row shows exactly once, and a
+  split's pane counts as known in any workspace, so a split that moves whole stays shown whole.
+  Each workspace keeps its `splits` (from `app.state` and `workspace.updated`):
   `splitOf(session)` and `panes(session?)` give the split a session is in and the panes the
   terminal area shows for it. Split layout (`split-layout.ts`, DOM-free): `panesFor` (the
   selected session's split, its known sessions left to right with their widths scaled to sum
@@ -1790,6 +1815,7 @@ Mindal is not running.
 | `session unsplit <s> [--workspace W]` | `session.unsplit` (the session leaves its split, the other panes share its width, a split of one ends; nothing for a session in none) | nothing; `--json` the session |
 | `session join <s> --split-of <s> [--workspace W]` | `session.join` (`{session, splitOf, workspace?}`: `<s>` goes right after the `--split-of` session in its split, or into a new split of the two, widths made equal; a session in another split leaves it, a split of one ends; nothing when already in that split; a `--split-of` name is looked up in the session's workspace). `--split-of` missing or empty exits 2 before connecting; the same session or one of another workspace exits 2 (`--split-of names a session of another workspace: <ref>`), an unknown one 3; the window's selection does not change | nothing; `--json` the joined session with its `split` and `splitPlace` |
 | `session select <s> [--workspace W]` | `session.select` (the window selects it, unfolding its parents, and shows itself without the focus when hidden; exit 1 `Mindal has no window` under run-core) | nothing; `--json` the session |
+| `session move <s> --to-workspace <W> [--workspace W] [--to N\|last \| --before X \| --after X]` | `session.move` with `toWorkspace` (at most one place, checked before connecting, as is an empty `--to-workspace`: exit 2; last without a place; `X` a top-level session of the target, its name looked up there: a child or another workspace's session exits 2, an unknown one 3; a taken name gets `-2` …, for the descendants too) | nothing; `--json` the moved session with its new `workspace`, `name` and display `position` |
 | `session move <s> [--workspace W] (--to N\|last \| --before X \| --after X)` | `session.move` (as `workspace move`, among the session's siblings: `--to` is the place among them, not its `position`; `X` must be a sibling, else exit 2; the session moves with its descendants) | nothing; `--json` the moved session with its display `position` |
 | `status set <s> <state> [--msg text] [--hook]` | `session.setStatus` (with `--hook`: for a background Claude session `session.route` first, then one call per session it gives; else the named session with the internal `runId: $MINDAL_RUN_ID`, which the core drops when stale; none for a nested agent (a `claude` or `codex` run by another agent) or, for any state, a hook JSON with `transcript_path: null` (a Codex run without a transcript: its internal threads, `--ephemeral`); the hooks of Claude Code (`setup claude`) and Codex (`setup codex`; its Interrupt hook is an `idle --hook` too); a background Claude session's report goes to its `claude attach` sessions with the internal `background: true` and the job's `jobId`; `idle --hook`, the SessionEnd hook, also `session.setBar []` unless the hook's JSON on stdin has `reason: "clear"`; `--hook` without `--msg` sends the internal `keepMsg: true`, so the hooks keep the agent's message, except a `working` whose stdin JSON has `hook_event_name: "UserPromptSubmit"` (a new turn: no `keepMsg`, the message goes), see "Status message") | nothing |
 | `bar set <s> --items <json>` | `session.setBar` (`--items` must be a JSON array, checked before connecting; Mindal checks the items) | nothing |
@@ -1799,7 +1825,7 @@ Mindal is not running.
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `view open <s> <target> [--workspace W] [--js]` | `view.open` with `target` (a `<scheme>://…` target as given, else the path made absolute against the CLI's folder) and `js`; checked before connecting (`viewTarget`, with `viewer-target.ts`'s `viewerKind`): a kind other than markdown (`.md`, `.markdown`), HTML (`.html`, `.htm`) or an http(s) URL, a missing file or a folder, `--js` with anything but an HTML file exit 2; the core checks again (also a refused origin, exit 2); an unknown session exit 3 | `<kind> <target>` (a URL as the core normalized it); `--json` the viewer `{kind, target, js, revision, line, column}` (never its token; `line` and `column` are null here; `js` is true only for an HTML file opened with `--js`; a URL page runs its scripts all the same) |
 | `view close <s> [--workspace W]` | `view.close` (succeeds without a viewer) | nothing; `--json` the viewer after the close: `null` |
-| `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
+| `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`; a session that moved away is known by the old workspace's `workspace.updated`, which no longer lists it) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |
 | `settings set <key> <value>` | — (`<value>`: `true`/`false` for a boolean, comma-separated words or `[a, b]` for a list, `''` or `[]` for the empty list; edits `<dataDir>/settings.yaml`, or the default text when it is missing, with `setSettingInText` and `atomicWrite`, keeping the file's mode; a symbolic link stays and its file is written (`linkTarget`); a running Mindal picks the change up through its watcher) | `<key> set in <path>`, then the file's other problems; an unknown key, a wrong value, or a file that does not parse (named with its YAML problem and line, left as it is) is a usage error (exit 2) |
 | `skill show` | — | `src/cli/skill.md` |
