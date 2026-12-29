@@ -18,14 +18,18 @@ export interface ConversationMatch<M> {
   snippet: SearchSnippet;
 }
 
-/** About how long a snippet is, in characters (longer only for a phrase that is longer itself). */
+/** About how long a snippet is, in characters (longer only when the found words take up much of it themselves). */
 export const SNIPPET_LENGTH = 200;
 /** At most this much of a snippet is before the found words, so that they show in a narrow row. */
 export const SNIPPET_LEAD = 50;
 /** At least this much text after the found words is considered (the rest of a word they are in). */
 const SNIPPET_TRAIL = 20;
-/** Matches further apart than this are not shown in one snippet. */
-const GROUP_MAX = SNIPPET_LENGTH - SNIPPET_LEAD;
+/** Matches are shown in one snippet when they fit in this much text, … */
+const GROUP_MAX = SNIPPET_LENGTH - SNIPPET_LEAD - SNIPPET_TRAIL;
+/** … or, however long they are themselves, when there is at most about this much other text between them. */
+const GROUP_GAP = 50;
+/** A snippet is cut at a space at most this far from where it would be cut without one, else inside the word. */
+const WORD_MAX = 25;
 /** How far around the found words the text is read (its whitespace is collapsed before it is cut). */
 const CONTEXT = 1000;
 
@@ -84,10 +88,10 @@ function find(term: SearchTerm, text: string, from: number): Span | null {
 
 /** The closest matches of as many of the terms as fit in one snippet (the first such place); every term occurs in `text`. */
 function closestGroup(text: string, terms: readonly SearchTerm[]): Span {
-  // The matches of all the terms in the order of the text: `next` holds each term's match to come,
-  // `last` its latest one passed.
+  // The matches of all the terms are passed in the order of the text: `next` holds each term's match
+  // to come, `passed` the latest one passed of each term, the last one first.
   const next = terms.map((term) => find(term, text, 0));
-  const last: (Span | null)[] = terms.map(() => null);
+  let passed: (Span & { term: number })[] = [];
   let best = { start: 0, end: 0, count: 0 };
   for (;;) {
     let i = -1;
@@ -96,21 +100,21 @@ function closestGroup(text: string, terms: readonly SearchTerm[]): Span {
     });
     if (i < 0) return best;
     const match = next[i]!;
-    last[i] = match;
+    passed = [{ ...match, term: i }, ...passed.filter((span) => span.term !== i)];
     next[i] = find(terms[i]!, text, match.end);
-    const group = { start: match.start, end: match.end, count: 0 };
+    // As many of them as fit, from this match back.
+    let group = { ...match, count: 0, letters: 0 };
+    let end = match.end;
     let letters = 0;
-    for (const span of last) {
-      if (!span || (span !== match && span.start < match.end - GROUP_MAX)) continue;
-      group.start = Math.min(group.start, span.start);
-      group.end = Math.max(group.end, span.end);
-      group.count++;
+    passed.forEach((span, k) => {
+      end = Math.max(end, span.end);
       letters += span.end - span.start;
-    }
+      if (end - span.start <= Math.max(GROUP_MAX, letters + GROUP_GAP)) group = { start: span.start, end, count: k + 1, letters };
+    });
     const size = group.end - group.start;
     if (group.count > best.count || (group.count === best.count && size < best.end - best.start)) best = group;
     // All of them side by side: no later place is closer.
-    if (group.count === terms.length && size < letters + group.count) return best;
+    if (group.count === terms.length && size < group.letters + group.count) return best;
   }
 }
 
@@ -131,23 +135,23 @@ function snippetOf(text: string, terms: readonly SearchTerm[]): SearchSnippet {
   };
 }
 
-/** The end of the text before the found words, from the start of a word where there is one; `more`: text precedes it. */
+/** The end of the text before the found words, from the start of a word where one is near; `more`: text precedes it. */
 function cutBefore(text: string, more: boolean): { text: string; cut: boolean } {
   let at = Math.max(0, text.length - SNIPPET_LEAD);
   if (at > 0 ? text[at - 1] !== ' ' : more) {
     const space = text.indexOf(' ', at);
-    at = space < 0 ? pairStart(text, at) : space + 1;
+    at = space < 0 || space - at > WORD_MAX ? pairStart(text, at) : space + 1;
   }
   const kept = text.slice(at).trimStart();
   return { text: kept, cut: more || text.slice(0, at).trim() !== '' };
 }
 
-/** The beginning of the text after the found words, to the end of a word where there is one; `more`: text follows it. */
+/** The beginning of the text after the found words, to the end of a word where one is near; `more`: text follows it. */
 function cutAfter(text: string, room: number, more: boolean): { text: string; cut: boolean } {
   let at = Math.min(room, text.length);
   if (at < text.length ? text[at] !== ' ' : more) {
     const space = text.lastIndexOf(' ', at - 1);
-    at = space < 0 ? pairStart(text, at) : space;
+    at = space < 0 || at - space > WORD_MAX ? pairStart(text, at) : space;
   }
   const kept = text.slice(0, at).trimEnd();
   return { text: kept, cut: more || text.slice(at).trim() !== '' };

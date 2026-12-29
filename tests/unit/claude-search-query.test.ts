@@ -131,6 +131,38 @@ describe('the snippet', () => {
     expect(marked('red green', `red ${filler(100)} green`)).toEqual(['red']);
   });
 
+  it('shows a long phrase together with the words beside it', () => {
+    const phrase = filler(40);
+    const other = phrase.replaceAll('word', 'term');
+    expect(phrase.length).toBeGreaterThan(SNIPPET_LENGTH);
+    for (const text of [`${phrase} needle`, `needle ${phrase}`, `needle ${filler(100)} ${phrase} and needle ${filler(100)}`]) {
+      expect(marked(`"${phrase}" needle`, text)?.toSorted()).toEqual(['needle', phrase]);
+    }
+    expect(marked(`red "${phrase}" blue`, `red ${phrase} blue`)).toEqual(['red', phrase, 'blue']);
+    expect(marked(`"${phrase}" "${other}"`, `${phrase} and ${other}`)).toEqual([phrase, other]);
+    // A word far from the phrase is still left out.
+    expect(marked(`"${phrase}" needle`, `${phrase} ${'x '.repeat(100)}needle`)).toEqual(['needle']);
+  });
+
+  it('is no longer than its length for ordinary words, however far apart they are', () => {
+    for (let gap = 0; gap < 50; gap++) {
+      const { text } = search('red blue', `${filler(50)} red ${'ab '.repeat(gap)}blue ${filler(50)}`)!.snippet;
+      expect(text.length, `${gap} words between`).toBeLessThanOrEqual(SNIPPET_LENGTH + 2);
+    }
+  });
+
+  it('keeps the text beside the found word when it is one long run without spaces', () => {
+    const url = `https://example.com/${'a1'.repeat(100)}`;
+    const after = search('needle', `see needle ${url} and more`)!.snippet.text;
+    expect(after).toMatch(/^see needle https:\/\/example\.com\/(a1)+a?…$/);
+    expect(after.length).toBe(SNIPPET_LENGTH + 1);
+    const before = search('needle', `see ${url} a needle`)!.snippet.text;
+    expect(before).toMatch(/^…1?(a1)+ a needle$/);
+    expect(before.indexOf('needle')).toBe(SNIPPET_LEAD + 1);
+    const chinese = `我们使用 React ${'开发这个页面，需要注意'.repeat(30)}`;
+    expect(search('React', chinese)!.snippet.text).toBe(`${chinese.slice(0, SNIPPET_LENGTH)}…`);
+  });
+
   it('cuts inside a word only when the found word has no end near, never inside a surrogate pair', () => {
     for (const pad of ['', 'x']) {
       const { text, marks } = search('needle', `${'😀'.repeat(300)}${pad}needle${pad}${'😀'.repeat(300)}`)!.snippet;
