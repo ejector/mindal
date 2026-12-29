@@ -1026,11 +1026,6 @@ test('a viewer opened while another window has the focus has the keyboard once t
   writeFiles(dir, { 'page.md': '# Page\n' });
   await viewOpen(dataDir, shell, join(dir, 'page.md'));
   await expect(viewerFrame(window, shell).locator('h1')).toHaveText('Page');
-  // The keyboard goes back to the app's page while the frame stays its active element, as a page
-  // load in a new frame process may leave it.
-  await window.evaluate(() => globalThis.focus());
-  expect(await window.evaluate(() => document.activeElement?.className)).toBe('viewer-frame');
-
   await app.evaluate(() => {
     const scope = globalThis as unknown as { mindalTestOther: Electron.BrowserWindow; mindalTestMain: Electron.BrowserWindow };
     scope.mindalTestOther.destroy();
@@ -1045,4 +1040,52 @@ test('a viewer opened while another window has the focus has the keyboard once t
       }),
     )
     .toBe(true);
+});
+
+test('a viewer keeps the keyboard when the window gets the focus while its page loads', async () => {
+  launched = await launchApp();
+  const { app, window } = launched;
+  const shell = await readySelectedSession(launched);
+  const cdp = await window.context().newCDPSession(window);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  const dir = folder();
+  writeFiles(dir, { 'page.md': '# Page\n' });
+  type Scope = { mindalTestOther: Electron.BrowserWindow; mindalTestMain: Electron.BrowserWindow };
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    const scope = globalThis as unknown as Scope;
+    scope.mindalTestMain = BrowserWindow.getAllWindows()[0]!;
+    if (process.platform === 'darwin') electronApp.focus({ steal: true });
+    scope.mindalTestOther = new BrowserWindow({ width: 300, height: 200, show: true });
+  });
+  // The moment that loses the keyboard is a few ms wide, around the page's arrival in its frame:
+  // the window is brought to the front at different times after it.
+  const lost: number[] = [];
+  for (const delay of [1, 2, 3, 4, 6, 8, 12]) {
+    await app.evaluate(({ app: electronApp }, ms) => {
+      const { mindalTestMain: main, mindalTestOther: other } = globalThis as unknown as Scope;
+      // Another app may have come to the front meanwhile (macOS): its windows keep the focus then.
+      if (process.platform === 'darwin') electronApp.focus({ steal: true });
+      other.focus();
+      const arrived = (_event: unknown, url: string) => {
+        if (!url.startsWith('mindal-view:')) return;
+        main.webContents.off('did-frame-navigate', arrived);
+        setTimeout(() => main.focus(), ms);
+      };
+      main.webContents.on('did-frame-navigate', arrived);
+    }, delay);
+    await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(false);
+    await viewOpen(launched.dataDir, shell, join(dir, 'page.md'));
+    await expect(viewerFrame(window, shell).locator('h1')).toHaveText('Page');
+    await expect.poll(() => window.evaluate(() => document.hasFocus())).toBe(true);
+    // Settled: the checks take 0.75 s after the load or the window's focus.
+    await window.waitForTimeout(900);
+    const held = await app.evaluate(() => {
+      const frame = (globalThis as unknown as Scope).mindalTestMain.webContents.focusedFrame;
+      return frame !== null && frame.parent !== null;
+    });
+    if (!held) lost.push(delay);
+    expect((await mindal(launched.dataDir, ['view', 'close', shell])).code).toBe(0);
+    await expect.poll(() => viewerState(window, shell)).toBeNull();
+  }
+  expect(lost).toEqual([]);
 });

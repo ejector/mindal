@@ -266,7 +266,8 @@ src/
                         viewer.ts (a viewer's strip name, Open in Browser, the frame's
                         sandbox, what a viewer change does to the frame; no DOM),
                         viewer-view.ts (a viewer over a pane's terminal: the strip and the
-                        sandboxed frame), styles.css (own tsconfig with DOM types)
+                        sandboxed frame), keyboard-hold.ts (keeps the keyboard in a viewer's
+                        frame while its page loads, no DOM), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -371,7 +372,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`, `viewer.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules

@@ -27,7 +27,7 @@ import { createSettingsWindow } from './settings-window';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
 import { VIEWER_SCHEME, VIEWER_SCHEME_PRIVILEGES } from './viewer-protocol';
-import { createMainWindow } from './window';
+import { createMainWindow, viewerFocused } from './window';
 
 // Mindal plays no video. On Linux, Chromium's GPU process otherwise probes VA-API (hardware video
 // decoding) at startup and logs `vaInitialize failed` wherever no VA-API driver works (e.g. NVIDIA,
@@ -441,7 +441,11 @@ async function start(): Promise<void> {
       windowOf: (contents) => BrowserWindow.fromWebContents(contents),
       appMenu,
       runMenuItem,
-      windowState: (window) => ({ fullScreen: window?.isFullScreen() ?? false, focused: window?.isFocused() ?? false }),
+      windowState: (window) => ({
+        fullScreen: window?.isFullScreen() ?? false,
+        focused: window?.isFocused() ?? false,
+        viewerFocused: window ? viewerFocused(window.webContents) : false,
+      }),
       confirmClose,
       onViewState: (next, window) => {
         if (window && window === mainWindow) view = next;

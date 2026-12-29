@@ -13,7 +13,7 @@
 //   settings in use. `app.openLink` opens an http(s) or mailto link (a terminal hyperlink) with
 //   the system's handler. For the title bar: `app.menu` (the page's description of the app menu,
 //   or null when the page draws none), `app.runMenuItem` (runs one of its items as the native
-//   menu does) and `app.windowState` (full screen or not). For notifications and the badge:
+//   menu does) and `app.windowState` (full screen, the focus). For notifications and the badge:
 //   `app.viewState` (the session the window shows and whether the page has the focus) and
 //   `app.badgeImage` (the badge the page drew for the Windows overlay icon). The sidebar's
 //   context menu is drawn by the page on every OS (no request). The window closes sessions and
@@ -329,7 +329,7 @@ export class WindowBridge {
       case 'app.runMenuItem':
         return this.runMenuItem(params);
       case 'app.windowState':
-        return this.options.windowState?.() ?? { fullScreen: false, focused: false };
+        return this.options.windowState?.() ?? { fullScreen: false, focused: false, viewerFocused: false };
       case 'app.viewState':
         return this.viewState(params);
       case 'app.badgeImage':
