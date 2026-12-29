@@ -1,5 +1,5 @@
 //! The functions and constants of libghostty-vt 1.1.0 (`ghostty/vt/*.h`) that the host uses.
-use std::os::raw::{c_int, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 
 pub type Terminal = *mut c_void;
 pub type Formatter = *mut c_void;
@@ -25,6 +25,8 @@ pub const FORMATTER_EXTRA_PALETTE: u32 = 1;
 pub const FORMATTER_EXTRAS_ALL: u32 = 0xFFF;
 
 extern "C" {
+    pub fn ghostty_version() -> *const c_char;
+
     pub fn ghostty_terminal_new(allocator: *const c_void, out: *mut Terminal, cols: u16, rows: u16) -> c_int;
     pub fn ghostty_terminal_free(terminal: Terminal);
     pub fn ghostty_terminal_set(terminal: Terminal, option: c_int, value: *const c_void) -> c_int;

@@ -1,0 +1,5 @@
+# libghostty-vt's static library for Windows holds sections that MSVC's link.exe rejects and
+# rust-lld, which comes with Rust, takes. The C runtime is linked in: users need no redistributable.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]

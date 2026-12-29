@@ -21,6 +21,11 @@ fn check(what: &'static str, result: c_int) -> Result<(), Error> {
     if result == SUCCESS { Ok(()) } else { Err(Error(what, result)) }
 }
 
+pub fn library_version() -> String {
+    // SAFETY: the library returns a string of its own that is never freed.
+    unsafe { std::ffi::CStr::from_ptr(ghostty_version()) }.to_string_lossy().into_owned()
+}
+
 /// Bytes allocated by the library, copied out and freed.
 fn take(what: &'static str, call: impl FnOnce(*mut *mut u8, *mut usize) -> c_int) -> Result<Vec<u8>, Error> {
     let (mut data, mut len) = (null_mut(), 0usize);

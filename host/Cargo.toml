@@ -8,6 +8,10 @@ publish = false
 name = "mindal_host"
 
 [[bin]]
+name = "mindal-host"
+path = "src/main.rs"
+
+[[bin]]
 name = "screen-check"
 path = "src/bin/screen_check.rs"
 

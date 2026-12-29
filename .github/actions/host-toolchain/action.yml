@@ -1,0 +1,41 @@
+# What `scripts/build-host.mjs` needs on GitHub's runners: Rust (already there) with the static
+# Linux target, and on Linux the pinned Zig that builds libghostty-vt; plus the caches of both.
+name: Toolchain for mindal-host
+description: Rust target, Zig and caches for scripts/build-host.mjs
+runs:
+  using: composite
+  steps:
+    - name: Rust
+      id: rust
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Linux ]; then rustup target add x86_64-unknown-linux-musl; fi
+        rustc -vV
+        echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+    - name: Zig
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        ZIG_VERSION: 0.17.1
+        ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      run: |
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+        echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
+        tar -xf zig.tar.xz
+        echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
+
+    - name: Cache libghostty-vt
+      uses: actions/cache@v4
+      with:
+        path: host/vendor
+        key: ghostty-vt-${{ runner.os }}-${{ hashFiles('scripts/build-host.mjs', '.github/actions/host-toolchain/action.yml') }}
+
+    - name: Cache the Rust build
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          host/target
+        key: host-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('host/Cargo.lock', 'host/Cargo.toml', 'host/.cargo/config.toml') }}

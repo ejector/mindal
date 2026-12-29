@@ -5,7 +5,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # live-sessions: until that branch is ready for a pull request.
+    branches: [main, live-sessions]
   pull_request:
 
 permissions:
@@ -34,6 +35,19 @@ jobs:
           sudo apt-get install -y zsh xvfb openbox
           # Ubuntu 24.04 restricts unprivileged user namespaces, which Electron's sandbox needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - uses: ./.github/actions/host-toolchain
+
+      - run: npm run test:host
+
+      - run: node scripts/build-host.mjs
+
+      - name: mindal-host starts on older Linux systems
+        if: runner.os == 'Linux'
+        run: |
+          for image in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$PWD/out/host:/host:ro" "$image" /host/mindal-host --version
+          done
 
       - run: npm ci
 

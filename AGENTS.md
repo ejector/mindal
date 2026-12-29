@@ -48,6 +48,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Split-of placement (a session an agent opens with `--split-of` lands and is owned as the window's Split Session places it) plan and decisions: [`docs/plans/2026-12-17-split-of-placement.md`](docs/plans/2026-12-17-split-of-placement.md)
 - Split Session button (the title bar's icon button) plan and decisions: [`docs/plans/2026-12-18-split-button.md`](docs/plans/2026-12-18-split-button.md)
 - Settings window (Settings…, Cmd/Ctrl+,) plan and decisions: [`docs/plans/2026-12-18-settings-window.md`](docs/plans/2026-12-18-settings-window.md)
+- Live sessions (programs that outlive Mindal: one `mindal-host` process per session; in progress) plan and decisions: [`docs/plans/2026-12-30-live-sessions.md`](docs/plans/2026-12-30-live-sessions.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -114,10 +115,11 @@ Tests must never touch the real user setup:
 | `npm install` | install dependencies (postinstall makes node-pty's `spawn-helper` executable) |
 | `npm start` | build everything and launch the app |
 | `npm run dev` | `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
-| `npm run build` | `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
+| `npm run build` | `scripts/build-host.mjs` (`mindal-host` → `out/host/`; needs Rust, on Linux also its `x86_64-unknown-linux-musl` target and Zig 0.17) + `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
 | `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
+| `npm run test:host` | `cargo test` of `host/` through `scripts/build-host.mjs --test`, which finds cargo in `~/.cargo/bin` too and fetches libghostty-vt first |
 | `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing against the real `claude` (`tests/real-claude/`, real login, two Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
 | `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
@@ -280,8 +282,19 @@ src/
                         bundled with `?raw`), bar-template-file.ts (`<dataDir>/bar.txt` or the
                         default; `bar customize` copies the default there)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
-scripts/                build-cli.mjs (esbuild), postinstall.mjs, make-icons.mjs
-.github/workflows/      ci.yml: typecheck, unit, integration, E2E on macOS, Ubuntu
+scripts/                build-cli.mjs (esbuild), build-host.mjs (libghostty-vt by checksum, cargo),
+                        postinstall.mjs, make-icons.mjs
+host/                   `mindal-host` (Rust; in progress, Mindal does not use it yet)
+  build.rs              links the static libghostty-vt of vendor/ghostty-vt (git-ignored)
+  .cargo/config.toml    linker and C runtime for Windows
+  src/                  main.rs (the program), screen.rs (a session's screen and history over
+                        libghostty-vt), ffi.rs (the library's C functions),
+                        bin/screen_check.rs (drives a screen for check/)
+  tests/                `cargo test`
+  check/                compares restored screens with xterm.js over recordings
+.github/actions/        host-toolchain/: the Rust target, the pinned Zig and the caches that
+                        scripts/build-host.mjs needs in CI
+.github/workflows/      ci.yml: cargo test, the host build, typecheck, unit, integration, E2E on macOS, Ubuntu
                         (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
                         verified by hand); release.yml: installers per OS, packaged smoke
                         test, draft GitHub Release on a tag
@@ -289,7 +302,8 @@ electron-builder.yml    packaging: targets per OS, node-pty unpacked from app.as
 tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
-                        (global-setup.ts bundles them with scripts/build-cli.mjs first)
+                        (global-setup.ts bundles them with scripts/build-cli.mjs and builds
+                        mindal-host with scripts/build-host.mjs first)
   scenario/             vitest, a fake agent drives Mindal through the CLI
   real-claude/          vitest project `real-claude`, opt-in (`MINDAL_REAL_CLAUDE=1`): the real
                         `claude` in the background, its reports routed to `claude attach`
