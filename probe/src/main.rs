@@ -11,7 +11,21 @@ struct Shared {
     client: Option<SendHalf>,
 }
 
+/// A process started detached begins with Ctrl+C ignored (CREATE_NEW_PROCESS_GROUP), and the
+/// programs it starts inherit that: turn it back on before starting any.
+#[cfg(windows)]
+fn allow_ctrl_c() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+    }
+    // SAFETY: a null handler with FALSE only restores the default handling of Ctrl+C.
+    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    allow_ctrl_c();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let listener = ListenerOptions::new().name(args[0].as_str().to_fs_name::<GenericFilePath>()?).create_sync()?;
 
