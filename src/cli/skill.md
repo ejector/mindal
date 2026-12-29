@@ -7,6 +7,11 @@ status, and show the user a page (a markdown or HTML file, a dev server's page) 
 terminal. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
+`MINDAL_WORKSPACE_ID` is only the workspace your session started in: when your session is moved to
+another workspace, the variable keeps the old one. You do not need it: `session new` without
+`--workspace` uses the workspace your session is in now. To find that one, run
+`mindal session list --json` and take the `workspace` of the entry whose `id` is
+`$MINDAL_SESSION_ID`.
 
 ## Always name the session explicitly
 
@@ -24,6 +29,7 @@ Prefer IDs: `session new` prints the new session's ID; keep it.
 mindal workspace list
 mindal workspace new demo --cwd ~/projects/demo     # prints the workspace ID
 mindal session list --workspace demo
+mindal session new --name helper                    # in the workspace your session is in now
 mindal session new --workspace demo --name worker   # prints the session ID; runs a shell
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
 mindal session new --workspace demo --shell bash   # runs this shell instead of the user's (see below)
@@ -39,6 +45,12 @@ mindal session join <s> --split-of <t>   # shows an open session beside <t> (see
 mindal session select <s>           # shows it in the window (unfolds its parents)
 mindal workspace close demo         # closes all its sessions
 ```
+
+Without `--workspace`, `session new` goes to the workspace of the `--split-of` session (else of the
+`--parent` session) when you give that by ID, else to your own session's current one; outside a
+Mindal session `--workspace` is required. `--workspace "$MINDAL_WORKSPACE_ID"` after a move still
+means the old workspace: the session is made there, and a note on stderr says where yours is now
+(with a `--split-of` or `--parent` session given by ID, that session's workspace is used instead).
 
 A `--name` already used in the workspace is an error (as for `rename`): pick another name or
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
@@ -93,7 +105,8 @@ A split goes along only when all its sessions move; otherwise the moved ones lea
 `--workspace <W>` gets its `session.updated`. An ID given with a workspace the session has left is
 `not_found` (exit 3), and the message names the workspace it is in now. When `<W>` is the session's
 own workspace, nothing changes without a place; with one it is the move among siblings (a child stays
-under its parent).
+under its parent). Move only sessions you created, or your own or another one when the user asks for
+it: the user arranges the rest of the sidebar.
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,
@@ -107,7 +120,8 @@ only in a workspace without children.
 Do not build deep trees: at most 3 levels of helpers below the user's session (your helper's
 helper's helper). A helper that would need a fourth level should report back instead, so the
 user can still follow the sidebar. To know your level, follow `parent` up from your own session
-(`$MINDAL_SESSION_ID`) in `mindal session list --workspace <W> --json` to the session the user
+(`$MINDAL_SESSION_ID`) in `mindal session list --json` (every workspace, so also the one your
+session is in now; not `--workspace "$MINDAL_WORKSPACE_ID"`) to the session the user
 works in (the first one whose `owner` is `"user"`): each step is one level. At level 3, do not
 create sessions. Or say in each child's task which level it is at ("you are helper level 2 of
 3").
@@ -202,7 +216,7 @@ an ordinary session with its own sidebar row, status, bar and ID. Open a helper 
 your own session with `--split-of`:
 
 ```sh
-S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SESSION_ID" --name tester)
+S=$(mindal session new --split-of "$MINDAL_SESSION_ID" --name tester)
 ```
 
 - Split only when the user wants to watch several agents work side by side (they asked for it,
@@ -225,8 +239,9 @@ S=$(mindal session new --workspace "$MINDAL_WORKSPACE_ID" --split-of "$MINDAL_SE
   helper shown under a session (split off that session's child) is one of its helpers and closes
   with it when that session is closed with its helpers. Closing or unsplitting gives its width to
   the other panes; a split left with one session ends.
-- It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID or
-  a name in `--workspace`, and a session of another workspace is an error. `--parent` or `--top`
+- It works with `--exec`, `--name`, `--cwd`, `--parent` and `--top` as usual; `<s>` is an ID
+  (then `--workspace` can be left out, also when `<s>` is in another workspace than you) or a name
+  in the workspace; a session of another workspace than a given `--workspace` is an error. `--parent` or `--top`
   places it as without `--split-of` and makes it yours (locked), like any session you create.
 - To show a session that is already open beside another (e.g. helpers that already run), join
   it: `mindal session join "$S" --split-of "$MINDAL_SESSION_ID"`. As with `--split-of` of

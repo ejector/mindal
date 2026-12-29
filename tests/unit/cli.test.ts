@@ -64,6 +64,7 @@ describe('move commands', () => {
       env: {},
       cwd: '/',
       print: () => undefined,
+      warn: () => undefined,
       readStdin: async () => '',
       call,
       connection: async () => {
@@ -136,6 +137,7 @@ describe('session new --shell', () => {
       env: {},
       cwd: '/',
       print: () => undefined,
+      warn: () => undefined,
       readStdin: async () => '',
       call: async (method: string, given?: unknown) => {
         if (method !== 'session.create') throw new Error(`unexpected ${method}`);
@@ -178,6 +180,124 @@ describe('session new --shell', () => {
   });
 });
 
+describe("session new's workspace", () => {
+  // The calling session s_me started in ws_old and is now in ws_new; s_left stayed behind.
+  const inside = { MINDAL_SESSION_ID: 's_me', MINDAL_WORKSPACE_ID: 'ws_old' };
+  const homes: Record<string, string> = { s_me: 'ws_new', s_left: 'ws_old', s_far: 'ws_far' };
+
+  interface Run {
+    /** The params of `session.create`. */
+    created: Record<string, unknown> | undefined;
+    methods: string[];
+    warned: string[];
+  }
+
+  /** Runs `session new` over a fake Mindal with the sessions of `sessions` (ID → workspace) and the workspaces `open`. */
+  async function run(argv: string[], env: Record<string, string>, sessions = homes, open = ['old', 'new', 'far']): Promise<Run> {
+    const parsed = command(['session', 'new', ...argv]);
+    const result: Run = { created: undefined, methods: [], warned: [] };
+    const checkOpen = (ref: unknown): void => {
+      if (!open.includes(String(ref).replace('ws_', ''))) throw new RemoteError({ code: 'not_found', message: `Workspace not found: ${String(ref)}` });
+    };
+    await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env,
+      cwd: '/',
+      print: () => undefined,
+      warn: (line) => result.warned.push(line),
+      readStdin: async () => '',
+      call: async (method: string, params?: Record<string, unknown>) => {
+        result.methods.push(method);
+        if (method === 'workspace.list') return open.map((name) => ({ id: `ws_${name}`, name }));
+        if (method === 'session.get') {
+          if (params?.workspace !== undefined) checkOpen(params.workspace);
+          const id = String(params?.session);
+          const workspace = sessions[id];
+          if (workspace === undefined || (params?.workspace !== undefined && params.workspace !== workspace)) {
+            throw new RemoteError({ code: 'not_found', message: `Session not found: ${id}` });
+          }
+          return { id, workspace };
+        }
+        if (method !== 'session.create') throw new Error(`unexpected ${method}`);
+        checkOpen(params?.workspace);
+        result.created = params;
+        return { id: 's_made' };
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+    return result;
+  }
+
+  it("is the calling session's current one without --workspace", async () => {
+    const plain = await run([], inside);
+    expect(plain.created).toEqual({ workspace: 'ws_new', owner: 's_me', parent: 's_me' });
+    expect(plain.warned).toEqual([]);
+    expect((await run(['--top'], inside)).created).toEqual({ workspace: 'ws_new', owner: 's_me', top: true });
+    // Names are looked up there.
+    expect((await run(['--split-of', 'tester'], inside)).created).toEqual({ workspace: 'ws_new', owner: 's_me', splitOf: 'tester' });
+  });
+
+  it('is that of the --split-of session, else of the --parent session, given by ID', async () => {
+    expect((await run(['--split-of', 's_far'], inside)).created).toEqual({ workspace: 'ws_far', owner: 's_me', splitOf: 's_far' });
+    expect((await run(['--parent', 's_far'], inside)).created).toEqual({ workspace: 'ws_far', owner: 's_me', parent: 's_far' });
+    expect((await run(['--split-of', 'tester', '--parent', 's_far'], inside)).created).toMatchObject({ workspace: 'ws_far', splitOf: 'tester', parent: 's_far' });
+    // --split-of decides; a parent of another workspace is then not found.
+    await expect(run(['--split-of', 's_far', '--parent', 's_left'], inside)).rejects.toThrow('Session not found: s_left');
+  });
+
+  it("takes the variable's value with a session given by ID as that session's workspace, without a note", async () => {
+    for (const open of [['old', 'new', 'far'], ['new', 'far']]) {
+      const split = await run(['--workspace', 'ws_old', '--split-of', 's_me'], inside, homes, open);
+      expect(split.created).toEqual({ workspace: 'ws_new', owner: 's_me', splitOf: 's_me' });
+      expect(split.warned).toEqual([]);
+      expect((await run(['--workspace', 'ws_old', '--parent', 's_me'], inside, homes, open)).created).toMatchObject({ workspace: 'ws_new', parent: 's_me' });
+    }
+    const left = await run(['--workspace', 'ws_old', '--split-of', 's_left'], inside);
+    expect(left).toMatchObject({ created: { workspace: 'ws_old', splitOf: 's_left' }, warned: [] });
+  });
+
+  it("obeys the variable's value alone, with a note when the calling session is elsewhere", async () => {
+    const note = 'Note: created in "old"; this session is now in "new" (leave out --workspace to create it there)';
+    expect(await run(['--workspace', 'ws_old'], inside)).toMatchObject({ created: { workspace: 'ws_old', owner: 's_me' }, warned: [note] });
+    // Before a move, and for a calling session that is closed: no note.
+    expect((await run(['--workspace', 'ws_old'], inside, { s_me: 'ws_old' })).warned).toEqual([]);
+    expect(await run(['--workspace', 'ws_old'], inside, {})).toMatchObject({ created: { workspace: 'ws_old' }, warned: [] });
+  });
+
+  it("adds where the calling session is to the not_found of the variable's closed workspace only", async () => {
+    const hint = 'Workspace not found: ws_old; this session is now in "new" (leave out --workspace to create it there)';
+    await expect(run(['--workspace', 'ws_old'], inside, homes, ['new', 'far'])).rejects.toThrow(hint);
+    await expect(run(['--workspace', 'ws_old', '--parent', 'lead'], inside, homes, ['new', 'far'])).rejects.toMatchObject({ payload: { code: 'not_found', message: hint } });
+    await expect(run(['--workspace', 'ws_gone'], inside)).rejects.toMatchObject({ message: 'Workspace not found: ws_gone' });
+    await expect(run(['--workspace', 'ws_old', '--parent', 'lead'], inside)).rejects.toMatchObject({ message: 'Session not found: lead' });
+  });
+
+  it('obeys another workspace, and everything outside a session, without asking about the calling session', async () => {
+    expect(await run(['--workspace', 'far'], inside)).toMatchObject({ created: { workspace: 'far' }, methods: ['session.create'], warned: [] });
+    expect(await run(['--workspace', 'ws_new', '--split-of', 's_far'], inside)).toMatchObject({ created: { workspace: 'ws_new' }, methods: ['session.create'] });
+    expect(await run(['--workspace', 'ws_old', '--split-of', 's_me'], { MINDAL_WORKSPACE_ID: 'ws_old' })).toMatchObject({ created: { workspace: 'ws_old' }, methods: ['session.create'] });
+  });
+
+  it('is required outside a session, and when the calling session is closed', async () => {
+    await expect(run([], {})).rejects.toThrow(new UsageError('Missing option --workspace <W>', 'mindal session new'));
+    await expect(run(['--parent', 's_far'], { MINDAL_WORKSPACE_ID: 'ws_old' })).rejects.toBeInstanceOf(UsageError);
+    await expect(run([], inside, {})).rejects.toThrow(new UsageError('Missing option --workspace <W> (the calling session s_me is not open)', 'mindal session new'));
+  });
+
+  it('is described in the help', () => {
+    const help = commandHelp(command(['session', 'new']).command);
+    expect(help).toContain('Usage: mindal session new [--workspace <W>]');
+    const flat = help.replace(/\s+/g, ' ');
+    expect(flat).toContain('Inside a Mindal session --workspace may be left out');
+    expect(flat).toContain('Outside a session --workspace is required');
+    expect(flat).toContain('$MINDAL_WORKSPACE_ID is the workspace the calling session started in');
+  });
+});
+
 describe('view open and view close', () => {
   const pages = join(root, 'pages');
   mkdirSync(join(pages, 'sub'), { recursive: true });
@@ -196,6 +316,7 @@ describe('view open and view close', () => {
       env: {},
       cwd: pages,
       print: () => undefined,
+      warn: () => undefined,
       readStdin: async () => '',
       call: async (method: string, params?: unknown) => {
         calls.push({ method, params });
@@ -442,7 +563,7 @@ describe('parseArgs', () => {
     expect(usage(['session', 'read', 'a', '--lines']).message).toMatch(/--lines needs a value/);
     expect(usage(['session', 'read', 'a', '--lines', '1', '--lines', '2']).message).toMatch(/given twice/);
     expect(usage(['session', 'wait', 'a', '--exit=yes']).message).toMatch(/takes no value/);
-    expect(usage(['session', 'new']).message).toBe('Missing option --workspace <W>');
+    expect(usage(['session', 'join', 's_ab12']).message).toBe('Missing option --split-of <s>');
     expect(usage(['--workspace', 'x', 'session', 'list']).message).toBe('Unknown option: --workspace');
   });
 });
@@ -650,6 +771,8 @@ describe('runCli without a server', () => {
 
   it('checks option values before connecting', async () => {
     expect((await run(['session', 'read', 's_ab12', '--lines', '0'])).code).toBe(2);
+    const noWorkspace = await run(['session', 'new', '--split-of', 's_ab12']);
+    expect(noWorkspace).toEqual({ code: 2, stdout: '', stderr: "mindal: Missing option --workspace <W>\nRun 'mindal session new --help' for usage.\n" });
     expect((await run(['session', 'wait', 's_ab12'])).stderr).toMatch(/Give either --status <list> or --exit/);
     expect((await run(['session', 'wait', 's_ab12', '--status', 'done', '--exit'])).code).toBe(2);
     expect((await run(['session', 'wait', 's_ab12', '--status', 'nope'])).code).toBe(2);
@@ -901,6 +1024,7 @@ describe('routed background reports (status set --hook, bar report)', () => {
       env,
       cwd: root,
       print: () => {},
+      warn: () => {},
       readStdin: async () => stdin,
       call: async (method, params) => {
         calls.push([method, params]);
@@ -1012,6 +1136,7 @@ describe('routed background reports (status set --hook, bar report)', () => {
           env: hookEnv,
           cwd: root,
           print: () => {},
+          warn: () => {},
           readStdin: async () => {
             count++;
             return '';

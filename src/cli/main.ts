@@ -92,6 +92,8 @@ interface Context {
   cwd: string;
   /** Prints one line to stdout (for streaming commands). */
   print: (line: string) => void;
+  /** Prints one line to stderr: a note beside the result, which stays alone on stdout. */
+  warn: (line: string) => void;
   /**
    * All of stdin as text: empty for a terminal; with `timeoutMs`, what came in by then when stdin
    * has not ended (`bar report` reads the status line JSON, every `status set --hook` the hook's
@@ -137,6 +139,55 @@ function splitOfError(error: unknown, splitOf: string | undefined, help: string)
     return new UsageError(foreignSessionMessage('--split-of', splitOf), help);
   }
   return error;
+}
+
+/** The live session with the ID `ref`; undefined for a name, no reference or an ID of no session. */
+async function sessionById(ctx: Context, ref: string | undefined): Promise<Session | undefined> {
+  if (ref === undefined || !isId('s', ref)) return undefined;
+  try {
+    return (await ctx.call('session.get', { session: ref })) as Session;
+  } catch (error) {
+    if (error instanceof RemoteError && error.payload.code === 'not_found') return undefined;
+    throw error;
+  }
+}
+
+/** Where `session new` makes the session. */
+interface NewSessionWorkspace {
+  workspace: string;
+  /**
+   * Set when `workspace` is the calling session's old one: it was given as `$MINDAL_WORKSPACE_ID`,
+   * and the session has moved since. `from` is that workspace's name (undefined once it is closed),
+   * `hint` says where the session is now.
+   */
+  left?: { from: string | undefined; hint: string };
+}
+
+/**
+ * The workspace of `session new`. A running program keeps the `MINDAL_WORKSPACE_ID` it was started
+ * with, so after a move of its session to another workspace the variable names the old one. Inside a
+ * session, without `--workspace` or with one that is that variable's value, a `--split-of` (else
+ * `--parent`) that is a live session's ID gives its workspace; otherwise a given workspace is
+ * obeyed, and none given means the calling session's current one. Outside a session `--workspace` is
+ * required (`UsageError` before connecting) and taken as given.
+ */
+async function newSessionWorkspace(ctx: Context, splitOf: string | undefined, parent: string | undefined, help: string): Promise<NewSessionWorkspace> {
+  const given = stringOption(ctx, 'workspace');
+  const caller = ctx.env.MINDAL_SESSION_ID;
+  if (given === undefined && !caller) throw new UsageError('Missing option --workspace <W>', help);
+  if (given !== undefined && (!caller || given !== ctx.env.MINDAL_WORKSPACE_ID)) return { workspace: given };
+  const named = (await sessionById(ctx, splitOf)) ?? (await sessionById(ctx, parent));
+  if (named) return { workspace: named.workspace };
+  const calling = await sessionById(ctx, caller);
+  if (given === undefined) {
+    if (!calling) throw new UsageError(`Missing option --workspace <W> (the calling session ${caller} is not open)`, help);
+    return { workspace: calling.workspace };
+  }
+  if (!calling || calling.workspace === given) return { workspace: given };
+  const workspaces = (await ctx.call('workspace.list')) as Workspace[];
+  const nameOf = (id: string): string | undefined => workspaces.find((ws) => ws.id === id)?.name;
+  const now = nameOf(calling.workspace) ?? calling.workspace;
+  return { workspace: given, left: { from: nameOf(given), hint: `this session is now in "${now}" (leave out --workspace to create it there)` } };
 }
 
 /** `{session, workspace?}` for the request. */
@@ -486,9 +537,15 @@ export const COMMANDS: Command[] = [
     verb: 'new',
     summary: 'Create a session and print its ID',
     usage:
-      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command> | --shell <shell>] [--parent <s> | --top] [--split-of <s>] [--json]',
+      'mindal session new [--workspace <W>] [--name <name>] [--cwd <dir>] [--exec <command> | --shell <shell>] [--parent <s> | --top] [--split-of <s>] [--json]',
     details: [
       'The session runs a shell, or the program of --exec instead of a shell.',
+      'Inside a Mindal session --workspace may be left out: the new session goes to the workspace of',
+      'the --split-of session (else the --parent session) when that is given by ID, else to the one',
+      'the calling session is in now. Outside a session --workspace is required.',
+      '$MINDAL_WORKSPACE_ID is the workspace the calling session started in: after a `session move',
+      '--to-workspace` it still names the old one. Given as --workspace it is obeyed, with a note on',
+      'stderr, unless --split-of or --parent names a session by ID: then that one says the workspace.',
       'The shell is the terminal.shell setting (`mindal settings`; your login shell by default),',
       'or the shell of --shell: default (the login shell; PowerShell on Windows), pwsh, powershell,',
       "cmd, git-bash, wsl (the last four only on Windows), or a shell's path or command line",
@@ -502,9 +559,9 @@ export const COMMANDS: Command[] = [
       'and its keyboard input is locked until the user unlocks it (except a --split-of session',
       'without --parent/--top; see below).',
       'It is shown under its parent: by default the calling session when that is in the same',
-      'workspace (else it is a top-level session); --parent names another parent in --workspace,',
+      'workspace (else it is a top-level session); --parent names another parent in that workspace,',
       '--top makes a top-level session. Give at most one of --parent and --top.',
-      '--split-of shows it side by side with a session of --workspace: right after that session in',
+      '--split-of shows it side by side with a session of the workspace: right after that session in',
       'its split, or in a new split of the two. The window shows the new pane at once only when that',
       'session is the selected one or a pane of the split shown; the selected session and the focus',
       'stay as they are. `mindal session unsplit` takes a session out again.',
@@ -516,18 +573,18 @@ export const COMMANDS: Command[] = [
     ],
     args: [],
     options: [
-      { name: 'workspace', value: 'W', help: 'the workspace to create the session in (ID or name)', required: true },
+      { name: 'workspace', value: 'W', help: 'the workspace to create the session in (ID or name; required outside a Mindal session, see above for the default inside one)' },
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
       { name: 'shell', value: 'shell', help: "run this shell instead of the terminal.shell setting: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line" },
-      { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
+      { name: 'parent', value: 's', help: 'show it under this session of the workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
       { name: 'top', help: 'make a top-level session, also when called from inside a session' },
-      { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
+      { name: 'split-of', value: 's', help: 'show it in a split, right after this session of the workspace (ID or name)' },
     ],
     run: async (ctx) => {
       const help = 'mindal session new';
-      const params: Record<string, unknown> = { workspace: ctx.options.workspace };
+      const params: Record<string, unknown> = {};
       const name = stringOption(ctx, 'name');
       const cwd = stringOption(ctx, 'cwd');
       const exec = stringOption(ctx, 'exec');
@@ -546,20 +603,27 @@ export const COMMANDS: Command[] = [
       if (exec !== undefined) params.exec = exec;
       if (shell !== undefined) params.shell = shell;
       if (ctx.env.MINDAL_SESSION_ID) params.owner = ctx.env.MINDAL_SESSION_ID;
-      if (top) params.top = true;
-      else if (parent !== undefined) {
-        // Looked up in --workspace: an unknown parent, or one of another workspace, is not found (exit 3).
-        params.parent = ((await ctx.call('session.get', { session: parent, workspace: ctx.options.workspace })) as Session).id;
-      } else if (ctx.env.MINDAL_SESSION_ID && splitOf === undefined) {
-        // A split helper alone is placed by the Model, as the window's split of that session.
-        params.parent = ctx.env.MINDAL_SESSION_ID;
-      }
+      const { workspace, left } = await newSessionWorkspace(ctx, splitOf, parent, help);
+      params.workspace = workspace;
       let session: Session;
       try {
+        if (top) params.top = true;
+        else if (parent !== undefined) {
+          // Looked up in the workspace: an unknown parent, or one of another workspace, is not found (exit 3).
+          params.parent = ((await ctx.call('session.get', { session: parent, workspace })) as Session).id;
+        } else if (ctx.env.MINDAL_SESSION_ID && splitOf === undefined) {
+          // A split helper alone is placed by the Model, as the window's split of that session.
+          params.parent = ctx.env.MINDAL_SESSION_ID;
+        }
         session = (await ctx.call('session.create', params)) as Session;
       } catch (error) {
+        // The old workspace is closed, so it was not found: say where the calling session is.
+        if (left && left.from === undefined && error instanceof RemoteError && error.payload.code === 'not_found') {
+          throw new RemoteError({ ...error.payload, message: `${error.message}; ${left.hint}` });
+        }
         throw splitOfError(error, splitOf, help);
       }
+      if (left) ctx.warn(`Note: created in "${left.from ?? workspace}"; ${left.hint}`);
       return { json: session, text: session.id };
     },
   },
@@ -1449,6 +1513,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       env: io.env,
       cwd: io.cwd,
       print: (line) => io.stdout(`${line}\n`),
+      warn: (line) => io.stderr(`${line}\n`),
       readStdin: io.stdin ?? (async () => ''),
       call: async (method, params) => (await connection()).call(method, params),
       connection,

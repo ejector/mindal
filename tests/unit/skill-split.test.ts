@@ -39,6 +39,15 @@ describe("the skill's splits section", () => {
     }
   });
 
+  it('opens helpers without MINDAL_WORKSPACE_ID, which it says is the workspace the session started in', () => {
+    expect(commands()).toContain('session new --split-of "$MINDAL_SESSION_ID" --name tester');
+    const flat = skill.replace(/\s+/g, ' ');
+    expect(flat).toContain('`MINDAL_WORKSPACE_ID` is only the workspace your session started in');
+    expect(flat).toContain('run `mindal session list --json` and take the `workspace` of the entry whose `id` is `$MINDAL_SESSION_ID`');
+    // No recipe (a line of a code block) uses the variable.
+    for (const block of skill.matchAll(/```sh\n([\s\S]*?)```/g)) expect(block[1]).not.toContain('MINDAL_WORKSPACE_ID');
+  });
+
   it('names the options --split-of works with, each parsing together with --split-of', () => {
     expect(section).toContain('`--split-of`');
     for (const option of ['--exec', '--name', '--cwd', '--parent', '--top']) {

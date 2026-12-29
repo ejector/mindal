@@ -35,6 +35,7 @@ describe('status set --hook outside the background supervisor (a Codex or Claude
       env,
       cwd: root,
       print: () => {},
+      warn: () => {},
       readStdin: async () => stdin,
       call: async (method, params) => {
         calls.push([method, params]);
