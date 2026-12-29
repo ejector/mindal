@@ -147,6 +147,27 @@ A conversation that runs in the background (under Claude Code's background super
 and the click switches there; where none runs, the click types `claude attach <job id>` instead
 of `claude --resume` (which Claude Code refuses for a session running in the background).
 
+Search Claude Conversations… (⌘⇧F / Ctrl+Shift+F, or the Edit menu) finds a conversation by what
+was said in it, in every project Claude Code has worked in. It searches your prompts (also those
+typed while Claude was working, the arguments of slash commands and `!` commands) and Claude's
+answers; it does not search titles, what tools were given or returned, Claude's thinking or the
+transcripts of subagents. Type a few words: a conversation is found when all of them occur in it, in
+any order, not necessarily in one message. A word is found inside a longer one too, `"…"` finds an
+exact phrase, and upper and lower case are the same. Each result shows the conversation's title,
+folder and age and the text around the found words; conversations with all the words in one message
+come first, the newest at the top. Up and Down pick one, Enter or a click opens it, Esc closes the
+search.
+
+A conversation already open in a Mindal session is switched to. As with the submenu, Mindal knows
+that from the status line reports `mindal setup claude` installs, or when the `claude` command line
+in that session named the conversation; otherwise a second `claude` starts. Any other conversation
+is resumed (`claude --resume <id>`, or `claude attach <job id>` when it runs in the background) in a
+new session in its own folder, in the workspace of that folder or of its closest parent, else in the
+selected workspace. `folder deleted` marks a conversation whose folder no longer exists (a removed
+git worktree); it is resumed in the workspace's folder instead. The search only reads Claude Code's
+files: it writes no index and sends nothing anywhere, and what it has read stays in Mindal's memory
+until 5 minutes after the last search.
+
 ## Links in the terminal
 
 Hold ⌘ (Ctrl on Windows and Linux) and click a web address or a file's path printed in a
@@ -171,27 +192,6 @@ click does what it always did.
 - Hyperlinks a program makes itself (OSC 8, such as `ls --hyperlink`) open the same way.
 - On Windows a path on a network server is a link only when the workspace's folder is on that
   server; in a WSL session a Linux path is one only under `/mnt/<drive>/`.
-
-Search Claude Conversations… (⌘⇧F / Ctrl+Shift+F, or the Edit menu) finds a conversation by what
-was said in it, in every project Claude Code has worked in. It searches your prompts (also those
-typed while Claude was working, the arguments of slash commands and `!` commands) and Claude's
-answers; it does not search titles, what tools were given or returned, Claude's thinking or the
-transcripts of subagents. Type a few words: a conversation is found when all of them occur in it, in
-any order, not necessarily in one message. A word is found inside a longer one too, `"…"` finds an
-exact phrase, and upper and lower case are the same. Each result shows the conversation's title,
-folder and age and the text around the found words; conversations with all the words in one message
-come first, the newest at the top. Up and Down pick one, Enter or a click opens it, Esc closes the
-search.
-
-A conversation already open in a Mindal session is switched to. As with the submenu, Mindal knows
-that from the status line reports `mindal setup claude` installs, or when the `claude` command line
-in that session named the conversation; otherwise a second `claude` starts. Any other conversation
-is resumed (`claude --resume <id>`, or `claude attach <job id>` when it runs in the background) in a
-new session in its own folder, in the workspace of that folder or of its closest parent, else in the
-selected workspace. `folder deleted` marks a conversation whose folder no longer exists (a removed
-git worktree); it is resumed in the workspace's folder instead. The search only reads Claude Code's
-files: it writes no index and sends nothing anywhere, and what it has read stays in Mindal's memory
-until 5 minutes after the last search.
 
 ## The `mindal` CLI
 
