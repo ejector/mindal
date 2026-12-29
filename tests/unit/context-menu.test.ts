@@ -9,6 +9,8 @@ import {
   claudePick,
   claudeSubmenu,
   fillClaudeSubmenu,
+  moveToPick,
+  MOVE_TO_PREFIX,
   sessionMenu,
   SPLIT_WITH_PREFIX,
   splitWithPick,
@@ -28,29 +30,35 @@ const CANDIDATES = [
   { id: 's_2', name: 'build' },
   { id: 's_5', name: 'tests' },
 ];
+const WORKSPACES = [
+  { id: 'ws_2', name: 'feature-x' },
+  { id: 'ws_3', name: 'docs' },
+];
 
 describe('context menu items', () => {
-  it("a session's menu renames, splits, splits with another session and closes it", () => {
-    expect(labels(sessionMenu(false, CANDIDATES))).toEqual([
+  it("a session's menu renames, splits, splits with another session, moves to a workspace and closes it", () => {
+    expect(labels(sessionMenu(false, CANDIDATES, WORKSPACES))).toEqual([
       [CONTEXT_ITEM.sessionRename, 'Rename…'],
       [CONTEXT_ITEM.sessionSplit, 'Split Session'],
       ['submenu', 'Split With'],
+      ['submenu', 'Move to Workspace'],
       [CONTEXT_ITEM.sessionClose, 'Close Session'],
     ]);
   });
 
   it("a session in a split also moves out of it", () => {
-    expect(labels(sessionMenu(true, CANDIDATES))).toEqual([
+    expect(labels(sessionMenu(true, CANDIDATES, WORKSPACES))).toEqual([
       [CONTEXT_ITEM.sessionRename, 'Rename…'],
       [CONTEXT_ITEM.sessionSplit, 'Split Session'],
       ['submenu', 'Split With'],
       [CONTEXT_ITEM.sessionUnsplit, 'Move Out of Split'],
+      ['submenu', 'Move to Workspace'],
       [CONTEXT_ITEM.sessionClose, 'Close Session'],
     ]);
   });
 
   it('Split With lists the given sessions in their order, each item named by the session', () => {
-    expect(sessionMenu(false, CANDIDATES)[2]).toEqual({
+    expect(sessionMenu(false, CANDIDATES, WORKSPACES)[2]).toEqual({
       kind: 'submenu',
       label: 'Split With',
       enabled: true,
@@ -62,7 +70,7 @@ describe('context menu items', () => {
   });
 
   it('Split With with no session to list is shown disabled, and the popup skips it', () => {
-    const menu = sessionMenu(true, []);
+    const menu = sessionMenu(true, [], []);
     expect(menu[2]).toEqual({ kind: 'submenu', label: 'Split With', enabled: false, items: [] });
     const model = new PopupModel(menu);
     model.key('ArrowDown');
@@ -75,12 +83,43 @@ describe('context menu items', () => {
   });
 
   it('a Split With pick runs its session from the submenu', () => {
-    const model = new PopupModel(sessionMenu(false, CANDIDATES));
+    const model = new PopupModel(sessionMenu(false, CANDIDATES, WORKSPACES));
     expect(model.activate(2)).toEqual({ kind: 'submenu', index: 2 });
     model.key('ArrowDown');
     const action = model.key('Enter');
     expect(action).toEqual({ kind: 'run', id: `${SPLIT_WITH_PREFIX}s_5` });
     expect(splitWithPick(action.kind === 'run' ? action.id : null)).toBe('s_5');
+  });
+
+  it('Move to Workspace lists the given workspaces in their order; a pick gives its workspace', () => {
+    const menu = sessionMenu(true, CANDIDATES, WORKSPACES);
+    expect(menu[4]).toEqual({
+      kind: 'submenu',
+      label: 'Move to Workspace',
+      enabled: true,
+      items: [
+        { kind: 'item', id: `${MOVE_TO_PREFIX}ws_2`, label: 'feature-x', accelerator: null, enabled: true },
+        { kind: 'item', id: `${MOVE_TO_PREFIX}ws_3`, label: 'docs', accelerator: null, enabled: true },
+      ],
+    });
+    const model = new PopupModel(menu);
+    expect(model.activate(4)).toEqual({ kind: 'submenu', index: 4 });
+    model.key('ArrowDown');
+    const action = model.key('Enter');
+    expect(moveToPick(action.kind === 'run' ? action.id : null)).toBe('ws_3');
+    for (const other of [null, CONTEXT_ITEM.sessionClose, `${SPLIT_WITH_PREFIX}s_2`]) expect(moveToPick(other)).toBeNull();
+    expect(splitWithPick(`${MOVE_TO_PREFIX}ws_3`)).toBeNull();
+  });
+
+  it('Move to Workspace with no other workspace is shown disabled, and the popup skips it', () => {
+    const menu = sessionMenu(false, CANDIDATES, []);
+    expect(menu[3]).toEqual({ kind: 'submenu', label: 'Move to Workspace', enabled: false, items: [] });
+    const model = new PopupModel(menu);
+    expect(model.activate(3)).toEqual({ kind: 'none' });
+    model.key('End');
+    expect(model.activeItem).toBe(4);
+    model.key('ArrowUp');
+    expect(model.activeItem).toBe(2);
   });
 
   it("a workspace's menu adds a session, renames and closes it", () => {
@@ -91,8 +130,8 @@ describe('context menu items', () => {
     ]);
   });
 
-  it('every item but the Split With submenu is enabled and has no shortcut', () => {
-    const items = [...sessionMenu(true, CANDIDATES), ...WORKSPACE_MENU].filter((i) => i.kind !== 'submenu');
+  it('every item but the submenus is enabled and has no shortcut', () => {
+    const items = [...sessionMenu(true, CANDIDATES, WORKSPACES), ...WORKSPACE_MENU].filter((i) => i.kind !== 'submenu');
     expect(items).toHaveLength(7);
     for (const i of items) expect(i).toMatchObject({ kind: 'item', enabled: true, accelerator: null });
   });

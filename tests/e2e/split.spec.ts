@@ -493,7 +493,7 @@ test("the sidebar's context menu splits a session and moves one out of its split
   const shell = await readySelectedSession(launched);
 
   // Split Session: a focused pane right of it.
-  await pickFromRowMenu(window, shell, 'Split Session', ['Rename…', 'Split Session', 'Split With', 'Close Session', 'Claude Sessions']);
+  await pickFromRowMenu(window, shell, 'Split Session', ['Rename…', 'Split Session', 'Split With', 'Move to Workspace', 'Close Session', 'Claude Sessions']);
   await expect.poll(async () => (await shownPanes(window)).length).toBe(2);
   const split = (await shownPanes(window))[1]!;
   await expect.poll(() => selectedSession(window)).toBe(split);
@@ -502,7 +502,7 @@ test("the sidebar's context menu splits a session and moves one out of its split
   await expect.poll(() => shownPanes(window)).toEqual([shell, split, b.id]);
 
   // Move Out of Split on the selected session: it shows alone, focused; the rest stays a split.
-  await pickFromRowMenu(window, split, 'Move Out of Split', ['Rename…', 'Split Session', 'Split With', 'Move Out of Split', 'Close Session', 'Claude Sessions']);
+  await pickFromRowMenu(window, split, 'Move Out of Split', ['Rename…', 'Split Session', 'Split With', 'Move Out of Split', 'Move to Workspace', 'Close Session', 'Claude Sessions']);
   await expect.poll(() => shownPanes(window)).toEqual([split]);
   expect(await selectedSession(window)).toBe(split);
   await expect.poll(() => focusedPane(window)).toBe(split);

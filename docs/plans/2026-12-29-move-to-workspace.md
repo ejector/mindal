@@ -101,11 +101,11 @@ Changed: `src/core/model.ts`, `src/cli/main.ts`, `src/cli/skill.md`, `src/render
 - [x] `skill.md`: recipes without the variable; what it holds after a move and how to find the current workspace (also in the helper-level recipe); when to move a session (its own ones, or when asked). README and ARCHITECTURE: the variable's meaning, `session new`'s row.
 
 ### Task 3: Move to Workspace in the sidebar: context menu and drag and drop (user-facing)
-- [ ] `context-menu.ts`, `sidebar.ts`, `main.ts`: the `Move to Workspace` submenu; unit tests; the menu label lists in `close-confirm.spec.ts` and `split.spec.ts`.
-- [ ] `drag-order.ts`, `sidebar.ts`, `main.ts`, `styles.css`: drops on another workspace's row and beside its top-level sessions; unit tests of `planDrop` (all halves, blocks, folded blocks, empty workspace, own workspace's row, siblings unchanged).
-- [ ] `tests/e2e/reorder.spec.ts`: the test that dropped on another workspace expects the new behaviour. New `tests/e2e/move-workspace.spec.ts`: drop on a workspace's row (also an empty one), before and after a session there with the marker visible and a screenshot, a session with children, the submenu, the selected session (terminal shown, attach count unchanged, typing goes on, New Session goes to the new workspace), a split whose pane leaves, a relaunch that keeps the place.
-- [ ] README, ARCHITECTURE (drag and drop, context menu) and AGENTS (plan link, the new E2E file, test notes).
-- [ ] `npm run typecheck`, `npm test`, the whole `npm run test:e2e` (build first, tests through the lock script); look at the screenshots.
+- [x] `context-menu.ts`, `sidebar.ts`, `main.ts`: the `Move to Workspace` submenu; unit tests; the menu label lists in `close-confirm.spec.ts` and `split.spec.ts`.
+- [x] `drag-order.ts`, `sidebar.ts`, `main.ts`, `styles.css`: drops on another workspace's row and beside its top-level sessions; unit tests of `planDrop` (all halves, blocks, folded blocks, empty workspace, own workspace's row, siblings unchanged).
+- [x] `tests/e2e/reorder.spec.ts`: the test that dropped on another workspace expects the new behaviour. New `tests/e2e/move-workspace.spec.ts`: drop on a workspace's row (also an empty one), before and after a session there with the marker visible and a screenshot, a session with children, the submenu, the selected session (terminal shown, attach count unchanged, typing goes on, New Session goes to the new workspace), a split whose pane leaves, a relaunch that keeps the place.
+- [x] README, ARCHITECTURE (drag and drop, context menu) and AGENTS (plan link, the new E2E file, test notes).
+- [x] `npm run typecheck`, `npm test`, the whole `npm run test:e2e` (build first, tests through the lock script); look at the screenshots.
 
 ## Decisions
 - A moved session arrives at the top level of the target workspace, last by default. Why: agterm's `session move <workspace>` appends; its old parent is not in the new workspace, and `--before`/`--after`/`--to` and a drop position cover the other places.

@@ -84,7 +84,8 @@ another workspace since: it stays there). Mindal remembers the newest 20
 closes made in the window and, apart from them, the newest 20 made through the CLI, also across a
 restart; closing a workspace forgets the closes in it (a workspace cannot be reopened).
 
-Right-click a session in the sidebar to rename, split or close it (or move it out of its split),
+Right-click a session in the sidebar to rename, split or close it (or move it out of its split, or
+to another workspace with Move to Workspace),
 or a workspace to add a session to it, rename or close it.
 
 Sessions form a tree: a session an agent creates with `mindal session new` from inside its own
@@ -97,7 +98,9 @@ close` keeps its children: they move up one level, in place; `Close All` and `mi
 --with-helpers` close them with it (all its helpers, at any depth). A split helper opened off a
 session (Split Session, or `--split-of` alone) sits beside it, so it is not one of its helpers and
 does not close with it. A dragged session moves with its children among
-its siblings.
+its siblings, or to another workspace: dropped on the workspace's name it goes last there, dropped
+on the upper or lower half of a top-level session there it goes before or after it. Its program
+keeps running, and a name already used there gets `-2`, `-3` ….
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
 View menu, the Split Session button at the right of the title bar, or a session's right-click

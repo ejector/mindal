@@ -1,5 +1,5 @@
 // Reordering in the sidebar with the mouse: a workspace (with its sessions) is dragged within the
-// workspace list, a session within its own workspace. The order is read back through the CLI, which
+// workspace list, a session within its own workspace (to another one: move-workspace.spec.ts). The order is read back through the CLI, which
 // shows the Model's order. Click, double-click rename and right-click keep working, and a drop on
 // the terminal moves nothing and types nothing.
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -71,7 +71,7 @@ test('dragging workspace A below C gives B, C, A and A keeps its sessions', asyn
   await expect.poll(() => workspaceNames(dataDir)).toEqual(['A', 'B', 'C']);
 });
 
-test('dragging a session reorders it inside its workspace only', async () => {
+test('dragging a session reorders it inside its workspace; its own workspace row is no target, another workspace takes it', async () => {
   const { launch } = await setup();
   const { window, dataDir } = launch;
   const group = workspaceGroup(window, 'A');
@@ -79,14 +79,21 @@ test('dragging a session reorders it inside its workspace only', async () => {
   await sessionRow(window, 'shell').dragTo(target, { targetPosition: { x: 40, y: (await target.boundingBox())!.height * 0.8 } });
   await expect.poll(() => sessionNames(dataDir, 'A')).toEqual(['one', 'two', 'shell']);
   await expect.poll(() => shownSessions(group)).toEqual(['one', 'two', 'shell']);
-  // Another workspace's session row and a workspace row are no targets.
-  await sessionRow(window, 'one').dragTo(sessionRow(window, 'bee'));
-  await sessionRow(window, 'one').dragTo(workspaceGroup(window, 'C').locator('.workspace-row'));
-  // A successful move after them goes through the same channel: the refused drops are over.
+  // Its own workspace's row is no target.
+  await sessionRow(window, 'two').dragTo(group.locator('.workspace-row'));
+  // A successful move after it goes through the same channel: the refused drop is over.
   const first = sessionRow(window, 'one');
   await sessionRow(window, 'shell').dragTo(first, { targetPosition: { x: 40, y: (await first.boundingBox())!.height * 0.2 } });
   await expect.poll(() => sessionNames(dataDir, 'A')).toEqual(['shell', 'one', 'two']);
   expect(await sessionNames(dataDir, 'B')).toEqual(['bee']);
+  // Another workspace's session row and row are targets: the session moves there.
+  const bee = sessionRow(window, 'bee');
+  await sessionRow(window, 'one').dragTo(bee, { targetPosition: { x: 40, y: (await bee.boundingBox())!.height * 0.2 } });
+  await expect.poll(() => sessionNames(dataDir, 'B')).toEqual(['one', 'bee']);
+  await sessionRow(window, 'two').dragTo(workspaceGroup(window, 'C').locator('.workspace-row'));
+  await expect.poll(() => sessionNames(dataDir, 'C')).toEqual(['two']);
+  await expect.poll(() => shownSessions(group)).toEqual(['shell']);
+  expect(await sessionNames(dataDir, 'A')).toEqual(['shell']);
   expect(await workspaceNames(dataDir)).toEqual(['A', 'B', 'C']);
 });
 

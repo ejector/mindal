@@ -51,6 +51,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Clickable paths and links (Cmd/Ctrl+click on a URL or a file path in a terminal: finding them in
   the text, which paths exist, network paths on Windows) plan and decisions:
   [`docs/plans/2026-12-29-clickable-paths.md`](docs/plans/2026-12-29-clickable-paths.md)
+- Move a session to another workspace (`mindal session move --to-workspace`, the sidebar's Move to
+  Workspace submenu, drops on another workspace, what `MINDAL_WORKSPACE_ID` means after a move) plan
+  and decisions: [`docs/plans/2026-12-29-move-to-workspace.md`](docs/plans/2026-12-29-move-to-workspace.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -260,11 +263,11 @@ src/
                         menu-model.ts (the page menu's state, no DOM),
                         app-settings.ts (the app settings' CSS variables and message, the
                         terminal zoom `TerminalZoom`, no DOM),
-                        context-menu.ts (the sidebar's context menu items, the Split With and
-                        Claude sessions submenus and the popup's state, no DOM),
+                        context-menu.ts (the sidebar's context menu items, the Split With,
+                        Move to Workspace and Claude sessions submenus and the popup's state, no DOM),
                         popup-menu.ts (the page-drawn context menu's DOM),
                         drag-order.ts (where a dragged sidebar row lands: the final position
-                        among siblings, no DOM),
+                        among siblings, or a place in another workspace, no DOM),
                         tree.ts (the session tree's rows: depth, fold, hidden, a folded
                         row's status, ancestors, descendants; no DOM),
                         split-layout.ts (the panes a selection shows, next/previous pane, the
@@ -422,8 +425,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   row (`.menu-entry.menu-submenu` with that text) and picked in `#context-submenu-list` by the
   item's `data-id` (`splitWith:<session id>`); a disabled row (`aria-disabled`) needs
   `click({ force: true })`. Where a test picks the Claude Sessions row of a session's menu, it
-  filters the submenu rows by text (a session's menu has two). Joins from the CLI are `mindal
+  filters the submenu rows by text (a session's menu has three). Joins from the CLI are `mindal
   session join`.
+- Move to another workspace E2E (`tests/e2e/move-workspace.spec.ts`): drags held open with
+  Playwright's mouse (`dragOver()`, `pointAt()`: a few small moves inside the target row, each one
+  a dragover) and dropped by `mouse.up()`; the markers are `.drop-before` / `.drop-after` on a
+  session row and `.drop-into` on a workspace's group; the places are read back with `mindal session
+  list`. That the moved session was not attached again is `mindalDebug.attaches(session)` unchanged.
 - Terminal look E2E (`tests/e2e/terminal-look.spec.ts`): settings changed with `mindal settings
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`
