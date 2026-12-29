@@ -17,6 +17,12 @@ export const CLAUDE_FILE_LIMIT = 500;
 /** Claude Code cuts longer encoded folder names and adds a hash suffix (an assumed rule, see the plan's Decisions). */
 const ENCODED_MAX = 200;
 
+/** Whether `name` is the folder of `projects/` for the (real) path `cwd`, by the rule of `claudeProjectDir`. */
+export function isClaudeProjectName(name: string, cwd: string): boolean {
+  const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  return encoded.length > ENCODED_MAX ? name.startsWith(encoded.slice(0, ENCODED_MAX)) : name === encoded;
+}
+
 /** The folder Claude Code keeps a project's sessions in (every non-alphanumeric character becomes `-`). */
 export async function claudeProjectDir(configDir: string, cwd: string): Promise<string> {
   let real = cwd;
@@ -49,7 +55,8 @@ export interface ParsedClaudeSession {
   activity: number | null;
 }
 
-function clean(text: string): string {
+/** A text as a title: one line of at most TITLE_MAX characters. */
+export function clean(text: string): string {
   const t = text.replace(/\s+/g, ' ').trim();
   const chars = Array.from(t);
   return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX - 1).join('')}…` : t;
@@ -88,8 +95,15 @@ function entryTime(line: string): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/** Collects something from a session file's lines, one at a time. */
+export interface LineScanner<State> {
+  feed(line: string): void;
+  /** What it has collected so far, for a scanner that goes on from there; later lines do not change it. */
+  snapshot(): State;
+}
+
 /** What a `SessionScanner` has collected so far: enough to go on with the lines after them. */
-interface ScanState {
+export interface ScanState {
   custom: string | null;
   agent: string | null;
   ai: string | null;
@@ -99,7 +113,7 @@ interface ScanState {
 }
 
 /** Collects the title, the first and last prompt and the activity time from a session file's lines, one at a time. */
-class SessionScanner {
+export class SessionScanner implements LineScanner<ScanState> {
   private custom: string | null = null;
   private agent: string | null = null;
   private ai: string | null = null;
@@ -275,13 +289,11 @@ async function readLines(
   return { offset, tail: lineEnded ? lastBytes(recent, recentBytes) : tail, rest: Buffer.concat(pending) };
 }
 
-interface CacheEntry {
+/** How far a session file was read: what `readSessionFile` needs to go on from there once it has grown. */
+export interface SessionFileRead<State> {
   mtimeMs: number;
   size: number;
   ino: number;
-  title: string | null;
-  /** The session's activity time: the last timestamp in the file, else the file's mtime. */
-  time: number;
   /**
    * Bytes of complete lines read: up to and including the last `\n`. A grown file is read from
    * here, where the last read stopped; a half-written last line after it is read again then.
@@ -290,13 +302,19 @@ interface CacheEntry {
   /** The last up to TAIL_BYTES bytes before `offset`: a grown file is read from `offset` only while they are unchanged. */
   tail: Buffer;
   /** The scanner's state after the lines before `offset`; none after a failed read (the file is read in full once it changes). */
-  scan: ScanState | null;
+  scan: State | null;
+}
+
+interface CacheEntry extends SessionFileRead<ScanState> {
+  title: string | null;
+  /** The session's activity time: the last timestamp in the file, else the file's mtime. */
+  time: number;
 }
 /** Per project folder: file path -> entry. A failed read is cached as no title, so it is not retried. */
 const cache = new Map<string, Map<string, CacheEntry>>();
 const inFlight = new Map<string, Promise<ClaudeSessionRow[]>>();
 
-interface FileInfo {
+export interface FileInfo {
   id: string;
   path: string;
   mtimeMs: number;
@@ -304,18 +322,32 @@ interface FileInfo {
   ino: number;
 }
 
+/** The title a session is listed with; null when it has none. */
+export function sessionTitle(parsed: ParsedClaudeSession): string | null {
+  return parsed.title ?? parsed.lastPrompt ?? parsed.firstPrompt;
+}
+
+/** The session's activity time: the last timestamp in the file, at most the file's mtime (the mtime when there is none). */
+export function sessionTime(parsed: ParsedClaudeSession, file: FileInfo): number {
+  return Math.min(parsed.activity ?? file.mtimeMs, file.mtimeMs);
+}
+
 /**
- * A file's cache entry. A file that only grew since `old` was made (same inode, larger, the bytes
- * before the old offset unchanged) is read from that offset on, with the scanner restored from
- * there; any other file is read in full. Either way the result equals a full read's.
+ * Reads a session file's lines into a scanner. A file that only grew since `old` was made (same
+ * inode, larger, the bytes before the old offset unchanged) is read from that offset on, with a
+ * scanner made from the state there; any other file is read in full. Either way the scanner ends as
+ * after a full read. Rejects when the file cannot be read.
  */
-async function readEntry(file: FileInfo, old: CacheEntry | undefined): Promise<CacheEntry> {
-  let handle: fs.FileHandle | undefined;
+export async function readSessionFile<State, Scanner extends LineScanner<State>>(
+  file: FileInfo,
+  old: SessionFileRead<State> | undefined,
+  makeScanner: (state?: State) => Scanner,
+): Promise<{ read: SessionFileRead<State>; scanner: Scanner }> {
+  const handle = await fs.open(file.path, 'r');
   try {
-    handle = await fs.open(file.path, 'r');
     let start = 0;
     let before: Buffer = Buffer.alloc(0);
-    let state: ScanState | undefined;
+    let state: State | undefined;
     // `old.offset` is never past `old.size`: a read stops at the size it was given.
     if (old?.scan && old.ino === file.ino && file.size > old.size) {
       let same = true;
@@ -330,26 +362,25 @@ async function readEntry(file: FileInfo, old: CacheEntry | undefined): Promise<C
         state = old.scan;
       }
     }
-    const scanner = new SessionScanner(state);
+    const scanner = makeScanner(state);
     const { offset, tail, rest } = await readLines(handle, start, file.size, before, (line) => scanner.feed(line));
     const scan = scanner.snapshot();
     // The half-written last line counts, as readline would give it, but is not stored.
     if (rest.length > 0) scanner.feed(lineText(rest));
+    return { read: { mtimeMs: file.mtimeMs, size: file.size, ino: file.ino, offset, tail, scan }, scanner };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+/** A file's cache entry; one without a title when the file cannot be read. */
+async function readEntry(file: FileInfo, old: CacheEntry | undefined): Promise<CacheEntry> {
+  try {
+    const { read, scanner } = await readSessionFile(file, old, (state?: ScanState) => new SessionScanner(state));
     const parsed = scanner.result();
-    return {
-      mtimeMs: file.mtimeMs,
-      size: file.size,
-      ino: file.ino,
-      title: parsed.title ?? parsed.lastPrompt ?? parsed.firstPrompt,
-      time: Math.min(parsed.activity ?? file.mtimeMs, file.mtimeMs),
-      offset,
-      tail,
-      scan,
-    };
+    return { ...read, title: sessionTitle(parsed), time: sessionTime(parsed, file) };
   } catch {
     return { mtimeMs: file.mtimeMs, size: file.size, ino: file.ino, title: null, time: file.mtimeMs, offset: 0, tail: Buffer.alloc(0), scan: null };
-  } finally {
-    await handle?.close().catch(() => undefined);
   }
 }
 

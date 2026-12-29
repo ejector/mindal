@@ -128,11 +128,11 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 - [x] `tests/unit/claude-search-query.test.ts`: several words, order, a word's stem, a phrase over a line break, an unclosed quote, letter case and `е`/`ё` in Cyrillic, decomposed characters (NFD), characters special in a regular expression, `together`, the newest message chosen, marks' offsets, the piece's length, word cuts and surrogate pairs
 
 ### Task 2: Read the conversations of all projects
-- [ ] `src/core/claude-sessions.ts`: the grown-file read reusable with another line scanner; its own tests pass unchanged
-- [ ] `src/core/claude-search.ts`: `saidIn`, `ConversationScanner`, `ClaudeSearch` (`search`, `folderOf`, the release of the text); the row types in `src/core/types.ts`
-- [ ] `src/core/core.ts`: `searchClaude`, `claudeFolder`, the release at shutdown
-- [ ] `tests/unit/claude-search.test.ts` over generated files: acceptance criteria 1, 2 (groups, 200 rows), 3 and the folder part of 4; a deleted folder; a missing config folder; an unreadable or half-written file; an update without rows after 100 ms when nothing is found yet; the text released and read again; a file is read once for two searches at the same time; no query or text in anything logged
-- [ ] Measure on generated data (the scratchpad's generator `/private/tmp/claude-501/s/238599488602/scratchpad/gen.mjs`, folder `gen` beside it): the first rows for a word of recent conversations (within a second), the whole first search and a later one, the longest event-loop delay, heap; a run takes about a minute at most. Record the numbers in `## Decisions`; the longest delay stays under 50 ms
+- [x] `src/core/claude-sessions.ts`: the grown-file read reusable with another line scanner; its own tests pass unchanged
+- [x] `src/core/claude-search.ts`: `saidIn`, `ConversationScanner`, `ClaudeSearch` (`search`, `folderOf`, the release of the text); the row types in `src/core/types.ts`
+- [x] `src/core/core.ts`: `searchClaude`, `claudeFolder`, the release at shutdown
+- [x] `tests/unit/claude-search.test.ts` over generated files: acceptance criteria 1, 2 (groups, 200 rows), 3 and the folder part of 4; a deleted folder; a missing config folder; an unreadable or half-written file; an update without rows after 100 ms when nothing is found yet; the text released and read again; a file is read once for two searches at the same time; no query or text in anything logged
+- [x] Measure on generated data (the scratchpad's generator `/private/tmp/claude-501/s/238599488602/scratchpad/gen.mjs`, folder `gen` beside it): the first rows for a word of recent conversations (within a second), the whole first search and a later one, the longest event-loop delay, heap; a run takes about a minute at most. Record the numbers in `## Decisions`; the longest delay stays under 50 ms
 
 ### Task 3: Main's side: search messages and opening
 - [ ] `src/main/claude-workspace.ts` with `tests/unit/claude-workspace.test.ts` (same folder, closest parent, a sibling with the same prefix, ties, selected, none, Windows paths)
@@ -169,3 +169,6 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 - At most about 50 characters of a piece stand before the found words, the rest after them; near the end of a message the piece is shorter instead. Why: a row's line is narrower than the piece, so words in its middle would be cut off.
 - When the words of a message are too far apart for one piece, it is taken where the most of them stand together, the closest such place. Why: one piece keeps a row to two lines.
 - A quote starts a phrase only at the start of a word; inside a word it is plain text. Why: `size="12"` is found as it is typed.
+- The search's cost, measured with the built core module on the generated data (240 files, 907 MB, warm file cache, Node 25, a busy machine): the first rows of a first search after 10 ms, the whole first search in 1.2–1.8 s, a later search in 3–9 ms, the longest event-loop delay 6 ms, 15 MB of heap with the text of all conversations. Why: acceptance criterion 8 asks for the numbers; a cold file cache and Electron's main process were not measured.
+- A file whose read has begun is read to its end, also when its search is aborted; the search ends after it. Why: its text is what the next search needs, so typing on does not start a big file over with every letter.
+- `[Request interrupted by user]` (and `… for tool use`) and messages with the model `<synthetic>` are not searched. Why: Claude Code writes them itself, and they would match common words in many conversations.

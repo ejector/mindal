@@ -24,9 +24,10 @@ import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
 import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
+import { ClaudeSearch } from './claude-search';
 import { attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
-import type { ClaudeSessionRow } from './types';
+import type { ClaudeSearchUpdate, ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 import type { PathKind } from './terminal-links';
@@ -164,6 +165,14 @@ export interface Core {
   runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
   /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
   claudeSessions(cwd: string): Promise<ClaudeSessionRow[]>;
+  /**
+   * Searches what was said in the Claude Code conversations of every project (`ClaudeSearch`; not
+   * part of the agent API): `onUpdate` gets the rows found so far, until the search is done or
+   * `signal` ends it.
+   */
+  searchClaude(query: string, onUpdate: (update: ClaudeSearchUpdate) => void, signal: AbortSignal): Promise<void>;
+  /** The folder of a Claude Code conversation (`cwd` null when unknown); null when there is no such conversation. */
+  claudeFolder(id: string): Promise<{ cwd: string | null } | null>;
   /**
    * The Claude Code sessions running under Claude's background supervisor now
    * (`<config>/sessions/*.json`, `kind: "bg"`, whose pid the process table shows as Claude Code;
@@ -327,6 +336,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const fromEnv = (await loginEnv).CLAUDE_CONFIG_DIR;
     return fromEnv ? resolve(fromEnv) : join(home, '.claude');
   };
+  const claudeSearch = new ClaudeSearch(resolveClaudeConfigDir, { home });
   const binDir = join(dataDir, 'bin');
   const runId = randomBytes(8).toString('hex');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
@@ -1174,6 +1184,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       clearInterval(snapshotTimer);
       clearInterval(routedTimer);
       settingsWatcher.close();
+      claudeSearch.dispose();
       for (const id of [...viewerRecords.keys()]) forgetViewer(id);
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
@@ -1212,6 +1223,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const dir = await claudeProjectDir(await resolveClaudeConfigDir(), cwd);
       return listClaudeSessions(dir);
     },
+    searchClaude: (query, onUpdate, signal) => claudeSearch.search(query, onUpdate, signal),
+    claudeFolder: (id) => claudeSearch.folderOf(id),
     backgroundClaudeJobs: async () => {
       const [configDir, table] = await Promise.all([resolveClaudeConfigDir(), processTable.read()]);
       return backgroundClaudeJobs(configDir, claudeProcessCheck(table));
