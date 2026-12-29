@@ -574,7 +574,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   a folder of the test's own. The pointer goes to a cell computed from `.xterm-screen`'s box and
   `terminalSize` (only without scrollback); the modifier is held with `keyboard.down('Meta')`
   (`'Control'` off macOS), so keys and mouse events both carry it. `link(window, session)` reads
-  `mindalDebug.link`: the link under the pointer and whether it is underlined. Links come after
+  `mindalDebug.link`: the link under the pointer and whether it is underlined;
+  `selection(window, session)` the terminal's selected text. Links come after
   main's answer: poll for one; for "no link", first wait for a link that main answers later.
   Playwright gives every page the light colour scheme: a check of a text file's colours in a viewer
   frame turns that off first (`window.emulateMedia({ colorScheme: null })`).

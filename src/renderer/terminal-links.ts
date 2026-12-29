@@ -232,14 +232,28 @@ export class TerminalLinks {
     if (again) this.askAgain();
   }
 
-  /** Rows were drawn; xterm.js itself asks again for a changed row only while a link is under the pointer. */
+  /**
+   * Rows of the viewport were drawn (0-based, both included). xterm.js itself asks again only for a
+   * link under the pointer that lies wholly in them: not for a wrapped one of which some rows were
+   * drawn, nor for a row without a link under the pointer.
+   */
   private rendered(start: number, end: number): void {
-    if (!this.inside || this.hovered !== null) return;
+    if (!this.inside) return;
+    const top = this.terminal.buffer.active.viewportY;
+    if (this.hovered !== null) {
+      const range = this.hovered.link?.range;
+      if (!range) return;
+      const first = range.start.y - 1 - top;
+      const last = range.end.y - 1 - top;
+      const touched = first <= end && last >= start;
+      if (touched && (first < start || last > end)) this.askAgain();
+      return;
+    }
     if (this.options.modifier.held) {
       this.askAgain();
       return;
     }
-    const row = this.row - 1 - this.terminal.buffer.active.viewportY;
+    const row = this.row - 1 - top;
     if (row >= start && row <= end) this.outdated = true;
   }
 

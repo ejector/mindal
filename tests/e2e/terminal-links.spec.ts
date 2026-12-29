@@ -3,11 +3,12 @@
 // also over text printed under it); a path with its position opens the viewer over that session
 // (`mindal session list --json` has the target, line and column; the strip's name follows the
 // line), a source file readable in the dark and the light theme, a markdown file rendered; a
-// missing name is no link until its file is there; a wrapped path is one link; a binary file and a
-// folder are shown in the file manager; a program that tracks the mouse gets every click but the
-// one that opens a link; a row redrawn all the time keeps its link; a file that has gone gives the
-// window's error message; an OSC 8 `file:` link; a click in the other pane of a split. The `shell`
-// functions are replaced in main before anything is clicked.
+// missing name is no link until its file is there; a wrapped path is one link, and a wrapped URL
+// follows a change of its second row only; a binary file and a folder are shown in the file
+// manager; a drag from a link selects text, with the modifier nothing; a program that tracks the
+// mouse gets every click but the one that opens a link; a row redrawn all the time keeps its link;
+// a file that has gone gives the window's error message; an OSC 8 `file:` link; a click in the other
+// pane of a split. The `shell` functions are replaced in main before anything is clicked.
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -99,6 +100,11 @@ async function sessionOf(dataDir: string, id: string): Promise<Session> {
 /** The link under the pointer in the session's terminal, null without one. */
 function link(window: Page, id: string): Promise<LinkDebug | null> {
   return window.evaluate((session) => (window as unknown as { mindalDebug: { link(id: string): LinkDebug | null } }).mindalDebug.link(session), id);
+}
+
+/** The text selected in the session's terminal, '' without a selection. */
+function selection(window: Page, id: string): Promise<string> {
+  return window.evaluate((session) => (window as unknown as { mindalDebug: { selection(id: string): string } }).mindalDebug.selection(session), id);
 }
 
 /** Prints lines with the shell's `echo`, each once the one before is there. */
@@ -241,7 +247,7 @@ test('a path with its position opens the file over that session, readable in a d
 test('a missing path is no link, a wrapped one is one link, a binary file and a folder are shown in the file manager', async () => {
   const { window, id, dir } = await start({ 'tool.bin': 'x\0\x01\x02', 'docs/a.txt': 'a' });
   copyFileSync(join(repoRoot, 'tests', 'fixtures', 'probe.ttf'), join(dir, 'probe.ttf'));
-  await print(window, id, 'src/none.ts', 'tool.bin', 'docs/', 'docs');
+  await print(window, id, 'src/none.ts', 'tool.bin', 'probe.ttf', 'docs/', 'docs');
   await window.keyboard.down(MODIFIER);
   // On an existing name first: main has answered for the rows after it by the time it is a link.
   await point(window, id, 'src/none.ts');
@@ -254,20 +260,22 @@ test('a missing path is no link, a wrapped one is one link, a binary file and a 
   await window.keyboard.up(MODIFIER);
 
   await openLink(window, id, 'tool.bin');
+  await openLink(window, id, 'probe.ttf');
   await openLink(window, id, 'docs/');
   await expect.poll(shellCalls).toEqual([
     { call: 'showItemInFolder', target: join(dir, 'tool.bin') },
+    { call: 'showItemInFolder', target: join(dir, 'probe.ttf') },
     { call: 'showItemInFolder', target: join(dir, 'docs') },
   ]);
   expect(await viewerState(window, id)).toBeNull();
 
-  // Wrapped over two rows: the same link from both.
+  // Wrapped: the same link from its first two rows. Folders make the path longer than any row,
+  // each name short enough for the file system.
   const { cols } = (await terminalSize(window, id))!;
-  const name = `${'n'.repeat(cols)}.txt`;
-  if (name.length > 250) return; // a window this wide has no file name that wraps
+  const name = `${`${'n'.repeat(60)}/`.repeat(Math.ceil(cols / 61))}wrapped.txt`;
   writeFiles(dir, { [name]: 'wrapped' });
   await print(window, id, name);
-  const first = (await terminalText(window, id)).split('\n').findIndex((line) => line === 'n'.repeat(cols));
+  const first = (await terminalText(window, id)).split('\n').findIndex((line) => line === name.slice(0, cols));
   await window.keyboard.down(MODIFIER);
   for (const [column, row] of [[2, first], [1, first + 1]] as const) {
     const { x, y } = await cellAt(window, id, column, row);
@@ -278,8 +286,63 @@ test('a missing path is no link, a wrapped one is one link, a binary file and a 
   await window.mouse.down();
   await window.mouse.up();
   await window.keyboard.up(MODIFIER);
-  await expect.poll(async () => (await viewerState(window, id))?.label).toBe(name);
-  expect(await shellCalls()).toHaveLength(2);
+  await expect.poll(async () => (await viewerState(window, id))?.label).toBe('wrapped.txt');
+  expect(await shellCalls()).toHaveLength(3);
+});
+
+test('a wrapped link under a still pointer follows a change of its second row only', async () => {
+  test.skip(windows, "bash's read and printf");
+  const { window, id } = await start({});
+  const { cols } = (await terminalSize(window, id))!;
+  const head = 'https://example.com/';
+  const url = head + 'n'.repeat(cols);
+  // Each key goes on: the end of the URL gets longer, then the second row is erased.
+  await typeCommand(launched!, `printf '\\n${head}'; printf 'n%.0s' {1..${cols}}; read -rsn1; printf '/more'; read -rsn1; printf '\\r\\033[K'; read -rsn1; echo`);
+  await expectTerminalText(window, id, new RegExp(`^${'n'.repeat(head.length)}$`, 'm'));
+  await point(window, id, url.slice(0, cols), 3);
+  await expect.poll(() => link(window, id)).toEqual({ text: url, underlined: false });
+  await window.keyboard.press('x');
+  await expect.poll(() => link(window, id)).toEqual({ text: `${url}/more`, underlined: false });
+  await window.keyboard.press('x');
+  await expect.poll(() => link(window, id)).toEqual({ text: url.slice(0, cols), underlined: false });
+
+  await window.keyboard.down(MODIFIER);
+  await expect.poll(() => link(window, id)).toEqual({ text: url.slice(0, cols), underlined: true });
+  await window.mouse.down();
+  await window.mouse.up();
+  await window.keyboard.up(MODIFIER);
+  await expect.poll(shellCalls).toEqual([{ call: 'openExternal', target: url.slice(0, cols) }]);
+});
+
+test('a drag from a link selects its text, with the modifier it selects and opens nothing', async () => {
+  const { window, id } = await start({});
+  const url = 'https://example.com/drag';
+  await print(window, id, `${url} and more text`);
+  const row = await rowOf(window, id, url);
+  // From the left edge of the link's first cell to the right edge of its last one, or beyond it.
+  const from = await cellAt(window, id, -0.4, row);
+  const to = await cellAt(window, id, url.length - 0.6, row);
+  const beyond = await cellAt(window, id, url.length + 8, row);
+
+  await window.mouse.move(from.x, from.y);
+  await window.keyboard.down(MODIFIER);
+  await expect.poll(() => link(window, id)).toEqual({ text: url, underlined: true });
+  await window.mouse.down();
+  await window.mouse.move(beyond.x, beyond.y, { steps: 5 });
+  expect(await selection(window, id)).toBe('');
+  await window.mouse.up();
+  await window.keyboard.up(MODIFIER);
+  expect(await selection(window, id)).toBe('');
+
+  await window.mouse.move(from.x, from.y);
+  await expect.poll(() => link(window, id)).toEqual({ text: url, underlined: false });
+  await window.mouse.down();
+  await window.mouse.move(to.x, to.y, { steps: 5 });
+  await window.mouse.up();
+  await expect.poll(() => selection(window, id)).toBe(url);
+  // Calls reach main in order: this click's is there, so one of the drags would be too.
+  await openLink(window, id, url);
+  await expect.poll(shellCalls).toEqual([{ call: 'openExternal', target: url }]);
 });
 
 test('a program that tracks the mouse gets every click but the one that opens a link', async () => {

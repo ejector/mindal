@@ -619,6 +619,8 @@ Object.defineProperty(window, 'mindalDebug', {
     knownViewer: (session: SessionId): Viewer | null => state.session(session)?.viewer ?? null,
     /** The link under the pointer in a session's terminal and whether it is underlined, null without one. */
     link: (session: SessionId): LinkDebug | null => terminals.view(session)?.links.debug ?? null,
+    /** The text selected in a session's terminal, '' without a selection. */
+    selection: (session: SessionId): string => terminals.view(session)?.terminal.getSelection() ?? '',
   },
 });
 

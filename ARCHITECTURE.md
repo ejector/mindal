@@ -1387,8 +1387,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (`linkText` → `findLinkCandidates` → `pickLinks`), at once from main's answers about its paths
   (`PathAnswers` over `app.findPaths`: at most 2000 kept, a path asked for once at a time, an
   answer older than 2 s given and refreshed meanwhile). An answer that changes the links, a row
-  drawn anew without a link under the pointer, the modifier pressed over a still pointer, and a
-  pointer that comes back have xterm.js ask again (`askAgain`, through its linkifier's internals,
+  drawn anew without a link under the pointer, some rows of a wrapped link under it drawn anew, the
+  modifier pressed over a still pointer, and a pointer that comes back have xterm.js ask again (`askAgain`, through its linkifier's internals,
   as the wheel uses its mouse internals: xterm.js is pinned). One `LinkModifier` per page follows
   ⌘ (Ctrl off macOS) from the window's `keydown`, `keyup` and `mousemove` (capture) and counts it
   as released on `blur` and when a viewer opens; the hovered link's underline and hand follow it.
@@ -1398,7 +1398,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   line, column}`, a failure as the window's message. OSC 8 links (xterm.js's `linkHandler`;
   without it xterm.js would ask with `confirm()`) keep xterm.js's look and open by the same
   click, a `file:` URL through `app.openPath`, any other through `app.openLink`.
-  `mindalDebug.link(session)` (the link under the pointer and whether it is underlined) serves E2E.
+  `mindalDebug.link(session)` (the link under the pointer and whether it is underlined) and
+  `mindalDebug.selection(session)` (the terminal's selected text) serve E2E.
 - **Lock line** (`lock-line.ts`): a locked session's view shows `Session locked by an agent.
   Press Enter to unlock` below its terminal, which gives up the line's height while it is shown
   (fewer rows, the PTY resized; the full height comes back on unlock); input the terminal produces while
