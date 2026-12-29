@@ -312,7 +312,8 @@ const MOVE_PLACES = ['to', 'before', 'after'] as const;
 /**
  * Where `id` goes in `order` for the move parameters `to` / `before` / `after` (exactly one):
  * the new order, its final 1-based position and whether it differs from the old order.
- * `resolve` turns a `before` / `after` reference into an ID.
+ * `resolve` turns a `before` / `after` reference into an ID; `pastEnd` words the error of a `to`
+ * past the `count` places there are.
  */
 function moveTarget(
   order: string[],
@@ -320,6 +321,9 @@ function moveTarget(
   params: Record<string, unknown>,
   kind: 'workspace' | 'session',
   resolve: (ref: string) => string,
+  // A session's `to` counts its siblings, not the `position` that `session list` shows.
+  pastEnd = (to: number, count: number): string =>
+    kind === 'session' ? `to ${to} is past the session's ${count} siblings` : `position ${to} out of range 1..${count}`,
 ): { order: string[]; position: number; moved: boolean } {
   const given = MOVE_PLACES.filter((k) => params[k] !== undefined && params[k] !== null);
   if (given.length !== 1) throw new MindalError('invalid_params', 'Give exactly one of to, before, after');
@@ -331,12 +335,7 @@ function moveTarget(
       throw new MindalError('invalid_params', 'to must be a whole number from 1, or "last"');
     }
     const position = to === 'last' ? order.length : (to as number);
-    if (position > order.length) {
-      // A session's `to` counts its siblings, not the `position` that `session list` shows.
-      const problem =
-        kind === 'session' ? `to ${position} is past the session's ${order.length} siblings` : `position ${position} out of range 1..${order.length}`;
-      throw new MindalError('invalid_params', problem);
-    }
+    if (position > order.length) throw new MindalError('invalid_params', pastEnd(position, order.length));
     index = position - 1;
   } else {
     const key: 'before' | 'after' = given[0] === 'before' ? 'before' : 'after';
@@ -928,7 +927,7 @@ export class Model {
         throw new MindalError('invalid_params', `Session ${anchor.name} (${anchor.id}) is not a top-level session of workspace ${to.name}`);
       }
       return anchor.id;
-    });
+    }, (n, count) => `to ${n} is past the ${count === 1 ? '1 place' : `${count} places`} at the top level of workspace ${to.name}`);
     // Nothing fails from here on.
     const next = target.order[target.position];
     const index = next === undefined ? to.sessions.length : to.sessions.indexOf(next);

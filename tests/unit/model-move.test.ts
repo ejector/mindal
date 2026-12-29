@@ -72,7 +72,8 @@ describe('the place in the target workspace', () => {
 
   it('moves into an empty workspace, by the session name and the target ID', () => {
     const { model, a, b, add } = setup();
-    add(a, 's');
+    const s = add(a, 's');
+    expectError(() => model.moveSession({ session: s, toWorkspace: b, to: 2 }), 'invalid_params', 'to 2 is past the 1 place at the top level of workspace B');
     expect(model.moveSession({ session: 's', workspace: 'A', toWorkspace: b })).toMatchObject({ workspace: b, position: 1 });
     expect(tree(model, a)).toEqual([]);
     expect(tree(model, b)).toEqual(['s']);
@@ -95,7 +96,7 @@ describe('the place in the target workspace', () => {
     expectError(move({ after: s }), 'invalid_params', `after names a session of another workspace: ${s}`);
     expectError(move({ after: 's_zzzz' }), 'not_found');
     expectError(move({ after: 'p' }), 'not_found'); // a name is looked up in the target
-    expectError(move({ to: 3 }), 'invalid_params');
+    expectError(move({ to: 3 }), 'invalid_params', 'to 3 is past the 2 places at the top level of workspace B');
     expectError(move({ to: 0 }), 'invalid_params');
     expectError(move({ to: 1, before: x }), 'invalid_params', 'Give at most one of to, before, after');
     expectError(move({ toWorkspace: 'nope' }), 'not_found');

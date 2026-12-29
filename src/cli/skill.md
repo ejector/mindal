@@ -91,7 +91,9 @@ helpers too: after a move name sessions by ID, or by the names `mindal session l
 A split goes along only when all its sessions move; otherwise the moved ones leave it. In
 `mindal events --workspace <old>` the session is gone from `sessions` of the `workspace.updated`;
 `--workspace <W>` gets its `session.updated`. An ID given with a workspace the session has left is
-`not_found` (exit 3), and the message names the workspace it is in now.
+`not_found` (exit 3), and the message names the workspace it is in now. When `<W>` is the session's
+own workspace, nothing changes without a place; with one it is the move among siblings (a child stays
+under its parent).
 
 Sessions form a tree in the sidebar: a session you create in your own workspace is shown under
 your session (its `parent` in `--json`; null for a top-level session), except a split helper,

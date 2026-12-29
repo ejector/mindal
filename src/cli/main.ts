@@ -683,6 +683,8 @@ export const COMMANDS: Command[] = [
       'of it is an error (exit 2), an unknown one too (exit 3); nothing moves then. --workspace still',
       'says only where the name <s> is looked up. A split goes along when all its sessions move;',
       'otherwise the moved ones leave it.',
+      "When --to-workspace names the session's own workspace, nothing changes without a place; with",
+      'one it is the move among siblings above (a child stays under its parent).',
       'A name already used in that workspace gets the first free -2, -3 …, for the session and its',
       'descendants: after a move give sessions by ID, or by the names `session list` shows then.',
       ...SESSION_REF_DETAILS,
