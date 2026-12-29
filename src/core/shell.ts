@@ -85,19 +85,25 @@ function getEnv(env: Record<string, string | undefined>, key: string, platform: 
   return found === undefined ? undefined : env[found];
 }
 
-/** Finds an executable on the PATH of `env` (Windows: also tries PATHEXT extensions). */
+/**
+ * Finds an executable on the PATH of `env` (Windows: also tries PATHEXT extensions). With
+ * `absoluteOnly`, PATH entries that are not absolute (`.`, `bin`) are skipped, so the result is
+ * always an absolute path.
+ */
 export function findExecutable(
   name: string,
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
+  absoluteOnly = false,
 ): string | null {
   const pathValue = getEnv(env, 'PATH', platform) ?? '';
   const sep = platform === 'win32' ? ';' : delimiter;
   const joinPath = platform === 'win32' ? win32.join : join;
+  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
   const exts =
     platform === 'win32' ? ['', ...(getEnv(env, 'PATHEXT', platform) ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
   for (const dir of pathValue.split(sep)) {
-    if (!dir) continue;
+    if (!dir || (absoluteOnly && !isAbsolute(dir))) continue;
     for (const ext of exts) {
       const candidate = joinPath(dir, name + ext);
       try {
@@ -143,9 +149,165 @@ export function defaultShell(lookup: ShellLookup = {}): ShellSpec {
   return { file: win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoLogo'] };
 }
 
-/** The shell for new sessions: the override when given (used as is), else the default shell. */
-export function resolveShell(override?: string | ShellSpec, lookup: ShellLookup = {}): ShellSpec {
-  return override ? parseShellOverride(override) : defaultShell(lookup);
+// ---------------------------------------------------------------------------------------------
+// Shell choices (`terminal.shell`, `session new --shell`)
+
+/** The named values of a shell choice; any other value is a shell's path or command line. */
+export const SHELL_CHOICES = ['default', 'pwsh', 'powershell', 'cmd', 'git-bash', 'wsl'] as const;
+
+export interface ShellChoiceLookup {
+  platform?: NodeJS.Platform;
+  /** The app's own environment (default: `process.env`). */
+  env?: Record<string, string | undefined>;
+  /** The captured login-shell environment (macOS/Linux), when known: its PATH is searched first. */
+  loginEnv?: Record<string, string | undefined> | null;
+  /** Stands in for `default` (the test shell override). */
+  override?: ShellSpec;
+  /** Finds a program on the PATH of `env`; overridable for tests. */
+  findExecutable?: (name: string, env: Record<string, string | undefined>) => string | null;
+  /** True when `path` is an existing file that can be started (macOS/Linux: executable); overridable for tests. */
+  isFile?: (path: string) => boolean;
+}
+
+function startableFile(path: string, platform: NodeJS.Platform): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (platform !== 'win32') accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Git for Windows' `bash.exe`, found the way VS Code finds it: `Git\bin\bash.exe` under
+ * `%ProgramW6432%`, `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LocalAppData%\Programs`, then
+ * next to `git.exe` on the PATH (`Git\cmd\git.exe` or `Git\mingw64\bin\git.exe`). Never a bare
+ * `bash` on the PATH, which may be WSL's launcher. Null when none exists.
+ */
+export function gitBashPath(
+  env: Record<string, string | undefined>,
+  find: (name: string) => string | null,
+  isFile: (path: string) => boolean,
+): string | null {
+  const candidates: string[] = [];
+  for (const key of ['ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)']) {
+    const dir = getEnv(env, key, 'win32');
+    if (dir) candidates.push(win32.join(dir, 'Git', 'bin', 'bash.exe'));
+  }
+  const local = getEnv(env, 'LocalAppData', 'win32');
+  if (local) candidates.push(win32.join(local, 'Programs', 'Git', 'bin', 'bash.exe'));
+  const git = find('git');
+  if (git) {
+    const dir = win32.dirname(git);
+    candidates.push(win32.join(dir, '..', 'bin', 'bash.exe'));
+    // Git\mingw64\bin\git.exe (or mingw32): bash.exe is two folders up, in Git\bin.
+    if (/[\\/]mingw(?:32|64)[\\/]bin$/i.test(dir)) candidates.push(win32.join(dir, '..', '..', 'bin', 'bash.exe'));
+  }
+  return candidates.find((path) => isFile(path)) ?? null;
+}
+
+/** What the choice `default` starts (never null): `lookup.override` when given, else `defaultShell()`. */
+export function defaultShellChoice(lookup: ShellChoiceLookup = {}): ShellSpec {
+  if (lookup.override) return parseShellOverride(lookup.override);
+  const platform = lookup.platform ?? process.platform;
+  const env = lookup.env ?? process.env;
+  const findIn = lookup.findExecutable ?? ((name: string, e: Record<string, string | undefined>) => findExecutable(name, e, platform));
+  return defaultShell({ platform, env, findExecutable: (name) => findIn(name, env) });
+}
+
+/**
+ * The program and arguments of a shell choice, or null when it cannot be found here (a named
+ * choice not installed or not on this OS, a missing file or name).
+ *
+ * - `default`: `lookup.override` when given, else `defaultShell()`.
+ * - `pwsh`: PowerShell 7 on the PATH (macOS/Linux: the login env's PATH first), `-NoLogo`
+ *   (macOS/Linux: `-l -NoLogo`, a login shell like the default).
+ * - `powershell`, `cmd`, `git-bash`, `wsl` (Windows only): Windows PowerShell (`-NoLogo`),
+ *   `%ComSpec%`, Git Bash (`--login -i`, see `gitBashPath`), `wsl.exe`.
+ * - Anything else is a command line: the whole value when it is an existing file's absolute path
+ *   (a path with spaces given alone), else a program and arguments (`splitCommandLine`, quotes for
+ *   a path with spaces). A program with a path separator must be an existing absolute path; a bare
+ *   name is looked up on the login env's PATH (macOS/Linux, when known), then on `env`'s. Without
+ *   arguments it starts as a login shell on macOS/Linux (`-l`); on Windows a PowerShell gets
+ *   `-NoLogo`, any other program none. Given arguments are used exactly as given.
+ */
+export function resolveShellChoice(value: string, lookup: ShellChoiceLookup = {}): ShellSpec | null {
+  const platform = lookup.platform ?? process.platform;
+  const env = lookup.env ?? process.env;
+  // Absolute PATH entries only: a relative one would name a different program per session folder.
+  const findIn = lookup.findExecutable ?? ((name: string, e: Record<string, string | undefined>) => findExecutable(name, e, platform, true));
+  const isFile = lookup.isFile ?? ((path: string) => startableFile(path, platform));
+  const windows = platform === 'win32';
+  const loginEnv = windows ? null : (lookup.loginEnv ?? null);
+  const find = (name: string): string | null => (loginEnv ? findIn(name, loginEnv) : null) ?? findIn(name, env);
+  const systemRoot = getEnv(env, 'SystemRoot', platform) ?? 'C:\\Windows';
+  const existing = (path: string): string | null => (isFile(path) ? path : null);
+  const spec = (file: string | null, args: string[]): ShellSpec | null => (file === null ? null : { file, args });
+
+  const choice = value.trim();
+  switch (choice) {
+    case 'default':
+      return defaultShellChoice(lookup);
+    case 'pwsh':
+      // macOS/Linux: a login shell like the default (`-l` must come first), so its profile sets PATH.
+      return spec(find('pwsh'), windows ? ['-NoLogo'] : ['-l', '-NoLogo']);
+    case 'powershell':
+      return windows ? spec(existing(win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')), ['-NoLogo']) : null;
+    case 'cmd': {
+      // %ComSpec% when it names an existing file, else cmd.exe of the system folder.
+      if (!windows) return null;
+      const comspec = getEnv(env, 'ComSpec', platform);
+      return spec((comspec ? existing(comspec) : null) ?? existing(win32.join(systemRoot, 'System32', 'cmd.exe')), []);
+    }
+    case 'git-bash':
+      return windows ? spec(gitBashPath(env, (name) => findIn(name, env), isFile), ['--login', '-i']) : null;
+    case 'wsl':
+      return windows ? spec(existing(win32.join(systemRoot, 'System32', 'wsl.exe')), []) : null;
+  }
+
+  const absolute = windows ? win32.isAbsolute : posix.isAbsolute;
+  let program: string;
+  let args: string[];
+  if (choice && absolute(choice) && isFile(choice)) {
+    program = choice;
+    args = [];
+  } else {
+    const words = splitCommandLine(choice);
+    if (words.length === 0) return null;
+    [program, ...args] = words as [string, ...string[]];
+  }
+  let file: string | null;
+  if ((windows ? /[\\/]/ : /\//).test(program)) file = absolute(program) ? existing(program) : null;
+  else file = find(program);
+  if (file === null) return null;
+  if (args.length > 0) return { file, args };
+  if (!windows) return { file, args: ['-l'] };
+  return { file, args: shellKind(file) === 'pwsh' ? ['-NoLogo'] : [] };
+}
+
+/**
+ * Whether `resolveShellChoice` looks this choice's program up on a PATH (on macOS/Linux the login
+ * environment's first): `pwsh`, and a command line whose program is a bare name (not `default`,
+ * another named choice, a path, or a whole value naming an existing file).
+ */
+export function choiceSearchesPath(
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+  isFile: (path: string) => boolean = (path) => startableFile(path, platform),
+): boolean {
+  const choice = value.trim();
+  if (choice === 'pwsh') return true;
+  if ((SHELL_CHOICES as readonly string[]).includes(choice)) return false;
+  const windows = platform === 'win32';
+  if (choice && (windows ? win32.isAbsolute : posix.isAbsolute)(choice) && isFile(choice)) return false;
+  const program = splitCommandLine(choice)[0];
+  return program !== undefined && !(windows ? /[\\/]/ : /\//).test(program);
+}
+
+/** The kind of a shell a session runs (`shellKind`), null for WSL's `bash.exe` (see `isWslBash`). */
+export function runningShellKind(file: string, platform: NodeJS.Platform = process.platform): IntegratedShell | null {
+  return isWslBash(file, platform) ? null : shellKind(file);
 }
 
 /** The PATH key of an environment (`Path` on Windows is common). */
@@ -165,6 +327,26 @@ export function shellKind(file: string): IntegratedShell | null {
   if (name === 'zsh' || name === 'bash' || name === 'fish') return name;
   if (name === 'pwsh' || name === 'powershell') return 'pwsh';
   return null;
+}
+
+/**
+ * The arguments a shell may be started with and still get the integration (any other argument
+ * starts it as given, without it). PowerShell's are matched without regard to case.
+ */
+export const KEEPS_INTEGRATION: Readonly<Record<IntegratedShell, readonly string[]>> = {
+  zsh: ['-l', '--login', '-i', '--interactive'],
+  bash: ['-l', '--login', '-i', '--noprofile', '--norc'],
+  fish: ['-l', '--login', '-i', '--interactive'],
+  pwsh: ['-NoLogo', '-NoProfile', '-Login', '-l'],
+};
+
+/** True for WSL's launcher `bash.exe` in Windows' `System32` (or `Sysnative`) folder: not a bash Mindal can inject. */
+export function isWslBash(file: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return false;
+  const parts = file.toLowerCase().split(/[\\/]+/);
+  const name = parts.pop();
+  const folder = parts.pop();
+  return (name === 'bash.exe' || name === 'bash') && (folder === 'system32' || folder === 'sysnative');
 }
 
 export interface IntegratedSpawn {
@@ -205,32 +387,35 @@ export function shellIntegration(
   nonce: string | null = null,
 ): IntegratedSpawn {
   const unchanged: IntegratedSpawn = { file: shell.file, args: [...shell.args], env: { ...env }, injected: false };
+  if (isWslBash(shell.file, platform)) return unchanged;
   const kind = shellKind(shell.file);
   const pathJoin = platform === 'win32' ? win32.join : posix.join;
   const out: Env = { ...env };
-  const only = (allowed: string[]) => shell.args.every((a) => allowed.includes(a));
+  const only = (allowed: readonly string[]) => shell.args.every((a) => allowed.includes(a));
   delete out.MINDAL_NONCE;
   if (nonce !== null && kind !== 'pwsh') out.MINDAL_NONCE = nonce;
 
   switch (kind) {
     case 'zsh': {
-      if (!only(['-l', '--login', '-i', '--interactive'])) return unchanged;
+      if (!only(KEEPS_INTEGRATION.zsh)) return unchanged;
       if (env.ZDOTDIR) out.MINDAL_USER_ZDOTDIR = env.ZDOTDIR;
       else delete out.MINDAL_USER_ZDOTDIR;
       out.ZDOTDIR = pathJoin(dir, 'zsh');
       return { file: shell.file, args: [...shell.args], env: out, injected: true };
     }
     case 'bash': {
-      if (!only(['-l', '--login', '-i', '--noprofile', '--norc'])) return unchanged;
+      if (!only(KEEPS_INTEGRATION.bash)) return unchanged;
       for (const key of ['MINDAL_SHELL_LOGIN', 'MINDAL_SHELL_NOPROFILE', 'MINDAL_SHELL_NORC']) delete out[key];
       if (shell.args.includes('-l') || shell.args.includes('--login')) out.MINDAL_SHELL_LOGIN = '1';
       if (shell.args.includes('--noprofile')) out.MINDAL_SHELL_NOPROFILE = '1';
       if (shell.args.includes('--norc')) out.MINDAL_SHELL_NORC = '1';
-      // `--norc` would stop bash from reading the rc file: the script honours it instead.
-      return { file: shell.file, args: ['--rcfile', pathJoin(dir, 'bash', 'mindal.bash')], env: out, injected: true };
+      // `--norc` would stop bash from reading the rc file: the script honours it instead. Git Bash
+      // (MSYS) reads the Windows path with forward slashes.
+      const rcfile = pathJoin(dir, 'bash', 'mindal.bash');
+      return { file: shell.file, args: ['--rcfile', platform === 'win32' ? rcfile.replace(/\\/g, '/') : rcfile], env: out, injected: true };
     }
     case 'fish': {
-      if (!only(['-l', '--login', '-i', '--interactive'])) return unchanged;
+      if (!only(KEEPS_INTEGRATION.fish)) return unchanged;
       const user = env.XDG_DATA_DIRS ?? '';
       out.MINDAL_USER_XDG_DATA_DIRS = user;
       // fish falls back to these when XDG_DATA_DIRS is unset; keep them after Mindal's folder.
@@ -238,7 +423,7 @@ export function shellIntegration(
       return { file: shell.file, args: [...shell.args], env: out, injected: true };
     }
     case 'pwsh': {
-      const known = ['-nologo', '-noprofile', '-login', '-l'];
+      const known = KEEPS_INTEGRATION.pwsh.map((a) => a.toLowerCase());
       if (!shell.args.every((a) => known.includes(a.toLowerCase()))) return unchanged;
       const script = pathJoin(dir, 'pwsh', 'mindal.ps1').replace(/'/g, "''");
       // A script block made from the file's text is not subject to the execution policy.

@@ -13,6 +13,7 @@ const session = (id: string, workspace: string, name: string): Session => ({
   cwd: '/tmp',
   mode: 'shell',
   exec: null,
+  shell: null,
   owner: 'user',
   parent: null,
   folded: false,
@@ -24,6 +25,7 @@ const session = (id: string, workspace: string, name: string): Session => ({
   bar: [],
   split: null,
   splitPlace: null,
+  viewer: null,
 });
 
 function loaded(): AppState {

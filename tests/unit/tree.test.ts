@@ -11,6 +11,7 @@ const session = (id: string, parent: string | null, extra: Partial<Session> = {}
   cwd: '/tmp',
   mode: 'shell',
   exec: null,
+  shell: null,
   owner: 'user',
   parent,
   folded: false,
@@ -22,6 +23,7 @@ const session = (id: string, parent: string | null, extra: Partial<Session> = {}
   bar: [],
   split: null,
   splitPlace: null,
+  viewer: null,
   ...extra,
 });
 const status = (state: StatusState, msg: string | null = null) => ({ status: { state, msg, at: 0 } });

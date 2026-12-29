@@ -1,10 +1,10 @@
-// Which Mindal sessions a Claude Code hook (`status set --hook`) or status line report
+// Which Mindal sessions a Claude Code or Codex hook (`status set --hook`) or status line report
 // (`bar report`) applies to.
 // - A report of a Claude session under Claude's background supervisor carries the supervisor's
 //   environment (the shell that started it: maybe another Mindal session, maybe an older run), so
 //   its `MINDAL_SESSION_ID` says nothing. It is recognized by `CLAUDE_JOB_DIR=<config>/jobs/<jobId>`
 //   whose `<jobId>` is the first 8 characters of the report's Claude `session_id`, skips the
-//   nested-claude guard (the supervisor is no Mindal descendant) and goes to every session that runs
+//   nested-agent guard (the supervisor is no Mindal descendant) and goes to every session that runs
 //   `claude attach <ref>` of it (`session.route` with `background`). A nested claude started inside
 //   a background session inherits `CLAUDE_JOB_DIR` but has another session id: not background, and
 //   dropped without the guard (it runs under the supervisor, never in a Mindal session: session envs
@@ -57,7 +57,7 @@ export interface ReportTarget {
 export interface RouteOptions {
   env: EnvVars;
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-  /** The nested-claude guard; `hookShouldReport` by default (tests replace it). */
+  /** The nested-agent guard (claude or codex); `hookShouldReport` by default (tests replace it). */
   guard?: (env: EnvVars) => boolean;
 }
 
@@ -76,7 +76,7 @@ export interface RoutedReport {
 /**
  * The sessions a report applies to (see the file comment). Only a background report connects
  * (`session.route`); any other gives its session as named, with `runId` in `params`. A report that
- * is not background with `CLAUDE_JOB_DIR` or without a session, or one the nested-claude guard
+ * is not background with `CLAUDE_JOB_DIR` or without a session, or one the nested-agent guard
  * stops, goes nowhere.
  */
 export async function routeReport(target: ReportTarget, options: RouteOptions): Promise<RoutedReport> {

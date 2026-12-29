@@ -46,6 +46,7 @@ const EXPECTED_MAC: Shape[] = [
       { label: 'New Workspace…', accelerator: 'Cmd+Shift+N' },
       sep,
       { label: 'Close Session', accelerator: 'Cmd+W' },
+      { label: 'Reopen Closed Session', accelerator: 'Cmd+Shift+T' },
     ],
   },
   {
@@ -89,6 +90,7 @@ const EXPECTED_OTHER: Shape[] = [
       { label: 'New Workspace…', accelerator: 'Ctrl+Shift+N' },
       sep,
       { label: 'Close Session', accelerator: 'Ctrl+Shift+W' },
+      { label: 'Reopen Closed Session', accelerator: 'Ctrl+Alt+Shift+T' },
       sep,
       { role: 'quit', accelerator: 'Ctrl+Shift+Q' },
     ],
@@ -203,6 +205,7 @@ describe('pageMenu', () => {
             item('workspace.new', 'New Workspace…', 'Ctrl+Shift+N'),
             separator,
             item('session.close', 'Close Session', 'Ctrl+Shift+W'),
+            item('session.reopen', 'Reopen Closed Session', 'Ctrl+Alt+Shift+T'),
             separator,
             item('file.quit', quit, 'Ctrl+Shift+Q'),
           ],

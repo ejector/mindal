@@ -136,11 +136,76 @@ export function terminalBackgroundArg(argv: readonly string[]): string | null {
   return value !== undefined && /^#[0-9a-f]{6}$/i.test(value) ? value : null;
 }
 
-/** Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen. */
+/**
+ * Main → renderer: a `WindowStateMessage` when the window enters or leaves full screen, or gains
+ * or loses the focus.
+ */
 export const WINDOW_STATE_CHANNEL = 'mindal:window-state';
 
-/** The window's state the title bar follows (`app.windowState`, `WINDOW_STATE_CHANNEL`). */
+/** The window's state the title bar and the seen rule follow (`app.windowState`, `WINDOW_STATE_CHANNEL`). */
 export interface WindowStateMessage {
   /** macOS hides the traffic lights in full screen: the bar drops its left gap. */
   fullScreen: boolean;
+  /**
+   * Whether the window has the focus (`BrowserWindow.isFocused()`). While a viewer's frame has the
+   * keyboard focus, the page's own `focus` event does not come when the window comes back to the
+   * front: the page re-checks what the user sees on this message.
+   */
+  focused: boolean;
+  /**
+   * Whether a viewer's frame (or a frame nested in it) has the keyboard focus: a frame that is the
+   * page's active element without it takes it back when the window gets the focus. Only in
+   * `WINDOW_STATE_CHANNEL`'s messages.
+   */
+  viewerFocused?: boolean;
+}
+
+/**
+ * Main → renderer: a `ViewerMessage` about a session's viewer frame (`mindal view open`), which
+ * the page cannot see itself across the frame's origin.
+ */
+export const VIEWER_CHANNEL = 'mindal:viewer';
+
+/**
+ * - `{session, url}`: a local `target="_blank"` link or `window.open` in the viewer's page to one
+ *   of its own `mindal-view:` URLs: the viewer shows that page.
+ * - `{session, failed: {url, error}}`: the viewer's page could not be loaded (nothing listens at
+ *   a URL, a server refuses to be framed): the viewer shows Mindal's error panel until its next load.
+ * - `{session, focused: true}`: a mouse press gave the viewer's frame the keyboard focus. A press
+ *   in a viewer's frame sends the page no `mousedown`, and when the focus goes from one viewer's
+ *   frame straight into another's no `blur` either: the page selects the viewer's pane.
+ */
+export type ViewerMessage =
+  | { session: SessionId; url: string }
+  | { session: SessionId; failed: { url: string; error: string } }
+  | { session: SessionId; focused: true };
+
+const VIEWER_FRAME_PREFIX = 'mindal-viewer:';
+
+/**
+ * A viewer frame's `name`: its session's ID (no secret: `session list` shows it). Main reads it
+ * once, at the frame's first navigation, before any page runs in it (`ViewerFrameSessions`); a
+ * page's own script may rename its frame later, which main ignores.
+ */
+export function viewerFrameName(session: SessionId): string {
+  return `${VIEWER_FRAME_PREFIX}${session}`;
+}
+
+/** The session a viewer frame's name names (`viewerFrameName`), or null for any other name. */
+export function sessionOfFrameName(name: string): SessionId | null {
+  return name.startsWith(VIEWER_FRAME_PREFIX) && name.length > VIEWER_FRAME_PREFIX.length ? name.slice(VIEWER_FRAME_PREFIX.length) : null;
+}
+
+/** A `ViewerMessage` from untrusted data (IPC), or null when it is not one. */
+export function viewerMessage(value: unknown): ViewerMessage | null {
+  if (!value || typeof value !== 'object') return null;
+  const message = value as Record<string, unknown>;
+  if (typeof message.session !== 'string') return null;
+  if (message.focused === true) return { session: message.session, focused: true };
+  if (typeof message.url === 'string') return { session: message.session, url: message.url };
+  const failed = message.failed as Record<string, unknown> | null | undefined;
+  if (failed && typeof failed === 'object' && typeof failed.url === 'string' && typeof failed.error === 'string') {
+    return { session: message.session, failed: { url: failed.url, error: failed.error } };
+  }
+  return null;
 }

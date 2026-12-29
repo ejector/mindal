@@ -546,6 +546,17 @@ export function claudeLineId(line: string, syntax: LineSyntax = 'posix'): string
   return sessionId ?? (fork ? null : resumed);
 }
 
+/**
+ * The line without its leading `VAR=value` words (a POSIX line's environment assignments, which may
+ * hold secrets), from its program word on; a PowerShell line, or one with no program, as it is.
+ */
+export function withoutAssignments(line: string, syntax: LineSyntax = 'posix'): string {
+  const trimmed = line.trim();
+  const words = parseLine(trimmed, syntax).words;
+  const at = programIndex(words, syntax);
+  return at <= 0 ? trimmed : words.slice(at).map((w) => w.raw).join(' ');
+}
+
 /** Whether a line is a `claude attach …` line (a restart types it as it is, with no Claude id). */
 export function isClaudeAttachLine(line: string, syntax: LineSyntax = 'posix'): boolean {
   const args = claudeArgs(line.trim(), syntax);

@@ -10,18 +10,21 @@
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
+import { isId } from '../core/ids';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
 import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
 import { DEFAULT_SETTINGS_TEXT, linkTarget, parseSettings, readSettingsText, SETTINGS, SETTINGS_FILE, setSettingInText, settingsPath, withTerminalTheme } from '../core/settings';
 import { showValue } from '../core/settings-table';
+import { isUrlTarget, viewerKind, viewerKindError } from '../core/viewer-target';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
 import { claudeSessionOf, routeReport } from './report-target';
 import type { EnvVars } from '../core/shell-env';
 import { setupClaude } from './setup-claude';
+import { setupCodex } from './setup-codex';
 import skillText from './skill.md?raw';
 
 export const EXIT = { ok: 0, error: 1, usage: 2, notFound: 3, notRunning: 4 } as const;
@@ -64,6 +67,8 @@ export class UsageError extends Error {
 interface ArgSpec {
   name: string;
   help: string;
+  /** The argument may be left out (only the last ones of a command). */
+  optional?: boolean;
 }
 
 interface OptionSpec {
@@ -118,6 +123,23 @@ const WORKSPACE_ARG: ArgSpec = { name: 'W', help: 'the workspace: its ID or name
 const SESSION_WORKSPACE: OptionSpec = { name: 'workspace', value: 'W', help: "the session's workspace (ID or name) when <s> is a name" };
 const SESSION_REF_DETAILS = ['Sessions are given explicitly: by ID (s_…), or by name with --workspace <W>.'];
 
+/**
+ * The error to throw for a request with `--split-of`: the Model's foreign-workspace error names its
+ * parameter (`splitOf`), so it becomes the same message with the option's name; any other error is
+ * thrown as it is.
+ */
+function splitOfError(error: unknown, splitOf: string | undefined, help: string): unknown {
+  if (
+    splitOf !== undefined &&
+    error instanceof RemoteError &&
+    error.payload.code === 'invalid_params' &&
+    error.message === foreignSessionMessage('splitOf', splitOf)
+  ) {
+    return new UsageError(foreignSessionMessage('--split-of', splitOf), help);
+  }
+  return error;
+}
+
 /** `{session, workspace?}` for the request. */
 function sessionRef(ctx: Context): Record<string, unknown> {
   const ref: Record<string, unknown> = { session: ctx.args.s };
@@ -141,6 +163,31 @@ function timeoutMs(ctx: Context, help: string): number | undefined {
   const ms = Math.round(Number(value) * 1000);
   if (!Number.isFinite(ms) || ms > MAX_TIMEOUT_SECONDS * 1000) throw new UsageError(`--timeout must be at most ${MAX_TIMEOUT_SECONDS} seconds: ${value}`, help);
   return ms;
+}
+
+/**
+ * The target and `js` of `view open`, checked before connecting (`UsageError` otherwise): a URL
+ * (`<scheme>://…`) must be http(s); anything else is a path, made absolute against `cwd`, of a
+ * markdown or HTML file that exists; `--js` goes with an HTML file only.
+ */
+export function viewTarget(given: string, js: boolean, cwd: string): { target: string; js: boolean } {
+  const help = 'mindal view open';
+  if (given.trim() === '') throw new UsageError('<target> needs a file or a URL', help);
+  const url = isUrlTarget(given);
+  const target = url ? given : resolve(cwd, given);
+  const kind = viewerKind(target);
+  if (kind === null) throw new UsageError(viewerKindError(given), help);
+  if (js && kind !== 'html') throw new UsageError('--js applies to HTML files only', help);
+  if (!url) {
+    let isFile: boolean;
+    try {
+      isFile = statSync(target).isFile();
+    } catch {
+      throw new UsageError(`File not found: ${target}`, help);
+    }
+    if (!isFile) throw new UsageError(`Not a file: ${target}`, help);
+  }
+  return { target, js };
 }
 
 function silent(json: unknown): Output {
@@ -252,20 +299,50 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
   return items;
 }
 
-/** How long every `status set --hook` waits for the hook's JSON on stdin (`session_id`, and `reason` for SessionEnd). */
+/** How long every `status set --hook` waits for the hook's JSON on stdin (read for every state). */
 export const HOOK_INPUT_TIMEOUT_MS = 500;
 
 /**
- * Whether the SessionEnd hook's JSON says `/clear` ended the Claude session (`reason: "clear"`):
- * the same Claude goes on, so its bar stays. Empty or invalid input does not.
+ * A hook's JSON object parsed from its stdin `text`; undefined when it is not a JSON object.
+ * `status set --hook` parses its stdin once (PostToolUse's JSON holds the tool's whole response)
+ * and hands the result to every check.
  */
-export function sessionEndKeepsBar(input: string): boolean {
+export function hookObject(text: string): Record<string, unknown> | undefined {
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(input);
-    return isObject(value) && value.reason === 'clear';
+    value = JSON.parse(text);
   } catch {
-    return false;
+    return undefined;
   }
+  return isObject(value) ? value : undefined;
+}
+
+/**
+ * Whether the SessionEnd hook's JSON (as `hookObject` gave it) says `/clear` ended the Claude
+ * session (`reason: "clear"`): the same Claude goes on, so its bar stays. No JSON object does not.
+ */
+export function sessionEndKeepsBar(hook: Record<string, unknown> | undefined): boolean {
+  return hook?.reason === 'clear';
+}
+
+/**
+ * Whether the hook's JSON (as `hookObject` gave it) is the UserPromptSubmit hook's
+ * (`hook_event_name`): a new prompt starts a new turn, so its `working` report keeps no message
+ * from the last one. No JSON object is not.
+ */
+export function isPromptSubmit(hook: Record<string, unknown> | undefined): boolean {
+  return hook?.hook_event_name === 'UserPromptSubmit';
+}
+
+/**
+ * Whether the hook's JSON (as `hookObject` gave it) comes from a Codex run without a transcript
+ * (`"transcript_path": null`): Codex's internal threads (e.g. memory consolidation), which send
+ * prompt and tool events but no `Stop`, so their reports would leave a session working, and a
+ * user's `--ephemeral` run. `status set --hook` reports nothing for such a JSON, whatever the
+ * state. A missing `transcript_path` or no JSON object is not.
+ */
+export function isEphemeralHook(hook: Record<string, unknown> | undefined): boolean {
+  return hook !== undefined && hook.transcript_path === null;
 }
 
 /**
@@ -395,9 +472,18 @@ export const COMMANDS: Command[] = [
     verb: 'new',
     summary: 'Create a session and print its ID',
     usage:
-      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command>] [--parent <s> | --top] [--split-of <s>] [--json]',
+      'mindal session new --workspace <W> [--name <name>] [--cwd <dir>] [--exec <command> | --shell <shell>] [--parent <s> | --top] [--split-of <s>] [--json]',
     details: [
-      'The session runs your login shell, or the program of --exec instead of a shell.',
+      'The session runs a shell, or the program of --exec instead of a shell.',
+      'The shell is the terminal.shell setting (`mindal settings`; your login shell by default),',
+      'or the shell of --shell: default (the login shell; PowerShell on Windows), pwsh, powershell,',
+      "cmd, git-bash, wsl (the last four only on Windows), or a shell's path or command line",
+      '(e.g. /bin/zsh, fish, "bash --noprofile"). A name without a folder is looked up on the PATH;',
+      'a program without arguments starts as a login shell on macOS and Linux. A --shell that cannot',
+      'be found is an error and no session is made. A session given --shell keeps that shell (also',
+      'after a restart or a reopen); one without it follows the setting.',
+      'A --split-of session without --shell gets the --shell of the session it splits, if it had one;',
+      'if that shell is no longer found, it starts the default shell with a notice (as a saved one does).',
       'Created from inside a Mindal session, the new session belongs to the calling session',
       'and its keyboard input is locked until the user unlocks it (except a --split-of session',
       'without --parent/--top; see below).',
@@ -420,6 +506,7 @@ export const COMMANDS: Command[] = [
       { name: 'name', value: 'name', help: 'the session name, unused in the workspace (default: shell, or the program name; -2, -3 … when taken)' },
       { name: 'cwd', value: 'dir', help: "the folder to start in (default: the workspace's folder)" },
       { name: 'exec', value: 'command', help: 'run this command line instead of a shell' },
+      { name: 'shell', value: 'shell', help: "run this shell instead of the terminal.shell setting: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line" },
       { name: 'parent', value: 's', help: 'show it under this session of --workspace (ID or name; default: the calling session; with --split-of, the parent of the --split-of session (top-level when it is top-level))' },
       { name: 'top', help: 'make a top-level session, also when called from inside a session' },
       { name: 'split-of', value: 's', help: 'show it in a split, right after this session of --workspace (ID or name)' },
@@ -430,6 +517,9 @@ export const COMMANDS: Command[] = [
       const name = stringOption(ctx, 'name');
       const cwd = stringOption(ctx, 'cwd');
       const exec = stringOption(ctx, 'exec');
+      const shell = stringOption(ctx, 'shell');
+      if (shell !== undefined && exec !== undefined) throw new UsageError('Give either --exec or --shell, not both', help);
+      if (shell !== undefined && shell.trim() === '') throw new UsageError('--shell needs a shell', help);
       const parent = stringOption(ctx, 'parent');
       const top = ctx.options.top === true;
       if (parent !== undefined && top) throw new UsageError('Give either --parent or --top, not both', help);
@@ -440,6 +530,7 @@ export const COMMANDS: Command[] = [
       if (name !== undefined) params.name = name;
       if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
       if (exec !== undefined) params.exec = exec;
+      if (shell !== undefined) params.shell = shell;
       if (ctx.env.MINDAL_SESSION_ID) params.owner = ctx.env.MINDAL_SESSION_ID;
       if (top) params.top = true;
       else if (parent !== undefined) {
@@ -453,16 +544,7 @@ export const COMMANDS: Command[] = [
       try {
         session = (await ctx.call('session.create', params)) as Session;
       } catch (error) {
-        // The Model names its parameter: the same message with the option's name instead.
-        if (
-          splitOf !== undefined &&
-          error instanceof RemoteError &&
-          error.payload.code === 'invalid_params' &&
-          error.message === foreignSessionMessage('splitOf', splitOf)
-        ) {
-          throw new UsageError(foreignSessionMessage('--split-of', splitOf), help);
-        }
-        throw error;
+        throw splitOfError(error, splitOf, help);
       }
       return { json: session, text: session.id };
     },
@@ -492,15 +574,16 @@ export const COMMANDS: Command[] = [
     details: [
       'The text is typed as from a keyboard. It does NOT press Enter: run',
       '`mindal session press <s> enter` next to run a command or send a message.',
-      'A new shell session gets the text once its first prompt is shown (fails with a timeout',
-      'otherwise); a running program gets it at once. Multi-line text is sent as a bracketed',
+      'A new shell session gets the text once its first prompt is shown, or once its output goes',
+      'quiet for a shell without Mindal\'s integration (cmd, wsl, sh, …); it fails with a timeout',
+      'otherwise. A running program gets it at once. Multi-line text is sent as a bracketed',
       'paste when the program supports it. Put -- before a text that starts with -: an',
       "option word (-h, --help, --json, …) is taken as that option otherwise, e.g.",
       "`mindal session write <s> -- '--help'`.",
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'text', help: 'the text to type' }],
-    options: [SESSION_WORKSPACE, { name: 'timeout', value: 'seconds', help: "how long to wait for a new shell's first prompt (default: 10)" }],
+    options: [SESSION_WORKSPACE, { name: 'timeout', value: 'seconds', help: 'how long to wait for a new shell to be ready (default: 10)' }],
     run: async (ctx) => {
       const params = { ...sessionRef(ctx), text: ctx.args.text };
       const timeout = timeoutMs(ctx, 'mindal session write');
@@ -587,10 +670,54 @@ export const COMMANDS: Command[] = [
     noun: 'session',
     verb: 'close',
     summary: 'Close a session (its processes are killed)',
-    details: SESSION_REF_DETAILS,
+    details: [
+      "Without --with-helpers the session's helpers (its child sessions in the sidebar tree) stay",
+      'open and move up a level, in place. With it the session and all its helpers, at any depth,',
+      'close (a session without helpers closes alone). A split helper opened off the session itself',
+      'sits beside it in the tree, so it is not one of its helpers and stays open. Never asks;',
+      'prints nothing (with --json, the closed session).',
+      ...SESSION_REF_DETAILS,
+    ],
     args: [SESSION_ARG],
-    options: [SESSION_WORKSPACE],
-    run: async (ctx) => silent(await ctx.call('session.close', sessionRef(ctx))),
+    options: [SESSION_WORKSPACE, { name: 'with-helpers', help: 'close its helpers (child sessions, at any depth) too' }],
+    run: async (ctx) => {
+      const params: Record<string, unknown> = sessionRef(ctx);
+      if (ctx.options['with-helpers'] === true) params.withHelpers = true;
+      return silent(await ctx.call('session.close', params));
+    },
+  },
+  {
+    noun: 'session',
+    verb: 'reopen',
+    summary: 'Reopen a closed session and print its ID',
+    details: [
+      'Brings back a session closed by mistake (by `session close` or in the window), under its own',
+      'ID: in its workspace, under its parent when that is open (else at the top level), at its old',
+      'place among its siblings, with its name (-2 … when taken now), folder, owner and input lock.',
+      'Its terminal shows the output it had when it closed, then a `── reopened · <date> <time> ──`',
+      'line, then a new shell in its folder (a session that ran a program instead of a shell comes',
+      'back as a shell too). When Claude Code ran in it and Claude still has that conversation,',
+      '`claude … --resume <id>` is typed at the first prompt (whatever restore.enabled says); no',
+      'other program is run again. Helpers closed with it (`session close --with-helpers`, Close All',
+      'in the window) come back with it in their old tree; helpers that moved up a level when it',
+      'closed alone move back under it while they are still where they moved to.',
+      "<s> is the closed session's ID (a closed session has no name to look it up by); a helper",
+      "closed with its parent brings back the whole close and prints the helper's ID. Without <s>",
+      'the newest close of either kind comes back and its top session is printed. The window',
+      "selection does not change. The window's shortcut reopens only the window's own closes.",
+      'Mindal remembers the newest 20 closes made in the window and the newest 20 made through the',
+      'CLI, also across a restart; closing a workspace forgets the closes in it.',
+    ],
+    args: [{ name: 's', help: "the closed session's ID (s_…; default: the newest close)", optional: true }],
+    options: [],
+    run: async (ctx) => {
+      const id = ctx.args.s;
+      if (id !== undefined && !isId('s', id)) {
+        throw new UsageError("session reopen takes a closed session's ID (s_…), not a name", 'mindal session reopen');
+      }
+      const session = (await ctx.call('session.reopen', id === undefined ? {} : { session: id })) as Session;
+      return { json: session, text: session.id };
+    },
   },
   {
     noun: 'session',
@@ -606,6 +733,38 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG],
     options: [SESSION_WORKSPACE],
     run: async (ctx) => silent(await ctx.call('session.unsplit', sessionRef(ctx))),
+  },
+  {
+    noun: 'session',
+    verb: 'join',
+    summary: "Show an open session side by side with another, in that session's split",
+    usage: 'mindal session join <s> --split-of <s> [--workspace <W>] [--json]',
+    details: [
+      'The session joins the split of the --split-of session, right after it (a new split of the',
+      'two when that session is in none), and the widths of that split become equal. A session in',
+      'another split leaves it first (that split ends when one session is left in it); nothing',
+      'changes when it is already in the split of the --split-of session. Both sessions must be in',
+      "the same workspace. The session's place in the sidebar, its parent, owner and input lock",
+      'stay as they are. The window shows the change only when the split of the selected session',
+      'changes; the selected session and the focus stay. `mindal session unsplit` takes it out again.',
+      ...SESSION_REF_DETAILS,
+      "A --split-of name is looked up in the session's own workspace.",
+    ],
+    args: [SESSION_ARG],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'split-of', value: 's', help: "join the split of this session, right after it (ID or name, in the session's workspace)", required: true },
+    ],
+    run: async (ctx) => {
+      const help = 'mindal session join';
+      const splitOf = stringOption(ctx, 'split-of');
+      if (!splitOf?.trim()) throw new UsageError('--split-of needs a session', help);
+      try {
+        return silent(await ctx.call('session.join', { ...sessionRef(ctx), splitOf }));
+      } catch (error) {
+        throw splitOfError(error, splitOf, help);
+      }
+    },
   },
   {
     noun: 'session',
@@ -627,29 +786,46 @@ export const COMMANDS: Command[] = [
     summary: "Set a session's status (shown in the sidebar)",
     details: [
       `States: ${STATUS_STATES.join(', ')}.`,
-      '--hook is for Claude Code hooks (`mindal setup claude` installs them). The hook\'s JSON is',
-      `read from stdin when it is not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms, only under Claude\'s`,
-      'background supervisor (CLAUDE_JOB_DIR set) or for `idle`; the Claude session id in it',
-      'decides where the status goes:',
+      '--hook is meant only for the hook commands of Claude Code and Codex (`mindal setup claude`',
+      'and `mindal setup codex` install them): it reads stdin, so elsewhere it may consume input',
+      'meant for the next command. For every state the hook\'s JSON is read from stdin when it is',
+      `not a terminal, for at most ${HOOK_INPUT_TIMEOUT_MS} ms. A JSON with \`"transcript_path": null\` reports`,
+      'nothing for any state: a Codex run without a transcript (Codex\'s internal threads, which',
+      'never end their turn, and a `codex --ephemeral` or `codex exec --ephemeral` run) shows no',
+      'status at all. The Claude session id in the JSON decides where the status goes:',
       '  - a Claude session under Claude\'s background supervisor (CLAUDE_JOB_DIR ends in the first',
       '    8 characters of its id): every Mindal session running `claude attach <ref>` of it',
       '    (not the session named), none when it is not attached; a session goes back to idle',
       '    with an empty bar when its attach command ends;',
-      '  - any other: the session named, left alone when the hook belongs to a claude started by',
-      '    another claude in the session or in a background Claude session, or when MINDAL_RUN_ID',
-      '    is not the running Mindal\'s (a claude started before Mindal restarted).',
-      '`idle --hook` (the SessionEnd hook) also clears the session bar, unless the hook\'s JSON',
-      'says `"reason": "clear"` (/clear).',
+      '  - any other: the session named, left alone when the hook belongs to a nested agent (a',
+      '    claude or codex started by another claude or codex in the session, or in a background',
+      '    Claude session), or when MINDAL_RUN_ID is not the running Mindal\'s (an agent started',
+      '    before Mindal restarted).',
+      '`idle --hook` (the SessionEnd hook; for Codex also Interrupt, Esc in a turn) also clears',
+      'the session bar, unless the hook\'s JSON says `"reason": "clear"` (/clear).',
+      'The message (--msg) shows as a dim line under the session\'s name in the sidebar (none for',
+      'idle) and in `session list`. A status set without --msg (or with --msg \'\') clears it, and',
+      'so does the user opening a done session or an agent writing into it. A --hook report',
+      'without --msg keeps it while the session goes on working, gets blocked or reports an error',
+      '(not a done session\'s message, which tells what ended), and clears it on done from another',
+      'state (the turn ended) and on idle. The user opening a blocked session (or an agent writing',
+      'into it) hides it and keeps it aside: the next working, blocked or error --hook report',
+      'without --msg shows it again. The UserPromptSubmit hook\'s `working --hook` (its JSON\'s',
+      '"hook_event_name") starts a new turn: it clears the message and the one kept aside. Never',
+      'saved: after a restart sessions start idle without one.',
       'Known limit: the installed hooks run only with MINDAL_SESSION_ID set, so a background',
       'supervisor started outside Mindal reports nothing. Way out: `claude daemon stop`, then',
-      'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session.',
+      'start the supervisor (`claude --bg`, /bg, ←) from a Mindal session. Likewise, hooks that',
+      'Codex runs in its shared background app-server (outside Mindal) report nothing. Way out:',
+      '`codex --no-daemon`, or `codex features disable daemon_auto_start` then',
+      '`codex app-server daemon stop`.',
       ...SESSION_REF_DETAILS,
     ],
     args: [SESSION_ARG, { name: 'state', help: 'the new state' }],
     options: [
       SESSION_WORKSPACE,
-      { name: 'msg', value: 'text', help: 'a short message shown with the status' },
-      { name: 'hook', help: 'called from a Claude Code hook: do nothing for a nested claude' },
+      { name: 'msg', value: 'text', help: "a short message, shown as a dim line under the session's name in the sidebar" },
+      { name: 'hook', help: 'called from a Claude Code or Codex hook: do nothing for a nested agent' },
     ],
     run: async (ctx) => {
       checkStatus(ctx.args.state!, 'mindal status set');
@@ -657,11 +833,16 @@ export const COMMANDS: Command[] = [
       const msg = stringOption(ctx, 'msg');
       if (msg !== undefined) params.msg = msg;
       if (ctx.options.hook !== true) return silent(await ctx.call('session.setStatus', params));
-      // A hook: its JSON names the Claude session, which decides where the report goes (report-target.ts).
-      // Read only where it matters: the Claude session id for a report under the background
-      // supervisor, `reason` for the SessionEnd hook. Any other hook waits for nothing.
-      const needsInput = !!ctx.env.CLAUDE_JOB_DIR || ctx.args.state === 'idle';
-      const input = needsInput ? await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS) : '';
+      // A hook: its JSON is read for every state (Claude Code and Codex close stdin after it, so
+      // the read waits for nothing). It names the Claude session, which decides where the report
+      // goes under the background supervisor (report-target.ts); `reason` tells the SessionEnd
+      // hook's /clear, `hook_event_name` the UserPromptSubmit hook's new turn, and
+      // `transcript_path` a run without a transcript. Parsed once: PostToolUse's JSON holds the
+      // tool's whole response.
+      const input = hookObject(await ctx.readStdin(HOOK_INPUT_TIMEOUT_MS));
+      // A Codex run without a transcript (its internal threads, which never send Stop, and a
+      // `--ephemeral` run) reports nothing for any state, so it never shows half its statuses.
+      if (isEphemeralHook(input)) return { json: { skipped: true }, text: null };
       const routed = await routeReport(
         { claudeSession: claudeSessionOf(input), session: ctx.args.s, workspace: stringOption(ctx, 'workspace') },
         { env: ctx.env, call: ctx.call },
@@ -669,10 +850,13 @@ export const COMMANDS: Command[] = [
       if (routed.sessions.length === 0) return { json: { skipped: true }, text: null };
       // The SessionEnd hook: a Claude that ends clears its line, one that ran /clear keeps it.
       const clearBar = ctx.args.state === 'idle' && !sessionEndKeepsBar(input);
+      // Without --msg a hook keeps the agent's message (the Model's `nextStatusMsg` rule), except
+      // UserPromptSubmit's: a new turn clears the last one's message and the one kept aside.
+      const message = msg !== undefined ? { msg } : isPromptSubmit(input) ? {} : { keepMsg: true };
       let result: unknown = null;
       for (const session of routed.sessions) {
         await skipGoneRouted(routed.background, async () => {
-          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, msg, ...routed.params });
+          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, ...message, ...routed.params });
           if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...routed.params });
         });
       }
@@ -816,6 +1000,51 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    noun: 'view',
+    verb: 'open',
+    summary: "Show a markdown file, an HTML file or a web page over a session's terminal",
+    details: [
+      'The viewer covers the session\'s terminal in the window (only its pane in a split) until the',
+      'user closes it (its Close button, or Close Session while its pane is the focused one) or',
+      '`mindal view close` does; the terminal underneath keeps running and keeps its size. The',
+      'window selection does not change (`mindal session select` shows the session).',
+      '<target> is a markdown file (.md, .markdown; rendered in the terminal theme\'s colours), an',
+      'HTML file (.html, .htm) or an http:// or https:// URL (e.g. a dev server). A relative path is',
+      'taken from the current folder. A file page can load and link the files in its own folder and',
+      'below, and web resources; its own scripts run only with --js (HTML files only). A file viewer',
+      'reloads when its file changes; a URL page runs its scripts and is reloaded only by `view open`',
+      'with the same URL. A session has one viewer: another `view open` replaces it. Viewers are',
+      'not kept across a restart. Prints the viewer\'s kind and target (with --json, the viewer',
+      '{kind, target, js, revision}, where `js` is true only for an HTML file opened with --js: a',
+      'URL page runs its scripts all the same).',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG, { name: 'target', help: 'a markdown or HTML file, or an http:// or https:// URL' }],
+    options: [SESSION_WORKSPACE, { name: 'js', help: "run the HTML file's own scripts (HTML files only)" }],
+    run: async (ctx) => {
+      const { target, js } = viewTarget(ctx.args.target!, ctx.options.js === true, ctx.cwd);
+      const session = (await ctx.call('view.open', { ...sessionRef(ctx), target, js })) as Session;
+      const viewer = session.viewer;
+      return { json: viewer, text: viewer ? `${viewer.kind} ${viewer.target}` : null };
+    },
+  },
+  {
+    noun: 'view',
+    verb: 'close',
+    summary: "Close a session's viewer (the page shown over its terminal)",
+    details: [
+      'Succeeds also when the session shows no viewer (the user may have closed it). Prints nothing',
+      '(with --json, the viewer after the close: null).',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => {
+      const session = (await ctx.call('view.close', sessionRef(ctx))) as Session;
+      return silent(session.viewer);
+    },
+  },
+  {
     noun: 'events',
     verb: '',
     summary: 'Print events as JSON lines until interrupted',
@@ -926,6 +1155,30 @@ export const COMMANDS: Command[] = [
       return { json: result, text: result.message };
     },
   },
+  {
+    noun: 'setup',
+    verb: 'codex',
+    summary: "Install Mindal's status hooks into Codex",
+    details: [
+      'Adds status hooks to <codex home>/hooks.json, so Codex sessions in Mindal report their',
+      'status: UserPromptSubmit, PreToolUse and PostToolUse → working, PermissionRequest →',
+      'blocked, Stop → done, Interrupt (Esc in a turn) and SessionEnd → idle. The hooks are',
+      'silent and do nothing outside a Mindal session.',
+      '<codex home> is $CODEX_HOME or ~/.codex. The other hooks and keys of hooks.json stay where',
+      'they are (the original is copied once to hooks.json.mindal-backup); config.toml and its',
+      '`notify` are never changed.',
+      'Codex runs new or changed hooks only after you trust them: start codex, open /hooks and',
+      "trust Mindal's hooks (again after their command changes, e.g. another shim path).",
+      'Running it again changes nothing. Works without a running Mindal; run it from a Mindal',
+      'session, so the hooks name the shim of the Mindal you use.',
+    ],
+    args: [],
+    options: [],
+    run: async (ctx) => {
+      const result = await setupCodex({ env: ctx.env, cwd: ctx.cwd });
+      return { json: result, text: result.message };
+    },
+  },
 ];
 
 const NOUNS = [...new Set(COMMANDS.map((c) => c.noun))];
@@ -979,7 +1232,7 @@ function optionLabel(option: OptionSpec): string {
 
 function usageLine(command: Command): string {
   if (command.usage) return command.usage;
-  const parts = [commandName(command), ...command.args.map((a) => `<${a.name}>`)];
+  const parts = [commandName(command), ...command.args.map((a) => (a.optional ? `[<${a.name}>]` : `<${a.name}>`))];
   for (const option of command.options) parts.push(option.required ? optionLabel(option) : `[${optionLabel(option)}]`);
   parts.push('[--json]');
   return parts.join(' ');
@@ -1126,7 +1379,7 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
   }
 
   const target = commandName(command);
-  if (words.length < command.args.length) {
+  if (words.length < command.args.filter((a) => !a.optional).length) {
     throw new UsageError(`Missing argument <${command.args[words.length]!.name}>`, target);
   }
   if (words.length > command.args.length) throw new UsageError(`Unexpected argument: ${words[command.args.length]}`, target);
@@ -1134,7 +1387,9 @@ function parseWords(argv: string[], seen: { json: boolean }): Parsed {
     if (option.required && !Object.hasOwn(options, option.name)) throw new UsageError(`Missing option --${option.name} <${option.value}>`, target);
   }
   const args: Record<string, string> = {};
-  command.args.forEach((spec, i) => (args[spec.name] = words[i]!));
+  command.args.forEach((spec, i) => {
+    if (i < words.length) args[spec.name] = words[i]!;
+  });
   return { kind: 'command', command, args, options, json: seen.json };
 }
 

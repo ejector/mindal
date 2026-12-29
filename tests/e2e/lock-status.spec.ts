@@ -2,13 +2,16 @@
 // is locked until the user presses Enter; statuses show in the sidebar and reset when the user
 // opens the session; the menu shortcuts move between sessions; the sidebar renames from the
 // keyboard.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import type { Session, StatusState } from '../../src/core/protocol';
 import {
   expectTerminalText,
   launchApp,
+  mac,
   mindal,
   mindalJson,
+  NEW_SESSION_KEY,
+  pressShortcut,
   PROMPT,
   PROMPT_READ,
   readySelectedSession,
@@ -28,13 +31,6 @@ test.afterEach(async () => {
   await launched?.close();
   launched = null;
 });
-
-const mac = process.platform === 'darwin';
-
-/** Presses an app shortcut: `macKeys` on macOS, `otherKeys` on Windows and Linux. */
-async function pressShortcut(window: Page, macKeys: string, otherKeys: string): Promise<void> {
-  await window.keyboard.press(mac ? macKeys : otherKeys);
-}
 
 /** A session's status as main has it. */
 async function statusOf(dataDir: string, id: string): Promise<StatusState | undefined> {
@@ -266,7 +262,7 @@ test('shortcuts jump to the next blocked or done session and move between sessio
   await expectTerminalText(window, shell, new RegExp(`^${PROMPT}echo still-clean *\nstill-clean\n${PROMPT}$`, 'm'));
 
   // New session and close session.
-  await pressShortcut(window, 'Meta+T', 'Control+Shift+T');
+  await window.keyboard.press(NEW_SESSION_KEY);
   await expect(sessionRow(window, 'shell-2')).toHaveClass(/selected/);
   await pressShortcut(window, 'Meta+W', 'Control+Shift+W');
   await expect(sessionRow(window, 'shell-2')).toHaveCount(0);

@@ -166,7 +166,9 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     expect(sessions.map((s) => s.id)).toEqual([shell.id, exec.id, done.id, locked.id]);
     expect(sessions.every((s) => s.status.state === 'idle')).toBe(true);
     expect(second.model.isIdTaken(closed.id)).toBe(true);
-    expect(existsSync(join(dataDir, 'history', `${closed.id}.snap`))).toBe(false);
+    // Listed for a reopen: its history is kept.
+    expect(second.model.isListedClosed(closed.id)).toBe(true);
+    expect(existsSync(join(dataDir, 'history', `${closed.id}.snap`))).toBe(true);
 
     // The shell: old output, the separator, then a new working shell.
     const separator = '── restarted · 2026-12-07 15:30 ──';
@@ -330,7 +332,7 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
   });
 
-  it('saves snapshots periodically for sessions with new output and deletes them on close; saves structural changes debounced', async () => {
+  it('saves snapshots periodically for sessions with new output, keeps them for a reopen on close, deletes them on a workspace close; saves structural changes debounced', async () => {
     const dataDir = newDataDir();
     const core = await start(dataDir, { snapshotIntervalMs: 100, saveDebounceMs: 50 });
     const session = await call<Session>(core, 'session.create', { workspace: 'default', name: 'periodic' });
@@ -342,8 +344,24 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await call(core, 'session.rename', { session: session.id, name: 'renamed' });
     await vi.waitFor(() => expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('renamed'), { timeout: 5000 });
     await call(core, 'session.close', { session: session.id });
-    expect(existsSync(file)).toBe(false);
     await vi.waitFor(() => expect(savedState(dataDir).retiredIds).toContain(session.id), { timeout: 5000 });
+    // Listed for a reopen: the history at the close is kept.
+    await core.saveSnapshots();
+    expect(readFileSync(file, 'utf8')).toContain('periodic-9');
+
+    // A workspace close lists nothing: its sessions' snapshots go, and so do its listed closes'.
+    const ws = await call<Workspace>(core, 'workspace.create', { name: 'gone', cwd: root });
+    const inside = await call<Session>(core, 'session.create', { workspace: ws.id });
+    const listed = await call<Session>(core, 'session.create', { workspace: ws.id });
+    await run(core, inside.id, 'echo inside-$((2*2))');
+    await vi.waitFor(() => expect(existsSync(join(dataDir, 'history', `${inside.id}.snap`))).toBe(true), { timeout: 5000, interval: 50 });
+    await call(core, 'session.close', { session: listed.id });
+    await core.saveSnapshots();
+    expect(existsSync(join(dataDir, 'history', `${listed.id}.snap`))).toBe(true);
+    await call(core, 'workspace.close', { workspace: ws.id });
+    await core.saveSnapshots();
+    expect(existsSync(join(dataDir, 'history', `${inside.id}.snap`))).toBe(false);
+    expect(existsSync(join(dataDir, 'history', `${listed.id}.snap`))).toBe(false);
   });
 
   it('saves a title change only with the next other change (here the exit)', async () => {

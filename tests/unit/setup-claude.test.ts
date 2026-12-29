@@ -126,8 +126,18 @@ describe('setupClaude', () => {
     const skill = readFileSync(join(dir, 'skills', 'mindal', 'SKILL.md'), 'utf8');
     expect(skill).toBe(skillFile(first.shim));
     expect(skill).toMatch(/^---\nname: mindal\ndescription: .+\n/);
+    expect(skill).toMatch(/^description: .*start other Claude Code \(or Codex\) agents in them/m);
+    // Claude Code loads the skill by its description: it names showing pages over the session.
+    const description = /^description: (.*)$/m.exec(skill)?.[1] ?? '';
+    expect(description).toContain("show the user a markdown file, an HTML report, a plan, a diff or a dev server's page over the session's terminal (`mindal view open`)");
+    expect(description).toContain('or the user should see a report, a plan, a diff or a page rendered');
+    // A plain YAML scalar of at most 1024 characters (the skill format's limit).
+    expect(description.length).toBeLessThanOrEqual(1024);
+    expect(description).not.toMatch(/: | #/);
     expect(skill).toContain('mindal skill show');
-    expect(skill).toContain(`allowed-tools:\n  - Bash(mindal skill show)\n  - "Bash('${first.shim}' skill show)"\n`);
+    expect(skill).toContain(
+      `allowed-tools:\n  - Bash(mindal skill show)\n  - "Bash('${first.shim}' skill show)"\n  - Bash(mindal status set:*)\n  - "Bash('${first.shim}' status set:*)"\n---\n`,
+    );
     expect(skill).toContain(`run \`'${first.shim}' skill show\``);
     const settings = readSettings(dir);
     expect(Object.keys(settings.hooks)).toHaveLength(6);

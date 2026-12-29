@@ -16,17 +16,20 @@ import {
   MindalError,
   normalizeSizes,
   STATUS_STATES,
+  VIEWER_KINDS,
   type BarItem,
   type EventData,
   type EventMessage,
   type EventName,
   type Session,
   type SessionId,
+  type SessionStatus,
   type SettingsState,
   type Split,
   type SplitId,
   type StatusState,
   type UserInput,
+  type ViewerKind,
   type Workspace,
   type WorkspaceId,
 } from './protocol';
@@ -42,16 +45,56 @@ export interface RestoreLine {
   cwd: string;
 }
 
+/** The line a close records for a reopen (`ModelOptions.reopenLine`) and the Claude id it resumes. */
+export interface ReopenLine {
+  line: RestoreLine;
+  /** The Claude id the line's `--resume` names; null for a `claude attach` line. */
+  claudeId: string | null;
+}
+
 /**
  * A session as it is saved: everything but its status, its bar (neither is persisted) and its
  * split fields (derived from its workspace's `splits`), with what a restart needs that is not in
  * the wire shape: the kept command line running in it and the Claude Code session id it last
  * reported (or its `claude` line named).
  */
-export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace'> & {
+export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace' | 'viewer'> & {
   restoreLine?: RestoreLine;
   claudeSession?: string;
 };
+
+/**
+ * A session as a close left it (one of a `ClosedEntry`'s sessions): the session as it is saved
+ * (with its restore line and Claude id), plus, for the entry's top session, where it stood among
+ * its siblings when it closed (`prev` / `next`: the sibling before and after it, with the same
+ * parent) and the children that moved up a level when it closed alone (`movedChildren`, in their
+ * order). An entry's inner sessions (the helpers of a with-helpers close) have null, null and [].
+ */
+export type ClosedSession = SavedSession & {
+  prev: SessionId | null;
+  next: SessionId | null;
+  movedChildren: SessionId[];
+};
+
+/** Where a close came from: the window, or the agent API / CLI. */
+export type ClosedBy = 'window' | 'agent';
+
+/**
+ * One close in the list of recently closed sessions: the session, with the helpers closed with it
+ * (`withHelpers`), in tree order (pre-order), the top session first. `at` in seconds.
+ */
+export interface ClosedEntry {
+  by: ClosedBy;
+  /**
+   * When the close happened. Nothing reads it yet (the list's order gives recency): it is kept for
+   * a later list of recent closes.
+   */
+  at: number;
+  sessions: ClosedSession[];
+}
+
+/** How many entries of each kind (`window`, `agent`) the list of closed sessions keeps. */
+export const MAX_CLOSED_PER_KIND = 20;
 
 /** The model's persistent state: what `state.json` holds. */
 export interface ModelState {
@@ -66,6 +109,11 @@ export interface ModelState {
    * `retiredIds` so that an older Mindal still reads the file (it refuses IDs it does not know there).
    */
   retiredSplitIds?: string[];
+  /**
+   * The recently closed sessions that `reopenSession` can bring back, newest first; only when
+   * there are some. Their IDs are in `retiredIds` too, so an older Mindal never hands them out.
+   */
+  closed?: ClosedEntry[];
 }
 
 export interface ModelOptions {
@@ -81,6 +129,20 @@ export interface ModelOptions {
    */
   onSavedChange?: (id: SessionId) => void;
   /**
+   * Called when entries leave the list of closed sessions without being reopened (past the cap
+   * of their kind, or their workspace closed), with their sessions' IDs: the core deletes their
+   * history snapshots.
+   */
+  onClosedDropped?: (ids: SessionId[]) => void;
+  /**
+   * The line a close records for a reopen to type again (the core's: the `claude` line running in
+   * the session, as its resume line, whatever `restore.enabled` and `restore.commands` say), or
+   * null for none, with the Claude id that line resumes (null for a `claude attach` line). The
+   * entry keeps that id as its Claude id, so the reopen resumes the conversation the line was
+   * recorded for. Without it a close records the session's restore line.
+   */
+  reopenLine?: (id: SessionId) => ReopenLine | null;
+  /**
    * Called when an event listener throws. The error never reaches the operation's caller nor
    * stops the other listeners; defaults to `console.error`.
    */
@@ -95,6 +157,39 @@ export interface ModelOptions {
 export type EventListener = (message: EventMessage) => void;
 
 const SEEN_RESETS: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
+
+/**
+ * The message a status report leaves (`session.setStatus`). A given `msg` wins (`''` included).
+ * Without one, a plain report (`keepMsg` false) clears it. A hook-style report (`keepMsg` true,
+ * `status set --hook`) keeps the activity going: `idle` clears it (the Claude session ended);
+ * `done` keeps it only from `done` (a move to `done` ends the turn); `working`, `blocked` and
+ * `error` keep the current message, none from `done` (its message is the result of what ended,
+ * e.g. an agent's `done --msg "tests pass"` before one more tool call), or from `idle` bring back
+ * `kept` (the message put aside when the user or an agent answered a `blocked` session, which
+ * leaves it `idle`; a message stored with `idle` is not kept).
+ */
+export function nextStatusMsg(
+  prev: SessionStatus,
+  kept: string | null,
+  state: StatusState,
+  msg: string | undefined,
+  keepMsg: boolean,
+): string | null {
+  if (msg !== undefined) return msg;
+  if (!keepMsg) return null;
+  switch (state) {
+    case 'idle':
+      return null;
+    case 'done':
+      return prev.state === 'done' ? prev.msg : null;
+    default:
+      // A message stored with `idle` (a plain `status set idle --msg`) is no activity to go on;
+      // `kept` exists only while the session is `idle` (`resetSeen`). A `done` message tells what
+      // ended, not what goes on.
+      if (prev.state === 'idle') return kept;
+      return prev.state === 'done' ? null : prev.msg;
+  }
+}
 
 function clone<T>(value: T): T {
   return structuredClone(value);
@@ -128,6 +223,20 @@ function optionalString(params: Params, key: string): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') throw new MindalError('invalid_params', `${key} must be a string`);
   return value;
+}
+
+/**
+ * A new session's own shell: `params.shell` trimmed (non-empty, not with an exec), else the own
+ * shell of the session it is a split of (an exec session's null stays null), else null.
+ */
+function sessionShell(params: Params, exec: string | null, splitOf: Session | undefined): string | null {
+  const given = optionalString(params, 'shell');
+  if (given !== undefined) {
+    if (given.trim() === '') throw new MindalError('invalid_params', 'shell must not be empty');
+    if (exec !== null) throw new MindalError('invalid_params', 'Give either exec or shell, not both');
+    return given.trim();
+  }
+  return exec === null ? (splitOf?.shell ?? null) : null;
 }
 
 function requiredString(params: Params, key: string, what = key): string {
@@ -258,6 +367,15 @@ export function programName(command: string, platform: NodeJS.Platform = process
   return base.replace(/\.(exe|cmd|bat|com)$/i, '') || 'exec';
 }
 
+/** `base`, or `base-2`, `base-3` … : the first one not in `taken`. */
+function uniqueAmong(taken: ReadonlySet<string>, base: string): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const name = `${base}-${n}`;
+    if (!taken.has(name)) return name;
+  }
+}
+
 // ---------------------------------------------------------------------------------------------
 
 export class Model {
@@ -266,6 +384,12 @@ export class Model {
   private readonly sessions = new Map<SessionId, Session>();
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
   private readonly reported = new Map<SessionId, StatusState | null>();
+  /**
+   * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
+   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
+   * command line (`dropKeptMsg`) and its close drop it. Never on the wire.
+   */
+  private readonly keptMsg = new Map<SessionId, string>();
   /**
    * The `memo` of each session's last `setBar` (what its drawer keeps between reports, e.g. the
    * last limit windows of `bar report`). Not in the `Session` wire shape, events or `state.json`.
@@ -292,11 +416,20 @@ export class Model {
   private readonly onSavedChange: (id: SessionId) => void;
   /**
    * IDs of closed workspaces and sessions and of ended splits, never pruned: an agent may still
-   * hold one, and it must never name a new one. `exportState` saves the split IDs apart, in
+   * hold one, and it must never name a new one. The one exception: a reopen takes the IDs of the
+   * sessions it brings back out while they are live again, and their next close puts them back. `exportState` saves the split IDs apart, in
    * `retiredSplitIds`. Grows by one short ID per close or ended split (about 14 bytes of
    * `state.json`, some 0.5 MB after 36,000 of them), which the debounced state save writes in full.
    */
   private readonly retired = new Set<string>();
+  /**
+   * The recently closed sessions, newest first (see `ClosedEntry`): at most `MAX_CLOSED_PER_KIND`
+   * entries of each kind. Their IDs stay in `retired` while listed (and after they leave the list
+   * without a reopen); a reopen takes them out of both.
+   */
+  private closed: ClosedEntry[] = [];
+  private readonly onClosedDropped: (ids: SessionId[]) => void;
+  private readonly reopenLine: ((id: SessionId) => ReopenLine | null) | undefined;
   private readonly defaultCwd: string;
   private readonly now: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
@@ -312,6 +445,8 @@ export class Model {
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
     this.onSavedChange = options.onSavedChange ?? (() => undefined);
+    this.onClosedDropped = options.onClosedDropped ?? (() => undefined);
+    this.reopenLine = options.reopenLine;
     this.onListenerError =
       options.onListenerError ?? ((error, message) => console.error(`Model: a ${message.event} listener failed:`, error));
   }
@@ -345,34 +480,48 @@ export class Model {
     const at = this.now();
     for (const ws of state.workspaces) this.workspaces.set(ws.id, clone(ws));
     for (const { restoreLine, claudeSession, ...saved } of state.sessions) {
-      this.sessions.set(saved.id, { ...clone(saved), status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null });
+      // A state saved before sessions had their own shell: every session follows the setting.
+      const shell = saved.shell ?? null;
+      this.sessions.set(saved.id, { ...clone(saved), shell, status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null, viewer: null });
       this.reported.set(saved.id, null);
       if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
       if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
       this.loadedFields.set(saved.id, { line: true, claudeId: true });
     }
     for (const ws of this.workspaces.values()) this.syncSplitFields(ws);
+    this.closed = clone(state.closed ?? []);
+    for (const entry of this.closed) {
+      for (const s of entry.sessions) {
+        s.shell ??= null;
+        this.retired.add(s.id);
+      }
+    }
   }
 
   /**
    * The persistent state: workspaces (with their splits) and sessions (without statuses, bars and
    * split fields, with their restore lines and Claude session ids when they have them) in order,
-   * and the retired IDs.
+   * the retired IDs and the list of recently closed sessions (when it holds any).
    */
   exportState(): ModelState {
-    const sessions = this.listSessions().map(({ status: _status, bar: _bar, split: _split, splitPlace: _place, ...rest }) => {
-      const saved: SavedSession = rest;
-      const restoreLine = this.restoreLines.get(saved.id);
-      const claudeSession = this.claudeSessions.get(saved.id);
-      if (restoreLine) saved.restoreLine = { ...restoreLine };
-      if (claudeSession) saved.claudeSession = claudeSession;
-      return saved;
-    });
+    const sessions = this.listSessions().map((s) => this.savedSession(s));
     const retired = this.retiredIds();
     const state: ModelState = { workspaces: this.listWorkspaces(), sessions, retiredIds: retired.filter((id) => !isId('sp', id)) };
     const splitIds = retired.filter((id) => isId('sp', id));
     if (splitIds.length > 0) state.retiredSplitIds = splitIds;
+    if (this.closed.length > 0) state.closed = clone(this.closed);
     return state;
+  }
+
+  /** A copy of a session (`s`, not shared) as it is saved, with its restore line and Claude id. */
+  private savedSession(s: Session): SavedSession {
+    const { status: _status, bar: _bar, split: _split, splitPlace: _place, viewer: _viewer, ...rest } = s;
+    const saved: SavedSession = rest;
+    const restoreLine = this.restoreLines.get(saved.id);
+    const claudeSession = this.claudeSessions.get(saved.id);
+    if (restoreLine) saved.restoreLine = { ...restoreLine };
+    if (claudeSession) saved.claudeSession = claudeSession;
+    return saved;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -498,15 +647,22 @@ export class Model {
     return { ...clone(ws), position: target.position };
   }
 
-  /** `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. */
+  /**
+   * `{workspace}`: closes its sessions (`session.closed` each), then `workspace.closed`. Nothing is
+   * recorded in the list of closed sessions, and that workspace's entries leave it
+   * (`onClosedDropped`): a session cannot come back into a workspace that is gone.
+   */
   closeWorkspace(params: Params): Workspace {
     const ws = this.findWorkspace(params?.workspace);
     const closed = clone(ws); // `workspace.closed` carries the workspace as it was
+    const dropped = this.closed.filter((entry) => entry.sessions[0]!.workspace === ws.id);
+    this.closed = this.closed.filter((entry) => !dropped.includes(entry));
     for (const id of [...ws.sessions]) this.removeSession(id, false);
     for (const split of ws.splits) this.retired.add(split.id);
     this.workspaces.delete(ws.id);
     this.retired.add(ws.id);
     this.emitEvent('workspace.closed', closed);
+    this.reportDropped(dropped);
     return closed;
   }
 
@@ -522,7 +678,7 @@ export class Model {
   }
 
   /**
-   * `{workspace, name?, cwd?, exec?, owner?, parent? | top? | after?, splitOf?}`. A given name already used in the
+   * `{workspace, name?, cwd?, exec? | shell?, owner?, parent? | top? | after?, splitOf?}`. A given name already used in the
    * workspace is rejected (as by rename). Defaults: cwd from the workspace; name `shell` or the
    * program's basename, suffixed `-2`, `-3` … when taken in the workspace; owner = the given caller
    * session if it exists, else `user`; input locked iff the owner is not the user.
@@ -540,6 +696,10 @@ export class Model {
    * (as the window's Split Session), and its owner is that session's parent, or `user` when that
    * session is top-level: the `owner` param is ignored, so the caller does not matter.
    * A session of another workspace given to `after` / `splitOf` is `invalid_params`.
+   * `shell` (a non-empty value as `terminal.shell` takes it, trimmed; not with `exec`) is the
+   * session's own shell; without it a shell session made with `splitOf` gets that session's own
+   * shell (null stays null: the setting), any other one null. Whether the shell exists is checked
+   * by the core before it calls this.
    * Emits `session.created`, `session.updated` for every other session whose split fields changed,
    * then `workspace.updated`.
    */
@@ -569,6 +729,7 @@ export class Model {
     }
     const execRaw = optionalString(params, 'exec');
     const exec = execRaw !== undefined && execRaw.trim() !== '' ? execRaw : null;
+    const shell = sessionShell(params, exec, splitOf);
     const givenName = optionalName(params);
     let name: string;
     if (givenName !== undefined) {
@@ -596,6 +757,7 @@ export class Model {
       cwd,
       mode: exec ? 'exec' : 'shell',
       exec,
+      shell,
       owner,
       parent,
       folded: false,
@@ -607,22 +769,14 @@ export class Model {
       bar: [],
       split: null,
       splitPlace: null,
+      viewer: null,
     };
     this.sessions.set(id, session);
     this.reported.set(id, null);
     if (after) ws.sessions.splice(this.blockEnd(ws, after.id), 0, id);
     else if (parent === null) ws.sessions.push(id);
     else ws.sessions.splice(this.blockEnd(ws, parent), 0, id);
-    if (splitOf) {
-      const split = this.splitIn(ws, splitOf.id);
-      if (split) {
-        split.sessions.splice(split.sessions.indexOf(splitOf.id) + 1, 0, id);
-        split.sizes = equalSizes(split.sessions.length);
-      } else {
-        const splitId = newId('sp', (candidate) => this.isIdTaken(candidate));
-        ws.splits.push({ id: splitId, sessions: [splitOf.id, id], sizes: equalSizes(2) });
-      }
-    }
+    if (splitOf) this.insertIntoSplit(ws, splitOf.id, id);
     const changed = this.syncSplitFields(ws);
     this.emitEvent('session.created', session);
     for (const other of changed) if (other !== session) this.emitEvent('session.updated', other);
@@ -661,12 +815,7 @@ export class Model {
   }
 
   private uniqueName(ws: Workspace, base: string, except?: SessionId): string {
-    const taken = new Set(ws.sessions.filter((id) => id !== except).map((id) => this.sessions.get(id)!.name));
-    if (!taken.has(base)) return base;
-    for (let n = 2; ; n++) {
-      const name = `${base}-${n}`;
-      if (!taken.has(name)) return name;
-    }
+    return uniqueAmong(new Set(ws.sessions.filter((id) => id !== except).map((id) => this.sessions.get(id)!.name)), base);
   }
 
   /** `{session, workspace?, name}`; a name already used in the workspace is rejected. */
@@ -753,6 +902,21 @@ export class Model {
   }
 
   /**
+   * Puts `id` right after `target` in the target's split, or makes a new split `[target, id]`
+   * when the target is in none; the widths of that split become equal. No events.
+   */
+  private insertIntoSplit(ws: Workspace, target: SessionId, id: SessionId): void {
+    const split = this.splitIn(ws, target);
+    if (split) {
+      split.sessions.splice(split.sessions.indexOf(target) + 1, 0, id);
+      split.sizes = equalSizes(split.sessions.length);
+    } else {
+      const splitId = newId('sp', (candidate) => this.isIdTaken(candidate));
+      ws.splits.push({ id: splitId, sessions: [target, id], sizes: equalSizes(2) });
+    }
+  }
+
+  /**
    * Sets the derived `split` / `splitPlace` of every session of `ws` from its splits; returns the
    * sessions whose fields changed, in display order.
    */
@@ -790,6 +954,31 @@ export class Model {
   }
 
   /**
+   * `{session, splitOf, workspace?}`: joins an open session into the split of `splitOf` (a
+   * session of the same workspace, by ID or name; names resolved in the joined session's
+   * workspace), right after it, or into a new split of the two when `splitOf` is in none; the
+   * widths of that split become equal. A session in another split leaves it first (the others
+   * share its width in proportion, a split left with one session ends): only the session moves,
+   * two splits are never merged. Nothing changes, and nothing is sent, when it is already in that split. The
+   * same session for both, or a session of another workspace, is `invalid_params`. Only splits
+   * change: the sidebar's order, the tree, owners and locks stay. Emits `session.updated` for
+   * every session whose split fields changed, then `workspace.updated`. Returns the session.
+   */
+  joinSession(params: Params): Session {
+    const s = this.findSession(params);
+    const ws = this.workspaces.get(s.workspace)!;
+    const ref = requiredString(params, 'splitOf');
+    const target = this.sessionInWorkspace(ws, ref, 'splitOf');
+    if (target.id === s.id) throw new MindalError('invalid_params', 'A session cannot join its own split');
+    if (s.split !== null && s.split === target.split) return clone(s);
+    this.dropFromSplit(ws, s.id);
+    this.insertIntoSplit(ws, target.id, s.id);
+    for (const changed of this.syncSplitFields(ws)) this.emitEvent('session.updated', changed);
+    this.emitEvent('workspace.updated', ws);
+    return clone(s);
+  }
+
+  /**
    * `{split, sizes}`: the split's widths, left to right: as many numbers as it has panes, each
    * above 0, normalised to sum to 1. Emits `workspace.updated` when they changed. Returns the split.
    */
@@ -808,10 +997,286 @@ export class Model {
     return clone(split);
   }
 
-  /** `{session, workspace?}`: removes the session (`session.closed`, then `workspace.updated`). */
-  closeSession(params: Params): Session {
+  /**
+   * `{session, workspace?, withHelpers?}`: removes the session (`session.closed`, then
+   * `workspace.updated`). Its children move up a level (`removeSession`), or, with `withHelpers`
+   * true, close with it at any depth (`removeSubtree`). Returns the closed session.
+   * Before anything is removed, the close goes first into the list of closed sessions as one entry
+   * (`closedEntryOf`), marked `by`: `agent` by default (the agent API's `session.close` never
+   * passes another), `window` from the bridge, which calls the Model directly for the window's
+   * closes; each kind then keeps its newest
+   * `MAX_CLOSED_PER_KIND` entries, the others are reported through `onClosedDropped` once the
+   * close is done.
+   */
+  closeSession(params: Params, by: ClosedBy = 'agent'): Session {
+    const withHelpers = params?.withHelpers;
+    if (withHelpers !== undefined && typeof withHelpers !== 'boolean') {
+      throw new MindalError('invalid_params', 'withHelpers must be true or false');
+    }
     const s = this.findSession(params);
-    return this.removeSession(s.id, true);
+    this.closed.unshift(this.closedEntryOf(s, withHelpers === true, by));
+    const dropped = this.trimClosed();
+    const closed = withHelpers === true ? this.removeSubtree(s.id) : this.removeSession(s.id, true);
+    this.reportDropped(dropped);
+    return closed;
+  }
+
+  /**
+   * The entry a close of the live session `s` records: with helpers, its block (it and its
+   * descendants in tree order), else the session alone with its children's IDs (they move up a
+   * level) as `movedChildren`; the top's `prev` / `next` are its siblings before and after it.
+   * The line is `reopenLine`'s when given (none when it throws), else the restore line. A restore line or Claude id
+   * still the one `load` read (`isLoaded`: nothing ran since the restart) stays out: no program of
+   * this run is behind it.
+   */
+  private closedEntryOf(s: Session, withHelpers: boolean, by: ClosedBy): ClosedEntry {
+    const ws = this.workspaces.get(s.workspace)!;
+    const siblings = ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.parent);
+    const place = siblings.indexOf(s.id);
+    const ids = withHelpers ? ws.sessions.slice(ws.sessions.indexOf(s.id), this.blockEnd(ws, s.id)) : [s.id];
+    const movedChildren = withHelpers ? [] : ws.sessions.filter((id) => this.sessions.get(id)!.parent === s.id);
+    const sessions = ids.map((id, i): ClosedSession => {
+      const saved = this.savedSession(clone(this.sessions.get(id)!));
+      const reopen = this.reopenLineOf(id);
+      const line = this.reopenLine ? (reopen?.line ?? null) : this.isLoaded(id, 'line') ? null : (saved.restoreLine ?? null);
+      if (line) saved.restoreLine = { line: line.line, cwd: line.cwd };
+      else delete saved.restoreLine;
+      if (this.isLoaded(id, 'claudeId')) delete saved.claudeSession;
+      // The id the recorded `claude` line resumes (a stopped Claude's may differ from the current one).
+      if (reopen?.claudeId) saved.claudeSession = reopen.claudeId;
+      return {
+        ...saved,
+        prev: i === 0 ? (siblings[place - 1] ?? null) : null,
+        next: i === 0 ? (siblings[place + 1] ?? null) : null,
+        movedChildren: i === 0 ? movedChildren : [],
+      };
+    });
+    return { by, at: this.now(), sessions };
+  }
+
+  /**
+   * `reopenLine`'s answer for `id`; an error it throws is reported and counts as no line, so a
+   * close never fails on the line a reopen would type.
+   */
+  private reopenLineOf(id: SessionId): ReopenLine | null | undefined {
+    try {
+      return this.reopenLine?.(id);
+    } catch (error) {
+      console.error(`Model: the reopen line of ${id} failed:`, error);
+      return null;
+    }
+  }
+
+  /** Keeps the newest `MAX_CLOSED_PER_KIND` entries of each kind; returns the dropped ones. */
+  private trimClosed(): ClosedEntry[] {
+    const counts: Record<ClosedBy, number> = { window: 0, agent: 0 };
+    const kept: ClosedEntry[] = [];
+    const dropped: ClosedEntry[] = [];
+    for (const entry of this.closed) (++counts[entry.by] <= MAX_CLOSED_PER_KIND ? kept : dropped).push(entry);
+    this.closed = kept;
+    return dropped;
+  }
+
+  private reportDropped(dropped: readonly ClosedEntry[]): void {
+    if (dropped.length > 0) this.onClosedDropped(dropped.flatMap((entry) => entry.sessions.map((s) => s.id)));
+  }
+
+  /**
+   * Rewrites the lines recorded in the list of closed sessions (`rewrite`, given each line and its
+   * closed session, e.g. without their `VAR=value` words); `onSavedChange` when one changed.
+   */
+  rewriteClosedLines(rewrite: (line: string, session: ClosedSession) => string): void {
+    let changed: SessionId | null = null;
+    for (const entry of this.closed) {
+      for (const s of entry.sessions) {
+        if (!s.restoreLine) continue;
+        const line = rewrite(s.restoreLine.line, s);
+        if (line === s.restoreLine.line) continue;
+        s.restoreLine = { ...s.restoreLine, line };
+        changed = s.id;
+      }
+    }
+    if (changed !== null) this.onSavedChange(changed);
+  }
+
+  /** Whether a session ID is in the list of closed sessions (a reopen can bring it back). */
+  isListedClosed(id: SessionId): boolean {
+    return this.closed.some((entry) => entry.sessions.some((s) => s.id === id));
+  }
+
+  /**
+   * `{session?, by?}`: a copy of the entry of the list of closed sessions that holds the closed
+   * session `session` (`not_found`: `Closed session not found: <id>`), or without it the newest
+   * entry, of kind `by` (`'window'` / `'agent'`) when given (`not_found`: `No closed session to
+   * reopen`).
+   */
+  closedEntry(params: Params): ClosedEntry {
+    return clone(this.findClosedEntry(params));
+  }
+
+  private findClosedEntry(params: Params): ClosedEntry {
+    const id = optionalString(params, 'session');
+    const by = params?.by;
+    if (by !== undefined && by !== null && by !== 'window' && by !== 'agent') {
+      throw new MindalError('invalid_params', 'by must be "window" or "agent"');
+    }
+    if (id !== undefined && id !== '') {
+      const entry = this.closed.find((e) => e.sessions.some((s) => s.id === id));
+      if (!entry) throw new MindalError('not_found', `Closed session not found: ${id}`);
+      return entry;
+    }
+    const entry = by === 'window' || by === 'agent' ? this.closed.find((e) => e.by === by) : this.closed[0];
+    if (!entry) throw new MindalError('not_found', 'No closed session to reopen');
+    return entry;
+  }
+
+  /**
+   * `{session?, by?}`: brings back the entry `closedEntry` finds, under its sessions' own IDs (they
+   * leave the list and the retired IDs; their next close retires them again).
+   * The top session goes under its saved parent when that one is live in the workspace, else to the
+   * top level; among its siblings right after `prev`'s block when `prev` is still a sibling, else
+   * right before `next` when it is, else last (after the parent's last descendant). Its inner
+   * sessions follow it in their saved tree. Children that moved up a level when it closed alone
+   * and still have the parent they moved to come back under it, as whole blocks in their saved
+   * order right after it; the top then goes where the first of them was.
+   * Each session comes back as a new shell: `mode: 'shell'`, no `exec`, running, no title, status
+   * `idle`, an empty bar, in no split, its name made unique in the workspace (`-2` …), owner and
+   * input lock kept, folded only when it has children now. Its restore line and Claude id stay
+   * out (the core types the Claude resume line from the entry).
+   * Emits `session.created` for each session in tree order, `session.updated` for each child moved
+   * back under it, then `workspace.updated`. Returns the session named by `session`, or the top.
+   */
+  reopenSession(params: Params): Session {
+    const entry = this.findClosedEntry(params);
+    const top = entry.sessions[0]!;
+    const ws = this.workspaces.get(top.workspace);
+    if (!ws) throw new MindalError('not_found', `Workspace not found: ${top.workspace}`);
+    this.closed = this.closed.filter((e) => e !== entry);
+    for (const saved of entry.sessions) this.retired.delete(saved.id);
+    const taken = new Set(ws.sessions.map((id) => this.sessions.get(id)!.name));
+
+    const liveParent = top.parent === null ? undefined : this.sessions.get(top.parent);
+    const parent = liveParent && liveParent.workspace === ws.id ? liveParent.id : null;
+    const isSibling = (id: SessionId | null): id is SessionId => {
+      const s = id === null ? undefined : this.sessions.get(id);
+      return s !== undefined && s.workspace === ws.id && s.parent === parent;
+    };
+    // Moved-up children still under the parent they moved to (then `parent` is that parent).
+    const adopted = [...new Set(top.movedChildren)].filter((id) => isSibling(id) && this.sessions.get(id)!.parent === top.parent);
+    const blocks: SessionId[] = [];
+    let index: number;
+    if (adopted.length > 0) {
+      index = Math.min(...adopted.map((id) => ws.sessions.indexOf(id)));
+      for (const id of adopted) blocks.push(...ws.sessions.slice(ws.sessions.indexOf(id), this.blockEnd(ws, id)));
+      // Every block starts at `index` or later: removing them leaves `index` in place.
+      const moving = new Set(blocks);
+      ws.sessions = ws.sessions.filter((id) => !moving.has(id));
+    } else if (isSibling(top.prev)) index = this.blockEnd(ws, top.prev);
+    else if (isSibling(top.next)) index = ws.sessions.indexOf(top.next);
+    else index = parent === null ? ws.sessions.length : this.blockEnd(ws, parent);
+
+    const at = this.now();
+    const reopened = entry.sessions.map((saved, i): Session => {
+      const { restoreLine: _line, claudeSession: _claude, prev: _prev, next: _next, movedChildren: _moved, ...rest } = saved;
+      const name = uniqueAmong(taken, saved.name);
+      taken.add(name);
+      return {
+        ...rest,
+        workspace: ws.id,
+        name,
+        parent: i === 0 ? parent : saved.parent,
+        mode: 'shell',
+        exec: null,
+        folded: false,
+        state: 'running',
+        exitCode: null,
+        title: '',
+        status: { state: 'idle', msg: null, at },
+        bar: [],
+        split: null,
+        splitPlace: null,
+        viewer: null,
+      };
+    });
+    for (const s of reopened) {
+      this.sessions.set(s.id, s);
+      this.reported.set(s.id, null);
+    }
+    ws.sessions.splice(index, 0, ...reopened.map((s) => s.id), ...blocks);
+    const moved = adopted.map((id) => this.sessions.get(id)!);
+    for (const child of moved) child.parent = top.id;
+    reopened.forEach((s, i) => (s.folded = entry.sessions[i]!.folded && this.hasChildren(s)));
+
+    for (const s of reopened) this.emitEvent('session.created', s);
+    for (const child of moved) this.emitEvent('session.updated', child);
+    this.emitEvent('workspace.updated', ws);
+    const asked = optionalString(params, 'session');
+    return clone(reopened.find((s) => s.id === asked) ?? reopened[0]!);
+  }
+
+  /** The session's descendants (its helpers in the sidebar tree, at any depth) in tree order. */
+  descendants(id: SessionId): SessionId[] {
+    const s = this.sessions.get(id);
+    const ws = s ? this.workspaces.get(s.workspace) : undefined;
+    if (!ws) return [];
+    return ws.sessions.slice(ws.sessions.indexOf(id) + 1, this.blockEnd(ws, id));
+  }
+
+  /**
+   * Removes the session and its descendants (its block in `ws.sessions`) in reverse order: the
+   * deepest and last rows first, the session itself last, each leaving its split and getting
+   * `session.closed`. The window moves its selection at each `session.closed`, so this order leaves
+   * it on a session outside the block in the end; on the way it can pass through sessions of the
+   * block that close next (e.g. a closed row's parent, or its neighbour pane in a split), each
+   * shown for a moment. Nothing moves up. Then, as `removeSession` (`finishClose`): a folded parent
+   * left without children is unfolded, every session whose split fields changed gets
+   * `session.updated`, and the workspace gets one `workspace.updated`.
+   */
+  private removeSubtree(id: SessionId): Session {
+    const s = this.sessionById(id);
+    // A live session is always in its workspace.
+    const ws = this.workspaces.get(s.workspace)!;
+    const block = ws.sessions.slice(ws.sessions.indexOf(id), this.blockEnd(ws, id));
+    for (const sid of block.reverse()) {
+      const closed = this.sessionById(sid);
+      this.forgetSession(closed, ws);
+      this.dropFromSplit(ws, sid);
+      this.emitEvent('session.closed', closed);
+    }
+    this.finishClose(ws, s.parent, this.syncSplitFields(ws), new Set());
+    return clone(s);
+  }
+
+  /**
+   * The end of a close (`removeSession`, `removeSubtree`): a folded parent left without children is
+   * unfolded (`session.updated`), so a child created later under it is not hidden; every other
+   * session whose split fields changed gets `session.updated` (none that `updated` already got);
+   * then the workspace gets `workspace.updated`.
+   */
+  private finishClose(ws: Workspace, parentId: SessionId | null, splitChanged: Session[], updated: Set<Session>): void {
+    const parent = parentId !== null ? this.sessions.get(parentId) : undefined;
+    if (parent?.folded && !this.hasChildren(parent)) {
+      parent.folded = false;
+      updated.add(parent);
+      this.emitEvent('session.updated', parent);
+    }
+    for (const changed of splitChanged) if (!updated.has(changed)) this.emitEvent('session.updated', changed);
+    this.emitEvent('workspace.updated', ws);
+  }
+
+  /** Drops a closed session from the Model's maps and its workspace's list; its ID is retired. */
+  private forgetSession(s: Session, ws: Workspace | undefined): void {
+    // Its viewer goes with it (`session.closed` carries none; the core stops its watcher there).
+    s.viewer = null;
+    this.sessions.delete(s.id);
+    this.reported.delete(s.id);
+    this.keptMsg.delete(s.id);
+    this.barMemos.delete(s.id);
+    this.claudeSessions.delete(s.id);
+    this.restoreLines.delete(s.id);
+    this.loadedFields.delete(s.id);
+    this.retired.add(s.id);
+    if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== s.id);
   }
 
   /**
@@ -829,28 +1294,13 @@ export class Model {
     // A parent is always in its children's workspace.
     const children = updateWorkspace && ws ? ws.sessions.map((sid) => this.sessions.get(sid)!).filter((c) => c.parent === id) : [];
     for (const child of children) child.parent = s.parent;
-    this.sessions.delete(id);
-    this.reported.delete(id);
-    this.barMemos.delete(id);
-    this.claudeSessions.delete(id);
-    this.restoreLines.delete(id);
-    this.loadedFields.delete(id);
-    this.retired.add(id);
-    if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== id);
+    this.forgetSession(s, ws);
     if (ws && updateWorkspace) this.dropFromSplit(ws, id);
     const splitChanged = ws && updateWorkspace ? this.syncSplitFields(ws) : [];
     this.emitEvent('session.closed', s);
-    const updated = new Set<Session>();
-    if (updateWorkspace) for (const child of children) updated.add(child);
+    const updated = new Set<Session>(children);
     for (const child of updated) this.emitEvent('session.updated', child);
-    const parent = updateWorkspace && s.parent !== null ? this.sessions.get(s.parent) : undefined;
-    if (parent?.folded && !this.hasChildren(parent)) {
-      parent.folded = false;
-      updated.add(parent);
-      this.emitEvent('session.updated', parent);
-    }
-    for (const changed of splitChanged) if (!updated.has(changed)) this.emitEvent('session.updated', changed);
-    if (ws && updateWorkspace) this.emitEvent('workspace.updated', ws);
+    if (ws && updateWorkspace) this.finishClose(ws, s.parent, splitChanged, updated);
     return clone(s);
   }
 
@@ -880,14 +1330,22 @@ export class Model {
   // -------------------------------------------------------------------------------------------
   // Statuses and input lock
 
-  /** `{session, workspace?, state, msg?}`: sets the status and the `reported` value. */
+  /**
+   * `{session, workspace?, state, msg?, keepMsg?}`: sets the status and the `reported` value.
+   * The message follows `nextStatusMsg` (`keepMsg`: a hook's report, which keeps the current or
+   * the kept-aside message); the kept-aside message is dropped.
+   */
   setStatus(params: Params): Session {
     const s = this.findSession(params);
     const state = params?.state;
     if (typeof state !== 'string' || !(STATUS_STATES as readonly string[]).includes(state)) {
       throw new MindalError('invalid_params', `state must be one of: ${STATUS_STATES.join(', ')}`);
     }
-    const msg = optionalString(params, 'msg') ?? null;
+    const keepMsg = params?.keepMsg;
+    if (keepMsg !== undefined && typeof keepMsg !== 'boolean') throw new MindalError('invalid_params', 'keepMsg must be a boolean');
+    const given = optionalString(params, 'msg');
+    const msg = nextStatusMsg(s.status, this.keptMsg.get(s.id) ?? null, state as StatusState, given, keepMsg === true);
+    this.keptMsg.delete(s.id);
     s.status = { state: state as StatusState, msg, at: this.now() };
     this.reported.set(s.id, state as StatusState);
     this.emitEvent('session.status', s);
@@ -912,8 +1370,27 @@ export class Model {
     return clone(s);
   }
 
+  /**
+   * The session's command line ended (the shell's own end of the line): its kept-aside message
+   * goes, so a later program (a `claude` started again after one that was killed without its
+   * `idle` hook) never brings it back. The UserPromptSubmit hook clears it too, but only when
+   * `status set --hook` read the hook's JSON in time; without it the CLI sends `keepMsg`, and this
+   * is the fallback.
+   */
+  dropKeptMsg(id: SessionId): void {
+    this.keptMsg.delete(id);
+  }
+
+  /**
+   * `blocked`/`done` → `idle`. A `blocked` session's message is put aside for the next `keepMsg`
+   * report (its turn goes on after the answer); a `done` session's message goes. An entry exists
+   * only while the session is `idle` after such a reset (every `setStatus` drops it), so a
+   * `done` session never has one here. The hooks report one permission prompt twice: the second
+   * `blocked` report brings the kept message back, and its reset puts it aside again.
+   */
   private resetSeen(s: Session): void {
     if (!SEEN_RESETS.has(s.status.state)) return;
+    if (s.status.state === 'blocked' && s.status.msg) this.keptMsg.set(s.id, s.status.msg);
     s.status = { state: 'idle', msg: null, at: this.now() };
     this.emitEvent('session.status', s);
   }
@@ -1035,6 +1512,77 @@ export class Model {
   getBar(params: Params): { items: BarItem[]; memo: unknown } {
     const s = this.findSession(params);
     return { items: clone(s.bar), memo: this.barMemos.has(s.id) ? clone(this.barMemos.get(s.id)) : null };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Viewers (a page shown over a session's terminal; live only, never saved)
+
+  /**
+   * `{session, workspace?, kind, target, js?}`: shows a page over the session's terminal (an exited
+   * session too: its terminal still shows its output). The core checks the target first (the
+   * file exists, the URL's scheme, a refused origin); here only the shape: `kind` one of
+   * `VIEWER_KINDS`, `target` not empty, `js` a boolean and true only for `html`. The same target
+   * with the same `js` keeps the viewer with `revision + 1` (the page is loaded again); anything
+   * else replaces it with a new viewer at revision 1. Emits `session.viewer`.
+   */
+  openViewer(params: Params): Session {
+    const s = this.findSession(params);
+    const kind = params?.kind;
+    if (typeof kind !== 'string' || !(VIEWER_KINDS as readonly string[]).includes(kind)) {
+      throw new MindalError('invalid_params', `kind must be one of: ${VIEWER_KINDS.join(', ')}`);
+    }
+    const target = requiredString(params, 'target');
+    const js = params?.js ?? false;
+    if (typeof js !== 'boolean') throw new MindalError('invalid_params', 'js must be true or false');
+    if (js && kind !== 'html') throw new MindalError('invalid_params', 'js applies to HTML files only');
+    const current = s.viewer;
+    s.viewer =
+      current && current.kind === kind && current.target === target && current.js === js
+        ? { ...current, revision: current.revision + 1 }
+        : { kind: kind as ViewerKind, target, js, revision: 1 };
+    this.emitEvent('session.viewer', s);
+    return clone(s);
+  }
+
+  /**
+   * `{session, workspace?}`: closes the session's viewer (`session.viewer`). A session without one
+   * is returned unchanged, with no event: an agent that closes its viewer after the user did must
+   * not fail.
+   */
+  closeViewer(params: Params): Session {
+    const s = this.findSession(params);
+    if (s.viewer !== null) {
+      s.viewer = null;
+      this.emitEvent('session.viewer', s);
+    }
+    return clone(s);
+  }
+
+  /**
+   * The page a session's viewer shows should be loaded again (its file changed): `revision + 1`
+   * and `session.viewer`. Nothing happens when the session is gone or its viewer no longer shows
+   * `target` (it changed meanwhile).
+   */
+  bumpViewer(id: SessionId, target: string): void {
+    const s = this.sessions.get(id);
+    if (!s?.viewer || s.viewer.target !== target) return;
+    s.viewer = { ...s.viewer, revision: s.viewer.revision + 1 };
+    this.emitEvent('session.viewer', s);
+  }
+
+  /**
+   * The sessions with a viewer, in sidebar order: each one's kind and target, without cloning the
+   * sessions (main asks at every navigation of a viewer frame).
+   */
+  openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }> {
+    const found: Array<{ session: SessionId; kind: ViewerKind; target: string }> = [];
+    for (const ws of this.workspaces.values()) {
+      for (const id of ws.sessions) {
+        const viewer = this.sessions.get(id)?.viewer;
+        if (viewer) found.push({ session: id, kind: viewer.kind, target: viewer.target });
+      }
+    }
+    return found;
   }
 
   /** The app settings in use and the problems of their file. */

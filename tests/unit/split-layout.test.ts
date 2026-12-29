@@ -1,8 +1,20 @@
 // The terminal area's pane layout (`split-layout.ts`): panes for a selection, next/previous pane,
-// the selection after a pane closes, the widths a divider drag gives and the sidebar's split numbers.
+// the selection after a pane closes, the widths a divider drag gives, the sidebar's split numbers,
+// and Split With's candidates and which session joins which split.
 import { describe, expect, it } from 'vitest';
 import type { Split } from '../../src/core/types';
-import { dragSizes, MIN_PANE_WIDTH, normalized, paneAfterClose, panesFor, splitNumbers, splitOf, stepPane } from '../../src/renderer/split-layout';
+import {
+  dragSizes,
+  joinCandidates,
+  menuJoin,
+  MIN_PANE_WIDTH,
+  normalized,
+  paneAfterClose,
+  panesFor,
+  splitNumbers,
+  splitOf,
+  stepPane,
+} from '../../src/renderer/split-layout';
 
 const splits: Split[] = [
   { id: 'sp_1', sessions: ['s_1', 's_2'], sizes: [0.5, 0.5] },
@@ -171,5 +183,41 @@ describe('splitNumbers', () => {
     const twice: Split[] = [splits[0]!, { id: 'sp_3', sessions: ['s_2', 's_6'], sizes: [0.5, 0.5] }];
     expect(splitNumbers(twice).get('s_2')).toBe(1);
     expect(splitNumbers(twice).get('s_6')).toBe(2);
+  });
+});
+
+describe('joinCandidates', () => {
+  const sessions = ['s_1', 's_2', 's_3', 's_4', 's_5', 's_9'].map((id) => ({ id, name: `n${id.slice(2)}`, extra: true }));
+
+  it("lists the workspace's other sessions in sidebar order, without the members of the session's split", () => {
+    expect(joinCandidates(sessions, splits, 's_4')).toEqual([
+      { id: 's_1', name: 'n1' },
+      { id: 's_2', name: 'n2' },
+      { id: 's_9', name: 'n9' },
+    ]);
+  });
+
+  it('for a session in no split, every other session, also those in splits', () => {
+    expect(joinCandidates(sessions, splits, 's_9').map((c) => c.id)).toEqual(['s_1', 's_2', 's_3', 's_4', 's_5']);
+  });
+
+  it('nothing when the session is alone in its workspace or its split holds all of them', () => {
+    expect(joinCandidates([{ id: 's_9', name: 'n9' }], splits, 's_9')).toEqual([]);
+    expect(joinCandidates(sessions.slice(0, 2), splits, 's_1')).toEqual([]);
+  });
+});
+
+describe('menuJoin', () => {
+  it('the picked session joins the row session’s split, or a new split of the two', () => {
+    expect(menuJoin(splits, 's_1', 's_9')).toEqual({ session: 's_9', splitOf: 's_1' });
+    expect(menuJoin(splits, 's_9', 's_8')).toEqual({ session: 's_8', splitOf: 's_9' });
+  });
+
+  it('with both in splits, the picked session leaves its split for the row session’s', () => {
+    expect(menuJoin(splits, 's_1', 's_4')).toEqual({ session: 's_4', splitOf: 's_1' });
+  });
+
+  it('a row session in no split joins the picked session’s split, so that split stays whole', () => {
+    expect(menuJoin(splits, 's_9', 's_4')).toEqual({ session: 's_9', splitOf: 's_4' });
   });
 });

@@ -66,6 +66,11 @@ export interface Session {
   cwd: string;
   mode: SessionMode;
   exec: string | null;
+  /**
+   * The session's own shell (`session new --shell`, or that of the session a split was made of):
+   * a value as `terminal.shell` takes it. Null when it follows the setting, and for exec sessions.
+   */
+  shell: string | null;
   owner: 'user' | SessionId;
   /**
    * The session it was started under (a live session of the same workspace), or null for a
@@ -85,6 +90,28 @@ export interface Session {
   split: SplitId | null;
   /** Its 1-based place in that split, left to right, or null. Derived, never saved. */
   splitPlace: number | null;
+  /**
+   * The page shown over its terminal (`mindal view open`), or null. Live only: never saved, gone
+   * when the session closes, not brought back by a reopen.
+   */
+  viewer: Viewer | null;
+}
+
+/** What a viewer shows: a markdown file (rendered), an HTML file, or an http(s) URL. */
+export const VIEWER_KINDS = ['markdown', 'html', 'url'] as const;
+export type ViewerKind = (typeof VIEWER_KINDS)[number];
+
+/**
+ * A page shown over a session's terminal. `target` is the file's absolute path, or the URL.
+ * `js`: whether an HTML file page's own scripts run (`--js`; always false for markdown and URLs).
+ * `revision` grows when the page should be loaded again (its file changed, the same target was
+ * opened again). The random token of its file URLs is never part of it.
+ */
+export interface Viewer {
+  kind: ViewerKind;
+  target: string;
+  js: boolean;
+  revision: number;
 }
 
 /** The colours a bar item may name; the window maps them to its palette. */
@@ -183,6 +210,11 @@ export interface AppSettings {
     'font-size': number;
     /** `dark`, `light` or the name of `<data folder>/themes/<name>.json`. */
     theme: string;
+    /**
+     * The shell of new sessions that follow the setting: `default`, a named choice (`pwsh`,
+     * `powershell`, `cmd`, `git-bash`, `wsl`) or a shell's path or command line.
+     */
+    shell: string;
   };
 }
 
@@ -211,6 +243,7 @@ export const EVENTS = [
   'session.closed',
   'session.status',
   'session.bar',
+  'session.viewer',
   'settings.changed',
 ] as const;
 export type EventName = (typeof EVENTS)[number];

@@ -74,11 +74,21 @@ export function corruptStateNotice(copy: string): string {
   return `The saved state was corrupted and has been reset. A copy was kept at ${copy}.`;
 }
 
-/** A close confirmation's text: the message box's message and its detail line. */
+/**
+ * A close confirmation: the message box's message, its detail line and its buttons. The first
+ * button is the default (Enter), the last one is Cancel (Esc).
+ */
 export interface CloseQuestion {
   message: string;
   detail: string;
+  buttons: string[];
 }
+
+/** The buttons of a session's or a workspace's close question. */
+export const CLOSE_BUTTONS = ['Close', 'Cancel'];
+
+/** The buttons of the question before closing a session with helpers (`closeHelpersQuestion`). */
+export const CLOSE_HELPERS_BUTTONS = ['Close All', 'Close Only This Session', 'Cancel'];
 
 /** A program that runs in a session; `program` is `''` when its name is unknown. */
 export interface RunningProgram {
@@ -94,6 +104,25 @@ export function closeSessionQuestion(session: string, program: string): CloseQue
   return {
     message: `Close session "${session}"?`,
     detail: program === '' ? 'A program is still running.' : `"${program}" is still running.`,
+    buttons: [...CLOSE_BUTTONS],
+  };
+}
+
+/**
+ * The question before closing session `session` that has `helpers` helper sessions (its
+ * descendants in the sidebar tree): Close All (the default), Close Only This Session (the helpers
+ * move up a level) or Cancel. `running`: the programs that run in the session and its helpers,
+ * named after the helper count as the workspace question names them.
+ */
+export function closeHelpersQuestion(session: string, helpers: number, running: RunningProgram[]): CloseQuestion {
+  const count =
+    helpers === 1
+      ? 'This session has 1 helper session. Close it too?'
+      : `This session has ${helpers} helper sessions. Close them too?`;
+  return {
+    message: `Close session "${session}"?`,
+    detail: running.length === 0 ? count : `${count}\n\n${runningLine(running)}`,
+    buttons: [...CLOSE_HELPERS_BUTTONS],
   };
 }
 
@@ -107,6 +136,7 @@ export function closeWorkspaceQuestion(
   sessionCount: number,
 ): CloseQuestion {
   const message = `Close workspace "${workspace}"?`;
+  const buttons = [...CLOSE_BUTTONS];
   if (running.length === 0) {
     const detail =
       sessionCount === 0
@@ -114,16 +144,19 @@ export function closeWorkspaceQuestion(
         : sessionCount === 1
           ? 'Its session will be closed.'
           : `Its ${sessionCount} sessions will be closed.`;
-    return { message, detail };
+    return { message, detail, buttons };
   }
+  return { message, detail: runningLine(running), buttons };
+}
+
+/** The programs that run in sessions, in one sentence (`running` is not empty). */
+function runningLine(running: RunningProgram[]): string {
   const [only] = running;
   if (running.length === 1 && only) {
-    const detail =
-      only.program === ''
-        ? `A program is still running in session "${only.session}".`
-        : `"${only.program}" is still running in session "${only.session}".`;
-    return { message, detail };
+    return only.program === ''
+      ? `A program is still running in session "${only.session}".`
+      : `"${only.program}" is still running in session "${only.session}".`;
   }
   const list = running.map((r) => (r.program === '' ? `"${r.session}"` : `"${r.session}" (${r.program})`)).join(', ');
-  return { message, detail: `Programs are still running in ${running.length} sessions: ${list}.` };
+  return `Programs are still running in ${running.length} sessions: ${list}.`;
 }

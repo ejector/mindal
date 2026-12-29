@@ -1,5 +1,6 @@
 // Sidebar: workspaces (name, add-session and close buttons) and their sessions (name, title as
-// secondary text, status indicator, close button; exited sessions dimmed). Click selects;
+// secondary text or, while the session has a status message, that message in its place
+// (`activity.ts`), status indicator, close button; exited sessions dimmed). Click selects;
 // double-click renames inline (Enter or leaving the field saves, Esc cancels). Right-click opens
 // a row's context menu (`context-menu.ts`: rename, close, and a new session for a workspace)
 // without selecting the row or moving the focus; the row is outlined while the menu is open. The
@@ -36,6 +37,7 @@
 // cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
 import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
+import { activityText } from './activity';
 import { planDrop, ROW_MIME, type DragItem, type DropPlan } from './drag-order';
 import {
   CONTEXT_ITEM,
@@ -44,10 +46,11 @@ import {
   claudeSubmenu,
   fillClaudeSubmenu,
   sessionMenu,
+  splitWithPick,
   type ReplaceableMenu,
 } from './context-menu';
 import { isRenameKey } from './shortcuts';
-import { splitNumbers } from './split-layout';
+import { joinCandidates, splitNumbers, splitOf } from './split-layout';
 import type { AppState } from './state';
 import { descendants, shownAs, treeRows, visibleSessions, type TreeRow } from './tree';
 
@@ -64,6 +67,11 @@ export interface SidebarActions {
   splitSession(id: SessionId): void;
   /** Takes the session out of its split (it keeps running). */
   unsplitSession(id: SessionId): void;
+  /**
+   * Split With: shows session `withSession` beside `id` (one joins the other's split, `menuJoin`),
+   * then selects `id` and focuses its pane.
+   */
+  joinFromMenu(id: SessionId, withSession: SessionId): void;
   closeWorkspace(id: WorkspaceId): void;
   /** Settles once main answered (a rejected name keeps the old one). */
   renameSession(id: SessionId, name: string): Promise<void>;
@@ -136,6 +144,8 @@ interface SessionItem {
   fold: HTMLButtonElement;
   name: HTMLSpanElement;
   title: HTMLSpanElement;
+  /** The activity line: the session's own status message, in the place of the title while shown. */
+  activity: HTMLSpanElement;
   /** The split mark: the number of the session's split in its workspace (hidden outside a split). */
   split: HTMLSpanElement;
   status: HTMLSpanElement;
@@ -523,7 +533,9 @@ export class Sidebar {
       name.className = 'session-name';
       const title = document.createElement('span');
       title.className = 'session-title';
-      text.append(name, title);
+      const activity = document.createElement('span');
+      activity.className = 'session-activity';
+      text.append(name, title, activity);
       const splitMark = document.createElement('span');
       splitMark.className = 'split-mark';
       // A role, so screen readers read its label ("Split n") rather than the bare number.
@@ -544,10 +556,10 @@ export class Sidebar {
       });
       row.addEventListener('dblclick', () => this.startRename('session', session.id));
       this.listenForContextMenu(row, 'session', session.id);
-      item = { row, fold, name, title, split: splitMark, status };
+      item = { row, fold, name, title, activity, split: splitMark, status };
       this.sessionItems.set(session.id, item);
     }
-    const { row, fold, name, title } = item;
+    const { row, fold, name, title, activity } = item;
     this.renderStatus(item, tree.status);
     if (row.hidden !== tree.hidden) row.hidden = tree.hidden;
     const depth = String(tree.depth);
@@ -572,6 +584,10 @@ export class Sidebar {
     else row.removeAttribute('aria-current');
     if (name.textContent !== session.name) name.textContent = session.name;
     if (title.textContent !== session.title) title.textContent = session.title;
+    // The session's own message, never a folded row's hidden descendant's (the badge shows that).
+    const doing = activityText(session.status);
+    if (activity.textContent !== doing) activity.textContent = doing;
+    row.classList.toggle('has-activity', doing !== '');
     const tooltip = session.title ? `${session.name} — ${session.title}` : session.name;
     if (row.title !== tooltip) row.title = tooltip;
     return row;
@@ -594,6 +610,14 @@ export class Sidebar {
     });
   }
 
+  /** A session row's menu: Split With lists its workspace's sessions not in its split, in sidebar order. */
+  private sessionMenuFor(id: SessionId): PageMenuItem[] {
+    const session = this.state.session(id);
+    const splits = session ? (this.state.workspace(session.workspace)?.splits ?? []) : [];
+    const candidates = session ? joinCandidates(this.state.sessionsOf(session.workspace), splits, id) : [];
+    return sessionMenu(splitOf(splits, id) !== undefined, candidates);
+  }
+
   private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
     const exists = (): boolean => (kind === 'session' ? !!this.state.session(id) : !!this.state.workspace(id));
     if (this.editing || !exists()) return;
@@ -606,7 +630,7 @@ export class Sidebar {
     try {
       // The menu opens with `Loading…` in its Claude Sessions submenu; main's rows replace it
       // whenever they arrive while it is open.
-      const base = kind === 'session' ? sessionMenu(this.state.splitOf(id) !== undefined) : WORKSPACE_MENU;
+      const base = kind === 'session' ? this.sessionMenuFor(id) : WORKSPACE_MENU;
       const claude = claudeSubmenu(null, Date.now());
       const submenu = base.length + claude.findIndex((item) => item.kind === 'submenu');
       const menu = this.actions.contextMenu([...base, ...claude], x, y);
@@ -621,6 +645,11 @@ export class Sidebar {
     }
     // An agent may have closed the item while the menu was open: its items have nothing to act on.
     if (!exists()) return;
+    const splitWith = splitWithPick(picked);
+    if (splitWith !== null) {
+      this.actions.joinFromMenu(id, splitWith);
+      return;
+    }
     const claude = claudePick(picked);
     if (claude !== null) {
       void this.actions.resumeClaude(target, claude).catch(() => {});

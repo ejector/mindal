@@ -26,6 +26,17 @@ export const ANSI_COLOR_KEYS = [
 
 export type AnsiColorKey = (typeof ANSI_COLOR_KEYS)[number];
 
+/** xterm.js's default 16 ANSI colours, in palette order: what a theme that sets none shows. */
+export const XTERM_ANSI_COLORS: readonly string[] = [
+  '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
+  '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
+];
+
+/** The ANSI colour `key` of a theme as the terminal shows it: the theme's, else xterm.js's default. */
+export function ansiColor(theme: TerminalTheme, key: AnsiColorKey): string {
+  return theme[key] ?? XTERM_ANSI_COLORS[ANSI_COLOR_KEYS.indexOf(key)]!;
+}
+
 /**
  * A terminal's colours: `#rrggbb`, lower-case. An ANSI colour the theme does not set is
  * xterm.js's default one.
