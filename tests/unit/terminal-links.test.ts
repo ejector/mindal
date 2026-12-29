@@ -58,6 +58,16 @@ describe('URLs', () => {
     expect(url('http://[::1]:8080/x]')).toEqual(['http://[::1]:8080/x']);
   });
 
+  it('ends at full-width punctuation, also with text right after it', () => {
+    for (const mark of '，；：。、（）【】「」『』！？') expect(url(`请看https://a.com/x${mark}然后再看`), mark).toEqual(['https://a.com/x']);
+    expect(url('https://a.com/x、https://b.com/y')).toEqual(['https://a.com/x', 'https://b.com/y']);
+    expect(url('（https://a.com/语）然后')).toEqual(['https://a.com/语']);
+    expect(links('https://a.com/x，src/a.ts', [A])).toEqual([
+      ['https://a.com/x', 'https://a.com/x'],
+      [A, A],
+    ]);
+  });
+
   it('must parse, and is only http and https', () => {
     expect(url('https:// http://x:99999/ ftp://a.com/x')).toEqual([]);
     expect(url('  ➜  Local:   http://localhost:5173/')).toEqual(['http://localhost:5173/']);
@@ -213,6 +223,13 @@ describe('surroundings', () => {
     '\ue5fasrc/a.ts\ue0b0',
     '[text](src/a.ts)',
     '{\\"file\\":\\"src/a.ts\\"}',
+    "b'src/a.ts'",
+    "open(f'src/a.ts')",
+    "x = R'src/a.ts'",
+    "[u'src/a.ts', rb'x', Br'y']",
+    '{"text":"Read src/a.ts\\nnext"}',
+    '"src/a.ts\\tnext\\nlast"',
+    '"see src/a.ts.\\nNext"',
   ])('%s', (text) => {
     expect(links(text, [A])).toEqual([[A, A]]);
   });
@@ -244,6 +261,27 @@ describe('surroundings', () => {
       ["it\\'s.md", "it's.md"],
     ]);
     expect(links(path, [path])).toEqual([]);
+  });
+
+  it('strings printed with their escapes', () => {
+    const path = 'my docs/a b.ts';
+    for (const windows of [false, true]) {
+      expect(links(`{\\"file\\":\\"${path}\\"}`, [path], windows)).toEqual([[path, path]]);
+      expect(links(`{\\\\\\"file\\\\\\":\\\\\\"${path}\\\\\\"}`, [path], windows)).toEqual([[path, path]]);
+    }
+    expect(links(`"${path}\\nnext line"`, [path])).toEqual([[path, path]]);
+    expect(links('"cwd":"/work/repo\\n"', ['/work/repo/'])).toEqual([['/work/repo', '/work/repo']]);
+    expect(links('"app/[id]/a.ts:4\\nnext app/[id]/a.ts\\nnext"', ['app/[id]/a.ts'])).toEqual([
+      ['app/[id]/a.ts:4', 'app/[id]/a.ts|4'],
+      ['app/[id]/a.ts', 'app/[id]/a.ts'],
+    ]);
+    // On Windows the backslash is a separator.
+    expect(links('src\\new.ts', ['src/', 'src\\new.ts'], true)).toEqual([['src\\new.ts', 'src\\new.ts']]);
+  });
+
+  it('an apostrophe inside a word opens no quote', () => {
+    expect(links("don't web's src/b's.ts", ["src/b's.ts"])).toEqual([["src/b's.ts", "src/b's.ts"]]);
+    expect(paths(findLinkCandidates("web'src/a.ts", { windows: false }))).toEqual(["web'src/a.ts"]);
   });
 
   it('a part of a longer path is no path', () => {
@@ -317,18 +355,41 @@ describe('bounds', () => {
     expect(findLinkCandidates(`${' '.repeat(MAX_LINK_TEXT)}a.ts`, { windows: false })).toEqual([]);
   });
 
-  it.each(['a', '/', '(', ')', '[a', 'a]', '(a)', ':1', 'a:1', "'", '"', '"a ', '”', '“a”', '.', '\\', '\\ ', '=', 'a=', '(a ', '@', '>/', 'https://', 'https://a(', '#L1', 'a(1)'])(
-    'a long line of %j takes linear time',
-    (unit) => {
-      const text = unit.repeat(Math.ceil(MAX_LINK_TEXT / unit.length));
-      for (const windows of [false, true]) {
-        const started = performance.now();
-        const candidates = findLinkCandidates(text, { windows });
-        pickLinks(candidates, candidates.map(() => 'file'));
-        expect(performance.now() - started).toBeLessThan(500);
-      }
+  const repeated = [
+    ...['a', '/', '(', ')', '[a', 'a]', '(a)', ':1', 'a:1', "'", '"', '"a ', '”', '“a”', '.', '\\', '\\ ', '\\n', 'a\\n', '=', 'a=', '(a ', '@', '>/'],
+    ...['https://', 'https://a(', 'https://a，', '#L1', 'a(1)', "b'a", '\\"a b'],
+  ].map((unit): [string, (length: number) => string] => [`${unit}…`, (length) => unit.repeat(Math.ceil(length / unit.length))]);
+  const nested = [
+    ['(', 'a', ')'],
+    ['(', 'a b', ')'],
+    ['(a ', 'b', ' b)'],
+    ['[a', '', 'a]'],
+  ].map(([open, inner, close]): [string, (length: number) => string] => [
+    `${open}${open}…${inner}…${close}${close}`,
+    (length) => {
+      const depth = Math.floor(length / (open!.length + close!.length));
+      return open!.repeat(depth) + inner + close!.repeat(depth);
     },
-  );
+  ]);
+
+  it.each([...repeated, ...nested])('a long line of %j takes linear time', (_name, make) => {
+    // Four times the text takes about 4 times as long when linear (7 at most here), 16 when quadratic.
+    // Other load only adds time, so the best of several runs counts, and a bad ratio gets more runs.
+    const texts = [make(MAX_LINK_TEXT / 8), make(MAX_LINK_TEXT / 2)];
+    for (const windows of [false, true]) {
+      const best = [Infinity, Infinity];
+      const ratio = (): number => best[1]! / best[0]!;
+      for (let run = 0; run < 5 || (run < 25 && ratio() >= 11); run++) {
+        texts.forEach((text, i) => {
+          const started = performance.now();
+          const candidates = findLinkCandidates(text, { windows });
+          pickLinks(candidates, candidates.map(() => 'file'));
+          best[i] = Math.min(best[i]!, performance.now() - started);
+        });
+      }
+      expect(ratio()).toBeLessThan(11);
+    }
+  }, 30_000);
 });
 
 describe('pickLinks', () => {

@@ -60,7 +60,11 @@ const CLOSERS = ')]}';
 const SEPARATORS = ",;:='&，；：。、（）【】「」『』";
 const TRAILING = ".,;:!?'*…@=&，；：。、（）【】「」『』！？";
 const LEADING = "',;:!*=&，；：。、（）【】「」『』";
-const URL_TRAILING = ".,;:!?*…([{，；：。、（）【】「」『』！？";
+const URL_TRAILING = '.,;:!?*…([{';
+/** End a URL besides `HARD`: Chinese and Japanese text goes on after its punctuation without a space. */
+const URL_END = "'\\，；：。、（）【】「」『』！？";
+/** The prefix of a Python string (`b'…'`, `rf'…'`) at the end of a text, and nothing else of a word. */
+const STRING_PREFIX = /(?:^|[^\p{L}\p{N}_./-])(?:[bfru]|[bf]r|r[bf])$/iu;
 
 const COLON_POSITION = /:(\d{1,9})(?![\p{L}\p{N}_])(?::(\d{1,9})(?![\p{L}\p{N}_]))?(?:[-–]\d{1,9}(?![\p{L}\p{N}_]))?/uy;
 const PAREN_POSITION = /\((\d{1,9})(?:, ?(\d{1,9}))?(?:,\d{1,9}){0,2}\)/y;
@@ -141,9 +145,11 @@ class LinkScanner {
     return this.text[i] === '/' || (this.options.windows && this.text[i] === '\\');
   }
 
-  /** An apostrophe inside a word (`don't`) quotes nothing. */
+  /** An apostrophe inside a word (`don't`) quotes nothing; the one of `b'src/a.ts'` does. */
   private isApostrophe(i: number): boolean {
-    return this.text[i] === "'" && i > 0 && WORD.test(this.text[i - 1]!) && WORD.test(this.text[i + 1] ?? '');
+    const { text } = this;
+    if (text[i] !== "'" || i === 0 || !WORD.test(text[i - 1]!) || !WORD.test(text[i + 1] ?? '')) return false;
+    return !STRING_PREFIX.test(text.slice(Math.max(0, i - 3), i));
   }
 
   private markCharacters(): void {
@@ -186,7 +192,7 @@ class LinkScanner {
       let end = pattern.lastIndex;
       for (; end < text.length; end++) {
         const ch = text[end]!;
-        if (hard[end] || ch === "'" || ch === '\\') break;
+        if (hard[end] || URL_END.includes(ch)) break;
         if (OPENERS.includes(ch)) open[ch]!++;
         else if (CLOSERS.includes(ch) && --open[PAIRS[ch]!]! < 0) break;
       }
@@ -231,9 +237,12 @@ class LinkScanner {
       last.delete(opener);
       last.set(ch, i);
       if (start === undefined || !this.isPhrase(start + 1, i)) continue;
-      this.readSpan(start + 1, i, true);
+      // In JSON inside a string both quotes are escaped: `\"my docs/a.ts\"`.
+      let end = i;
+      for (let back = 1; end > start + 1 && text[start - back] === '\\' && text[i - back] === '\\'; back++) end--;
+      this.readSpan(start + 1, end, true);
       const position = matchPosition(PYTHON_POSITION, text, i + 1) ?? readPosition(text, i + 1);
-      if (position) this.add(start + 1, i, position, true);
+      if (position) this.add(start + 1, end, position, true);
     }
   }
 
@@ -332,14 +341,19 @@ class LinkScanner {
     if (this.text[start] === '@') this.readSpan(start + 1, end);
   }
 
-  /** The path `start..end`, and the paths that a position inside it or right after it ends. */
+  /**
+   * The path `start..end`, and the paths that a position inside it or right after it ends, or the
+   * `\n` or `\t` of a printed string (`"src/a.ts\nnext"`).
+   */
   private readSpan(start: number, end: number, literal = false): void {
     if (start >= end || !this.canStart(start)) return;
     this.add(start, end, null, literal);
     let first: number | null = null;
     let last: number | null = null;
+    let stringEscape: number | null = null;
     for (let i = start + 1; i <= end; i++) {
       const ch = this.text[i];
+      if (stringEscape === null && i < end && this.escaped[i] && /[\p{L}\p{N}]/u.test(ch!)) stringEscape = i - 1;
       if ((ch !== ':' && ch !== '(' && ch !== '#') || this.escaped[i]) continue;
       const position = readPosition(this.text, i);
       if (!position) continue;
@@ -349,6 +363,10 @@ class LinkScanner {
     }
     if (first !== null) this.add(start, first, readPosition(this.text, first), literal);
     if (last !== null && last !== first) this.add(start, last, readPosition(this.text, last), literal);
+    if (stringEscape !== null) {
+      const [from, to] = this.trim(start, stringEscape);
+      if (from === start && to > start) this.add(start, to, null, literal);
+    }
   }
 
   /** Whether a path may start here: not in the middle of one (`<dir>/a`, `{a,b}/c`) or of a URL (`ssh://`). */

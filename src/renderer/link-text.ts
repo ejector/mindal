@@ -35,7 +35,7 @@ export interface LinkText {
   /**
    * The cells of `text[start..end)`, or null when the text was cut there: a line longer than
    * `MAX_LINK_TEXT`, or one whose start the scrollback dropped, goes on past the text's edge, so
-   * what touches the edge may be half a link.
+   * what no space separates from the edge may be half a link (its end cut off at a `.`, say).
    */
   cells(start: number, end: number): CellRange | null;
 }
@@ -126,6 +126,11 @@ export function linkText(buffer: TextBuffer, y: number, cols: number): LinkText 
     starts.push(text.length);
     text += row.text;
   }
+  // Between them no link was cut.
+  let wholeFrom = 0;
+  let wholeTo = text.length;
+  if (cutStart) while (wholeFrom < text.length && !/\s/.test(text[wholeFrom]!)) wholeFrom++;
+  if (cutEnd) while (wholeTo > 0 && !/\s/.test(text[wholeTo - 1]!)) wholeTo--;
   const rowStart = starts[y - first]!;
   /** The row that holds the offset. */
   const rowOf = (offset: number): number => {
@@ -138,7 +143,7 @@ export function linkText(buffer: TextBuffer, y: number, cols: number): LinkText 
     row: { start: rowStart, end: rowStart + rows[y - first]!.text.length },
     cells(start, end) {
       if (start < 0 || end <= start || end > text.length) return null;
-      if ((cutStart && start === 0) || (cutEnd && end === text.length)) return null;
+      if (start < wholeFrom || end > wholeTo) return null;
       const from = rowOf(start);
       const to = rowOf(end - 1);
       const lastUnit = end - 1 - starts[to]!;
