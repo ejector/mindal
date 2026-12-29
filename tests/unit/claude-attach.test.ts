@@ -1,7 +1,7 @@
 // `claude attach <ref>` clients: parsing their command lines, matching refs, and the Mindal
 // sessions they run in.
 import { describe, expect, it } from 'vitest';
-import { attachedSessions, isClaudeCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
+import { agentSessions, attachedSessions, isClaudeCommandLine, isCodexCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
 import type { ProcessEntry } from '../../src/core/process-table';
 
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
@@ -85,6 +85,25 @@ describe('isClaudeCommandLine', () => {
   });
 });
 
+describe('isCodexCommandLine', () => {
+  it.each([
+    'codex exec "fix it"',
+    '/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex --yolo',
+    '"C:\\Program Files\\Codex\\codex.exe"',
+    'node /usr/local/lib/node_modules/@openai/codex/bin/codex.js',
+    'bun --smol /usr/local/bin/codex',
+  ])('Codex: %s', (line) => {
+    expect(isCodexCommandLine(line)).toBe(true);
+  });
+
+  it.each(['', 'codex-linux-sandbox --sandbox-policy x', 'node /x/server.js codex', 'node /x/codex.js', 'vim codex', 'claude'])(
+    'not Codex: %s',
+    (line) => {
+      expect(isCodexCommandLine(line)).toBe(false);
+    },
+  );
+});
+
 describe('refMatches', () => {
   it('matches the job id and UUID prefixes of 8+ characters, in any case', () => {
     expect(refMatches(JOB, UUID, JOB)).toBe(true);
@@ -140,5 +159,28 @@ describe('attachedSessions', () => {
     const cyclic = [row(10, 11, `claude attach ${JOB}`), row(11, 10, 'sh'), row(20, 99, `claude attach ${JOB}`)];
     expect(attachedSessions(cyclic, new Map([['s_x', 50]]), UUID, JOB)).toEqual([]);
     expect(attachedSessions([], roots, UUID, JOB)).toEqual([]);
+  });
+});
+
+describe('agentSessions', () => {
+  it('finds the sessions where Claude Code or Codex runs, attached or not', () => {
+    const row = (pid: number, ppid: number, commandLine: string): ProcessEntry => ({ pid, ppid, commandLine });
+    const table = [
+      row(200, 1, '/bin/zsh'),
+      row(201, 200, `claude attach ${JOB}`),
+      row(300, 1, '/bin/zsh'),
+      row(301, 300, 'claude'),
+      row(400, 1, 'codex'),
+      row(500, 1, '/bin/zsh'),
+      row(501, 500, 'vim claude'),
+      row(600, 1, 'claude'),
+    ];
+    const roots = new Map([
+      ['s_d', 500],
+      ['s_c', 400],
+      ['s_b', 300],
+      ['s_a', 200],
+    ]);
+    expect(agentSessions(table, roots)).toEqual(['s_c', 's_b', 's_a']);
   });
 });

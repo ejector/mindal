@@ -102,6 +102,11 @@ export class ProgramStatus {
   /** An `fg` took `stopped` back, and nothing was stated since: the job may not exist. */
   private resuming = false;
 
+  /** The state stated now, or null. */
+  get stated(): StatusState | null {
+    return statedBy(this.now.records);
+  }
+
   /** A report of a program in the session. */
   report(report: ProgramReport, ends: ProgramEnds): Effect {
     if (report.app !== null && !isApp(report.app)) return null;

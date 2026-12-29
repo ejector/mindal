@@ -96,8 +96,8 @@ export interface AttentionOptions<N> {
   look: () => LookState;
   /**
    * Shows a notification; returns its handle, which is kept referenced until `release` is called
-   * (its click, close or failure) or its session's status changes (it is outdated). A throw
-   * counts as released.
+   * (its click, close or failure), the next notification about the same status of its session
+   * takes its place, or the session closes. A throw counts as released.
    */
   show: (notice: Notice, release: () => void) => N;
   /** Sets the badge (0: none); called when the number changes. */
@@ -114,11 +114,12 @@ export class AttentionWatch<N> {
   private readonly options: AttentionOptions<N>;
   /** Each session as its last event had it: a notification needs a change into a listed status. */
   private readonly sessions = new Map<SessionId, Session>();
-  /** The notifications shown per session, until clicked, closed or outdated. */
+  /** The notifications about each session's status now, until clicked or closed. */
   private readonly shown = new Map<SessionId, Set<N>>();
   /**
    * The last notification shown per session and status, and when: a program's output can change
-   * the status any number of times a second (OSC 7501).
+   * the status any number of times a second (OSC 7501). It stays referenced here after the status
+   * changed, for a return of that status: at most one per session and status.
    */
   private readonly last = new Map<SessionId, Map<StatusState, { at: number; kept: Set<N> }>>();
   private readonly now: () => number;
@@ -136,7 +137,7 @@ export class AttentionWatch<N> {
     return this.badge;
   }
 
-  /** The notifications kept referenced (tests). */
+  /** The notifications about the sessions' statuses now (tests); `last` may reference earlier ones too. */
   keptCount(): number {
     let count = 0;
     for (const set of this.shown.values()) count += set.size;
@@ -174,7 +175,7 @@ export class AttentionWatch<N> {
     const previous = this.sessions.get(session.id)?.status.state;
     this.sessions.set(session.id, session);
     if (session.status.state === previous) return;
-    // What was shown for the old status is outdated: no longer kept.
+    // What was shown for the old status is outdated (`last` keeps it for a return of that status).
     this.shown.delete(session.id);
     const settings = this.options.settings();
     if (!shouldNotify(session, previous, settings, this.options.look())) return;

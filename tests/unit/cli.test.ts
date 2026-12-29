@@ -934,7 +934,6 @@ describe('leavesOnlyShells', () => {
     expect(tasks(shell)).toBe(true);
     expect(tasks(shell, { ...shell, id: 'b2' })).toBe(true);
     expect(tasks({ type: 'shell' })).toBe(true);
-    expect(tasks(shell, { ...subagent, status: 'completed' })).toBe(true);
   });
 
   it('is false when nothing or something else is left, or the JSON does not say', () => {
@@ -942,7 +941,6 @@ describe('leavesOnlyShells', () => {
     expect(tasks(subagent)).toBe(false);
     expect(tasks(shell, subagent)).toBe(false);
     expect(tasks(shell, { ...subagent, status: 'pending' })).toBe(false);
-    expect(tasks({ ...shell, status: 'completed' })).toBe(false);
     expect(tasks(shell, 'shell')).toBe(false);
     expect(tasks({ id: 'b1' })).toBe(false);
     expect(leavesOnlyShells({ background_tasks: 'shell' })).toBe(false);

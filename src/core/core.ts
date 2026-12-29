@@ -27,7 +27,7 @@ import { localTimeParts } from './local-time';
 import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { ClaudeSearch } from './claude-search';
-import { attachedSessions, attachingSessions } from './claude-attach';
+import { agentSessions, attachedSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSearchUpdate, ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
@@ -434,14 +434,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   /**
    * Resets a routed session (its command ended); the caller clears the process-table cache. A turn
    * that ended before stays what `session wait` reads. The end of a program that stated its status
-   * (`lineEnded`, or its `clear` before) may set the same `idle`: one event then.
+   * (`lineEnded`, or its `clear` before) may set the same `idle`: one event then. `keepStatus`: the
+   * status is another agent's by now, only the routing and the bar are reset.
    */
-  const endRouted = (id: SessionId): void => {
+  const endRouted = (id: SessionId, keepStatus = false): void => {
     routes.delete(id);
     if (!routed.delete(id)) return;
     if (model.getSession(id)?.state !== 'running') return;
     const reported = model.getReported(id);
-    applyEffect(id, reported === 'done' || reported === 'error' ? { settle: true } : { set: 'idle' });
+    if (!keepStatus) applyEffect(id, reported === 'done' || reported === 'error' ? { settle: true } : { set: 'idle' });
     model.setBar({ session: id, items: [] });
   };
   const backend = options.backend ?? new NodePtyBackend();
@@ -1169,8 +1170,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // decides: a session with no `claude attach` client of its routed job under its root is reset
   // (an attach client of another job does not keep it); an unreadable table keeps it. A check
   // skips a session that was routed again or saw a command end while it awaited. What the ended
-  // client stated ends too, unless a client of another job runs there: its `clear` at the start
-  // dropped that, and what is stated since is its own.
+  // client stated ends too, unless the table names an agent there (a client of another job, a plain
+  // `claude` or `codex`) and something is stated: that is this agent's, so it stays with the status.
   let routedCheckPending = false;
   const checkRouted = async (): Promise<void> => {
     const fresh = freshTable(processTable);
@@ -1183,16 +1184,18 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         // attach client ended): the fresh table must still name an attach client under the session.
         const unmarked = activity === true && hosted !== undefined && !hosted.marksCommands;
         let active = activity;
-        let replaced = false;
+        let agentRuns = false;
         if (activity === null || unmarked) {
           const table = await fresh();
           active = table === null || attachedSessions(table, host.rootPids(), entry.job.claudeSession, entry.job.jobId).includes(id);
-          replaced = table !== null && attachingSessions(table, host.rootPids()).includes(id);
+          agentRuns = !active && table !== null && agentSessions(table, host.rootPids()).includes(id);
         }
         if (!active && routed.get(id) === entry && (commandEnds.get(id) ?? 0) === ends) {
           processTable.clear();
-          if (!replaced) applyEffect(id, programs.get(id)?.lineEnded('ended'));
-          endRouted(id);
+          const program = programs.get(id);
+          const keepStatus = agentRuns && program !== undefined && program.stated !== null;
+          if (!keepStatus) applyEffect(id, program?.lineEnded('ended'));
+          endRouted(id, keepStatus);
         }
       }),
     );

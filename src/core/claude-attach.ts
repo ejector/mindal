@@ -1,6 +1,7 @@
 // `claude attach <ref>` clients in the process table: which Mindal sessions show a Claude Code
 // session that runs under Claude's background supervisor. Host-free and without I/O: the core
-// gives the process table (`process-table.ts`) and each session's PTY root pid.
+// gives the process table (`process-table.ts`) and each session's PTY root pid. Also which sessions
+// run an agent (Claude Code or Codex) at all.
 import type { ProcessEntry } from './process-table';
 import type { SessionId } from './protocol';
 
@@ -92,12 +93,30 @@ const VALUE_OPTIONS = new Set([
  * runtime's own options) is Claude Code's.
  */
 export function isClaudeCommandLine(commandLine: string): boolean {
+  return runs(commandLine, isClaudeBinary, isClaudeScript);
+}
+
+/** A script that is Codex: `…/codex` or the npm launcher `…/@openai/codex/bin/codex.js`. */
+function isCodexScript(path: string): boolean {
+  return programBase(path) === 'codex' || pathParts(path).slice(-4).join('/') === '@openai/codex/bin/codex.js';
+}
+
+/**
+ * Whether a command line runs Codex: its program is `codex` (any path, `.exe`), or a JS runtime
+ * whose script is Codex's (the rules of `isCodexProcess` in `src/cli/hook-guard.ts`).
+ */
+export function isCodexCommandLine(commandLine: string): boolean {
+  return runs(commandLine, (path) => programBase(path) === 'codex', isCodexScript);
+}
+
+/** Whether a command line's program is `isBinary`, or a JS runtime whose script (after its own options) is `isScript`. */
+function runs(commandLine: string, isBinary: (path: string) => boolean, isScript: (path: string) => boolean): boolean {
   const words = splitCommandLine(commandLine.trim());
   if (words.length === 0) return false;
-  if (isClaudeBinary(words[0]!)) return true;
+  if (isBinary(words[0]!)) return true;
   if (!RUNTIMES.has(programBase(words[0]!))) return false;
   const script = words.slice(1).find((word) => !word.startsWith('-'));
-  return script !== undefined && isClaudeScript(script);
+  return script !== undefined && isScript(script);
 }
 
 /**
@@ -166,18 +185,23 @@ export function attachedSessions(
   claudeSession: string | undefined,
   jobId: string | undefined,
 ): SessionId[] {
-  return sessionsWithAttach(table, sessionRoots, (ref) => refMatches(ref, claudeSession, jobId));
+  return sessionsRunning(table, sessionRoots, (commandLine) => {
+    if (!commandLine.includes('attach')) return false; // most rows: no need to split them
+    const ref = parseClaudeAttach(commandLine);
+    return ref !== null && refMatches(ref, claudeSession, jobId);
+  });
 }
 
-/** The Mindal sessions with a `claude attach` client of any Claude session. */
-export function attachingSessions(table: readonly ProcessEntry[], sessionRoots: ReadonlyMap<SessionId, number>): SessionId[] {
-  return sessionsWithAttach(table, sessionRoots, () => true);
+/** The Mindal sessions where Claude Code (an attach client too) or Codex runs, in the order of `sessionRoots`. */
+export function agentSessions(table: readonly ProcessEntry[], sessionRoots: ReadonlyMap<SessionId, number>): SessionId[] {
+  return sessionsRunning(table, sessionRoots, (commandLine) => isClaudeCommandLine(commandLine) || isCodexCommandLine(commandLine));
 }
 
-function sessionsWithAttach(
+/** The Mindal sessions whose PTY root process is (or is an ancestor of) a process whose command line `matches`. */
+function sessionsRunning(
   table: readonly ProcessEntry[],
   sessionRoots: ReadonlyMap<SessionId, number>,
-  matches: (ref: string) => boolean,
+  matches: (commandLine: string) => boolean,
 ): SessionId[] {
   const parents = new Map<number, number>();
   for (const row of table) parents.set(row.pid, row.ppid);
@@ -185,9 +209,7 @@ function sessionsWithAttach(
   for (const [id, pid] of sessionRoots) sessionOfRoot.set(pid, id);
   const found = new Set<SessionId>();
   for (const row of table) {
-    if (!row.commandLine.includes('attach')) continue; // most rows: no need to split them
-    const ref = parseClaudeAttach(row.commandLine);
-    if (ref === null || !matches(ref)) continue;
+    if (!matches(row.commandLine)) continue;
     const seen = new Set<number>();
     for (let pid: number | undefined = row.pid; pid !== undefined && pid > 0 && !seen.has(pid); pid = parents.get(pid)) {
       seen.add(pid);

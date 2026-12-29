@@ -401,18 +401,14 @@ export function isPromptSubmit(hook: Record<string, unknown> | undefined): boole
   return hook?.hook_event_name === 'UserPromptSubmit';
 }
 
-/** The `status` of a `background_tasks` entry that is over (Claude Code lists only tasks in flight). */
-const ENDED_TASK = new Set<unknown>(['completed', 'failed', 'killed', 'stopped']);
-
 /**
  * Whether the Stop hook's JSON (as `hookObject` gave it) says that the turn leaves background
  * shells and nothing else running (`background_tasks`, a `type` per entry): Claude Code goes on
  * stating `working` then, though the turn is over. A subagent or any other task goes on with it.
  */
 export function leavesOnlyShells(hook: Record<string, unknown> | undefined): boolean {
-  if (!Array.isArray(hook?.background_tasks)) return false;
-  const running = hook.background_tasks.filter((task: unknown) => !isObject(task) || !ENDED_TASK.has(task.status));
-  return running.length > 0 && running.every((task: unknown) => isObject(task) && task.type === 'shell');
+  const tasks = hook?.background_tasks;
+  return Array.isArray(tasks) && tasks.length > 0 && tasks.every((task: unknown) => isObject(task) && task.type === 'shell');
 }
 
 /**
