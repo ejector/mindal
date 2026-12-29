@@ -124,8 +124,8 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 ## Tasks
 
 ### Task 1: Find words in conversations' text
-- [ ] `src/core/claude-search-query.ts`: `parseSearch` and `matchConversation` as the architecture describes
-- [ ] `tests/unit/claude-search-query.test.ts`: several words, order, a word's stem, a phrase over a line break, an unclosed quote, letter case and `е`/`ё` in Cyrillic, decomposed characters (NFD), characters special in a regular expression, `together`, the newest message chosen, marks' offsets, the piece's length, word cuts and surrogate pairs
+- [x] `src/core/claude-search-query.ts`: `parseSearch` and `matchConversation` as the architecture describes
+- [x] `tests/unit/claude-search-query.test.ts`: several words, order, a word's stem, a phrase over a line break, an unclosed quote, letter case and `е`/`ё` in Cyrillic, decomposed characters (NFD), characters special in a regular expression, `together`, the newest message chosen, marks' offsets, the piece's length, word cuts and surrogate pairs
 
 ### Task 2: Read the conversations of all projects
 - [ ] `src/core/claude-sessions.ts`: the grown-file read reusable with another line scanner; its own tests pass unchanged
@@ -166,3 +166,6 @@ page: claude-search-view.ts ── app.searchClaude {search, query} ──▶ br
 - Not done: a CLI command for the search. Why: the `Claude Sessions` submenu has none either, and the agent API stays unchanged.
 - Not done: conversations kept inside WSL. Why: Mindal reads the Claude config folder of its own system only, as for the submenu.
 - Not done: saying in the row of a deleted folder where the session will start. Why: beyond the task.
+- At most about 50 characters of a piece stand before the found words, the rest after them; near the end of a message the piece is shorter instead. Why: a row's line is narrower than the piece, so words in its middle would be cut off.
+- When the words of a message are too far apart for one piece, it is taken where the most of them stand together, the closest such place. Why: one piece keeps a row to two lines.
+- A quote starts a phrase only at the start of a word; inside a word it is plain text. Why: `size="12"` is found as it is typed.

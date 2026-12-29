@@ -1,0 +1,179 @@
+// The words of a search in Claude conversations: what was typed as terms, whether a conversation
+// has them, and the piece of its text a result shows. Pure; no Node APIs.
+
+/** One word or phrase of a query, as a pattern with the flags `giu` (use it through `find`). */
+export type SearchTerm = RegExp;
+
+/** A piece of a message: one line of text and the found words in it, as sorted disjoint `[start, end)` offsets. */
+export interface SearchSnippet {
+  text: string;
+  marks: [number, number][];
+}
+
+export interface ConversationMatch<M> {
+  /** Whether one message has all the terms. */
+  together: boolean;
+  /** The message the snippet is from. */
+  message: M;
+  snippet: SearchSnippet;
+}
+
+/** About how long a snippet is, in characters (longer only for a phrase that is longer itself). */
+export const SNIPPET_LENGTH = 200;
+/** At most this much of a snippet is before the found words, so that they show in a narrow row. */
+export const SNIPPET_LEAD = 50;
+/** At least this much text after the found words is considered (the rest of a word they are in). */
+const SNIPPET_TRAIL = 20;
+/** Matches further apart than this are not shown in one snippet. */
+const GROUP_MAX = SNIPPET_LENGTH - SNIPPET_LEAD;
+/** How far around the found words the text is read (its whitespace is collapsed before it is cut). */
+const CONTEXT = 1000;
+
+/**
+ * The terms of what was typed: words split at whitespace, a `"…"` that starts a word is one phrase
+ * (an unclosed one runs to the end; a quote inside a word is plain text). Equal terms are kept
+ * once. Upper and lower case are the same, and so are `е` and `ё`; whitespace in a phrase matches
+ * any whitespace. The text searched must be in NFC, as the terms are.
+ */
+export function parseSearch(text: string): SearchTerm[] {
+  const terms = new Map<string, SearchTerm>();
+  for (const [whole, phrase] of text.normalize('NFC').matchAll(/"([^"]*)"?|\S+/g)) {
+    const term = collapse(phrase ?? whole).trim();
+    const key = term.toLowerCase().replaceAll('ё', 'е');
+    if (term === '' || terms.has(key)) continue;
+    const source = term
+      .replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')
+      .replace(/[её]/gi, '[её]')
+      .replaceAll(' ', '\\s+');
+    terms.set(key, new RegExp(source, 'giu'));
+  }
+  return [...terms.values()];
+}
+
+/**
+ * A conversation (its messages, oldest first) against the terms: null unless every term occurs in
+ * some message. The message shown is the newest one with all the terms, else the newest one with
+ * the most of them.
+ */
+export function matchConversation<M extends { text: string }>(messages: readonly M[], terms: readonly SearchTerm[]): ConversationMatch<M> | null {
+  if (terms.length === 0) return null;
+  // The first term found nowhere ends it: most conversations lack one of the words.
+  if (!terms.every((term) => messages.some((message) => find(term, message.text, 0)))) return null;
+  let best: { message: M; found: SearchTerm[] } | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    const found = terms.filter((term) => find(term, message.text, 0));
+    if (found.length > (best?.found.length ?? 0)) best = { message, found };
+    if (found.length === terms.length) break;
+  }
+  if (!best) return null;
+  return { together: best.found.length === terms.length, message: best.message, snippet: snippetOf(best.message.text, best.found) };
+}
+
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** The first match of a term at or after `from`; null when there is none. */
+function find(term: SearchTerm, text: string, from: number): Span | null {
+  term.lastIndex = from;
+  const match = term.exec(text);
+  return match && { start: match.index, end: match.index + match[0].length };
+}
+
+/** The closest matches of as many of the terms as fit in one snippet (the first such place); every term occurs in `text`. */
+function closestGroup(text: string, terms: readonly SearchTerm[]): Span {
+  // The matches of all the terms in the order of the text: `next` holds each term's match to come,
+  // `last` its latest one passed.
+  const next = terms.map((term) => find(term, text, 0));
+  const last: (Span | null)[] = terms.map(() => null);
+  let best = { start: 0, end: 0, count: 0 };
+  for (;;) {
+    let i = -1;
+    next.forEach((match, k) => {
+      if (match && (i < 0 || match.start < next[i]!.start)) i = k;
+    });
+    if (i < 0) return best;
+    const match = next[i]!;
+    last[i] = match;
+    next[i] = find(terms[i]!, text, match.end);
+    const group = { start: match.start, end: match.end, count: 0 };
+    let letters = 0;
+    for (const span of last) {
+      if (!span || (span !== match && span.start < match.end - GROUP_MAX)) continue;
+      group.start = Math.min(group.start, span.start);
+      group.end = Math.max(group.end, span.end);
+      group.count++;
+      letters += span.end - span.start;
+    }
+    const size = group.end - group.start;
+    if (group.count > best.count || (group.count === best.count && size < best.end - best.start)) best = group;
+    // All of them side by side: no later place is closer.
+    if (group.count === terms.length && size < letters + group.count) return best;
+  }
+}
+
+function snippetOf(text: string, terms: readonly SearchTerm[]): SearchSnippet {
+  const group = closestGroup(text, terms);
+  const from = pairStart(text, Math.max(0, group.start - CONTEXT));
+  const to = pairStart(text, Math.min(text.length, group.end + CONTEXT));
+  const found = collapse(text.slice(group.start, group.end));
+  const before = cutBefore(collapse(text.slice(from, group.start)), /\S/.test(text.slice(0, from)));
+  const room = Math.max(SNIPPET_TRAIL, SNIPPET_LENGTH - before.text.length - found.length);
+  const after = cutAfter(collapse(text.slice(group.end, to)), room, /\S/.test(text.slice(to)));
+  const piece = before.text + found + after.text;
+  // The marks are looked for before the `…` are added: a term may be `…` itself.
+  const shift = before.cut ? 1 : 0;
+  return {
+    text: (before.cut ? '…' : '') + piece + (after.cut ? '…' : ''),
+    marks: marksIn(piece, terms).map(([start, end]) => [start + shift, end + shift]),
+  };
+}
+
+/** The end of the text before the found words, from the start of a word where there is one; `more`: text precedes it. */
+function cutBefore(text: string, more: boolean): { text: string; cut: boolean } {
+  let at = Math.max(0, text.length - SNIPPET_LEAD);
+  if (at > 0 ? text[at - 1] !== ' ' : more) {
+    const space = text.indexOf(' ', at);
+    at = space < 0 ? pairStart(text, at) : space + 1;
+  }
+  const kept = text.slice(at).trimStart();
+  return { text: kept, cut: more || text.slice(0, at).trim() !== '' };
+}
+
+/** The beginning of the text after the found words, to the end of a word where there is one; `more`: text follows it. */
+function cutAfter(text: string, room: number, more: boolean): { text: string; cut: boolean } {
+  let at = Math.min(room, text.length);
+  if (at < text.length ? text[at] !== ' ' : more) {
+    const space = text.lastIndexOf(' ', at - 1);
+    at = space < 0 ? pairStart(text, at) : space;
+  }
+  const kept = text.slice(0, at).trimEnd();
+  return { text: kept, cut: more || text.slice(at).trim() !== '' };
+}
+
+/** Where the terms occur in `text`, overlapping and touching matches as one. */
+function marksIn(text: string, terms: readonly SearchTerm[]): [number, number][] {
+  const spans: Span[] = [];
+  for (const term of terms) {
+    for (let match = find(term, text, 0); match; match = find(term, text, match.end)) spans.push(match);
+  }
+  const marks: [number, number][] = [];
+  for (const { start, end } of spans.sort((a, b) => a.start - b.start)) {
+    const last = marks.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else marks.push([start, end]);
+  }
+  return marks;
+}
+
+/** Every run of whitespace as one space. */
+function collapse(text: string): string {
+  return text.replace(/\s+/g, ' ');
+}
+
+/** `at`, or the character before it when `at` is in the middle of a surrogate pair. */
+function pairStart(text: string, at: number): number {
+  return /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(text.slice(at - 1, at + 1)) ? at - 1 : at;
+}
