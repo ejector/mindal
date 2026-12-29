@@ -266,8 +266,8 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   `setStatus` with the hooks' message rule, skipped only when the status and `reported` are both
   that state (a `blocked` session the user opened shows `idle`, and a denial's `idle` must still
   reach `session wait`). `{settle}` goes to `Model.settleIdle`: `idle` without a message or a
-  kept-aside one, `reported` untouched (the `idle` after a `done`, or after a question before the
-  first turn). So a program that ends in mid-turn, also killed, leaves `idle`; Ctrl+Z leaves the
+  kept-aside one; `reported` keeps `done` and `error` (the `idle` after a `done`), and `blocked` or
+  `working` becomes null (after a question before the first turn). So a program that ends in mid-turn, also killed, leaves `idle`; Ctrl+Z leaves the
   status, and `fg` sets a stated `working` or `blocked` again.
 - Status message (`status.msg`, the sidebar's activity line): `session.setStatus {state, msg?,
   keepMsg?}` follows `nextStatusMsg` in `model.ts`. A given `msg` wins (`''` included). Without
@@ -280,7 +280,7 @@ session" and the skill's "Showing a page to the user". Clickable paths and links
   `hook_event_name`): a new prompt starts a new turn, so the message and the kept-aside one go
   (also after a turn stopped with Esc or a denied prompt, which send no Stop hook). Kept aside: the reset of a `blocked` session (by
   `markSeen` or an agent's write/press) moves its message into a private `keptMsg` map; every
-  `setStatus`, the shell's own end of the session's command line (`Model.dropKeptMsg`, from the
+  `setStatus`, `settleIdle`, the shell's own end of the session's command line (`Model.dropKeptMsg`, from the
   core's `lineEnded`: a `claude` killed without its `idle` hook leaves nothing to a later one, also
   when the later one's UserPromptSubmit hook could not read its JSON on stdin and so sent
   `keepMsg`; not
@@ -671,7 +671,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   decides: a session
   with no `claude attach` client of its routed job (the job of the latest applied report) under its
   root is reset (a client of another job does not keep it), an unreadable table keeps it. A check
-  skips a session routed again or with a command end while it awaited.
+  skips a session routed again or with a command end while it awaited. What the ended client
+  stated (`ProgramStatus`) ends with it, unless a client of another job runs there by then.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
   file's folder when `settings.yaml` is a symbolic link; 100 ms after the last
@@ -1106,7 +1107,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     sends `mindal:select {session, shown: true}` (waiting for a page that is loading, as `session
     select`). Each shown Notification stays referenced until its `click`, `close` or `failed`, or
     until its session's status changes or the session closes (Electron drops the click of a
-    collected Notification). The badge is `badgeCount`: the sessions blocked or done while
+    collected Notification). No second notification about the same status of a session comes within
+    1 s (`REPEAT_NOTICE_MS`) of the last one shown, as a program's output can change the status any
+    number of times a second (OSC 7501); the one shown stays the current one. The badge is `badgeCount`: the sessions blocked or done while
     `notifications.statuses` is not empty, else 0, set when it changes: `app.setBadgeCount(n)`
     on macOS and Linux (Linux: only where the desktop shows counts); on Windows the taskbar
     button's overlay icon: main sends `mindal:badge {count, text}` (`9+` above 9) to the page,

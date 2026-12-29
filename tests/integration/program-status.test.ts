@@ -189,6 +189,20 @@ describe.runIf(process.platform !== 'win32')('the status a program states (real 
     }
   });
 
+  it('session.wait with blocked returns for a trust question, and no more once it is answered', async () => {
+    const agent = await setup();
+    await agent.start();
+    const asked = agent.wait('blocked');
+    await agent.state('blocked');
+    expect(await asked.result).toEqual({ status: 'blocked' });
+    await agent.state('clear', 'idle');
+    const wait = agent.wait('blocked', 'done');
+    await agent.state('working');
+    expect(wait.settled()).toBe(false);
+    await agent.state('done');
+    expect(await wait.result).toEqual({ status: 'done' });
+  });
+
   it('session.wait with idle returns for a denial after the user opened the blocked session, or an agent pressed a key in it', async () => {
     for (const answer of ['markSeen', 'press'] as const) {
       const agent = await setup();

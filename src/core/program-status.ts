@@ -50,7 +50,7 @@ function isState(value: string | undefined): value is StatusState {
   return (STATES as readonly (string | undefined)[]).includes(value);
 }
 
-/** What an input changes: the status to set, `settle` (`idle` without telling `session wait`), or nothing. */
+/** What an input changes: the status to set, `settle` (`idle` without telling `session wait`: `Model.settleIdle`), or nothing. */
 export type Effect = { set: StatusState } | { settle: true } | null;
 
 /**

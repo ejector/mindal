@@ -116,7 +116,7 @@ test('the session shown in the focused window raises no notification, also after
   await expect(sessionRow(window, 'agent')).toBeVisible();
   await sessionRow(window, 'shell').click();
   expect(await selectedSession(window)).toBe(shell);
-  await settingsSet(dataDir, 'notifications.statuses', 'blocked');
+  await settingsSet(dataDir, 'notifications.statuses', 'blocked,done');
   await app.evaluate(({ app: electronApp, BrowserWindow }) => {
     if (process.platform === 'darwin') electronApp.focus({ steal: true });
     BrowserWindow.getAllWindows()[0]!.focus();
@@ -124,17 +124,18 @@ test('the session shown in the focused window raises no notification, also after
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFocused())).toBe(true);
 
   // The page reports what it shows: the selected session's status raises nothing, another
-  // session's (set after it, so main has handled both) raises one notification.
-  const check = async (round: number): Promise<void> => {
+  // session's (set after it, so main has handled both) raises one notification. Another status
+  // each round: the same one again within a second raises none.
+  const check = async (round: number, state: 'blocked' | 'done'): Promise<void> => {
     await statusSet(dataDir, shell, 'working');
     await statusSet(dataDir, agent.id, 'working');
-    await statusSet(dataDir, shell, 'blocked');
-    await statusSet(dataDir, agent.id, 'blocked');
+    await statusSet(dataDir, shell, state);
+    await statusSet(dataDir, agent.id, state);
     await expect.poll(async () => (await notifications(app)).map((n) => n.session)).toEqual(Array<string>(round).fill(agent.id));
   };
-  await check(1);
+  await check(1, 'blocked');
   // A reloaded page reports again (its report may reach main before `did-finish-load`).
   await window.reload();
   await expect.poll(() => selectedSession(window)).toBe(shell);
-  await check(2);
+  await check(2, 'done');
 });

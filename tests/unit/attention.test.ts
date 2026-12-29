@@ -5,6 +5,7 @@ import { defaultSettings } from '../../src/core/settings-table';
 import type { AppSettings, EventMessage, Session, StatusState } from '../../src/core/types';
 import {
   AttentionWatch,
+  REPEAT_NOTICE_MS,
   badgeCount,
   badgeDescription,
   badgeText,
@@ -104,6 +105,7 @@ describe('AttentionWatch', () => {
   function watch(initial: Session[], options: { statuses?: AppSettings['notifications']['statuses']; look?: LookState } = {}) {
     let current = settings(options.statuses ?? ['blocked']);
     let look = options.look ?? away;
+    let time = 0;
     const shown: Array<{ notice: Notice; release: () => void }> = [];
     const badges: number[] = [];
     const attention = new AttentionWatch<Notice>({
@@ -116,6 +118,7 @@ describe('AttentionWatch', () => {
         return n;
       },
       setBadge: (count) => badges.push(count),
+      now: () => time,
     });
     const status = (id: string, state: StatusState): void => attention.onEvent({ event: 'session.status', data: session(id, state) });
     return {
@@ -128,18 +131,58 @@ describe('AttentionWatch', () => {
         attention.onEvent({ event: 'settings.changed', data: { values: next, errors: [], terminalTheme: {} } } as unknown as EventMessage);
       },
       setLook: (next: LookState) => (look = next),
+      pass: (ms: number) => (time += ms),
     };
   }
 
   it('notifies once per change into a listed status', () => {
-    const { shown, status } = watch([session('s_1', 'working'), session('s_2')]);
+    const { shown, status, pass } = watch([session('s_1', 'working'), session('s_2')]);
     status('s_1', 'blocked');
     status('s_1', 'blocked');
     status('s_2', 'done');
     expect(shown.map((s) => s.notice)).toEqual([{ session: 's_1', title: 'main / s_1', body: 'Waiting for you', silent: true }]);
     status('s_1', 'working');
+    pass(REPEAT_NOTICE_MS);
     status('s_1', 'blocked');
     expect(shown).toHaveLength(2);
+  });
+
+  it('notifies the same status of a session once a second, another status or session at once', () => {
+    const { attention, shown, badges, status, pass } = watch([session('s_1'), session('s_2')], { statuses: ['blocked', 'done'] });
+    const seen = (): string[] => shown.map((s) => `${s.notice.session} ${s.notice.body}`);
+    for (let i = 0; i < 100; i++) {
+      status('s_1', 'blocked');
+      status('s_1', 'working');
+    }
+    expect(seen()).toEqual(['s_1 Waiting for you']);
+    expect(badges).toHaveLength(200); // the badge follows every change
+    status('s_1', 'done');
+    status('s_2', 'blocked');
+    expect(seen()).toEqual(['s_1 Waiting for you', 's_1 Done', 's_2 Waiting for you']);
+    // The second counts from the last one shown, not from the last change.
+    pass(REPEAT_NOTICE_MS - 1);
+    status('s_1', 'blocked');
+    expect(shown).toHaveLength(3);
+    status('s_1', 'working');
+    pass(1);
+    status('s_1', 'blocked');
+    expect(shown).toHaveLength(4);
+    // A closed session is forgotten.
+    attention.onEvent({ event: 'session.closed', data: session('s_1', 'blocked') });
+    status('s_1', 'blocked');
+    expect(shown).toHaveLength(5);
+  });
+
+  it('keeps the notification shown a moment ago when its status comes back', () => {
+    const { attention, shown, status } = watch([session('s_1')]);
+    status('s_1', 'blocked');
+    status('s_1', 'working');
+    expect(attention.keptCount()).toBe(0);
+    status('s_1', 'blocked');
+    expect(shown).toHaveLength(1);
+    expect(attention.keptCount()).toBe(1);
+    shown[0]!.release();
+    expect(attention.keptCount()).toBe(0);
   });
 
   it('does not notify a session the user looks at', () => {
@@ -153,7 +196,7 @@ describe('AttentionWatch', () => {
   });
 
   it('keeps a notification referenced until it is released or its session moves on', () => {
-    const { attention, shown, status } = watch([session('s_1', 'working'), session('s_2', 'working')]);
+    const { attention, shown, status, pass } = watch([session('s_1', 'working'), session('s_2', 'working')]);
     status('s_1', 'blocked');
     status('s_2', 'blocked');
     expect(attention.keptCount()).toBe(2);
@@ -164,6 +207,7 @@ describe('AttentionWatch', () => {
     status('s_2', 'idle'); // outdated
     expect(attention.keptCount()).toBe(0);
     status('s_1', 'working');
+    pass(REPEAT_NOTICE_MS);
     status('s_1', 'blocked');
     expect(attention.keptCount()).toBe(1);
     attention.onEvent({ event: 'session.closed', data: session('s_1', 'blocked') });

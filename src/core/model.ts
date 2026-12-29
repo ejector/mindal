@@ -408,8 +408,8 @@ export class Model {
   private readonly reported = new Map<SessionId, StatusState | null>();
   /**
    * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
-   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
-   * command line (`dropKeptMsg`) and its close drop it. Never on the wire.
+   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, `settleIdle`, the end of the
+   * session's command line (`dropKeptMsg`) and its close drop it. Never on the wire.
    */
   private readonly keptMsg = new Map<SessionId, string>();
   /**
@@ -1486,12 +1486,15 @@ export class Model {
   }
 
   /**
-   * `idle` without a message or a kept-aside one, and without telling `session wait`: `reported`
-   * stays (the program states `idle` after a `done`, or asked something before its first turn).
+   * `idle` without a message or a kept-aside one, and without telling `session wait`: a reported
+   * `done` or `error` stays (the program states `idle` after it), a `blocked` or `working` that is
+   * over goes (the program asked something before its first turn).
    */
   settleIdle(id: SessionId): void {
     const s = this.sessionById(id);
     this.keptMsg.delete(id);
+    const reported = this.getReported(id);
+    if (reported === 'blocked' || reported === 'working') this.reported.set(id, null);
     if (s.status.state === 'idle' && s.status.msg === null) return;
     s.status = { state: 'idle', msg: null, at: this.now() };
     this.emitEvent('session.status', s);

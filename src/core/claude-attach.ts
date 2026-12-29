@@ -169,6 +169,11 @@ export function attachedSessions(
   return sessionsWithAttach(table, sessionRoots, (ref) => refMatches(ref, claudeSession, jobId));
 }
 
+/** The Mindal sessions with a `claude attach` client of any Claude session. */
+export function attachingSessions(table: readonly ProcessEntry[], sessionRoots: ReadonlyMap<SessionId, number>): SessionId[] {
+  return sessionsWithAttach(table, sessionRoots, () => true);
+}
+
 function sessionsWithAttach(
   table: readonly ProcessEntry[],
   sessionRoots: ReadonlyMap<SessionId, number>,

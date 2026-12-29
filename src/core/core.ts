@@ -27,7 +27,7 @@ import { localTimeParts } from './local-time';
 import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
 import { backgroundClaudeJobs, claudeProcessCheck, claudeProjectDir, listClaudeSessions, type BackgroundClaudeJob } from './claude-sessions';
 import { ClaudeSearch } from './claude-search';
-import { attachedSessions } from './claude-attach';
+import { attachedSessions, attachingSessions } from './claude-attach';
 import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } from './process-table';
 import type { ClaudeSearchUpdate, ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
@@ -1161,7 +1161,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // sent an OSC 133 C (it may be another program than the attach client), a fresh process table
   // decides: a session with no `claude attach` client of its routed job under its root is reset
   // (an attach client of another job does not keep it); an unreadable table keeps it. A check
-  // skips a session that was routed again or saw a command end while it awaited.
+  // skips a session that was routed again or saw a command end while it awaited. What the ended
+  // client stated ends too, unless a client of another job runs there: its `clear` at the start
+  // dropped that, and what is stated since is its own.
   let routedCheckPending = false;
   const checkRouted = async (): Promise<void> => {
     const fresh = freshTable(processTable);
@@ -1174,12 +1176,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         // attach client ended): the fresh table must still name an attach client under the session.
         const unmarked = activity === true && hosted !== undefined && !hosted.marksCommands;
         let active = activity;
+        let replaced = false;
         if (activity === null || unmarked) {
           const table = await fresh();
           active = table === null || attachedSessions(table, host.rootPids(), entry.job.claudeSession, entry.job.jobId).includes(id);
+          replaced = table !== null && attachingSessions(table, host.rootPids()).includes(id);
         }
         if (!active && routed.get(id) === entry && (commandEnds.get(id) ?? 0) === ends) {
           processTable.clear();
+          if (!replaced) applyEffect(id, programs.get(id)?.lineEnded('ended'));
           endRouted(id);
         }
       }),

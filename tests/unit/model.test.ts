@@ -516,22 +516,24 @@ describe('statuses', () => {
     expect(model.getSession(id)!.status).toMatchObject({ state: 'blocked', msg: 'm' });
   });
 
-  it('settleIdle gives idle without a message or a kept one and leaves reported alone', () => {
+  it('settleIdle gives idle without a message or a kept one; reported keeps done and error only', () => {
     const { model, events, id } = withSession();
-    for (const state of ['done', 'blocked'] as const) {
+    for (const state of ['done', 'error', 'blocked', 'working'] as const) {
       model.setStatus({ session: id, state, msg: 'm' });
       events.length = 0;
       model.settleIdle(id);
       model.settleIdle(id);
       expect(model.getSession(id)!.status).toMatchObject({ state: 'idle', msg: null });
-      expect(model.getReported(id)).toBe(state);
+      expect(model.getReported(id)).toBe(state === 'done' || state === 'error' ? state : null);
       expect(events.map((e) => e.event)).toEqual(['session.status']);
     }
+    // Also when the user opened the blocked session: it is idle already.
     model.setStatus({ session: id, state: 'blocked', msg: 'm' });
     model.markSeen({ session: id });
     events.length = 0;
     model.settleIdle(id);
     expect(events).toEqual([]);
+    expect(model.getReported(id)).toBeNull();
     expect(model.setStatus({ session: id, state: 'working', keepMsg: true }).status.msg).toBeNull();
   });
 
