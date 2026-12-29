@@ -16,7 +16,7 @@ import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ClosedEntry, type ClosedSession, type FilePosition, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { ProgramStatus, type Effect, type ProgramEnds, type ProgramReport } from './program-status';
-import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
+import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type StatusState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, isWslShell, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
@@ -284,6 +284,13 @@ function optionalText(params: Params, key: string): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value !== 'string') throw new MindalError('invalid_params', `${key} must be a string`);
   return value;
+}
+
+/** An internal boolean parameter; false when it is not given. */
+function flag(params: Params, key: string): boolean {
+  const value = params?.[key];
+  if (value !== undefined && typeof value !== 'boolean') throw new MindalError('invalid_params', `${key} must be a boolean`);
+  return value === true;
 }
 
 function requiredText(params: Params, key: string): string {
@@ -1151,7 +1158,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
 
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext, reopen, findShell, openViewer, () => stopping, options.onSelect);
+  const dispatch = createDispatch(model, host, routeContext, programs, reopen, findShell, openViewer, () => stopping, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -1694,6 +1701,7 @@ function createDispatch(
   model: Model,
   host: SessionHost,
   route: RouteContext,
+  programs: ReadonlyMap<SessionId, ProgramStatus>,
   reopen: (params: Params) => Promise<Session>,
   findShell: (value: string) => Promise<ShellSpec | null>,
   openViewer: (params: Params) => Promise<Session>,
@@ -1713,7 +1721,8 @@ function createDispatch(
    * Applies a setStatus/setBar. A routed background report (internal params `background` and
    * `jobId`) applies only to a session `session.route` named for that job since its last command
    * end (else: the session, unchanged; its `claude attach` of the job ended after `session.route`),
-   * and marks it routed with the job, so its command end (or the job's attach client gone) resets it.
+   * and marks it routed with the job, so its command end (or the job's attach client gone) resets it;
+   * also when `setStatus` found that the hook does not apply.
    */
   const applyReport = (params: Params, apply: () => Session): Session => {
     if (params?.background !== true) return apply();
@@ -1735,6 +1744,22 @@ function createDispatch(
   const currentRun = (params: Params, apply: () => unknown): unknown => {
     const runId = optionalText(params, 'runId');
     return runId !== undefined && runId !== route.runId ? { skipped: true } : apply();
+  };
+
+  /**
+   * A setStatus. A hook's (internal params `hook` and, for a Stop hook that names only background
+   * shells, `shellsLeft`) yields to what the session's program stated (`ProgramStatus.hook`): one
+   * that does not apply gives the session, unchanged.
+   */
+  const setStatus = (params: Params): Session => {
+    const hook = flag(params, 'hook');
+    const shellsLeft = flag(params, 'shellsLeft');
+    if (hook) {
+      const session = model.resolveSession(params);
+      // An unknown state applies here: the Model refuses it.
+      if (programs.get(session.id)?.hook(params?.state as StatusState, shellsLeft) === false) return session;
+    }
+    return model.setStatus(params);
   };
 
   const handlers: Record<string, (params: Params) => unknown> = {
@@ -1776,7 +1801,7 @@ function createDispatch(
       onSelect(session.id);
       return session;
     },
-    'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => model.setStatus(p))),
+    'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => setStatus(p))),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
     // A routed report's Claude session belongs to the background job, not to the attach session,

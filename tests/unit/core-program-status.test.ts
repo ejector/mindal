@@ -262,3 +262,61 @@ describe('the status a program states', () => {
     expect([again.statuses, again.reported]).toEqual([[], null]);
   });
 });
+
+describe("a hook's report", () => {
+  const hook = (t: Terminal, state: string, extra: Record<string, unknown> = {}) =>
+    t.core.dispatch('session.setStatus', { session: t.id, state, hook: true, keepMsg: true, ...extra }) as Promise<Session>;
+
+  it('applies while the session states nothing', async () => {
+    const t = await setup();
+    for (const state of ['working', 'blocked', 'done', 'error', 'idle']) expect((await hook(t, state)).status.state).toBe(state);
+    // Another program's reports leave the hooks alone.
+    await t.state('working', 'make');
+    expect((await hook(t, 'done', { shellsLeft: true })).status.state).toBe('done');
+  });
+
+  it('that contradicts the stated status gives the session unchanged, without an event', async () => {
+    const t = await setup();
+    await t.state('working');
+    await t.core.dispatch('session.setStatus', { session: t.id, state: 'working', msg: 'editing' });
+    const before = t.statuses.length;
+    for (const state of ['blocked', 'done', 'idle']) {
+      expect(await hook(t, state)).toEqual(t.core.model.getSession(t.id));
+    }
+    expect(t.core.model.getSession(t.id)!.status).toMatchObject({ state: 'working', msg: 'editing' });
+    expect([t.statuses.length, t.reported]).toEqual([before, 'working']);
+    expect((await hook(t, 'error')).status).toMatchObject({ state: 'error', msg: 'editing' });
+  });
+
+  it('is told from an own report, which always applies and changes nothing of what is stated', async () => {
+    const t = await setup();
+    await t.state('working');
+    await t.core.dispatch('session.setStatus', { session: t.id, state: 'done' });
+    expect(t.status).toBe('done');
+    // The turn is still open.
+    await t.state('idle');
+    expect([t.status, t.reported]).toEqual(['idle', 'idle']);
+  });
+
+  it('with shellsLeft makes the turn done at the next stated working', async () => {
+    const t = await setup();
+    await t.state('working');
+    expect((await hook(t, 'done', { shellsLeft: true })).status.state).toBe('working');
+    await t.state('working');
+    expect([t.status, t.reported]).toEqual(['done', 'done']);
+    // A new prompt while the shell runs.
+    await t.state('working');
+    expect(t.status).toBe('done');
+    expect((await hook(t, 'working', { keepMsg: undefined })).status).toMatchObject({ state: 'working', msg: null });
+  });
+
+  it('refuses a hook or shellsLeft that is not a boolean, and an unknown state', async () => {
+    const t = await setup();
+    await t.state('working');
+    for (const extra of [{ hook: 'yes' }, { hook: null }, { shellsLeft: 1 }, { hook: false, shellsLeft: 'x' }]) {
+      await expect(hook(t, 'working', extra)).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    await expect(hook(t, 'busy')).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(hook(t, 'done', { session: 's_gone' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});

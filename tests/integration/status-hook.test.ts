@@ -61,7 +61,7 @@ describe('status set --hook outside the background supervisor (a Codex or Claude
   it('reports to the session named, with the run id, when the JSON has a transcript path', async () => {
     for (const state of ['working', 'blocked', 'done']) {
       const { calls } = await runHook(state, JSON.stringify({ session_id: 'thread-1', transcript_path: '/t/rollout.jsonl' }));
-      expect(calls).toEqual([['session.setStatus', { session: 's_named', state, keepMsg: true, runId: 'run-1' }]]);
+      expect(calls).toEqual([['session.setStatus', { session: 's_named', state, keepMsg: true, hook: true, runId: 'run-1' }]]);
     }
     const idle = await runHook('idle', JSON.stringify({ session_id: 'thread-1', transcript_path: '/t/rollout.jsonl', reason: 'other' }));
     expect(idle.calls.map(([method]) => method)).toEqual(['session.setStatus', 'session.setBar']);
@@ -69,6 +69,6 @@ describe('status set --hook outside the background supervisor (a Codex or Claude
 
   it('reports as before when stdin holds no JSON (a terminal, or nothing came in time)', async () => {
     const { calls } = await runHook('blocked', '');
-    expect(calls).toEqual([['session.setStatus', { session: 's_named', state: 'blocked', keepMsg: true, runId: 'run-1' }]]);
+    expect(calls).toEqual([['session.setStatus', { session: 's_named', state: 'blocked', keepMsg: true, hook: true, runId: 'run-1' }]]);
   });
 });

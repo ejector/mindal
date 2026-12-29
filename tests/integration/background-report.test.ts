@@ -27,10 +27,14 @@ let counter = 0;
 beforeAll(async () => {
   if (!posix) return;
   mkdirSync(join(root, 'fake'));
-  // Runs until a line arrives on its stdin; `ps` shows `<node> <root>/fake/claude attach <ref>`.
+  // Runs until a line arrives on its stdin (`state=…` is stated instead, OSC 7501); `ps` shows
+  // `<node> <root>/fake/claude attach <ref>`.
   writeFileSync(
     fakeClaude,
-    `#!${process.execPath}\nprocess.stdout.write('FAKE-ATTACH ' + process.argv.slice(2).join(' ') + '\\n');\nprocess.stdin.on('data', () => process.exit(0));\n`,
+    `#!${process.execPath}\nprocess.stdout.write('FAKE-ATTACH ' + process.argv.slice(2).join(' ') + '\\n');\nprocess.stdin.on('data', (line) => {
+  if (!String(line).startsWith('state=')) process.exit(0);
+  process.stdout.write('\\x1b]7501;' + String(line).trim() + ':app=claude-code\\x07STATED ' + String(line));
+});\n`,
   );
   chmodSync(fakeClaude, 0o755);
   core = await startRunCore(root);
@@ -243,6 +247,34 @@ describe.runIf(posix)('reports of a background Claude session (AC3, AC4, AC9)', 
     expect(await bar(attached)).toEqual([]);
     expect(await status(named)).toBe('idle');
     expect(await bar(named)).toEqual([]);
+    await detach(attached);
+  }, 60_000);
+
+  it('change nothing that contradicts what the attach client states', async () => {
+    const attached = await newSession('stating');
+    await attach(attached, JOB);
+    const env = backgroundEnv(attached);
+    const states = async (state: string): Promise<void> => {
+      expect((await core.cli(['session', 'write', attached, `state=${state}\n`])).code).toBe(0);
+      await waitForRead(attached, `STATED state=${state}`);
+    };
+    // Nothing is stated yet: the hook applies once the attach client is found.
+    await vi.waitFor(
+      async () => {
+        expect(await hook(env, 'blocked', { session_id: UUID })).toEqual(SILENT);
+        expect(await status(attached)).toBe('blocked');
+      },
+      { timeout: 10_000, interval: 200 },
+    );
+    await states('working');
+    expect(await status(attached)).toBe('working');
+    for (const state of ['blocked', 'done', 'idle'] as const) {
+      expect(await hook(env, state, { session_id: UUID, reason: 'clear' })).toEqual(SILENT);
+      expect(await status(attached), state).toBe('working');
+    }
+    await states('idle');
+    expect(await hook(env, 'working', { session_id: UUID })).toEqual(SILENT);
+    expect(await status(attached)).toBe('idle');
     await detach(attached);
   }, 60_000);
 

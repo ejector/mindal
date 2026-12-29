@@ -10,6 +10,7 @@ import { hookCommand, type HookState } from '../../src/cli/setup-claude';
 import { writeCliShim } from '../../src/core/cli-shim';
 import type { Session } from '../../src/core/protocol';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
+import { StatingAgent } from '../stating-agent';
 import { claudeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -160,6 +161,97 @@ describe.runIf(posix)('Claude Code hook commands', () => {
     expect(await runHook(core.shim, 'working', env, hookJson('PostToolUse'))).toEqual({ code: 0, stdout: '', stderr: '' });
     expect(await sessionMsg(id)).toBeNull();
     expect((await core.cli(['session', 'close', id])).code).toBe(0);
+  });
+
+  describe('while Claude Code states its status itself', () => {
+    const SILENT = { code: 0, stdout: '', stderr: '' };
+    const task = (type: string) => ({ id: `${type}-1`, type, status: 'running', description: 'In the background' });
+
+    /** A session whose claude states what the test says, and its hooks. */
+    async function statingClaude() {
+      const agent = await StatingAgent.start(core, root, 'claude-code');
+      const env = { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: agent.id };
+      const hook = async (event: string, state: HookState, extra: Record<string, unknown> = {}): Promise<string> => {
+        const input = JSON.stringify({ session_id: '9cb27d19-0cfd-4a2b-8c3d-1234567890ab', hook_event_name: event, ...extra });
+        expect(await runHook(core.shim, state, env, input), event).toEqual(SILENT);
+        return sessionStatus(agent.id);
+      };
+      return { agent, id: agent.id, hook, stop: (...types: string[]) => hook('Stop', 'done', { background_tasks: types.map(task) }) };
+    }
+
+    it('one that contradicts it changes nothing, one that agrees applies', async () => {
+      const { agent, id, hook, stop } = await statingClaude();
+      await agent.state('idle', 'working');
+      // Started in the turn: returns on the stated `done` alone.
+      const wait = core.cli(['session', 'wait', id, '--status', 'done,blocked', '--timeout', '60']);
+      expect(await hook('Notification', 'blocked')).toBe('working');
+      // Another Stop hook made the turn go on.
+      expect(await stop()).toBe('working');
+      expect(await hook('SessionEnd', 'idle', { reason: 'clear' })).toBe('working');
+      await agent.state('done');
+      expect(await wait).toMatchObject({ code: 0, stdout: 'done\n' });
+      expect(await hook('PostToolUse', 'working')).toBe('done');
+      expect(await hook('Notification', 'blocked')).toBe('done');
+
+      await agent.state('working', 'blocked');
+      expect(await hook('PostToolUse', 'working')).toBe('blocked');
+      expect(await stop()).toBe('blocked');
+      await agent.state('idle');
+      // The hooks of the denied prompt and of its tool arrive late.
+      expect(await hook('PermissionRequest', 'blocked')).toBe('idle');
+      expect(await hook('PostToolUse', 'working')).toBe('idle');
+
+      // The agent's own report always applies; an agreeing hook takes it back.
+      await agent.state('working');
+      expect((await core.cli(['status', 'set', id, 'error', '--msg', 'build failed'])).code).toBe(0);
+      expect(await sessionStatus(id)).toBe('error');
+      expect(await hook('PostToolUse', 'working')).toBe('working');
+      expect(await sessionMsg(id)).toBe('build failed');
+      // Nothing is stated any more: the hooks alone tell the status.
+      await agent.state('clear');
+      expect(await stop()).toBe('done');
+      expect((await core.cli(['session', 'close', id])).code).toBe(0);
+    }, 60_000);
+
+    it('a turn that leaves only background shells is done once Claude states its status again', async () => {
+      const { agent, id, hook, stop } = await statingClaude();
+      await agent.state('working', 'working:id=shell-1');
+      expect(await stop('shell')).toBe('working');
+      // Another Stop hook made the turn go on: a tool ran.
+      expect(await hook('PostToolUse', 'working')).toBe('working');
+      await agent.state('working');
+      expect(await sessionStatus(id)).toBe('working');
+      // A subagent is left too: Claude goes on when it ends.
+      expect(await stop('shell', 'subagent')).toBe('working');
+      await agent.state('working');
+      expect(await sessionStatus(id)).toBe('working');
+
+      expect((await core.cli(['status', 'set', id, 'working', '--msg', 'starting the server'])).code).toBe(0);
+      expect(await stop('shell')).toBe('working');
+      await agent.state('working');
+      expect(await sessionStatus(id)).toBe('done');
+      expect(await sessionMsg(id)).toBeNull();
+
+      // The next prompt while the shell runs: only its hook tells of the new turn.
+      await agent.state('working');
+      expect(await sessionStatus(id)).toBe('done');
+      expect(await hook('UserPromptSubmit', 'working')).toBe('working');
+      await agent.state('idle');
+      expect(await sessionStatus(id)).toBe('idle');
+      expect((await core.cli(['session', 'close', id])).code).toBe(0);
+    }, 60_000);
+
+    it("a new prompt's hook clears the old turn's message also after the stated working", async () => {
+      const { agent, id, hook } = await statingClaude();
+      await agent.state('working');
+      expect((await core.cli(['status', 'set', id, 'working', '--msg', 'running the tests'])).code).toBe(0);
+      expect(await hook('PostToolUse', 'working')).toBe('working');
+      expect(await sessionMsg(id)).toBe('running the tests');
+      // A queued prompt goes on with the turn: Claude states nothing.
+      expect(await hook('UserPromptSubmit', 'working')).toBe('working');
+      expect(await sessionMsg(id)).toBeNull();
+      expect((await core.cli(['session', 'close', id])).code).toBe(0);
+    }, 60_000);
   });
 
   it("ignore a claude started by another claude in the session", async () => {

@@ -345,6 +345,8 @@ tests/
                         (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
+  stating-agent.ts      a bash script that states its status (OSC 7501) as Claude Code and Codex do,
+                        and `StatingAgent`: that script in a run-core session
 ```
 
 The plan says which task implements each module; `ARCHITECTURE.md` marks what is implemented.

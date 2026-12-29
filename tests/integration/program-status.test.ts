@@ -2,7 +2,7 @@
 // bash with the shell integration: a killed, a stopped and a resumed program, and `session.wait`.
 // The program is a bash script that states what the test writes into its FIFO.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { waitForSession } from '../../src/core/api-server';
 import { startCore, type Core } from '../../src/core/core';
 import type { StatusState } from '../../src/core/protocol';
+import { writeStatingScript } from '../stating-agent';
 import { sanitizedEnv } from '../test-env';
 
 const TIMEOUT = { timeout: 10_000, interval: 25 };
@@ -23,20 +24,7 @@ beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), 'mindal-stated-'));
   mkdirSync(join(root, 'home'));
   script = join(root, 'agent.sh');
-  // `said <n>` follows each report, so a test sees when it has been read.
-  writeFileSync(
-    script,
-    [
-      'exec 3<>"$1"',
-      'echo "agent $$"',
-      'n=0',
-      'while IFS= read -r state <&3; do',
-      '  n=$((n+1))',
-      `  printf '\\033]7501;state=%s:app=claude-code\\033\\\\said %s\\n' "$state" "$n"`,
-      'done',
-      '',
-    ].join('\n'),
-  );
+  writeStatingScript(script);
 });
 afterEach(async () => {
   for (const core of cores.splice(0)) await core.shutdown();

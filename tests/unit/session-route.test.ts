@@ -394,6 +394,27 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(core.model.getReported(first.id)).toBe('done');
   });
 
+  it('goes back to idle with an empty bar also when its only report contradicted what the client states', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = 'claude';
+    // A `done` that is over already sets nothing, and the status stays another agent's.
+    firstPty.print('\x1b]133;C\x07\x1b]7501;state=done:app=claude-code\x07');
+    await core.host.get(first.id)!.flush();
+    await core.dispatch('session.setStatus', { session: first.id, state: 'error' });
+    await core.dispatch('session.setBar', { session: first.id, items: [{ type: 'text', text: 'x' }] });
+    await route(core, { background: true, jobId: JOB });
+    const late = { session: first.id, state: 'working', hook: true, background: true, jobId: JOB };
+    expect(await core.dispatch('session.setStatus', late)).toMatchObject({ id: first.id, status: { state: 'error' } });
+    firstPty.foregroundName = null;
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await core.host.get(first.id)!.flush();
+    expect(core.model.getSession(first.id)).toMatchObject({ status: { state: 'idle' }, bar: [] });
+  });
+
   it('goes back to idle when the attach client ends in a shell without OSC 133 marks', async () => {
     const { core, table, first, firstPty } = await setup(20);
     table.rows = [

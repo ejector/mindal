@@ -124,9 +124,9 @@ Claude asks `OSC 7501 ; ?` → main's headless terminal answers → Claude write
 - [x] ARCHITECTURE.md (Statuses, the terminal queries, the component table), AGENTS.md (the source layout line of the new file, the link to this plan)
 
 ### Task 3: Hooks yield to the stated status (user-facing)
-- [ ] The CLI sends `hook` and `shellsLeft`; the core's rule; params checked (`invalid_params` for a non-boolean)
-- [ ] Unit tests of the rule's table; integration tests through the real shim (`claude-hooks.test.ts`, `codex-hooks.test.ts`): each contradicted hook, the background shells with and without another Stop hook that goes on, a new prompt's message reset, background-routed reports
-- [ ] ARCHITECTURE.md (CLI table's `status set`, hooks), `status set --help`
+- [x] The CLI sends `hook` and `shellsLeft`; the core's rule; params checked (`invalid_params` for a non-boolean)
+- [x] Unit tests of the rule's table; integration tests through the real shim (`claude-hooks.test.ts`, `codex-hooks.test.ts`): each contradicted hook, the background shells with and without another Stop hook that goes on, a new prompt's message reset, background-routed reports
+- [x] ARCHITECTURE.md (CLI table's `status set`, hooks), `status set --help`
 
 ### Task 4: E2E, the real claude, docs (user-facing)
 - [ ] `tests/e2e/program-status.spec.ts`: a script in an unselected session states a turn (Esc: `working` → `idle`, no line, no notification; approval: `blocked` → `working`, one notification; `done`: one notification), contradicting hooks run through the app's shim meanwhile; on Windows with PowerShell where it can run
