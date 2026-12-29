@@ -75,6 +75,7 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
           'font-family': 'Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace',
           'font-size': 13,
           theme: 'dark',
+          shell: 'default',
         },
       },
       errors: [],

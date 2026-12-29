@@ -573,11 +573,13 @@ export class WindowBridge {
 
   /**
    * Empties an idle shell's input line: Ctrl+E, Ctrl+U (bash, zsh, fish, PowerShell off Windows),
-   * Esc (PowerShell on Windows: its edit mode), nothing for an unknown shell. Esc goes alone and the
-   * text follows after a pause, so ConPTY cannot read Esc and the next letter as Alt+letter.
+   * Esc (PowerShell on Windows: its edit mode), nothing for a shell without Mindal's integration
+   * (an unknown shell, a known one with other arguments). Esc goes alone and the text follows after
+   * a pause, so ConPTY cannot read Esc and the next letter as Alt+letter.
    */
   private async clearLine(session: SessionId): Promise<void> {
-    const kind = this.core.host.get(session)?.shellKind ?? null;
+    const hosted = this.core.host.get(session);
+    const kind = hosted?.integrated ? hosted.shellKind : null;
     const windowsPwsh = kind === 'pwsh' && this.core.host.platform === 'win32';
     const keys = windowsPwsh ? ['esc'] : kind === null ? [] : ['ctrl+e', 'ctrl+u'];
     for (const key of keys) await this.core.host.get(session)?.press(key);

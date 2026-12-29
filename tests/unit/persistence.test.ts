@@ -170,6 +170,11 @@ describe('Persistence state', () => {
       { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: '', cwd: '/w' } }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], restoreLine: { line: 'claude', cwd: 'w' } }, good.sessions[1]] },
       { ...good, sessions: [{ ...good.sessions[0], claudeSession: 'nope' }, good.sessions[1]] },
+      // The session's own shell: a non-empty string or null.
+      { ...good, sessions: [{ ...good.sessions[0], shell: '' }, good.sessions[1]] },
+      { ...good, sessions: [{ ...good.sessions[0], shell: ['/bin/zsh'] }, good.sessions[1]] },
+      // Only a shell session has its own shell.
+      { ...good, sessions: [good.sessions[0], { ...good.sessions[1], shell: 'cmd' }] },
     ];
     for (const variant of variants) {
       writeFileSync(persistence.statePath, JSON.stringify(variant));
@@ -210,10 +215,10 @@ describe('Persistence session tree', () => {
     };
     const state = parseSavedState(file);
     expect(state.workspaces[0]!.sessions).toEqual(['s_bbbb', 's_aaaa', 's_cccc']);
-    expect(state.sessions.map((s) => [s.id, s.parent, s.folded, s.owner])).toEqual([
-      ['s_bbbb', null, false, 'user'],
-      ['s_aaaa', null, false, 's_bbbb'],
-      ['s_cccc', null, false, 'user'],
+    expect(state.sessions.map((s) => [s.id, s.parent, s.folded, s.owner, s.shell])).toEqual([
+      ['s_bbbb', null, false, 'user', null],
+      ['s_aaaa', null, false, 's_bbbb', null],
+      ['s_cccc', null, false, 'user', null],
     ]);
     const model = new Model({ defaultCwd: '/w' });
     model.load(state);
@@ -250,19 +255,19 @@ describe('Persistence session tree', () => {
     ]);
   });
 
-  it('saves parent and folded and reads them back', () => {
+  it('saves parent, folded and the own shell and reads them back', () => {
     const model = new Model({ defaultCwd: '/home/u', now: () => 1 });
     const ws = model.createWorkspace({ name: 'w', cwd: '/w' });
     const a = model.createSession({ workspace: ws.id });
-    model.createSession({ workspace: ws.id, parent: a.id });
+    model.createSession({ workspace: ws.id, parent: a.id, shell: '/bin/bash --noprofile' });
     model.foldSession({ session: a.id, folded: true });
     const state = model.exportState();
     const { persistence } = makePersistence(() => state);
     persistence.saveNow();
     const raw = JSON.parse(readFileSync(persistence.statePath, 'utf8'));
-    expect(raw.sessions.map((s: { parent: unknown; folded: unknown }) => [s.parent, s.folded])).toEqual([
-      [null, true],
-      [a.id, false],
+    expect(raw.sessions.map((s: { parent: unknown; folded: unknown; shell: unknown }) => [s.parent, s.folded, s.shell])).toEqual([
+      [null, true, null],
+      [a.id, false, '/bin/bash --noprofile'],
     ]);
     expect(persistence.load()).toEqual({ kind: 'loaded', state });
   });
@@ -425,6 +430,7 @@ describe('Persistence closed sessions', () => {
       { ...window, sessions: [top, { ...inner, parent: b }] },
       { ...window, sessions: [{ ...top, parent: inner.id }, inner] },
       { ...window, sessions: [top, { ...inner, workspace: 'ws_zzzz' }] },
+      { ...agent, sessions: [{ ...agent!.sessions[0], shell: '' }] },
     ];
     const raw = { version: 1, ...state, closed: [window, ...bad] };
     const parsed = parseSavedState(raw);
@@ -432,6 +438,20 @@ describe('Persistence closed sessions', () => {
     expect(parsed.workspaces.map((w) => w.id)).toEqual([ws]);
     // Not an array: an empty list.
     expect(parseSavedState({ version: 1, ...state, closed: { x: 1 } })).not.toHaveProperty('closed');
+  });
+
+  it('reads a closed session without a shell as following the setting, and trims an own shell', () => {
+    const { state, b } = closedState();
+    const [agent, window] = state.closed!;
+    const { shell: _shell, ...withoutShell } = agent!.sessions[0]!;
+    const own = { ...window!.sessions[0]!, shell: ' cmd ' };
+    const parsed = parseSavedState({
+      version: 1,
+      ...state,
+      closed: [{ ...agent, sessions: [withoutShell] }, { ...window, sessions: [own, window!.sessions[1]] }],
+    });
+    expect(parsed.closed!.map((e) => e.sessions.map((s) => s.shell))).toEqual([[null], ['cmd', null]]);
+    expect(parsed.closed![0]!.sessions[0]!.id).toBe(b);
   });
 
   it('puts inner sessions in tree order and removes repeated movedChildren', () => {

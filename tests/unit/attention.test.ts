@@ -22,6 +22,7 @@ const session = (id: string, state: StatusState = 'idle', extra: Partial<Session
   cwd: '/tmp',
   mode: 'shell',
   exec: null,
+  shell: null,
   owner: 'user',
   parent: null,
   folded: false,

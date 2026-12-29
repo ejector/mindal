@@ -41,6 +41,7 @@ describe("the skill's statuses section", () => {
       cwd: '/p',
       mode: 'shell',
       exec: null,
+      shell: null,
       owner: 'user',
       parent: null,
       folded: false,

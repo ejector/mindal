@@ -36,19 +36,34 @@ if [ -z "${__mindal_loaded-}" ]; then
   __mindal_ec=0
   __mindal_prompt_hist=
 
-  # Puts $MINDAL_BIN first on PATH (startup files and path_helper may have reordered PATH).
+  # Puts $MINDAL_BIN first on PATH (startup files and path_helper may have reordered PATH). Under
+  # MSYS (Git Bash) or Cygwin, MINDAL_BIN is a Windows path (C:\…) while PATH holds POSIX ones:
+  # the folder goes on PATH as `cygpath -u` gives it (converted once per value; MINDAL_BIN itself
+  # stays as it is for the Windows programs that read it).
   __mindal_fix_path() {
     if [ -n "${MINDAL_BIN-}" ]; then
+      if [ "$MINDAL_BIN" != "${__mindal_bin_of-}" ]; then
+        __mindal_bin_of=$MINDAL_BIN
+        __mindal_bin=$MINDAL_BIN
+        case "$MINDAL_BIN" in
+          [A-Za-z]:[\\/]*)
+            if command -v cygpath >/dev/null 2>&1; then
+              __mindal_bin=$(cygpath -u "$MINDAL_BIN" 2>/dev/null) || __mindal_bin=
+              if [ -z "$__mindal_bin" ]; then __mindal_bin=$MINDAL_BIN; fi
+            fi
+            ;;
+        esac
+      fi
       local p=":$PATH:"
       while :; do
         case "$p" in
-          *":$MINDAL_BIN:"*) p=${p/":$MINDAL_BIN:"/:} ;;
+          *":$__mindal_bin:"*) p=${p/":$__mindal_bin:"/:} ;;
           *) break ;;
         esac
       done
       p=${p#:}
       p=${p%:}
-      PATH="$MINDAL_BIN${p:+:$p}"
+      PATH="$__mindal_bin${p:+:$p}"
     fi
   }
 

@@ -26,6 +26,7 @@ import {
   expectTerminalText,
   launchApp,
   literal,
+  mac,
   mindal,
   mindalJson,
   paneWidths,
@@ -37,6 +38,7 @@ import {
   sessionBar,
   sessionRow,
   shownPanes,
+  SPLIT_KEY,
   tempDir,
   terminalText,
   typeCommand,
@@ -44,9 +46,7 @@ import {
   windows,
 } from './helpers';
 
-const mac = process.platform === 'darwin';
-/** Split Session, Focus Next Pane and Focus Previous Pane as Playwright presses them. */
-const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
+/** Focus Next Pane and Focus Previous Pane as Playwright presses them. */
 const NEXT_PANE = mac ? 'Alt+Meta+ArrowRight' : 'Alt+ArrowRight';
 const PREVIOUS_PANE = mac ? 'Alt+Meta+ArrowLeft' : 'Alt+ArrowLeft';
 

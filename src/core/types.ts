@@ -66,6 +66,11 @@ export interface Session {
   cwd: string;
   mode: SessionMode;
   exec: string | null;
+  /**
+   * The session's own shell (`session new --shell`, or that of the session a split was made of):
+   * a value as `terminal.shell` takes it. Null when it follows the setting, and for exec sessions.
+   */
+  shell: string | null;
   owner: 'user' | SessionId;
   /**
    * The session it was started under (a live session of the same workspace), or null for a
@@ -183,6 +188,11 @@ export interface AppSettings {
     'font-size': number;
     /** `dark`, `light` or the name of `<data folder>/themes/<name>.json`. */
     theme: string;
+    /**
+     * The shell of new sessions that follow the setting: `default`, a named choice (`pwsh`,
+     * `powershell`, `cmd`, `git-bash`, `wsl`) or a shell's path or command line.
+     */
+    shell: string;
   };
 }
 

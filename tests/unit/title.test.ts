@@ -12,6 +12,7 @@ const session = (id: string, workspace: string, name: string): Session => ({
   cwd: '/tmp',
   mode: 'shell',
   exec: null,
+  shell: null,
   owner: 'user',
   parent: null,
   folded: false,

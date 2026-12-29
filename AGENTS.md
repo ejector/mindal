@@ -36,6 +36,10 @@ read them and wait for their statuses, which the sidebar shows.
 - Codex statuses (`mindal setup codex`: Codex hooks in `$CODEX_HOME/hooks.json`, the event mapping,
   the trust step, the nested-agent guard counting Codex) plan and decisions:
   [`docs/plans/2026-12-19-codex-status.md`](docs/plans/2026-12-19-codex-status.md)
+- Choose the shell (`terminal.shell`, `session new --shell`, a session's own shell, the Windows
+  choices `pwsh`/`powershell`/`cmd`/`git-bash`/`wsl`, the not-found fallback, shells without the
+  integration, Git Bash and WSL paths) plan and decisions:
+  [`docs/plans/2026-12-19-shell-choice.md`](docs/plans/2026-12-19-shell-choice.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -123,7 +127,9 @@ src/
     types.ts            wire shapes, event names, error codes (no Node APIs: the
                         renderer imports its types from here)
     pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
-    shell.ts            default shell per OS, login args, integration injection
+    shell.ts            default shell per OS, login args, the shell choices of
+                        `terminal.shell` / `--shell` (resolveShellChoice, gitBashPath),
+                        integration injection (KEEPS_INTEGRATION)
     shell-env.ts        login-shell environment capture, env sanitizing
     shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133, OSC 633 E with the command
                         line and the session's nonce, OSC 7), bundled as text; index.ts
@@ -276,6 +282,18 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses
   to start without a data folder). Tests of the agent API pass `api: true` and talk to
   `core.socketPath`; keep temp data folders short (a socket path over 100 bytes moves to `/tmp`).
+- The test shell override (`startCore({shellOverride})`, `MINDAL_TEST_SHELL`) stands for the shell
+  choice `default` only: another `terminal.shell` or a `session new --shell` wins over it. A test
+  of another shell writes `settings.yaml` (`terminal:\n  shell: '<path>'`) into the temp data
+  folder before `startCore()` (or rewrites it while the core runs and waits until
+  `core.settings()`, in E2E main's `app.state`, shows the value: the core reads the file after a
+  debounce), or passes `shell` to `session.create`. Run real shells clean: zsh with a temp `HOME` and `ZDOTDIR` and
+  `skip_global_compinit=1` (Ubuntu's `/etc/zsh/zshrc`), bash `--noprofile --norc`, and no
+  `BASH_ENV`, `ENV` or `XDG_CONFIG_HOME` (fish's config) in `shellEnv`/`loginEnv`
+  (`tests/integration/shell-choice.test.ts`); a bare name is looked up on `loginEnv`'s PATH, then
+  `shellEnv`'s. Over a fake PTY the shells are empty executable files in a temp folder
+  (`tests/unit/core-shell.test.ts`). Tests that need fish (or zsh) skip when it is not installed
+  (`it.runIf`, `test.skip`).
 - CLI commands are entries of `COMMANDS` in `src/cli/main.ts` (arguments, options, help text,
   `run`); a new command or option there also goes into the CLI table in `ARCHITECTURE.md`. The
   CLI checks its arguments before it connects. CLI integration tests run `out/cli/mindal.js`
@@ -330,7 +348,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`look(session)`) its font, text size and background, `panes()` / `shownPanes(window)` the
   sessions shown side by side and `paneWidths()` their widths in CSS px); `sessionBar(window,
   session?)` locates a pane's bar (`.pane[data-session] .session-bar`, by default the focused
-  pane's).
+  pane's). `NEW_SESSION_KEY` and `SPLIT_KEY` are New Session and Split Session as Playwright
+  presses them on this OS, and `pressShortcut(window, macKeys, otherKeys)` presses an app
+  shortcut per OS.
 - Split E2E (`tests/e2e/split.spec.ts`): splits made by `session new --split-of` (the window
   changes only for the shown split), divider drags with Playwright's mouse on `.split-sash`, the
   relaunch on the same data folder (`launchApp({ dataDir })`); the focused pane is the one whose
@@ -353,6 +373,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   literal `$ `; write a command per shell where bash's differs (`windows ? … : …`; exec sessions
   run in cmd.exe there); escape paths with `literal()`; allow ConPTY's wrapped rows and trailing
   spaces. Tests that need POSIX tools or signals are skipped on Windows (`test.skip(windows, …)`).
+- Shell choice E2E (`tests/e2e/shell-choice.spec.ts`): `mindal settings set terminal.shell <zsh
+  path>` through the app's shim, waited for by reading main's settings (`app.state` through the
+  page), then New Session; zsh reads the temp home's `.zshrc` (`PS1='zsh%# '`; `launchApp()` sets
+  no `ZDOTDIR`) and runs with `skip_global_compinit=1`; skipped on Windows and without zsh. Its
+  Windows cases (`terminal.shell: cmd`, a `--shell git-bash` session, skipped when Mindal's own
+  `gitBashPath` finds no Git Bash) run only in CI: they were written without a Windows machine.
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): native dialogs are replaced in main through
   `app.evaluate` (e.g. `dialog.showMessageBox`) to test the quit question without
   `MINDAL_TEST_AUTO_CONFIRM`; after `forcefullyCrashRenderer()` Playwright's page stays

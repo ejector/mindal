@@ -25,6 +25,7 @@ mindal workspace new demo --cwd ~/projects/demo     # prints the workspace ID
 mindal session list --workspace demo
 mindal session new --workspace demo --name worker   # prints the session ID; runs a shell
 mindal session new --workspace demo --exec "npm run dev"   # runs a program instead of a shell
+mindal session new --workspace demo --shell bash   # runs this shell instead of the user's (see below)
 mindal session rename <s> new-name
 mindal workspace move demo --before other   # reorder; also --after X or --to N|last
 mindal session move <s> --after <other-s>   # only among its siblings (same parent)
@@ -39,6 +40,17 @@ mindal workspace close demo         # closes all its sessions
 
 A `--name` already used in the workspace is an error (as for `rename`): pick another name or
 leave `--name` out (the default name gets `-2`, `-3` … when taken).
+
+A new session runs the user's shell (the `terminal.shell` setting). Give `--shell <shell>` only
+when the session needs a given shell: a script written for bash, zsh or PowerShell, or on Windows
+`cmd` (cmd.exe) or `git-bash` (Git Bash) beside the default PowerShell. The values are those of
+`terminal.shell`: `default`, `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` (the last four on
+Windows only), or a shell's path or command line (`/bin/zsh`, `bash`, `"bash --noprofile"`); not
+together with `--exec`. A `--shell` that cannot be found is an error (exit 2, `Shell not found`)
+and no session is made. The session keeps that shell, also after a restart or a reopen (`shell` in
+`--json`; null for a session that follows the setting), and a `--split-of` session of it gets it
+too (if that shell is no longer found by then, the split starts the default shell with a notice). In a shell without Mindal's integration (`cmd`, `wsl`, `sh`, …) `session write` waits for
+the output to go quiet instead of for a prompt, and inside `wsl` the `mindal` CLI does not work.
 
 Order: `list --json` gives each object a 1-based `position` (a session's within its workspace).
 `move` takes exactly one of `--to N|last`, `--before X`, `--after X`; for `workspace move`
@@ -540,6 +552,7 @@ mindal settings set notifications.statuses ''         # the empty list
 | `terminal.font-family` | `Menlo, Monaco, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace` | the terminal's font list (CSS `font-family`) |
 | `terminal.font-size` | 13 | the terminal's text size, a whole number of px from 6 to 48 |
 | `terminal.theme` | `dark` | the terminal's colours: `dark`, `light`, or `<name>` for `themes/<name>.json` in the data folder |
+| `terminal.shell` | `default` | the shell of new shell sessions: `default` (the OS default), `pwsh`, `powershell`, `cmd`, `git-bash`, `wsl` (the last four on Windows only), or a shell's path or command line (`/opt/homebrew/bin/fish`, `/bin/bash --noprofile`); running sessions keep their shell |
 
 The open window applies a saved change at once; both commands work without a running Mindal.
 `settings set` refuses an unknown key or a wrong value (exit 2) and writes nothing. It also
