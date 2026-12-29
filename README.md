@@ -187,6 +187,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal settings set <key> <value>` | change one setting in `settings.yaml`, keeping its comments (e.g. `bar.height 30`); refuses an unknown key, a wrong value or a file that does not parse |
 | `mindal skill show` | print the instructions for agents |
 | `mindal setup claude` | install the Claude Code skill, status hooks and the status line (session bar) |
+| `mindal setup codex` | install Mindal's status hooks into Codex (`hooks.json`); see [Codex](#codex) |
 
 Exit codes: `0` success, `1` error or timeout, `2` invalid arguments, `3` session or workspace
 not found or ambiguous, `4` Mindal is not running.
@@ -276,6 +277,44 @@ Claude Code in a Mindal session can change the line when you ask it to.
 
 Where each bar setting lives: the bar's height, text size and text colour are app settings in
 `settings.yaml` (`mindal settings`); its meters and blocks are in the bar template (`bar.txt`).
+
+## Codex
+
+```sh
+mindal setup codex
+```
+
+This installs Mindal's status hooks for OpenAI's Codex CLI into its hooks file,
+`$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`): a prompt or tool use (`UserPromptSubmit`,
+`PreToolUse`, `PostToolUse`) → `working`, an approval question (`PermissionRequest`) →
+`blocked`, the end of a turn (`Stop`) → `done`, Esc in a turn (`Interrupt`) and the end of the
+Codex session (`SessionEnd`) → `idle`. The hooks are silent and do nothing outside Mindal. Your
+other Codex settings stay: your own hooks and the other keys of `hooks.json` keep their places,
+and `config.toml` (with its `notify`) is never changed. The original `hooks.json` is copied once
+to `hooks.json.mindal-backup`. Running it again changes nothing. Run it from inside a Mindal
+session (or with the shim's full path) so the hooks point at the right shim.
+
+Codex runs new or changed hooks only after you trust them: start `codex`, open `/hooks` and
+trust Mindal's hooks (the first time, Mindal's 7 hooks are among those Codex lists as needing
+review).
+Do it again when their command changes, e.g. after `setup codex` from a Mindal with another shim
+path. Then `codex` in any Mindal session shows its status in the sidebar, the badge and the
+notifications (see [Notifications](#notifications)).
+When your `config.toml` has hooks of its own (`[[hooks.Stop]]` …), Codex warns that it loads
+hooks from both files; that is harmless (`setup codex` notes it).
+
+Limits:
+
+- Hooks that Codex runs in its shared background app-server run outside Mindal and report
+  nothing. Way out: `codex --no-daemon`, or `codex features disable daemon_auto_start` then
+  `codex app-server daemon stop`.
+- A `codex --ephemeral` or `codex exec --ephemeral` run shows no status (it has no transcript,
+  like Codex's internal threads, whose reports Mindal skips).
+- Under Codex's auto review (`--approve-for-me`) each reviewed approval shows a short `blocked`
+  (and a notification when you look elsewhere) until the reviewer answers.
+- Windows is not verified.
+- Codex sessions get statuses only: no session bar, no sessions submenu and no restore after a
+  restart, which are Claude Code's.
 
 ## Settings
 
@@ -448,7 +487,7 @@ stops its own background sessions, and the supervisor only when it started it an
 background session is listed.
 
 The other tests use temporary data and config folders and never touch a running Mindal or your
-`~/.claude`. E2E screenshots go to `test-results/screenshots/`, the performance report to
+`~/.claude` or `~/.codex`. E2E screenshots go to `test-results/screenshots/`, the performance report to
 `test-results/perf/`. CI (`.github/workflows/ci.yml`) runs typecheck, unit, integration and E2E tests on macOS,
 Ubuntu (E2E under `xvfb-run` with openbox) and Windows (E2E sessions in PowerShell 7). On Windows the E2E shells write the
 typed commands to PowerShell's history (PSReadLine) of the user running the tests: it cannot be moved

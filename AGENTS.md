@@ -33,6 +33,9 @@ read them and wait for their statuses, which the sidebar shows.
 - Reopen a closed session (Reopen Closed Session, ⌘⇧T / Ctrl+Alt+Shift+T, `mindal session reopen`: the list of closes, histories kept at a close, the Claude resume) plan and decisions: [`docs/plans/2026-12-19-reopen-session.md`](docs/plans/2026-12-19-reopen-session.md)
 - Join open sessions into a split (`mindal session join <s> --split-of <t>`, the sidebar's Split
   With submenu) plan and decisions: [`docs/plans/2026-12-19-join-split.md`](docs/plans/2026-12-19-join-split.md)
+- Codex statuses (`mindal setup codex`: Codex hooks in `$CODEX_HOME/hooks.json`, the event mapping,
+  the trust step, the nested-agent guard counting Codex) plan and decisions:
+  [`docs/plans/2026-12-19-codex-status.md`](docs/plans/2026-12-19-codex-status.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -55,6 +58,10 @@ read them and wait for their statuses, which the sidebar shows.
 Tests must never touch the real user setup:
 
 - Never the real `~/.claude`: set `CLAUDE_CONFIG_DIR` to a temp folder.
+- Never the real `~/.codex`: set `CODEX_HOME` to a temp folder. `sanitizedEnv()` drops an
+  inherited `CODEX_HOME` and every other `CODEX_*` variable; `claudeEnv()`, the E2E
+  `launchApp()` and the E2E `mindal()` set `CODEX_HOME` to a temp folder (anything else that runs
+  `mindal setup codex` must set it too: without it the CLI writes `~/.codex/hooks.json`).
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
   writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
 - Never the real home folder or the user's shell startup files: anything that starts Mindal
@@ -66,11 +73,11 @@ Tests must never touch the real user setup:
   the environment of launched apps and child processes: use `sanitizedEnv()` from
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
 - Never the real Claude setup in what a Claude Code hook or status line runs (`mindal bar report`,
-  `status set --hook`): run them with `claudeEnv(tempRoot, extra, claudeJson?)` from
-  `tests/test-env.ts` (a temp `CLAUDE_CONFIG_DIR` holding the test's `.claude.json`, temp
-  `HOME`/`USERPROFILE`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` empty, no
-  `CLAUDE_CODE_USE_*`, `MINDAL_APP_PID` = the test's PID); a test about the API key sets it in
-  `extra`.
+  `status set --hook`), or in what a Codex hook runs: run them with
+  `claudeEnv(tempRoot, extra, claudeJson?)` from `tests/test-env.ts` (a temp `CLAUDE_CONFIG_DIR`
+  holding the test's `.claude.json`, a temp `CODEX_HOME`, temp `HOME`/`USERPROFILE`,
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` empty, no `CLAUDE_CODE_USE_*`, `MINDAL_APP_PID` =
+  the test's PID); a test about the API key sets it in `extra`.
 - The one exception: `tests/real-claude/` (`npm run test:real-claude`, opt-in with
   `MINDAL_REAL_CLAUDE=1`, never part of `npm test`) runs the real `claude` with the real login,
   config and `HOME` (`startRunCore({home, unset})`; no login exists in a temp
@@ -211,8 +218,10 @@ src/
                         lock-line.ts, session-bar.ts (a pane's session bar under its
                         terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
-                        setup-claude.ts (`mindal setup claude`: skill, hooks, status line), hook-guard.ts
-                        (`status set --hook`: the nested-claude check over `ps`), report-target.ts (which
+                        setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
+                        setup-codex.ts (`mindal setup codex`: Codex's status hooks in
+                        `<codex home>/hooks.json`), hook-guard.ts
+                        (`status set --hook`: the nested-agent check (claude or codex) over `ps`), report-target.ts (which
                         sessions a hook or status line report goes to: background routing,
                         stale run ids), claude-plan.ts
                         (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
@@ -275,7 +284,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - `setup claude` tests always set `CLAUDE_CONFIG_DIR` to a temp folder (`runCli` and
   `setupClaude` read it from the env they are given). Hook and status line commands are tested
   as Claude Code runs them (`sh -c <command>`, JSON on stdin) with `claudeEnv()`, whose
-  `MINDAL_APP_PID` is the test's PID so the nested-claude walk stops there
+  `MINDAL_APP_PID` is the test's PID so the nested-agent walk stops there
   (`tests/integration/claude-hooks.test.ts`, `tests/integration/bar-report.test.ts`;
   `tests/integration/background-report.test.ts` for stale run ids and background reports routed
   to fake `claude attach` clients;
@@ -283,6 +292,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   name); keep a shell between two fake `claude` processes, or they count as one. Fake attach
   clients are a Node script named `claude`, run as `claude attach <id>` (ps shows
   `<node> …/claude attach <id>`).
+- `setup codex` tests always set `CODEX_HOME` to a temp folder (`setupCodex` and `runCli` read it
+  from the env they are given; `core.cli` of `startRunCore()` gets it as an extra variable). Codex
+  hook commands are tested as Codex runs them (`tests/integration/codex-hooks.test.ts`): read back
+  from the `hooks.json` that `setupCodex` wrote, run by `/bin/sh -c` with Codex's hook JSON on
+  stdin as a child of a fake `codex` (a symlink to `/bin/bash` named `codex` running a script, so
+  the shell is not exec'd away), with `claudeEnv()`. An agent directly under a native `codex`
+  starts a new run: put a fake `codex` directly over another agent only where the test means two
+  runs.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
@@ -297,14 +314,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
   imported by tests must not use DOM types; the renderer imports model types from
   `src/core/types.ts`, never from `protocol.ts` (Node's `Buffer`).
-- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `CLAUDE_CONFIG_DIR` = `<dataDir>/claude`, `HOME` =
+- E2E tests use `tests/e2e/helpers.ts`: `launchApp()` (temp `MINDAL_DATA_DIR`, `CLAUDE_CONFIG_DIR` = `<dataDir>/claude`, `CODEX_HOME` = `<dataDir>/codex`, `HOME` =
   `<dataDir>/home` with `SHELL=/bin/bash` and no `ZDOTDIR`/`BASH_ENV`/`ENV`, so the login-env
   capture and the default workspace never use the user's home or startup files,
   `MINDAL_TEST_SHELL='/bin/bash --noprofile'` with `PS1='$ '` set in the temp home's `.bashrc`
   (not `--norc`: injected bash still reads Debian/Ubuntu's `/etc/bash.bashrc`, which sets its own
   prompt), extra env such as `MINDAL_TEST_PICK_FOLDER`, or
   `MINDAL_TEST_MAX_PENDING_CHARS`/`MINDAL_TEST_MAX_UNACKED_CHARS` to lower the output flow-control limits and force a resync), `mindal()`/`mindalJson()` run
-  the app's own shim `<dataDir>/bin/mindal` (an optional `input` is its stdin, empty when not given,
+  the app's own shim `<dataDir>/bin/mindal` with `CODEX_HOME` = `<dataDir>/codex` (an optional `input` is its stdin, empty when not given,
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
@@ -365,10 +382,21 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases
   of `context-menu.test.ts` (`Loading…`, `setSubmenuItems`, `fillClaudeSubmenu`) and
   `menu-model.test.ts`.
+- Codex E2E (`tests/e2e/codex-status.spec.ts`, skipped on Windows): a data folder of the test's
+  own with `settings.yaml` (`notifications.statuses: [blocked, done]`) written before
+  `launchApp({ dataDir })`; `mindal setup codex` through the app's shim writes
+  `<dataDir>/codex/hooks.json` (the temp `CODEX_HOME` of `launchApp()` and `mindal()`). The test
+  reads the PermissionRequest and Stop commands back from that file into a folder of its own, and
+  a fake `codex` (a symlink to `/bin/bash` named `codex`, so `ps` shows that name and the hook
+  guard counts one Codex run, started by its full path through `session new --exec "<codex>
+  <script>"`, so no real Codex can run) runs each as Codex does (`/bin/sh -c` as a child of the
+  fake's own bash, not of a `$(…)` or pipeline copy of it, which would count as a second run; the
+  hook JSON on stdin) once the test creates that event's `<event>.go` file. The session
+  is not selected, so its `blocked` and `done` raise notifications.
 - Activity line E2E (`tests/e2e/activity-line.spec.ts`): messages set with `mindal status set …
   --msg` on sessions that are not selected (the window marks its selected session seen); the hook
   reports run the app's shim with `claudeEnv()` as its env (`MINDAL_APP_PID` = the test's PID, so
-  the nested-claude walk stops there); a title is set by `printf '\033]0;…\007'` typed into the
+  the nested-agent walk stops there); a title is set by `printf '\033]0;…\007'` typed into the
   session (skipped on Windows); "opening" a session is a click on its row.
 - Session tree E2E (`tests/e2e/session-tree.spec.ts`): children are made as an agent makes them,
   `mindal session new` with `MINDAL_SESSION_ID` of the parent in the env (`--top` as an extra

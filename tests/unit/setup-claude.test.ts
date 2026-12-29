@@ -126,6 +126,7 @@ describe('setupClaude', () => {
     const skill = readFileSync(join(dir, 'skills', 'mindal', 'SKILL.md'), 'utf8');
     expect(skill).toBe(skillFile(first.shim));
     expect(skill).toMatch(/^---\nname: mindal\ndescription: .+\n/);
+    expect(skill).toMatch(/^description: .*start other Claude Code \(or Codex\) agents in them/m);
     expect(skill).toContain('mindal skill show');
     expect(skill).toContain(
       `allowed-tools:\n  - Bash(mindal skill show)\n  - "Bash('${first.shim}' skill show)"\n  - Bash(mindal status set:*)\n  - "Bash('${first.shim}' status set:*)"\n---\n`,
