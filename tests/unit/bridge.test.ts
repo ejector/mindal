@@ -1,13 +1,15 @@
 // The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
 // new workspaces from the folder picker, the page menu, the window state and the close confirmation.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { defaultSettings } from '../../src/core/settings-table';
-import { DARK_THEME } from '../../src/core/terminal-theme';
+import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
+import { viewerFileUrl } from '../../src/core/viewer';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
@@ -398,11 +400,190 @@ describe('WindowBridge', () => {
 
   it("serves the window's state", async () => {
     let fullScreen = false;
-    const { bridge } = await setup({ windowState: () => ({ fullScreen }) });
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    const { bridge } = await setup({ windowState: () => ({ fullScreen, focused: true }) });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: true });
     fullScreen = true;
-    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true });
-    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false });
+    expect(await bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: true, focused: true });
+    expect(await (await setup()).bridge.invoke('app.windowState', undefined)).toEqual({ fullScreen: false, focused: false });
+  });
+
+  it("gives the URL a session's viewer frame loads, null without a viewer", async () => {
+    const { bridge, session, root } = await setup();
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: null });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // The file's absolute path under a random token of the viewer.
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\//);
+    expect(url).toBe(viewerFileUrl(new URL(url).hostname, join(docs, 'plan.md')));
+    // A URL viewer's frame loads its target.
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000' });
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: 'http://127.0.0.1:3000/' });
+    await bridge.invoke('view.close', { session: session.id });
+    expect(await bridge.invoke('app.viewerFrame', { session: session.id })).toEqual({ url: null });
+    await expect(bridge.invoke('app.viewerFrame', { session: 's_nope' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it("reloads a file viewer's frame when it shows the opened file, else leaves the load to the window", async () => {
+    const frames: Array<{ url: string; session: string | null; reloads: number }> = [];
+    const handles = () => frames.map((frame) => ({ url: frame.url, session: frame.session, reload: async () => (frame.reloads++, true) }));
+    const { bridge, session, root } = await setup({ viewerFrames: handles });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    writeFileSync(join(docs, 'other.md'), '# Other\n');
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // Not loaded yet: the window loads the page itself.
+    frames.push({ url: 'about:blank', session: session.id, reloads: 0 });
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    // Showing the opened file (also with the window's `?r=` query): main reloads it.
+    frames[0]!.url = url;
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: true });
+    frames[0]!.url = `${url}?r=3`;
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: true });
+    // The same page however its path is percent-encoded (Chromium's `WebFrameMain.url`).
+    frames[0]!.url = url.replace(/plan\.md$/, '%70lan.md');
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: true });
+    expect(frames[0]!.reloads).toBe(3);
+    // Another page of its folder (after a link): the window loads the opened file again.
+    frames[0]!.url = url.replace(/plan\.md$/, 'other.md');
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    // Another viewer's frame on the same file is never reloaded for this one.
+    frames[0]!.url = url.replace(/\/\/[0-9a-f]{32}\//, `//${'0'.repeat(32)}/`);
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+    expect(frames[0]!.reloads).toBe(3);
+    // A URL viewer is loaded again by the window.
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000/' });
+    frames[0]!.url = 'http://127.0.0.1:3000/';
+    expect(await bridge.invoke('app.reloadViewer', { session: session.id })).toEqual({ reloaded: false });
+  });
+
+  it('opens the page a viewer shows in the default browser: a file by its file address, a web page as it is', async () => {
+    const opened: string[] = [];
+    const frames: Array<{ url: string; session: string | null }> = [];
+    const { bridge, session, root } = await setup({
+      openExternal: (url) => void opened.push(url),
+      viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
+    });
+    await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
+    // Its real path: a served file's path is resolved (macOS's temp folder is a link).
+    const docs = join(realpathSync.native(root), 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'report.html'), '<h1>Report</h1>');
+    writeFileSync(join(docs, 'details.html'), '<h1>Details</h1>');
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'report.html') });
+    // Before the frame has loaded: the opened file.
+    await bridge.invoke('app.openViewer', { session: session.id });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    // After a link: the page shown, by its own file address (never the viewer URL).
+    frames.push({ url: url.replace(/report\.html$/, 'details.html'), session: session.id });
+    await bridge.invoke('app.openViewer', { session: session.id });
+    // A helper page (a file outside the folder): the opened file.
+    frames[0]!.url = url.replace(/docs\/report\.html$/, 'outside.html');
+    await bridge.invoke('app.openViewer', { session: session.id });
+    expect(opened).toEqual([
+      pathToFileURL(join(docs, 'report.html')).href,
+      pathToFileURL(join(docs, 'details.html')).href,
+      pathToFileURL(join(docs, 'report.html')).href,
+    ]);
+    // A URL viewer: the page its frame shows now, else its target.
+    opened.length = 0;
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000/' });
+    frames[0]!.url = 'http://127.0.0.1:3000/docs/page';
+    await bridge.invoke('app.openViewer', { session: session.id });
+    frames[0]!.url = 'http://127.0.0.1:3000/other';
+    await bridge.invoke('app.openViewer', { session: session.id });
+    frames.length = 0;
+    await bridge.invoke('app.openViewer', { session: session.id });
+    expect(opened).toEqual(['http://127.0.0.1:3000/docs/page', 'http://127.0.0.1:3000/other', 'http://127.0.0.1:3000/']);
+  });
+
+  it('opens no linked script, program, folder or link to one by its address: the opened file instead', async () => {
+    const opened: string[] = [];
+    const frames: Array<{ url: string; session: string | null }> = [];
+    const { bridge, session, root } = await setup({
+      openExternal: (url) => void opened.push(url),
+      viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
+    });
+    const docs = join(realpathSync.native(root), 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'report.html'), '<a href="tool.command">Tool</a>');
+    writeFileSync(join(docs, 'tool.command'), '#!/bin/sh\necho ran\n');
+    writeFileSync(join(docs, 'run.exe'), 'MZ');
+    writeFileSync(join(docs, 'notes.md'), '# Notes\n');
+    mkdirSync(join(docs, 'Thing.app'));
+    mkdirSync(join(docs, 'folder.html'));
+    symlinkSync(join(docs, 'tool.command'), join(docs, 'page.html'));
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'report.html') });
+    const { url } = (await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string };
+    frames.push({ url, session: session.id });
+    for (const name of ['tool.command', 'run.exe', 'Thing.app/', 'folder.html/', 'page.html', 'notes.md']) {
+      frames[0]!.url = url.replace(/report\.html$/, name);
+      await bridge.invoke('app.openViewer', { session: session.id });
+    }
+    const report = pathToFileURL(join(docs, 'report.html')).href;
+    // A linked markdown file too (the system would open it in an editor): the opened file.
+    expect(opened).toEqual([report, report, report, report, report, report]);
+  });
+
+  it("finds a URL viewer's frame by the session it belongs to, never another frame of its origin", async () => {
+    const opened: string[] = [];
+    const frames: Array<{ url: string; session: string | null }> = [];
+    const { bridge, session } = await setup({
+      openExternal: (url) => void opened.push(url),
+      viewerFrames: () => frames.map((frame) => ({ ...frame, reload: async () => true })),
+    });
+    await bridge.invoke('view.open', { session: session.id, target: 'http://127.0.0.1:3000/' });
+    // Another session's frame on the same origin (whatever its page renamed it to) is never this viewer's.
+    frames.push({ url: 'http://127.0.0.1:3000/theirs', session: 's_other' });
+    frames.push({ url: 'http://127.0.0.1:3000/unknown', session: null });
+    await bridge.invoke('app.openViewer', { session: session.id });
+    frames.push({ url: 'http://127.0.0.1:3000/mine', session: session.id });
+    await bridge.invoke('app.openViewer', { session: session.id });
+    expect(opened).toEqual(['http://127.0.0.1:3000/', 'http://127.0.0.1:3000/mine']);
+  });
+
+  it("reloads every file viewer's frame in place, whatever page it shows, when the terminal theme changes", async () => {
+    const frames: Array<{ url: string; session: string | null; reloads: number }> = [];
+    const handles = () => frames.map((frame) => ({ url: frame.url, session: frame.session, reload: async () => (frame.reloads++, true) }));
+    const { bridge, core, session, root } = await setup({ viewerFrames: handles });
+    const docs = join(root, 'docs');
+    mkdirSync(docs);
+    writeFileSync(join(docs, 'plan.md'), '# Plan\n');
+    writeFileSync(join(docs, 'report.html'), '<h1>Report</h1>');
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    const web = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
+    await bridge.invoke('view.open', { session: other, target: join(docs, 'report.html') });
+    await bridge.invoke('view.open', { session: web, target: 'http://127.0.0.1:3000/' });
+    const planUrl = ((await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string }).url;
+    const reportUrl = ((await bridge.invoke('app.viewerFrame', { session: other })) as { url: string }).url;
+    // The markdown viewer after a link to another page, the HTML viewer on a linked markdown file.
+    frames.push({ url: planUrl.replace(/plan\.md$/, 'other.md'), session: session.id, reloads: 0 });
+    frames.push({ url: reportUrl.replace(/report\.html$/, 'notes.md'), session: other, reloads: 0 });
+    frames.push({ url: 'http://127.0.0.1:3000/', session: web, reloads: 0 });
+    const revisions = () => core.model.listSessions().map((s) => s.viewer?.revision);
+    const before = revisions();
+    // Settings without a new theme reload nothing.
+    core.model.setSettings(core.model.getSettings());
+    expect(frames.map((frame) => frame.reloads)).toEqual([0, 0, 0]);
+    core.model.setSettings({ ...core.model.getSettings(), terminalTheme: { ...LIGHT_THEME } });
+    // The file viewers' frames are reloaded where they are; no revision bump sends them back.
+    expect(frames.map((frame) => frame.reloads)).toEqual([1, 1, 0]);
+    expect(revisions()).toEqual(before);
+  });
+
+  it('passes on whether the window shows a split', async () => {
+    const shown: boolean[] = [];
+    const { bridge } = await setup({ splitShown: (value) => void shown.push(value) });
+    expect(await bridge.invoke('app.splitShown', { shown: true })).toEqual({ ok: true });
+    await bridge.invoke('app.splitShown', { shown: false });
+    expect(shown).toEqual([true, false]);
+    await expect(bridge.invoke('app.splitShown', { shown: 'yes' })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
   it('passes on what the window shows and the badge it drew', async () => {

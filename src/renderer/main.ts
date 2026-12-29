@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { ClaudeSessionOffer, Session, SessionId, SettingsState, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -25,6 +25,7 @@ import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
 import { DEFAULT_LOOK, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
+import type { ViewerDebug } from './viewer-view';
 import { TitleBar } from './title-bar';
 import { foldedAncestors, shownAs, visibleSessions } from './tree';
 
@@ -54,7 +55,21 @@ const terminals = new TerminalArea(terminalElement, {
   splitOf: (session) => state.splitOf(session),
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
   splitShown,
+  viewerOf: (session) => state.session(session)?.viewer ?? null,
+  closeViewer: (session) => void closeViewer(session),
+  openViewerInBrowser: (session) => void run('app.openViewer', { session }),
+  windowFocused: () => hasFocus(),
 });
+
+/**
+ * Closes a session's viewer (its Close button, Close Session on its pane); the session stays and
+ * its terminal takes the keyboard focus when it is the focused pane. The viewer is gone by the
+ * answer (its `session.viewer` event comes first).
+ */
+async function closeViewer(session: SessionId): Promise<void> {
+  await run('view.close', { session });
+  if (state.selected === session && !sidebar.hasFocus()) terminals.focus();
+}
 
 /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
 function splitShown(): boolean {
@@ -151,6 +166,26 @@ async function run<T>(method: string, params?: Record<string, unknown>): Promise
 /** Sessions a `markSeen` is on its way for (one request at a time per session). */
 const markingSeen = new Set<SessionId>();
 
+/** Whether main last said the window has the focus (`WINDOW_STATE_CHANNEL`, `app.windowState`). */
+let windowFocused = false;
+
+/**
+ * Whether the user works in this window: the page has the focus, or the window has it (main's
+ * word: while a viewer's frame has the keyboard focus, the page may hear late of the window
+ * coming back to the front).
+ */
+function hasFocus(): boolean {
+  return document.hasFocus() || windowFocused;
+}
+
+/** The window gained or lost the focus (main's word): what the user sees is checked again. */
+function setWindowFocused(focused: boolean): void {
+  if (focused === windowFocused) return;
+  windowFocused = focused;
+  markShownSeen(false);
+  reportView();
+}
+
 /**
  * Resets the shown session's `blocked`/`done` to `idle` once the user has seen it: when they open
  * it (`opened`), or while the window has the focus (a status that arrives for the session in
@@ -159,7 +194,7 @@ const markingSeen = new Set<SessionId>();
 function markShownSeen(opened: boolean): void {
   const id = state.selected;
   if (id === null || markingSeen.has(id)) return;
-  if (!shouldMarkSeen(state.session(id), { opened, focused: document.hasFocus() })) return;
+  if (!shouldMarkSeen(state.session(id), { opened, focused: hasFocus() })) return;
   markingSeen.add(id);
   void api.invoke('session.markSeen', { session: id }).then(
     () => {
@@ -367,13 +402,17 @@ state.onChange(() => {
   // terminal titles (a spinner) change many times a second.
   const title = windowTitle(state);
   if (document.title !== title) document.title = title;
-  terminals.retain(state.sessionIds());
+  const ids = state.sessionIds();
+  terminals.retain(ids);
+  // Each opened pane's viewer (`session.viewer`, or `app.state` after a reload) over its terminal.
+  for (const id of ids) terminals.setViewer(id, state.session(id)?.viewer ?? null);
   // The selected session's split side by side (or the session alone), the selected session's
   // pane focused. A newly focused pane takes the keyboard, unless the user is working in the
   // sidebar.
   if (terminals.show(state.panes(), state.selected) && !sidebar.hasFocus()) terminals.focus();
   markShownSeen(false);
   reportView();
+  reportSplitShown();
 });
 window.addEventListener('focus', () => {
   markShownSeen(false);
@@ -389,11 +428,25 @@ let reportedView = '';
  * raises a notification only while the user does not look at it.
  */
 function reportView(): void {
-  const view = { selected: state.selected, focused: document.hasFocus() };
+  const view = { selected: state.selected, focused: hasFocus() };
   const text = JSON.stringify(view);
   if (text === reportedView) return;
   reportedView = text;
   void api.invoke('app.viewState', view).catch(() => (reportedView = ''));
+}
+
+/** Whether main last heard that a split is shown (`app.splitShown`), null before the first report. */
+let reportedSplit: boolean | null = null;
+
+/**
+ * Tells main whether a split is shown: while a viewer's frame has the keyboard focus, main matches
+ * the app's shortcuts itself, and off macOS the pane keys are the app's only in a split.
+ */
+function reportSplitShown(): void {
+  const shown = splitShown();
+  if (shown === reportedSplit) return;
+  reportedSplit = shown;
+  void api.invoke('app.splitShown', { shown }).catch(() => (reportedSplit = null));
 }
 
 /** A command from the app menu (its shortcuts). */
@@ -402,9 +455,13 @@ function runCommand(command: AppCommand): void {
     case 'session.new':
       void actions.newSession();
       break;
-    case 'session.close':
-      actions.closeSession();
+    case 'session.close': {
+      // The focused pane's viewer goes first, as agterm's ⌘W closes an overlay.
+      const viewer = terminals.focusedViewer();
+      if (viewer !== null) void closeViewer(viewer);
+      else actions.closeSession();
       break;
+    }
     case 'session.reopen':
       void actions.reopenSession();
       break;
@@ -460,6 +517,13 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
+// A viewer frame's local `target="_blank"` link (its own page), its page that failed to load, or
+// its frame that a mouse press gave the keyboard focus (its pane is selected).
+api.onViewer((message) => {
+  if ('focused' in message) terminals.viewerFocused(message.session);
+  else if ('url' in message) terminals.navigateViewer(message.session, message.url);
+  else terminals.viewerFailed(message.session, message.failed);
+});
 // `mindal session select`: the sessions above it unfold and it is selected (the window's state
 // may learn of a new session after the request). Selected by an agent, not opened by the user:
 // its blocked/done counts as seen only while the window has the focus (`state.onChange`). Only
@@ -480,14 +544,20 @@ api.onSelect(({ session, shown }) => {
 });
 // Windows: the taskbar badge's overlay icon is drawn here.
 api.onBadge(({ count, text }) => void api.invoke('app.badgeImage', { count, image: drawBadge(text) }).catch(() => {}));
-// The window's full-screen state: a message that arrives before the first answer wins over it.
+// The window's full-screen state and focus: a message that arrives before the first answer wins
+// over it.
 let windowStateKnown = false;
 api.onWindowState((message) => {
   windowStateKnown = true;
   titleBar.setFullScreen(message.fullScreen);
+  setWindowFocused(message.focused);
+  // A viewer whose page loaded while the window was behind may have lost the keyboard to this page.
+  if (message.focused && message.viewerFocused === false) terminals.refocusViewer();
 });
 void run<WindowStateMessage>('app.windowState').then((message) => {
-  if (message && !windowStateKnown) titleBar.setFullScreen(message.fullScreen);
+  if (!message || windowStateKnown) return;
+  titleBar.setFullScreen(message.fullScreen);
+  setWindowFocused(message.focused === true);
 });
 // The page menu's items run with the terminal focused, so Copy and Paste act on it.
 void pageMenuAnswer.then((menu) => {
@@ -529,6 +599,10 @@ Object.defineProperty(window, 'mindalDebug', {
     paneWidths: (): number[] => terminals.paneWidths(),
     cols: (session: SessionId): number | null => terminals.view(session)?.terminal.cols ?? null,
     look: (session: SessionId): { fontFamily: string; fontSize: number; background: string } | null => terminals.view(session)?.look ?? null,
+    /** A session's viewer as the window shows it (shown, the strip's name, the frame's src and sandbox), null without one. */
+    viewer: (session: SessionId): ViewerDebug | null => terminals.viewerDebug(session),
+    /** A session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
+    knownViewer: (session: SessionId): Viewer | null => state.session(session)?.viewer ?? null,
   },
 });
 

@@ -11,11 +11,14 @@ import {
   OUTPUT_CHANNEL,
   SELECT_CHANNEL,
   terminalBackgroundArg,
+  VIEWER_CHANNEL,
+  viewerMessage,
   WINDOW_STATE_CHANNEL,
   type BadgeMessage,
   type InvokeReply,
   type OutputMessage,
   type SelectMessage,
+  type ViewerMessage,
   type WindowStateMessage,
 } from './messages';
 
@@ -47,7 +50,9 @@ const api: MindalApi = {
     }),
   onWindowState: (listener) =>
     listen<WindowStateMessage>(WINDOW_STATE_CHANNEL, (state) => {
-      if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') listener({ fullScreen: state.fullScreen });
+      if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') {
+        listener({ fullScreen: state.fullScreen, focused: state.focused === true });
+      }
     }),
   onSelect: (listener) =>
     listen<SelectMessage>(SELECT_CHANNEL, (message) => {
@@ -58,6 +63,11 @@ const api: MindalApi = {
       if (message && typeof message === 'object' && typeof message.count === 'number' && typeof message.text === 'string') {
         listener({ count: message.count, text: message.text });
       }
+    }),
+  onViewer: (listener) =>
+    listen<ViewerMessage>(VIEWER_CHANNEL, (message) => {
+      const checked = viewerMessage(message);
+      if (checked) listener(checked);
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);

@@ -8,13 +8,13 @@
 // session the Model lists for a reopen keeps its history in `history/<id>.snap`; `session.reopen`
 // starts it again with that history, the `── reopened ·` separator and its Claude resume line.
 import { randomBytes } from 'node:crypto';
-import { promises as fsp, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { promises as fsp, realpathSync, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
-import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState } from './protocol';
+import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
@@ -29,6 +29,8 @@ import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } 
 import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
+import { scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
+import { viewerKind, viewerKindError } from './viewer-target';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
@@ -66,6 +68,8 @@ const FG_NO_SUCH_JOB_EXIT_CODE = 1;
  * fallback) for its saved line; without one the line is not typed (as on a timeout).
  */
 export const RESTORE_READY_TIMEOUT_MS = 60_000;
+/** How often a file viewer's file is checked for a change (`fs.watchFile`'s interval). */
+export const VIEWER_WATCH_INTERVAL_MS = 500;
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -118,6 +122,13 @@ export interface CoreOptions {
    * above it. Without it (run-core) `session.select` fails with `Mindal has no window`.
    */
   onSelect?: (session: SessionId) => void;
+  /**
+   * Origins a viewer never shows (`view.open` refuses them): main passes the app page's own origin
+   * under `npm run dev` (the Vite dev server), so no viewer page shares it.
+   */
+  refusedViewerOrigins?: readonly string[];
+  /** How often a file viewer's file is checked for a change; default `VIEWER_WATCH_INTERVAL_MS`. */
+  viewerWatchIntervalMs?: number;
   /** Further SessionHost settings (readiness and kill timings in tests). */
   host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs' | 'platform'>>;
 }
@@ -183,8 +194,44 @@ export interface Core {
   whenReopened(): Promise<void>;
   /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
   saveSnapshots(): Promise<void>;
+  /**
+   * The URL a session's viewer frame loads: a file viewer's `mindal-view://<token>/<the file's
+   * absolute path>`, a URL viewer's target; null when the session has no viewer.
+   */
+  viewerFrameUrl(session: SessionId): string | null;
+  /**
+   * The answer to a request of the viewer's scheme (main's protocol handler): `viewerResponse` with
+   * the open viewer whose token is the URL's host, the active terminal theme and the core's home
+   * folder (a scope that resolves to it serves only the opened file); `range` is the request's
+   * `Range` header.
+   */
+  viewerResponse(url: string, range?: string | null): Promise<ViewerResponse>;
+  /**
+   * The file a viewer URL names (Open in Browser opens it by its own `file://` address): null for
+   * an unknown or closed token, a path out of the viewer's scope or a missing file.
+   */
+  viewerPath(url: string): Promise<string | null>;
+  /** The session whose open file viewer a viewer URL belongs to (by its token), or null. */
+  viewerSession(url: string): SessionId | null;
+  /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
+  openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
   shutdown(): Promise<void>;
+}
+
+/** An open file viewer in the core: what the scheme serves it with, and its watcher's stop. */
+interface ViewerRecord {
+  entry: ViewerEntry;
+  stop: () => void;
+}
+
+/** A URL's origin (`http://host:port`), or the text itself when it is no URL. */
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
 }
 
 /** `── restarted · 2026-12-07 15:30 ──` in local time. */
@@ -696,6 +743,90 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       });
   };
 
+  // Viewers: each open file viewer's random token (the host of its `mindal-view:` URLs, never shown)
+  // and scope, and the watcher of its file. Kept in step with `session.viewer` and `session.closed`.
+  const viewerWatchIntervalMs = options.viewerWatchIntervalMs ?? VIEWER_WATCH_INTERVAL_MS;
+  const refusedViewerOrigins = new Set((options.refusedViewerOrigins ?? []).map(originOf));
+  /** The open file viewers by session. */
+  const viewerRecords = new Map<SessionId, ViewerRecord>();
+  /** The session of each open file viewer's token. */
+  const viewerTokens = new Map<string, SessionId>();
+  const forgetViewer = (id: SessionId): void => {
+    const record = viewerRecords.get(id);
+    if (!record) return;
+    record.stop();
+    viewerRecords.delete(id);
+    viewerTokens.delete(record.entry.token);
+  };
+  /**
+   * Watches a viewer's file (polling, so a rename over it, a delete and a re-create are seen as
+   * well as a write): a change loads the page again (`bumpViewer`). Returns the stop.
+   */
+  const watchViewerFile = (id: SessionId, file: string): (() => void) => {
+    const listener = (curr: Stats, prev: Stats): void => {
+      if (curr.mtimeMs === prev.mtimeMs && curr.ctimeMs === prev.ctimeMs && curr.size === prev.size && curr.ino === prev.ino) return;
+      model.bumpViewer(id, file);
+    };
+    watchFile(file, { interval: viewerWatchIntervalMs, persistent: false }, listener);
+    return () => unwatchFile(file, listener);
+  };
+  /**
+   * A session's viewer changed (`session.viewer`): a file viewer that shows the same file with the
+   * same `js` keeps its token and watcher (a revision bump); any other file viewer gets a new token,
+   * scope and watcher; a URL viewer or none has neither.
+   */
+  const syncViewer = (session: Session): void => {
+    const viewer = session.viewer;
+    const record = viewerRecords.get(session.id);
+    if (viewer && viewer.kind !== 'url' && record && record.entry.file === viewer.target && record.entry.js === viewer.js) return;
+    forgetViewer(session.id);
+    if (!viewer || viewer.kind === 'url') return;
+    const token = randomBytes(16).toString('hex');
+    const entry: ViewerEntry = { token, file: viewer.target, scope: viewerScope(viewer.target, home), js: viewer.js };
+    viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.target) });
+    viewerTokens.set(token, session.id);
+  };
+  /** The open file viewer whose token is a viewer URL's host. */
+  const viewerEntryOf = (url: string): ViewerEntry | undefined => {
+    const token = viewerUrlToken(url);
+    const id = token === null ? undefined : viewerTokens.get(token);
+    return id === undefined ? undefined : viewerRecords.get(id)?.entry;
+  };
+  /**
+   * `view.open {session, workspace?, target, js?}`: the target is checked again (the CLI checks it
+   * before it connects): its kind (`viewerKind`), an absolute path of a regular file or an http(s)
+   * URL whose origin is not refused, `js` only for an HTML file. A file's path is normalized, a
+   * URL is kept as its `href`. Returns the session with its viewer.
+   */
+  const openViewer = async (params: Params): Promise<Session> => {
+    model.resolveSession(params);
+    const given = requiredText(params, 'target');
+    if (given.trim() === '') throw new MindalError('invalid_params', 'target is required');
+    const js = params?.js ?? false;
+    if (typeof js !== 'boolean') throw new MindalError('invalid_params', 'js must be true or false');
+    const kind = viewerKind(given);
+    if (kind === null) throw new MindalError('invalid_params', viewerKindError(given));
+    if (js && kind !== 'html') throw new MindalError('invalid_params', 'js applies to HTML files only');
+    let target: string;
+    if (kind === 'url') {
+      const url = new URL(given);
+      if (refusedViewerOrigins.has(url.origin)) throw new MindalError('invalid_params', `cannot show ${given}: it is Mindal's own page`);
+      target = url.href;
+    } else {
+      if (!isAbsolute(given)) throw new MindalError('invalid_params', `target must be an absolute path or an http(s) URL: ${given}`);
+      target = resolve(given);
+      let stat: Stats;
+      try {
+        stat = await fsp.stat(target);
+      } catch {
+        throw new MindalError('invalid_params', `File not found: ${target}`);
+      }
+      if (!stat.isFile()) throw new MindalError('invalid_params', `Not a file: ${target}`);
+    }
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    return model.openViewer({ session: params?.session, workspace: params?.workspace, kind, target, js });
+  };
+
   const onEvent = (message: EventMessage): void => {
     switch (message.event) {
       case 'session.created': {
@@ -704,8 +835,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         track(host.start(message.data, prelude === undefined ? {} : { prelude }));
         break;
       }
+      case 'session.viewer':
+        syncViewer(message.data);
+        break;
       case 'session.closed': {
         const id = message.data.id;
+        forgetViewer(id);
         // A session the Model lists for a reopen keeps its history, as it was at the close.
         const listed = model.isListedClosed(id);
         const history = host.close(id, { history: listed });
@@ -720,8 +855,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Statuses are not saved. A title change alone schedules no save either: programs animate
     // their titles (Claude Code several times a second), and the title is only restored for an
     // exited session, so it is written with the next other change, the exit or the shutdown.
-    // Bars and settings are not saved either.
-    if (message.event === 'session.status' || message.event === 'session.bar' || message.event === 'settings.changed' || titleChange) return;
+    // Bars, viewers and settings are not saved either.
+    if (
+      message.event === 'session.status' ||
+      message.event === 'session.bar' ||
+      message.event === 'session.viewer' ||
+      message.event === 'settings.changed' ||
+      titleChange
+    ) {
+      return;
+    }
     persistence.scheduleSave();
   };
 
@@ -742,6 +885,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     shellCache.clear();
     const state = read.state;
     restoreOff = read.restoreOff;
+    // Rendered markdown and the helper pages are drawn in it: the window reloads the viewer
+    // frames that show them on the `settings.changed` event (`bridge.ts`).
     terminalTheme = state.terminalTheme;
     model.setSettings(state, { restoreOff });
     // Restore turned off while Mindal runs: the closed sessions' lines lose their `VAR=value` words
@@ -911,7 +1056,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
 
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext, reopen, findShell, () => stopping, options.onSelect);
+  const dispatch = createDispatch(model, host, routeContext, reopen, findShell, openViewer, () => stopping, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -976,6 +1121,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       clearInterval(snapshotTimer);
       clearInterval(routedTimer);
       settingsWatcher.close();
+      for (const id of [...viewerRecords.keys()]) forgetViewer(id);
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
       try {
@@ -1041,6 +1187,26 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       await Promise.all([...reopenTyping]);
     },
     saveSnapshots: () => runRound(),
+    viewerFrameUrl: (id) => {
+      const viewer = model.getSession(id)?.viewer;
+      if (!viewer) return null;
+      if (viewer.kind === 'url') return viewer.target;
+      const record = viewerRecords.get(id);
+      return record ? viewerFileUrl(record.entry.token, record.entry.file) : null;
+    },
+    viewerResponse: (url, range) => viewerResponse(viewerEntryOf(url), url, terminalTheme, { home, range }),
+    viewerPath: async (url) => {
+      const entry = viewerEntryOf(url);
+      if (!entry) return null;
+      const found = await scopedPath(entry.scope, entry.file, new URL(url).pathname, { home });
+      return 'path' in found ? found.path : null;
+    },
+    viewerSession: (url) => {
+      const token = viewerUrlToken(url);
+      const id = token === null ? undefined : viewerTokens.get(token);
+      return id !== undefined && viewerRecords.has(id) ? id : null;
+    },
+    openViewers: () => model.openViewers(),
     shutdown,
   };
 }
@@ -1425,6 +1591,7 @@ function createDispatch(
   route: RouteContext,
   reopen: (params: Params) => Promise<Session>,
   findShell: (value: string) => Promise<ShellSpec | null>,
+  openViewer: (params: Params) => Promise<Session>,
   isStopping: () => boolean,
   onSelect?: (session: SessionId) => void,
 ): Dispatch {
@@ -1514,6 +1681,8 @@ function createDispatch(
       currentRun(p, () => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p))),
     'session.getBar': (p) => currentRun(p, () => model.getBar(p)),
     'session.route': (p) => routeReport(model, host, route, p),
+    'view.open': (p) => openViewer(p),
+    'view.close': (p) => model.closeViewer(p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);
       const lines = optionalNumber(p, 'lines');

@@ -166,7 +166,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace rename <W> <name>` | rename a workspace |
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
-| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, `splitPlace`, its 1-based place from the left, and `shell`, its own shell or null when it follows `terminal.shell`) |
+| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, `splitPlace`, its 1-based place from the left, `shell`, its own shell or null when it follows `terminal.shell`, and `viewer`, the page shown over it or null) |
 | `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd" \| --shell sh] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. The shell is `terminal.shell`'s, or with `--shell` one of the same values (`default`, `pwsh`, `cmd`, `git-bash`, a path or command line, …) kept as the session's own; a `--shell` that cannot be found is an error and no session is made, and `--shell` with `--exec` is a usage error. A `--split-of` session without `--shell` gets the own shell of the session it splits, if it has one. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
@@ -180,6 +180,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session join <s> --split-of <t>` | show an open session side by side with `<t>`: it goes right after `<t>` in its split (or into a new split of the two) and the widths become equal; a session in another split leaves it. Its sidebar place, parent and lock stay |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
+| `mindal view open <s> <file\|url> [--js]` | show a markdown file, an HTML file or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
+| `mindal view close <s>` | close the session's viewer; succeeds also when it shows none |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
@@ -195,6 +197,53 @@ name). Every command takes `--json` (machine-readable output; errors as
 
 Exit codes: `0` success, `1` error or timeout, `2` invalid arguments, `3` session or workspace
 not found or ambiguous, `4` Mindal is not running.
+
+## Showing pages over a session
+
+An agent can show you a page over a session's terminal with `mindal view open <s> <file|url>`: a
+report, a plan or a diff it wrote for you, or the page of a dev server it started.
+
+- What shows: a markdown file (`.md`, `.markdown`) rendered in the terminal theme's colours
+  (tables, code blocks, pictures; raw HTML in the file shows as text, and a fenced `diff` block
+  colours its added and removed lines); an HTML file (`.html`, `.htm`) as it is authored; an
+  `http://` or `https://` URL as a web page. Other files are refused.
+- The viewer covers the session's terminal; the session bar under it stays. The terminal keeps
+  running and keeps its size underneath. In a split it covers only that session's pane: the
+  other panes stay usable. A viewer opened on a session you are not looking at shows when you
+  select that session; opening one never changes your selection.
+- A strip at the top names the file or the URL; a click on the name brings back the page that
+  was opened after you followed a link. Open in Browser (HTML files and URLs) opens the page in
+  your default browser (an HTML file by its own `file://` address; after a link to a markdown
+  file, the file that was opened). Close closes the viewer.
+- Close it with its Close button, Close Session (⌘W / Ctrl+Shift+W, or the menu item) while its
+  pane is the focused one (this closes the viewer, not the session), or `mindal view close <s>`.
+  After you close it, the keyboard focus is back in the terminal.
+- Keys: while the viewer has the keyboard focus, keys go to the page (scrolling, its own keys);
+  the app's shortcuts (New Session, Next Session, Split Session, the pane keys, zoom, …) work as
+  from the terminal, and Copy copies the text selected in the page. Wherever the window would put
+  the focus in the terminal (selecting the session, focusing its pane), it goes to the viewer, so
+  your keys never go unseen into the covered terminal.
+- Links: a link to another markdown or HTML file in the page's folder opens in the viewer, a
+  picture or a text file (a source file, a log) shows as a browser tab shows it; a web link opens
+  in your default browser. A file page can load the files in its own folder and below (pictures,
+  CSS, fonts) and web resources (a CDN stylesheet or font), never a local file outside that folder
+  (when that folder is the root or your home folder, only the file itself).
+- A file viewer follows its file: when the agent rewrites it, the page reloads within about a
+  second, keeping its scroll position. A URL page is not reloaded on its own (a dev server
+  reloads its page itself). A URL that cannot be reached, a site that refuses to be shown in a
+  frame, or a page that redirects to another site (another host or port, or `http` to `https`)
+  shows an error in the viewer; Open in Browser still works.
+- Isolation: the page runs in a sandboxed frame with an origin of its own, with no access to
+  Mindal or the app's page. An HTML file's own scripts run only with `--js`; a URL page runs its
+  scripts with its server's origin, as in a browser tab.
+- A viewer lives only while Mindal runs: it shows again after the window reloads, but goes away
+  when its session closes and is not kept across a restart or brought back by reopening the
+  session.
+
+Agents learn the command from the skill (`mindal skill show`). After upgrading from a Mindal
+without the viewer, run `mindal setup claude` again: the installed skill's description then names
+showing pages, so Claude Code loads the skill when you ask it to show you a report, a plan or a
+page.
 
 ## Claude Code
 
@@ -503,6 +552,11 @@ The OS decides whether the notifications show. Allow them in:
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Quit | ⌘Q | Ctrl+Shift+Q |
+
+Close Session closes the focused pane's viewer (see
+[Showing pages over a session](#showing-pages-over-a-session)) instead of the session when it shows
+one. While a viewer's page has the keyboard focus, the shortcuts above work as from the terminal,
+except that copy and paste act on the page.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
 Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a

@@ -24,6 +24,7 @@ import {
   runCli,
   sessionEndKeepsBar,
   UsageError,
+  viewTarget,
   type Parsed,
 } from '../../src/cli/main';
 import { barText, parseBarItems } from '../../src/core/bar';
@@ -155,6 +156,104 @@ describe('session new --shell', () => {
   });
 });
 
+describe('view open and view close', () => {
+  const pages = join(root, 'pages');
+  mkdirSync(join(pages, 'sub'), { recursive: true });
+  for (const name of ['plan.md', 'notes.MARKDOWN', 'report.html', 'old.HTM', 'log.txt']) writeFileSync(join(pages, name), 'x');
+
+  /**
+   * Runs a view command with a fake connection; returns the requests it sent (also into `calls`,
+   * which keeps them when the run rejects) and its output.
+   */
+  async function viewRun(argv: string[], answer: unknown = { viewer: null }, calls: Array<{ method: string; params: unknown }> = []) {
+    const parsed = command(argv);
+    const output = await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: pages,
+      print: () => undefined,
+      readStdin: async () => '',
+      call: async (method: string, params?: unknown) => {
+        calls.push({ method, params });
+        return answer;
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+    return { calls, output };
+  }
+
+  it('makes a relative path absolute against the current folder and keeps a URL as given', () => {
+    expect(viewTarget('plan.md', false, pages)).toEqual({ target: join(pages, 'plan.md'), js: false });
+    expect(viewTarget('../report.html', true, join(pages, 'sub'))).toEqual({ target: join(pages, 'report.html'), js: true });
+    expect(viewTarget(join(pages, 'notes.MARKDOWN'), false, '/')).toEqual({ target: join(pages, 'notes.MARKDOWN'), js: false });
+    expect(viewTarget('old.HTM', true, pages).target).toBe(join(pages, 'old.HTM'));
+    expect(viewTarget('http://127.0.0.1:3000', false, pages)).toEqual({ target: 'http://127.0.0.1:3000', js: false });
+    expect(viewTarget('https://example.com/a?b#c', false, pages).target).toBe('https://example.com/a?b#c');
+  });
+
+  it('refuses a missing file, a folder, another kind, another scheme and --js off an HTML file', () => {
+    const fails = (given: string, js: boolean, message: string | RegExp): void => {
+      let error: unknown;
+      try {
+        viewTarget(given, js, pages);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, given).toBeInstanceOf(UsageError);
+      expect((error as UsageError).help).toBe('mindal view open');
+      expect((error as UsageError).message).toMatch(message);
+    };
+    fails('missing.md', false, `File not found: ${join(pages, 'missing.md')}`);
+    fails('log.txt', false, /^cannot show log\.txt: the viewer shows markdown files \(\.md, \.markdown\), HTML files \(\.html, \.htm\) and http:\/\/ or https:\/\/ URLs$/);
+    fails('sub', false, /cannot show sub/);
+    fails('ftp://example.com/plan.md', false, /cannot show ftp:\/\/example\.com\/plan\.md/);
+    fails('file:///tmp/plan.md', false, /cannot show file:/);
+    fails('http://', false, /cannot show http:\/\//);
+    fails('plan.md', true, '--js applies to HTML files only');
+    fails('http://127.0.0.1:3000/', true, '--js applies to HTML files only');
+    fails('', false, '<target> needs a file or a URL');
+    fails('  ', false, '<target> needs a file or a URL');
+    // A folder named like a page is no file.
+    mkdirSync(join(pages, 'folder.md'), { recursive: true });
+    fails('folder.md', false, `Not a file: ${join(pages, 'folder.md')}`);
+  });
+
+  it('checks the target before connecting and sends view.open with the absolute target', async () => {
+    for (const argv of [
+      ['view', 'open', 's_ab12', 'missing.md'],
+      ['view', 'open', 's_ab12', 'log.txt'],
+      ['view', 'open', 's_ab12', 'ftp://example.com/'],
+      ['view', 'open', 's_ab12', 'plan.md', '--js'],
+    ]) {
+      const calls: Array<{ method: string; params: unknown }> = [];
+      await expect(viewRun(argv, undefined, calls), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
+      expect(calls, argv.join(' ')).toEqual([]);
+    }
+    const viewer = { kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 };
+    const opened = await viewRun(['view', 'open', 'worker', 'plan.md', '--workspace', 'demo'], { id: 's_ab12', viewer });
+    expect(opened.calls).toEqual([{ method: 'view.open', params: { session: 'worker', workspace: 'demo', target: join(pages, 'plan.md'), js: false } }]);
+    expect(opened.output).toEqual({ json: viewer, text: `markdown ${join(pages, 'plan.md')}` });
+    const html = await viewRun(['view', 'open', 's_ab12', 'report.html', '--js']);
+    expect(html.calls[0]!.params).toEqual({ session: 's_ab12', target: join(pages, 'report.html'), js: true });
+  });
+
+  it('sends view.close and prints nothing (null with --json)', async () => {
+    const closed = await viewRun(['view', 'close', 'worker', '--workspace', 'demo'], { id: 's_ab12', viewer: null });
+    expect(closed.calls).toEqual([{ method: 'view.close', params: { session: 'worker', workspace: 'demo' } }]);
+    expect(closed.output).toEqual({ json: null, text: null });
+  });
+
+  it('describes the commands in the help', () => {
+    expect(commandHelp(command(['view', 'open', 's', 't']).command)).toContain('Usage: mindal view open <s> <target> [--workspace <W>] [--js] [--json]');
+    expect(commandHelp(command(['view', 'close', 's']).command)).toContain('Usage: mindal view close <s> [--workspace <W>] [--json]');
+    expect(parseArgs(['view', '--help'])).toMatchObject({ kind: 'help', text: expect.stringMatching(/open\s+Show a markdown file/) });
+  });
+});
+
 describe('parseArgs', () => {
   it('finds the command, its arguments and options', () => {
     const parsed = command(['session', 'write', 'worker', '--workspace', 'demo', 'echo hi']);
@@ -257,6 +356,8 @@ describe('parseArgs', () => {
       'bar clear',
       'bar report',
       'bar customize',
+      'view open',
+      'view close',
       'events',
       'settings',
       'settings set',
@@ -405,6 +506,7 @@ describe('formatting', () => {
       bar: [],
       split: null,
       splitPlace: null,
+      viewer: null,
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');

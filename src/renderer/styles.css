@@ -652,7 +652,8 @@ body.sidebar-resizing * {
   flex-direction: row;
 }
 
-/* A session's pane: its terminal (with the lock line) over its session bar. The width is its
+/* A session's pane: its terminal (with the lock line) over its session bar, and its viewer laid
+   over the terminal in the same grid cell (the terminal keeps its size under it). The width is its
    share of the area (flex-grow, set by TerminalArea). */
 .pane {
   flex: 1 1 0px;
@@ -660,8 +661,9 @@ body.sidebar-resizing * {
   min-height: 0;
   /* A terminal wider than its pane (columns held back during a drag) never draws over its neighbour. */
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   /* The positioned box of the focused pane's outline. */
   position: relative;
   /* xterm.js's own layers stack inside the pane, under its outline; overlays stay above it. */
@@ -684,7 +686,8 @@ body.sidebar-resizing * {
 }
 
 .terminal-view {
-  flex: 1 1 auto;
+  grid-row: 1;
+  grid-column: 1;
   min-height: 0;
   padding: 4px 0 0 8px;
   display: flex;
@@ -769,11 +772,144 @@ body.pane-resizing * {
   user-select: none !important;
 }
 
+/* A session's viewer (`mindal view open`): over the terminal's cell, under the focused pane's
+   outline. A strip in the title bar's colours names the page, the page fills the rest. */
+.viewer {
+  grid-row: 1;
+  grid-column: 1;
+  z-index: 10;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--terminal-bg);
+}
+
+.viewer-strip {
+  flex: none;
+  box-sizing: border-box;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  user-select: none;
+}
+
+.viewer-spacer {
+  flex: 1 1 0;
+}
+
+.viewer-strip button {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.viewer-strip button:hover {
+  background: var(--hover);
+}
+
+.viewer-strip button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.viewer-strip button[hidden] {
+  display: none;
+}
+
+/* The page's name: the file's base name or the URL, cut with an ellipsis when the pane is narrow. */
+.viewer-strip .viewer-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  text-align: left;
+}
+
+.viewer-strip .viewer-close {
+  width: 24px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--text-dim);
+}
+
+.viewer-strip .viewer-close:hover {
+  color: var(--text);
+}
+
+/* The page under the strip, and Mindal's error panel over it when the page could not be loaded. */
+.viewer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+}
+
+/* Markdown is drawn in the terminal theme's colours; an HTML or web page as a browser draws it,
+   on white unless it sets its own background. */
+.viewer-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+  background: var(--terminal-bg);
+}
+
+.viewer-failure {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 24px;
+  overflow: auto;
+  /* The strip's colours: readable over a light terminal theme too. */
+  background: var(--sidebar-bg);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+.viewer-failure[hidden] {
+  display: none;
+}
+
+.viewer-failure-title {
+  font-weight: 600;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.viewer-failure-detail {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.viewer[data-kind='html'] .viewer-frame,
+.viewer[data-kind='url'] .viewer-frame {
+  background: #fff;
+}
+
 /* A pane's session bar: its session's items in one line under its terminal, left-aligned and
    drawn back to back, on the sidebar's background; no height when the session has none. The
    line fills the height under the border, so the text sits in the middle. */
 .session-bar {
-  flex: none;
+  grid-row: 2;
+  grid-column: 1;
   box-sizing: border-box;
   height: var(--session-bar-height);
   padding: 0 12px;

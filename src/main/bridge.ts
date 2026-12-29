@@ -22,8 +22,13 @@
 //   another session when a program runs in it; a workspace always. The agent API's
 //   `session.close` / `workspace.close` never ask. The window's closes are recorded as `window`
 //   closes (`Model.closeSession(params, 'window')`); `app.reopenSession` brings back the newest
-//   of them (`session.reopen` with `by: window`), null when there is none.
-// - Events: every Model event is forwarded as it happens (`settings.changed` too).
+//   of them (`session.reopen` with `by: window`), null when there is none. `app.viewerFrame`
+//   gives the URL a session's viewer frame loads (`core.viewerFrameUrl`), `app.reloadViewer`
+//   reloads a file viewer's frame that shows its opened file (its file changed), `app.openViewer`
+//   opens the page a viewer shows in the default browser (Open in Browser) and `app.splitShown`
+//   tells main whether a split is shown (the pane keys of a viewer frame's `before-input-event`).
+// - Events: every Model event is forwarded as it happens (`settings.changed` too; a new terminal
+//   theme first reloads the file viewers' frames in place, `reloadForTheme`).
 // - Output: a session's output is sent once the window has attached it (`session.snapshot`).
 //   Chunks are numbered; the snapshot carries the number of the last chunk it contains, so the
 //   renderer drops what the snapshot already shows and never misses a chunk after it. Output is
@@ -34,7 +39,9 @@
 //   it is dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never
 //   throttled.
 import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Core } from '../core/core';
 import { isClaudeSessionId } from '../core/claude-id';
 import type { Params } from '../core/model';
@@ -49,6 +56,9 @@ import {
   type WorkspaceId,
 } from '../core/protocol';
 import type { HostedSession } from '../core/session-host';
+import type { TerminalTheme } from '../core/terminal-theme';
+import { sameViewerPage, viewerUrlToken } from '../core/viewer';
+import { viewerKind } from '../core/viewer-target';
 import type { ViewState } from './attention';
 import {
   closeHelpersQuestion,
@@ -66,6 +76,7 @@ import {
   type WindowState,
   type WindowStateMessage,
 } from '../preload/messages';
+import { isWebUrl, viewerFramesOf, type OpenSessionViewer, type ViewerFrameLike } from './viewer-protocol';
 
 /** Output is flushed to the window at most this often. */
 export const OUTPUT_FLUSH_MS = 16;
@@ -80,7 +91,10 @@ export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 export const MAX_UNACKED_CHARS = 1024 * 1024;
 
 export interface BridgeOptions {
-  core: Pick<Core, 'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine'>;
+  core: Pick<
+    Core,
+    'model' | 'host' | 'dispatch' | 'runningPrograms' | 'claudeSessions' | 'backgroundClaudeJobs' | 'claudeAttachSessions' | 'typeLine' | 'viewerFrameUrl' | 'viewerPath'
+  >;
   /** Model events to the window. */
   sendEvent: (message: EventMessage) => void;
   /** Output batches and resyncs to the window. */
@@ -112,6 +126,10 @@ export interface BridgeOptions {
   onViewState?: (view: ViewState) => void;
   /** The badge for `count` the page drew (`app.badgeImage`: a PNG data URL), for the Windows overlay icon. */
   badgeImage?: (count: number, image: string) => void;
+  /** Whether the window shows a split now (`app.splitShown`): main's key matcher for viewer frames needs it. */
+  splitShown?: (shown: boolean) => void;
+  /** The window's viewer frames now (the app page's child frames): `app.reloadViewer`, `app.openViewer`. */
+  viewerFrames?: () => ViewerFrameHandle[];
   flushMs?: number;
   quietFlushMs?: number;
   maxPendingChars?: number;
@@ -200,6 +218,23 @@ export function workspaceNameFor(folder: string): string {
   return nameProblem(name) ? `${name} folder` : name;
 }
 
+/** The link schemes Open in Browser (`app.openViewer`) opens: a file by its own address, or a web page. */
+const VIEWER_BROWSER_SCHEMES = new Set(['file:', 'http:', 'https:']);
+
+/** One of the window's viewer frames as main sees it (`WebFrameMain`): its URL and session. */
+export interface ViewerFrameHandle extends ViewerFrameLike {
+  /**
+   * Loads the frame's page again, its scroll position kept (`viewer-scroll.ts`); false when it
+   * could not.
+   */
+  reload(): Promise<boolean>;
+}
+
+/** The answer of `app.viewerFrame`: the URL the session's viewer frame loads, null without a viewer. */
+export interface ViewerFrame {
+  url: string | null;
+}
+
 /** The answer of `app.closeSession` / `app.closeWorkspace`: false when the user kept it. */
 export interface CloseResult {
   closed: boolean;
@@ -218,6 +253,21 @@ function detach(a: Attachment): void {
   for (const cancel of [...a.cancels]) cancel();
 }
 
+/**
+ * Whether Open in Browser may open a local file by its address: a regular file (symbolic links
+ * resolved: `path` is the real path) whose name is an HTML file's (`viewerKind`). Never a markdown
+ * file (the system opens it in its editor, and a browser shows it as text), a folder (an `.app`
+ * bundle), a script or a program, which the system would run.
+ */
+async function browserPage(path: string): Promise<boolean> {
+  if (viewerKind(path) !== 'html') return false;
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export class WindowBridge {
   private readonly core: BridgeOptions['core'];
   private readonly options: BridgeOptions;
@@ -233,6 +283,8 @@ export class WindowBridge {
   private readonly quietFlushMs: number;
   private readonly maxPendingChars: number;
   private readonly maxUnackedChars: number;
+  /** The terminal theme the window's viewer pages were last drawn in (`reloadForTheme`), as JSON. */
+  private theme: string;
 
   constructor(options: BridgeOptions) {
     this.options = options;
@@ -241,6 +293,7 @@ export class WindowBridge {
     this.quietFlushMs = options.quietFlushMs ?? OUTPUT_QUIET_FLUSH_MS;
     this.maxPendingChars = options.maxPendingChars ?? MAX_PENDING_CHARS;
     this.maxUnackedChars = options.maxUnackedChars ?? MAX_UNACKED_CHARS;
+    this.theme = JSON.stringify(this.core.model.getSettings().terminalTheme);
     this.unsubscribeModel = this.core.model.subscribe((message) => this.onModelEvent(message));
   }
 
@@ -260,7 +313,7 @@ export class WindowBridge {
       case 'app.runMenuItem':
         return this.runMenuItem(params);
       case 'app.windowState':
-        return this.options.windowState?.() ?? { fullScreen: false };
+        return this.options.windowState?.() ?? { fullScreen: false, focused: false };
       case 'app.viewState':
         return this.viewState(params);
       case 'app.badgeImage':
@@ -287,6 +340,14 @@ export class WindowBridge {
         return this.closeWorkspace(params);
       case 'app.reopenSession':
         return this.reopenSession();
+      case 'app.viewerFrame':
+        return this.viewerFrame(params);
+      case 'app.reloadViewer':
+        return this.reloadViewer(params);
+      case 'app.openViewer':
+        return this.openViewer(params);
+      case 'app.splitShown':
+        return this.splitShown(params);
       default:
         return this.core.dispatch(method, params);
     }
@@ -387,6 +448,100 @@ export class WindowBridge {
         if (this.attached.get(session.id) === attachment && attachment.pending.length > 0) this.scheduleFlush();
       });
     });
+  }
+
+  /**
+   * The URL a session's viewer frame loads (`core.viewerFrameUrl`): a file viewer's
+   * `mindal-view:` URL, a URL viewer's target; null when the session shows no viewer (it was
+   * closed meanwhile).
+   */
+  private viewerFrame(params: Params): ViewerFrame {
+    const session = this.core.model.resolveSession(params);
+    return { url: this.core.viewerFrameUrl(session.id) };
+  }
+
+  /** The window's frames that show a session's viewer (`viewerFramesOf`). */
+  private framesOf(session: Session): ViewerFrameHandle[] {
+    return session.viewer ? this.framesOfViewer({ session: session.id, kind: session.viewer.kind, target: session.viewer.target }) : [];
+  }
+
+  private framesOfViewer(viewer: OpenSessionViewer, frames = this.options.viewerFrames?.() ?? []): ViewerFrameHandle[] {
+    const token = viewer.kind === 'url' ? null : viewerUrlToken(this.core.viewerFrameUrl(viewer.session) ?? '');
+    return viewerFramesOf({ ...viewer, token }, frames);
+  }
+
+  /**
+   * Rendered markdown and the viewer's helper pages are drawn in the terminal theme's colours: a new
+   * theme reloads every file viewer's frame in place, whatever page of the viewer it shows, its
+   * scroll position kept. No revision bump: that would send a frame showing a linked page back to
+   * the opened file.
+   */
+  private reloadForTheme(theme: TerminalTheme): void {
+    const key = JSON.stringify(theme);
+    if (key === this.theme) return;
+    this.theme = key;
+    const frames = this.options.viewerFrames?.() ?? [];
+    for (const viewer of this.core.model.openViewers()) {
+      if (viewer.kind === 'url') continue;
+      for (const frame of this.framesOfViewer(viewer, frames)) void frame.reload().catch(() => false);
+    }
+  }
+
+  /**
+   * A file viewer's file changed (a revision bump): its frame is reloaded when it shows the opened
+   * file (`sameViewerPage`, also with the window's `?r=` query), its scroll position kept,
+   * `{reloaded: true}`. `{reloaded: false}` when it shows another page (after a link), nothing yet,
+   * or the viewer is a URL viewer: the window then loads the opened page itself.
+   */
+  private async reloadViewer(params: Params): Promise<{ reloaded: boolean }> {
+    const session = this.core.model.resolveSession(params);
+    if (!session.viewer || session.viewer.kind === 'url') return { reloaded: false };
+    const opened = this.core.viewerFrameUrl(session.id);
+    if (opened === null) return { reloaded: false };
+    const frames = this.framesOf(session).filter((frame) => sameViewerPage(frame.url, opened));
+    const reloads = await Promise.all(frames.map((frame) => frame.reload().catch(() => false)));
+    return { reloaded: reloads.includes(true) };
+  }
+
+  /**
+   * Open in Browser: the page the session's viewer shows now, in the default browser. A file by
+   * its own `file://` address (never a viewer URL, which stops working when the viewer closes) when
+   * it is a page the viewer opens itself (`browserPage`), a web page by its current address; the
+   * opened file or URL when the frame shows nothing yet, a helper page (a file outside the scope, a
+   * missing file) or any other file (a linked script, an app bundle, a folder: opening those by
+   * their address would run them).
+   */
+  private async openViewer(params: Params): Promise<{ ok: true }> {
+    const session = this.core.model.resolveSession(params);
+    const viewer = session.viewer;
+    if (!viewer) throw new MindalError('invalid_params', `Session ${session.id} shows no viewer`);
+    const current = this.framesOf(session)[0]?.url ?? '';
+    let url: string | null = null;
+    if (viewerUrlToken(current) !== null) {
+      const path = await this.core.viewerPath(current);
+      if (path !== null && (await browserPage(path))) url = pathToFileURL(path).href;
+    } else if (isWebUrl(current)) {
+      url = current;
+    }
+    url ??= viewer.kind === 'url' ? viewer.target : pathToFileURL(viewer.target).href;
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new MindalError('invalid_params', `${url} cannot be opened in the browser`);
+    }
+    if (!VIEWER_BROWSER_SCHEMES.has(parsed.protocol)) throw new MindalError('invalid_params', `${url} cannot be opened in the browser`);
+    if (!this.options.openExternal) throw new MindalError('internal', 'Links cannot be opened here');
+    await this.options.openExternal(parsed.href);
+    return { ok: true };
+  }
+
+  /** The window shows a split or not (`before-input-event` matches the pane keys by it). */
+  private splitShown(params: Params): { ok: true } {
+    const shown = params?.shown;
+    if (typeof shown !== 'boolean') throw new MindalError('invalid_params', 'shown must be a boolean');
+    this.options.splitShown?.(shown);
+    return { ok: true };
   }
 
   private resize(params: Params): { ok: true } {
@@ -770,6 +925,7 @@ export class WindowBridge {
         this.attached.delete(message.data.id);
       }
     }
+    if (message.event === 'settings.changed') this.reloadForTheme(message.data.terminalTheme);
     this.options.sendEvent(message);
   }
 

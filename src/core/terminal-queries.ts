@@ -7,7 +7,7 @@
 // one reply. Colours a program set reach the window with its snapshot
 // (`TerminalColors.windowSequences`).
 // No Node APIs and no xterm imports: the renderer imports this module too.
-import { ANSI_COLOR_KEYS, DARK_THEME, type TerminalTheme } from './terminal-theme';
+import { ANSI_COLOR_KEYS, DARK_THEME, ansiColor, type TerminalTheme } from './terminal-theme';
 
 /** The part of an xterm.js (or @xterm/headless) parser this module uses. */
 export interface QueryParser {
@@ -46,15 +46,9 @@ function hexRgb(hex: string): Rgb {
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 }
 
-/** xterm.js's default 16 ANSI colours. */
-const XTERM_ANSI = [
-  '#2e3436', '#cc0000', '#4e9a06', '#c4a000', '#3465a4', '#75507b', '#06989a', '#d3d7cf',
-  '#555753', '#ef2929', '#8ae234', '#fce94f', '#729fcf', '#ad7fa8', '#34e2e2', '#eeeeec',
-];
-
 /** The 256-colour palette of a theme: its ANSI colours (xterm.js's where it sets none), then xterm.js's cube and greys. */
 function defaultPalette(theme: TerminalTheme): Rgb[] {
-  const colors: Rgb[] = ANSI_COLOR_KEYS.map((key, i) => hexRgb(theme[key] ?? XTERM_ANSI[i]!));
+  const colors: Rgb[] = ANSI_COLOR_KEYS.map((key) => hexRgb(ansiColor(theme, key)));
   const steps = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
   for (let i = 0; i < 216; i++) colors.push([steps[Math.floor(i / 36) % 6]!, steps[Math.floor(i / 6) % 6]!, steps[i % 6]!]);
   for (let i = 0; i < 24; i++) {

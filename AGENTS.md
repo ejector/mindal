@@ -8,7 +8,8 @@ Mindal is an open, cross-platform terminal (macOS, Linux, Windows) for working w
 built on Electron + node-pty + xterm.js. A sidebar on the left lists workspaces and their
 sessions; the terminal of the selected session is on the right. Agents running in sessions
 (primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
-read them and wait for their statuses, which the sidebar shows.
+read them and wait for their statuses, which the sidebar shows, and to show the user a page
+(a markdown or HTML file, a web page) over a session's terminal.
 
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
@@ -40,6 +41,10 @@ read them and wait for their statuses, which the sidebar shows.
   choices `pwsh`/`powershell`/`cmd`/`git-bash`/`wsl`, the not-found fallback, shells without the
   integration, Git Bash and WSL paths) plan and decisions:
   [`docs/plans/2026-12-19-shell-choice.md`](docs/plans/2026-12-19-shell-choice.md)
+- HTML and markdown viewer (`mindal view open|close`: a markdown file, an HTML file or a web page
+  over a session's terminal in a sandboxed frame, the `mindal-view:` scheme with its tokens and
+  scopes, the frame rules in main, the keys and focus, following the file's changes) plan and
+  decisions: [`docs/plans/2026-12-19-viewer.md`](docs/plans/2026-12-19-viewer.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -159,6 +164,13 @@ src/
                         the running background Claude sessions from `<config>/sessions/*.json`
                         (`backgroundClaudeJobs`, `Core.backgroundClaudeJobs`)
     claude-id.ts        isClaudeSessionId: a Claude session id is a UUID (no Node APIs)
+    viewer-target.ts    what the viewer shows: a target's kind (`viewerKind`: markdown, HTML,
+                        http(s) URL) and its error (no Node APIs; the CLI imports it)
+    viewer.ts           the viewer's content (`mindal view open`): a file page's scope
+                        (`viewerScope`, `scopedPath`), the `mindal-view:` scheme's responses
+                        (`viewerResponse`: types, streamed files and ranges, helper pages, CSP)
+    markdown.ts         renderMarkdown: a markdown file as an HTML page in the terminal theme's
+                        colours (markdown-it, raw HTML as text, `diff` fences coloured)
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
                         a background Claude session (`session.route`; no I/O)
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
@@ -177,7 +189,8 @@ src/
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
-                        app-page.ts (the window's only page, no Electron),
+                        app-page.ts (the window's only page and the web permissions it is
+                        granted, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
@@ -186,11 +199,24 @@ src/
                         item lookup, role actions, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
-                        resources.ts (paths of the icons in `resources/`)
+                        resources.ts (paths of the icons in `resources/`),
+                        viewer-protocol.ts (the viewer scheme's privileges, the viewer
+                        frames' navigation/redirect/popup rules, `ExternalOpens`,
+                        where a press moved the focus (`FrameFocusWatch`),
+                        shortcutForInput, each viewer frame's session
+                        (`ViewerFrameSessions`), which frames show a session's viewer
+                        (`viewerFramesOf`), whose viewer a failed load belongs to
+                        (`failedViewerSessions`); no Electron values), viewer-scroll.ts
+                        (a file viewer's scroll position kept over its reload: read and set
+                        through `webContents.debugger` in an isolated world of the frame's
+                        target, `FrameScroll`, `reloadKeepingScroll`; no Electron values)
   preload/              contextBridge API (`window.mindal`); api.d.ts holds its type,
-                        messages.ts the IPC channels and payloads, the title bar's constants
-                        and the `PageMenu` types, commands.ts the menu commands and the
-                        per-OS shortcut table (shared with main and renderer)
+                        messages.ts the IPC channels and payloads (`VIEWER_CHANNEL`,
+                        `viewerMessage`, a viewer frame's name `viewerFrameName` and
+                        `sessionOfFrameName`), the title
+                        bar's constants and the `PageMenu` types, commands.ts the menu commands, the
+                        per-OS shortcut table and the key matcher `commandFor` (shared
+                        with main and renderer)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         output-gate.ts (output order around snapshots, no DOM),
                         navigation.ts (shortcut targets, seen rule, no DOM),
@@ -222,7 +248,11 @@ src/
                         changes paced during a sidebar or divider drag, no DOM), title-bar.ts (the
                         title bar and the page menu's DOM), sidebar.ts, terminal-view.ts,
                         lock-line.ts, session-bar.ts (a pane's session bar under its
-                        terminal), split-sash.ts (the divider between two panes), styles.css (own tsconfig with DOM types)
+                        terminal), split-sash.ts (the divider between two panes),
+                        viewer.ts (a viewer's strip name, Open in Browser, the frame's
+                        sandbox, what a viewer change does to the frame; no DOM),
+                        viewer-view.ts (a viewer over a pane's terminal: the strip and the
+                        sandboxed frame), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -254,6 +284,7 @@ tests/
                         and table, unit-tested)
   packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
                         its own playwright.config.ts
+  fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E)
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts;
                         `claudeEnv()`: the same for Claude Code's hook and status line commands
                         (temp Claude config and home, no API key)
@@ -326,7 +357,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `viewer.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -343,7 +374,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   e.g. the status line JSON for `bar report`, run with `claudeEnv()`), and `terminalText()` reads
   what a session's xterm.js shows through `window.mindalDebug` (the WebGL renderer draws no DOM
   text; `attaches(session)` counts a view's snapshots, `cols(session)` gives its column count,
-  `terminalSize(session)` its cols and rows, `bar(session?)` a session bar's text (the selected
+  `terminalSize(session)` (`terminalSize(window, session)`) its cols and rows, `bar(session?)` a session bar's text (the selected
   session's by default; `barText(window, session?)`), `terminalLook(window, session)`
   (`look(session)`) its font, text size and background, `panes()` / `shownPanes(window)` the
   sessions shown side by side and `paneWidths()` their widths in CSS px); `sessionBar(window,
@@ -462,6 +493,37 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   runs on macOS without that switch and checks the page-drawn menu there (right-click, and
   Ctrl+click as macOS's secondary click).
 
+- Viewer E2E (`tests/e2e/viewer.spec.ts`): pages written into a temp folder of the test's own and
+  opened with `mindal view open` through the app's shim (`mindal()`'s `cwd` for a relative path);
+  `viewerState(window, session)` reads `mindalDebug.viewer` (shown, the strip's name, the frame's
+  `src` and `sandbox`, the error panel's text as `failure`, whether the keyboard focus is in it as
+  `focused`), `knownViewer(window, session)` reads `mindalDebug.knownViewer` (the
+  viewer in the window's state, also for a session it has not opened: wait for it before checking
+  what a `session.viewer` event did), `viewerFrame(window, session)` is a frame locator for the
+  page; probes run in the frame through Playwright's `Frame.evaluate` (also in a frame without
+  scripts). A web font is `tests/fixtures/probe.ttf` (a box for every ASCII letter) copied beside
+  the page; a URL page comes from a Node HTTP server on `127.0.0.1:0`. A link outside the page's
+  folder is a plain `../…` (the viewer URL's path is the file's absolute path) or `..%2F…` (the
+  scope check decodes it); a same-named file inside the folder proves the link never lands
+  there. On macOS the file system ignores case: never put `readme.md` and `README.md` in one
+  folder. The app's shortcuts inside a viewer's frame are keys sent from main
+  (`webContents.sendInputEvent` through `app.evaluate`), which reach `before-input-event` as the
+  OS's keys do; whether main sees a viewer frame focused is `webContents.focusedFrame` read through
+  `app.evaluate`. Web links and Open in Browser are checked with `shell.openExternal` replaced in
+  main through `app.evaluate` (it records the URLs). A link opens in the browser only within
+  `EXTERNAL_OPEN_WINDOW_MS` (1 s) of the user's input, so a test that needs an input to have
+  expired waits 1.5 s first; a check that a page's own navigation opened nothing counts its tries
+  with a `will-frame-navigate` listener added in main (`countNavigations`) and waits for several
+  more after the last input, never a fixed wait. A check that a file page's scripts did not run
+  waits for `document.readyState` `complete` and reads markers that an inline script and a module
+  script's first line would have set. The window's own focus (a second `BrowserWindow` made and
+  focused through `app.evaluate`, then destroyed) is seen by the page only with Playwright's focus
+  emulation off (`Emulation.setFocusEmulationEnabled` through `newCDPSession`). A check that
+  typed keys never reached the covered terminal types a command into the terminal afterwards
+  and waits for its echo before reading (keys reach the PTY in order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
+  (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
+  with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
+  spaces and non-ASCII characters check the viewer URL's encoding.
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must

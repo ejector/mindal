@@ -1,5 +1,6 @@
 // The window commands the app menu sends to the renderer, and their keyboard shortcuts per OS
-// (the design doc's table). Shared by main (`menu.ts` builds the menu from it) and the renderer
+// (the design doc's table), with the key matcher (`commandFor`). Shared by main (`menu.ts` builds
+// the menu from it, `viewer-protocol.ts` matches a viewer frame's keys) and the renderer
 // (`shortcuts.ts` lets these keys through xterm.js to the menu). No Electron or DOM here.
 //
 // Accelerators use Electron's syntax. macOS uses ⌘; Windows and Linux use Ctrl+Shift, Ctrl+Tab and
@@ -125,4 +126,104 @@ export function isAppCommand(value: unknown): value is AppCommand {
   if (!SHORTCUTS.some((s) => s.command === command)) return false;
   if (command === 'session.number') return typeof number === 'number' && Number.isInteger(number) && number >= 1 && number <= 9;
   return number === undefined;
+}
+
+/** The parts of a `KeyboardEvent` the matcher reads. */
+export interface KeyLike {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}
+
+interface ParsedAccelerator {
+  ctrl: boolean;
+  shift: boolean;
+  alt: boolean;
+  meta: boolean;
+  /** `KeyboardEvent.code` of the key (physical key, so Shift+] still matches `BracketRight`). */
+  code: string;
+  /** For a letter key: the lowercase letter, matched against the layout's character (`key`). */
+  letter?: string;
+}
+
+const NAMED_CODES: Record<string, string> = {
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '=': 'Equal',
+  '-': 'Minus',
+  // Electron's names of the keypad's + and -.
+  numadd: 'NumpadAdd',
+  numsub: 'NumpadSubtract',
+  '\\': 'Backslash',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
+  Tab: 'Tab',
+  Enter: 'Enter',
+  Space: 'Space',
+};
+
+/**
+ * Parses an Electron accelerator such as `Ctrl+Shift+T`, `Cmd+Shift+]`, `Alt+1`, `Cmd+=`, `Ctrl+-`,
+ * `Cmd+numadd`, `Cmd+\`, `Alt+Right` or `F2`.
+ */
+export function parseAccelerator(accelerator: string): ParsedAccelerator {
+  const parts = accelerator.split('+');
+  const key = parts.pop() ?? '';
+  const mods = new Set(parts.map((p) => p.toLowerCase()));
+  let code: string;
+  let letter: string | undefined;
+  if (/^[A-Z]$/i.test(key)) {
+    code = `Key${key.toUpperCase()}`;
+    letter = key.toLowerCase();
+  } else if (/^[0-9]$/.test(key)) code = `Digit${key}`;
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) code = key;
+  else code = NAMED_CODES[key] ?? key;
+  return {
+    ctrl: mods.has('ctrl') || mods.has('control'),
+    shift: mods.has('shift'),
+    alt: mods.has('alt') || mods.has('option'),
+    meta: mods.has('cmd') || mods.has('command') || mods.has('super') || mods.has('meta'),
+    code,
+    ...(letter === undefined ? {} : { letter }),
+  };
+}
+
+/**
+ * Whether the event's key is the accelerator's key. A letter matches the character the layout
+ * gives (AZERTY's Cmd+Z is on the `KeyW` key, Dvorak's Cmd+, on `KeyW` is no letter), and the
+ * physical key only when the layout gives a letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that Cmd+key is Cmd+W).
+ * Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and - and Tab match the physical key.
+ */
+function matchesKey(event: KeyLike, a: ParsedAccelerator): boolean {
+  if (a.letter === undefined) return event.code === a.code;
+  const key = event.key.toLowerCase();
+  if (/^[a-z]$/.test(key)) return key === a.letter;
+  return /^\p{L}$/u.test(key) && event.code === a.code;
+}
+
+/** True when the event is exactly this accelerator (same modifiers, same key). */
+export function matchesAccelerator(event: KeyLike, accelerator: string): boolean {
+  const a = parseAccelerator(accelerator);
+  return (
+    matchesKey(event, a) &&
+    event.ctrlKey === a.ctrl &&
+    event.shiftKey === a.shift &&
+    event.altKey === a.alt &&
+    event.metaKey === a.meta
+  );
+}
+
+/**
+ * The menu command of a key (the design doc's shortcut table), or null. Off macOS the pane keys
+ * (Alt+Left/Right) are commands only while the window shows a split (`splitShown`).
+ */
+export function commandFor(event: KeyLike, platform: string, splitShown = false): AppCommand | null {
+  const shortcut = SHORTCUTS.find(
+    (s) => shortcutTaken(s, platform, splitShown) && shortcutAccelerators(s, platform).some((accelerator) => matchesAccelerator(event, accelerator)),
+  );
+  if (!shortcut) return null;
+  return shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number };
 }
