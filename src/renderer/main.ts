@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { ClaudeSessionOffer, OverlayId, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, Overlay, OverlayId, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -634,6 +634,8 @@ Object.defineProperty(window, 'mindalDebug', {
     viewer: (session: SessionId): ViewerDebug | null => terminals.viewerDebug(session),
     /** A session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
     knownViewer: (session: SessionId): Viewer | null => state.session(session)?.viewer ?? null,
+    /** A session's overlay as the window's state knows it (also for a session it does not show), null without one. */
+    knownOverlay: (session: SessionId): Overlay | null => state.session(session)?.overlay ?? null,
     /** What runs over a session as the window shows it, by default the selected one; null without one. */
     overlay: (session: SessionId | null = state.selected): OverlayDebug | null => (session === null ? null : terminals.overlayDebug(session)),
   },

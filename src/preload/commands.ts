@@ -92,6 +92,11 @@ export const RELOAD_ACCELERATOR = { mac: 'Cmd+R', other: 'Ctrl+Shift+R' } as con
 export const DEVTOOLS_ACCELERATOR = { mac: 'Alt+Cmd+I', other: 'Ctrl+Shift+I' } as const;
 /** Quitting the app (Ctrl+Q belongs to the programs on Windows and Linux, like Ctrl+W and Ctrl+M). */
 export const QUIT_ACCELERATOR = { mac: 'Cmd+Q', other: 'Ctrl+Shift+Q' } as const;
+/**
+ * Toggle Full Screen on Windows and Linux (macOS: the menu role's own key). Not one of
+ * `appAccelerators`: programs in the terminal get F11, the menu only what the page leaves unhandled.
+ */
+export const FULL_SCREEN_ACCELERATOR = 'F11';
 
 /** The accelerator of `entry` on `platform` (a Node `process.platform` value). */
 export function acceleratorFor(entry: { mac: string; other: string }, platform: string): string {

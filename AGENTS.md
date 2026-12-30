@@ -580,7 +580,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Overlay E2E (`tests/e2e/overlay.spec.ts`): overlays are opened through the agent API (`MindalClient` on the
   path in `<dataDir>/socket-path`) with Node scripts that say their size and each line that they get.
   `overlayState(window, session)` reads `mindalDebug.overlay` (its `id`, state, whether it is shown and has
-  the focus); with that `id`, `terminalText()` and `terminalSize()` read the overlay's terminal. While a viewer's
+  the focus), `knownOverlay(window, session)` the overlay in the window's state, also for a session it does not
+  show (wait for it before checking that a hidden pane shows none); with that `id`, `terminalText()` and `terminalSize()` read the overlay's terminal. While a viewer's
   frame has the keyboard, Playwright's keys do not reach the window: `sendKey(app, CLOSE_SESSION)` does,
   once `frameFocused(app)`.
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): after `forcefullyCrashRenderer()` Playwright's page stays

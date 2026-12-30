@@ -21,6 +21,7 @@ import {
   acceleratorFor,
   COPY_ACCELERATOR,
   DEVTOOLS_ACCELERATOR,
+  FULL_SCREEN_ACCELERATOR,
   PASTE_ACCELERATOR,
   QUIT_ACCELERATOR,
   RELOAD_ACCELERATOR,
@@ -141,7 +142,7 @@ export function menuTemplate({ platform, send, openSettings }: MenuOptions): Men
         // menu carries it and the page menu can show it.
         mac
           ? { id: 'view.toggleFullScreen', role: 'togglefullscreen' }
-          : { id: 'view.toggleFullScreen', role: 'togglefullscreen', accelerator: 'F11' },
+          : { id: 'view.toggleFullScreen', role: 'togglefullscreen', accelerator: FULL_SCREEN_ACCELERATOR },
       ],
     },
     {

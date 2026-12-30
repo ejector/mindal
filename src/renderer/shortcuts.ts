@@ -5,7 +5,7 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
 // (Shift+Enter), and which input flashes the lock line.
-import { appAccelerators, matchesAccelerator, type KeyLike } from '../preload/commands';
+import { appAccelerators, FULL_SCREEN_ACCELERATOR, matchesAccelerator, type KeyLike } from '../preload/commands';
 import { isReport, UNLOCK_KEY } from '../preload/messages';
 
 // The key matcher lives in `commands.ts` (main matches a viewer frame's keys with it too).
@@ -20,6 +20,15 @@ export { commandFor, matchesAccelerator, parseAccelerator, type KeyLike } from '
 export function isAppShortcut(event: KeyLike, platform: string, splitShown = false): boolean {
   if (platform === 'darwin' && event.metaKey) return true;
   return appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator));
+}
+
+/**
+ * Whether a key that xterm.js takes for the program counts as typing (it closes an overlay that
+ * waits for a key): all but Toggle Full Screen's key off macOS, which a program gets, but which is
+ * the app's in the menu.
+ */
+export function isTypingKey(event: KeyLike, platform: string): boolean {
+  return platform === 'darwin' || !matchesAccelerator(event, FULL_SCREEN_ACCELERATOR);
 }
 
 /** The key that renames the item selected in the sidebar while the sidebar has focus. */

@@ -180,3 +180,4 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - An overlay over a session that is not shown gets its terminal in the window when the session is shown. Why: xterm.js measures its cells when it opens, and the program goes on without a window as that of a session does.
 - An overlay that waits for a key takes no dropped files. Why: nothing reads them any more.
 - Shift+Enter and the text of an input method close an overlay that waits for a key too. Why: they type something, though xterm.js reports no key for them.
+- F11 off macOS does not close an overlay that waits for a key, but programs in sessions and overlays still get it. Why: it is Toggle Full Screen's key in the menu, and the programs in the terminal get it today.

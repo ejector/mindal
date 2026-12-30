@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
-import type { Viewer } from '../../src/core/types';
+import type { Overlay, Viewer } from '../../src/core/types';
 import type { OverlayDebug } from '../../src/renderer/overlay';
 import { checkHostsEnded, endHosts } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
@@ -293,6 +293,8 @@ interface MindalDebug {
   knownViewer(session: string): Viewer | null;
   /** What runs over the session as the window shows it, by default over the selected one; null without one. */
   overlay(session?: string): OverlayDebug | null;
+  /** The session's overlay as the window's state knows it (also for a session it does not show), null without one. */
+  knownOverlay(session: string): Overlay | null;
 }
 
 /** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`, its error panel and focus. */
@@ -323,6 +325,11 @@ export function knownViewer(window: Page, session: string): Promise<Viewer | nul
  */
 export function overlayState(window: Page, session: string): Promise<OverlayDebug | null> {
   return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.overlay(id), session);
+}
+
+/** The session's overlay as the window's state knows it, shown or not (null without one). */
+export function knownOverlay(window: Page, session: string): Promise<Overlay | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.knownOverlay(id), session);
 }
 
 /** The frame of a session's viewer, for locators inside the page. */

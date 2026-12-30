@@ -13,6 +13,7 @@ import {
   CLOSE_SESSION,
   expectTerminalText,
   frameFocused,
+  knownOverlay,
   launchApp,
   literal,
   mindal,
@@ -24,6 +25,7 @@ import {
   screenshot,
   sendKey,
   sessionRow,
+  shownPanes,
   tempDir,
   terminalSize,
   terminalText,
@@ -76,6 +78,15 @@ async function open(session: string, command: string, params: Record<string, unk
 }
 
 const focused = (window: Page, session: string): Promise<boolean | undefined> => overlayState(window, session).then((overlay) => overlay?.focused);
+/** The last size that the program in a terminal said. */
+const lastSize = async (window: Page, terminal: string): Promise<string | undefined> =>
+  [...(await terminalText(window, terminal)).matchAll(/^size (\d+x\d+) *$/gm)].at(-1)?.[1];
+/** Ends an input method's composition with a text in the overlay over a session ('': it was cancelled). */
+const compose = (window: Page, session: string, text: string): Promise<void> =>
+  window.locator(`.pane[data-session="${session}"] .overlay .xterm-helper-textarea`).evaluate((textarea, data) => {
+    textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    textarea.dispatchEvent(new CompositionEvent('compositionend', { data, bubbles: true }));
+  }, text);
 const closeSession = (window: Page): Promise<void> => pressShortcut(window, 'Meta+W', 'Control+Shift+W');
 const sessions = (): Promise<Session[]> => client.call('session.list', {}) as Promise<Session[]>;
 
@@ -99,10 +110,11 @@ test('takes the keyboard and gives it back at its end; the terminal under it kee
   await expect.poll(async () => (await terminalSize(window, overlay))!.cols).toBeLessThan(size!.cols);
   const zoomed = await terminalSize(window, overlay);
   await expectTerminalText(window, overlay, new RegExp(`^size ${zoomed!.cols}x${zoomed!.rows} *$`, 'm'));
+  await expect.poll(() => lastSize(window, id)).toBe(`${zoomed!.cols}x${zoomed!.rows}`);
   await pressShortcut(window, 'Meta+0', 'Control+0');
   await expect.poll(() => terminalSize(window, overlay)).toEqual(size);
   expect(await terminalSize(window, id)).toEqual(size);
-  await expectTerminalText(window, id, new RegExp(`^size ${size!.cols}x${size!.rows} *$`, 'm'));
+  await expect.poll(() => lastSize(window, id)).toBe(`${size!.cols}x${size!.rows}`);
   expect(await terminalText(window, id)).not.toContain('got <over>');
 
   await typeCommand(launched, 'quit');
@@ -135,6 +147,9 @@ test('waits for a key: a copy, scrolling and bare modifiers keep its last screen
     await window.mouse.wheel(0, -400);
     await window.keyboard.press('Shift+PageUp');
     for (const key of ['Shift', 'Control', 'Alt', 'Meta']) await window.keyboard.press(key);
+    // Toggle Full Screen's key off macOS, and a cancelled composition.
+    if (process.platform !== 'darwin') await window.keyboard.press('F11');
+    await compose(window, id, '');
     // Whatever would have closed it has been asked for before this answer comes.
     await expect.poll(async () => (await sessions())[0]!.overlay).toMatchObject({ id: overlay, state: 'exited' });
     expect(await overlayState(window, id)).toMatchObject({ id: overlay, state: 'exited' });
@@ -149,6 +164,11 @@ test('waits for a key: a copy, scrolling and bare modifiers keep its last screen
     await open(id, report, { wait: true });
     await expect.poll(() => overlayState(window, id)).toMatchObject({ state: 'exited', focused: true });
     await window.keyboard.press('Shift+Enter');
+    await expect.poll(() => overlayState(window, id)).toBeNull();
+    // The text of an input method comes without a key.
+    await open(id, report, { wait: true });
+    await expect.poll(() => overlayState(window, id)).toMatchObject({ state: 'exited', focused: true });
+    await compose(window, id, 'é');
     await expect.poll(() => overlayState(window, id)).toBeNull();
   } finally {
     await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
@@ -242,7 +262,13 @@ test('shows on a session once that is shown, over its lock, and again after a re
   const first = await readySelectedSession(launched);
   const worker = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'worker'], { MINDAL_SESSION_ID: first });
   expect(worker.userInput).toBe('locked');
+  // Its pane is there, but hidden, when the overlay opens.
+  await sessionRow(window, 'worker').click();
+  await expect.poll(() => shownPanes(window)).toEqual([worker.id]);
+  await sessionRow(window, 'shell').click();
+  await expect.poll(() => shownPanes(window)).toEqual([first]);
   const { id: overlay } = await open(worker.id, program);
+  await expect.poll(() => knownOverlay(window, worker.id)).toMatchObject({ id: overlay });
   expect(await overlayState(window, worker.id)).toBeNull();
   await sessionRow(window, 'worker').click();
   await expect.poll(() => focused(window, worker.id)).toBe(true);

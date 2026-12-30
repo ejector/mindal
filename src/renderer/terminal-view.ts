@@ -36,7 +36,7 @@ import { SessionBar } from './session-bar';
 import { dragSizes, type PaneLayout } from './split-layout';
 import { SplitSash } from './split-sash';
 import { ViewerView, type ViewerActions, type ViewerDebug } from './viewer-view';
-import { flashesLockLine, isAppShortcut, keyInput } from './shortcuts';
+import { flashesLockLine, isAppShortcut, isTypingKey, keyInput } from './shortcuts';
 import { WHEEL_SCALE, WheelRows } from './wheel';
 
 /** The look before the settings are known: their defaults. */
@@ -192,7 +192,9 @@ export class TerminalView {
       return false;
     });
     this.terminal.attachCustomWheelEventHandler((event) => this.wheel(event));
-    this.terminal.onKey(() => this.onTypingKey?.());
+    this.terminal.onKey(({ domEvent }) => {
+      if (isTypingKey(domEvent, window.mindal.platform)) this.onTypingKey?.();
+    });
     // An input method's text comes without a key of its own.
     this.terminal.textarea?.addEventListener('compositionend', (event) => event.data !== '' && this.onTypingKey?.());
     this.terminal.onData((data) => this.input(data));

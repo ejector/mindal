@@ -10,6 +10,7 @@ import {
   flashesLockLine,
   isAppShortcut,
   isRenameKey,
+  isTypingKey,
   keyInput,
   matchesAccelerator,
   parseAccelerator,
@@ -243,6 +244,21 @@ describe('isAppShortcut', () => {
     expect(appAccelerators('darwin', false)).toContain('Cmd+,');
     expect(appAccelerators('linux', false)).toContain('Ctrl+,');
     expect(appAccelerators('win32', false)).toContain('Ctrl+,');
+  });
+});
+
+describe('isTypingKey', () => {
+  it('is every key a program gets but F11 of Toggle Full Screen off macOS', () => {
+    const f11 = key('F11');
+    for (const platform of ['linux', 'win32']) {
+      expect(isTypingKey(f11, platform)).toBe(false);
+      // The programs still get it.
+      expect(isAppShortcut(f11, platform)).toBe(false);
+      expect(isTypingKey(key('F11', { shiftKey: true }), platform)).toBe(true);
+      expect(isTypingKey(key('F10'), platform)).toBe(true);
+      expect(isTypingKey(key('KeyX'), platform)).toBe(true);
+    }
+    expect(isTypingKey(f11, 'darwin')).toBe(true);
   });
 });
 

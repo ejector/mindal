@@ -1675,10 +1675,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
   whether a view opens, closes, is replaced or stays. The keyboard focus: `Pane.focus()` gives it to the overlay, else
   the viewer, else the terminal; an overlay takes it when it appears while the pane's terminal or viewer has
   it, and gives it back when it goes. In the state `exited` a key that types something closes it
-  (`TerminalView.onTypingKey`: xterm.js's `onKey`, Shift+Enter, an input method's text; no shortcut, bare
-  modifier, scrolling, paste or report). Close Session closes it before the viewer and the session (`closeTarget`),
+  (`TerminalView.onTypingKey`: xterm.js's `onKey`, Shift+Enter, an input method's text; no shortcut, F11 of
+  Toggle Full Screen off macOS (`isTypingKey`), bare modifier, scrolling, paste or report). Close Session closes it before the viewer and the session (`closeTarget`),
   always by its ID, so a late key never closes a newer one. `mindalDebug.overlay(session?)` (its ID, state,
-  whether it is shown and has the focus) serves E2E, as `terminalText(id)` and `terminalSize(id)` do with its ID.
+  whether it is shown and has the focus) and `mindalDebug.knownOverlay(session)` (the state's overlay) serve E2E, as
+  `terminalText(id)` and `terminalSize(id)` do with its ID.
 - **App settings** (`main.ts`, `app-settings.ts`): the settings from `app.state` and each
   `settings.changed` (one that arrives before the `app.state` answer wins over it) set
   `--session-bar-height`, `--session-bar-font-size`, `--session-bar-color`, `--terminal-font`
