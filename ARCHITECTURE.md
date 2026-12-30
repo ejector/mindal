@@ -662,7 +662,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   one (`settingsDebounceMs`) the link is followed again (a link made or moved while Mindal runs
   gets its folder watched, the old one's watch closes), the file is read again (with the theme
   file `terminal.theme` names) and `model.setSettings` sends `settings.changed`. The active theme
-  file is watched the same way, through `<dataDir>/themes/` (`watchTheme` after each read: a new
+  file is watched the same way (250 ms after a watch was made the files are compared once with what
+  they were then: macOS begins to watch a little later and tells nothing about a change until then), through `<dataDir>/themes/` (`watchTheme` after each read: a new
   `terminal.theme` moves the watch; a `themes/` folder made later is seen in the data folder's
   watch, which also reacts to `themes`; a folder removed and made again, another folder's
   identity (`dev:ino`) or a `themes` change in the data folder makes the watch again on the new
@@ -2242,7 +2243,7 @@ its own files there too.
   session ID and a JSON request on stdin, holds the program and the screen and outlives Mindal.
   `host/PROTOCOL.md` is the contract: the request, the host file `<dataDir>/hosts/<id>.json`, the
   frames, their order, the limits, what happens without a client. `main.rs` starts it (lets go of
-  the starter's files, blocks SIGTERM/SIGINT/SIGHUP and waits for them); `session.rs` holds the one
+  the starter's files, on Windows of every handle that it inherited: Electron's own output is one, blocks SIGTERM/SIGINT/SIGHUP and waits for them); `session.rs` holds the one
   `State` (screen, program, client, note) under a lock that every thread takes only for short work,
   and no panic in it ends the process; `client.rs` the frames that wait for a client (4 MiB of
   OUTPUT, then RESYNC). `send_frames` sends them; `Outgoing::wait` says how long the next one waits:

@@ -286,3 +286,5 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - The run id belongs to a program and not to a start of Mindal. Why: the hooks of an agent that went on must be accepted, and those of an earlier program in a restored session must not.
 - After SIGTERM, SIGINT and SIGHUP the running programs go on, and sessions that have ended are restored as after a quit. Why: a signal is no answer to the quit question, and an ended session needs no process while Mindal is away.
 - The restore test that killed the app now ends the programs too, as when the computer goes down. Why: after a kill of the app alone nothing is restored any more.
+- On Windows a host closes every handle that it inherited besides its three pipes. Why: Electron's own output can be inherited there, and whoever reads the output of the app waited for its end until the last session ended.
+- Not done: a full-screen program that starts after the window became smaller has up to that many rows above its screen, to which the wheel scrolls. Why: xterm.js keeps the larger length for the alternate screen; it is so without a restart too.

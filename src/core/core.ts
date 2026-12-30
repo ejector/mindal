@@ -77,6 +77,8 @@ export const RESTORE_READY_TIMEOUT_MS = 60_000;
  * the first requests find the sessions as they are; one that answers later is taken on then.
  */
 export const ADOPT_WAIT_MS = 1_000;
+/** By then a watch that was just made has begun to report changes. */
+const WATCH_BEGIN_MS = 250;
 /** How often a file viewer's file is checked for a change (`fs.watchFile`'s interval). */
 export const VIEWER_WATCH_INTERVAL_MS = 500;
 
@@ -1473,16 +1475,38 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
     }
   };
   const watchFolder = (folder: string, names: readonly string[], seen?: (name: string | null) => void): FSWatcher | null => {
+    const files = (): string =>
+      names
+        .map((name) => {
+          const stat = statSync(join(folder, name), { throwIfNoEntry: false });
+          return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}` : '';
+        })
+        .join();
     try {
-      const watcher = watch(folder, { persistent: false }, (_event, filename) => {
-        // Some platforms give no file name: any change may be the settings then.
-        const name = filename === null ? null : filename.toString();
-        if (name !== null && !names.includes(name)) return;
+      let isQuiet = true;
+      const noticed = (name: string | null): void => {
+        isQuiet = false;
         seen?.(name);
         clearTimeout(timer);
         timer = setTimeout(settled, debounceMs);
         timer.unref();
+      };
+      const watcher = watch(folder, { persistent: false }, (_event, filename) => {
+        // Some platforms give no file name: any change may be the settings then.
+        const name = filename === null ? null : filename.toString();
+        if (name === null || names.includes(name)) noticed(name);
       });
+      // macOS begins to watch a little later, and says nothing about a change until then.
+      const first = files();
+      const check = setTimeout(() => {
+        try {
+          if (isQuiet && files() !== first) noticed(null);
+        } catch {
+          // It cannot be read: the next change tells.
+        }
+      }, WATCH_BEGIN_MS);
+      check.unref();
+      watcher.on('close', () => clearTimeout(check));
       watcher.on('error', (error) => {
         // Only this watch stops: the data folder's (or the linked or themes folder's) goes on.
         console.error(`Mindal: watching ${join(folder, names[0]!)} stopped:`, error);

@@ -113,13 +113,44 @@ mod system {
 #[cfg(windows)]
 mod system {
     use mindal_host::session::Session;
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
     use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
-    pub fn detach() {}
+    const STDIO: [u32; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+
+    /// Handles are multiples of 4, and the low ones are given out first.
+    const LAST_HANDLE: usize = 1 << 18;
+
+    /// Lets go of what the starter left to this process besides the three pipes: Electron's own
+    /// output can be inherited, and whoever reads that would wait for its end until the session
+    /// ends. Runs before anything is opened; what this process has of its own cannot be inherited.
+    pub fn detach() {
+        // SAFETY: the calls take any number for a handle; those that are closed came from the
+        // starter, and nothing here knows them.
+        unsafe {
+            let stdio = STDIO.map(|which| GetStdHandle(which));
+            let mut left = 0;
+            GetProcessHandleCount(GetCurrentProcess(), &mut left);
+            for number in (4..LAST_HANDLE).step_by(4) {
+                if left == 0 {
+                    break;
+                }
+                let handle = number as HANDLE;
+                let mut flags = 0;
+                if GetHandleInformation(handle, &mut flags) == 0 {
+                    continue;
+                }
+                left -= 1;
+                if flags & HANDLE_FLAG_INHERIT != 0 && !stdio.contains(&handle) {
+                    CloseHandle(handle);
+                }
+            }
+        }
+    }
 
     pub fn close_stdio() {
-        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        for which in STDIO {
             // SAFETY: nothing uses these handles any more; the standard library takes none for a
             // closed output.
             unsafe {

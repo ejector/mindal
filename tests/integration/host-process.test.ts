@@ -1,11 +1,12 @@
 // The `mindal-host` process, driven over its socket as Mindal drives it (`host/PROTOCOL.md`).
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { HostRequest } from '../../src/core/host-protocol';
-import { FROM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, wait, type HostFile } from '../host-process';
+import { FROM, HOST_PROGRAM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, wait, type HostFile } from '../host-process';
 import { differences, XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -691,6 +692,24 @@ describe('a host', () => {
     await wait(300);
     const { client: next } = await connect(file);
     expect(await next.text()).toContain('still here');
+  });
+
+  it('holds no other file of its starter open', async () => {
+    const child = spawn(HOST_PROGRAM, [dir, SESSION], { detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit', 'pipe'], env: sanitizedEnv() });
+    const other = child.stdio[3] as Socket;
+    let isOpen = true;
+    // As the output of the app: who reads it waits for its end.
+    other.on('error', () => {}).on('close', () => (isOpen = false)).resume();
+    let output = '';
+    child.stdout!.on('data', (data: Buffer) => (output += data.toString()));
+    child.stdin!.end(JSON.stringify({ cols: 80, rows: 24, program: process.execPath, args: [PROGRAM], env: sanitizedEnv(), cwd: dir }));
+    const file = await until('the host runs', () => output.includes('\n') && (JSON.parse(output) as HostFile));
+    started.push(file.pid);
+    hosts.push(file);
+    const { hello } = await connect(file);
+    started.push(hello.programPid);
+    await until('it is closed', () => !isOpen, 5000);
+    expect([file.pid, hello.programPid].map(isAlive)).toEqual([true, true]);
   });
 
   it('outlives its killed starter', async () => {

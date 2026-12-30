@@ -194,7 +194,8 @@ test('a termination signal quits without asking, saves and leaves the programs r
 
   launched = await launchApp({ dataDir });
   expect(await readySelectedSession(launched)).toBe(shell);
-  expect(await terminalText(launched.window, shell)).toMatch(/^\$ echo before-signal\nbefore-signal\n\$ $/);
+  // The shell draws its prompt again when the window gets another size (on a display smaller than it).
+  expect(await terminalText(launched.window, shell)).toMatch(/^\$ echo before-signal\nbefore-signal\n(\$ *\n)*\$ $/);
 });
 
 test('the shutdown of the system stops the programs', async () => {

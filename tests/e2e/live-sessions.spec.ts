@@ -2,7 +2,7 @@
 // folder, and its sessions are there as they are.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { endHosts } from '../leftovers';
 import {
@@ -18,6 +18,7 @@ import {
   sessionRow,
   shownPanes,
   tempDir,
+  terminalSize,
   terminalText,
   typeCommand,
   windows,
@@ -55,6 +56,15 @@ async function comeBack(between: () => void = () => {}): Promise<LaunchedApp> {
   launched = await launchApp({ dataDir });
   await expect(launched.window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
   return launched;
+}
+
+/**
+ * What the terminal shows now. A full-screen program has rows above that when the window became
+ * smaller before it started (xterm.js keeps them), as it does at every start on a small display.
+ */
+async function screenText(window: Page, session: string): Promise<string> {
+  const { rows } = (await terminalSize(window, session))!;
+  return (await terminalText(window, session)).split('\n').slice(-rows).join('\n');
 }
 
 const home = (file: string): string => join(dataDir, 'home', file);
@@ -107,11 +117,11 @@ test('vim looks the same after the app was killed and takes input', async () => 
   await expectTerminalText(launched.window, shell, /line 5 — größer ✓/);
   await launched.window.keyboard.type('12Gofrom before');
   await expectTerminalText(launched.window, shell, /13 from before[^]*-- INSERT --/);
-  const before = await terminalText(launched.window, shell);
+  const before = await screenText(launched.window, shell);
   await screenshot(launched.window, 'live-sessions-vim-before');
 
   const { window } = await comeBack();
-  await expect.poll(() => terminalText(window, shell), { timeout: 15_000 }).toBe(before);
+  await expect.poll(() => screenText(window, shell), { timeout: 15_000 }).toBe(before);
   await screenshot(window, 'live-sessions-vim-after');
   await window.locator(`.pane[data-session="${shell}"] .xterm-screen`).click();
   await window.keyboard.type(' and after');
