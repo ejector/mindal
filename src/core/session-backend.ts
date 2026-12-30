@@ -1,7 +1,7 @@
 // How a session's program runs apart from Mindal: `SessionBackend` starts and finds the processes
 // that hold a session, `SessionProcess` is one of them. The real ones (`HostBackend`) are
 // `mindal-host` processes; tests have a fake (`tests/fake-backend.ts`).
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
   copyHostProgram,
   exists,
@@ -84,8 +84,12 @@ export interface SessionProcess {
   sync(): Promise<void>;
   /**
    * Signals the program and everything it started, as `ProcessTree.signal` says, also when this
-   * process is gone. Windows knows no signals: its programs are told to end, and ended after
-   * 2 seconds, whatever the signal; `onExit` follows.
+   * process or the connection to it is gone. Never anybody else: what the process table does not
+   * show to be the session's gets no signal. When the table cannot be read, this process closes the
+   * program's terminal instead, whatever the signal, if it is still connected. Windows knows no
+   * signals: there this process tells its programs to end, and ends them after 2 seconds, whatever
+   * the signal; `onExit` follows. Without the connection nothing happens there; the programs end
+   * with this process.
    */
   kill(signal?: NodeJS.Signals): Promise<void>;
   /** The program in the terminal's foreground, as `ProcessTree.foreground` says; undefined on Windows, which cannot tell. */
@@ -93,9 +97,13 @@ export interface SessionProcess {
   /**
    * Ends the process, with its program's terminal if that still runs (jobs that ignore a hangup
    * stay: `kill` them before). Resolves when it is gone; one that does not react is killed.
+   * Rejects when it does not end even so; it may be called again then.
    */
   end(): Promise<void>;
-  /** Disconnects and leaves it running. Resolves when it has got everything that was sent. */
+  /**
+   * Disconnects and leaves it running. Resolves when it has got everything that was sent. A question
+   * that is not answered yet may be rejected: wait for the answer before.
+   */
   leave(): Promise<void>;
 }
 
@@ -114,11 +122,18 @@ export type FoundSession = { id: string; process: SessionProcess } | Unreachable
 export interface SessionBackend {
   /**
    * Starts the process of a session. Rejects when there is none afterwards: it could not be
-   * started, or the session has one already. A program that cannot be started is no such error:
-   * the process is there and says why (`facts.failed`).
+   * started, or the session has one already, or is getting one; the connection to that one stays as
+   * it is. A program that cannot be started is no such error: the process is there and says why
+   * (`facts.failed`).
    */
   start(start: SessionStart): Promise<SessionProcess>;
-  /** The sessions for which an earlier Mindal may have left a process: `connect` tells. */
+  /**
+   * The sessions for which an earlier Mindal may have left a process: `connect` tells. An empty
+   * list means that nothing was left. Rejects, with a message for the user, when that cannot be
+   * told because the folder with their files cannot be read: programs may be running then, and
+   * their sessions must not be taken for ended. `connect` and `start` still answer for a session
+   * whose ID is known, and it may be tried again.
+   */
   find(): Promise<string[]>;
   /**
    * The process of a session: one that an earlier Mindal left, or this one whose connection was
@@ -148,44 +163,56 @@ const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(don
  * Starts `mindal-host` so that it outlives this process, and returns the content of its file once
  * it listens. When it cannot, the error holds the reason that it gave.
  */
-export async function spawnHost(program: string, dataDir: string, id: string, request: HostRequest, env: Record<string, string>): Promise<HostFile> {
+export async function spawnHost(
+  program: string,
+  dataDir: string,
+  id: string,
+  request: HostRequest,
+  env: Record<string, string>,
+  timeoutMs = START_TIMEOUT_MS,
+): Promise<HostFile> {
   const cannot = (error: Error): Error => new Error(`mindal-host cannot be started: ${error.message}`);
-  let child: ChildProcessWithoutNullStreams;
-  try {
-    // It gets no file of this process but the three pipes, which it closes when it listens.
-    child = spawn(program, [dataDir, id], { detached: true, windowsHide: true, stdio: 'pipe', env });
-  } catch (error) {
-    throw cannot(error as Error);
-  }
-  child.unref();
-  let output = '';
-  let errors = '';
-  child.stdout.setEncoding('utf8').on('data', (text: string) => (output += text));
-  child.stderr.setEncoding('utf8').on('data', (text: string) => (errors += text));
-  // It may end before it has read everything.
-  child.stdin.on('error', () => {});
-  child.stdin.end(encodeJson(request));
+  const start = () => {
+    try {
+      // It gets no file of this process but the three pipes, which it closes when it listens.
+      return spawn(program, [dataDir, id], { detached: true, windowsHide: true, stdio: 'pipe', env });
+    } catch (error) {
+      throw cannot(error as Error);
+    }
+  };
+  const child = start();
   return new Promise<HostFile>((resolve, reject) => {
+    let output = '';
+    let errors = '';
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error('mindal-host did not start in time'));
-    }, START_TIMEOUT_MS);
+    }, timeoutMs);
     const settle = (then: () => void) => {
       clearTimeout(timer);
       then();
     };
+    // Before anything else is done with it: an `error` that nobody takes ends Mindal.
+    child.on('error', (error) => settle(() => reject(cannot(error))));
+    // Without a free file descriptor there are no pipes, whatever the type says; `error` follows.
+    if (!(child.stdin as unknown)) return;
+    child.unref();
+    child.stdout.setEncoding('utf8').on('data', (text: string) => (output += text));
+    child.stderr.setEncoding('utf8').on('data', (text: string) => (errors += text));
+    // It may end before it has read everything.
+    child.stdin.on('error', () => {});
+    child.stdin.end(encodeJson(request));
     child.stdout.on('end', () => {
       const file = parseHostFile(output);
       // Without one it ends: `close` tells.
       if (file) settle(() => resolve(file));
     });
-    child.on('error', (error) => settle(() => reject(cannot(error))));
     child.on('close', (code, signal) => settle(() => reject(new Error(errors.trim().replace(/^mindal-host: /, '') || `mindal-host ended (${signal ?? code})`))));
   });
 }
 
 /** Ends a host that does not react, with everything it started, and removes its files. */
-async function killHost(dataDir: string, id: string, file: HostFile): Promise<void> {
+async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs = END_TIMEOUT_MS): Promise<void> {
   if (windows) {
     // Its console closes with it, and the programs in there end.
     try {
@@ -200,7 +227,7 @@ async function killHost(dataDir: string, id: string, file: HostFile): Promise<vo
     await wait(KILL_GRACE_MS);
     await tree.signal('SIGKILL');
   }
-  for (const end = Date.now() + END_TIMEOUT_MS; processExists(file.pid); await wait(RETRY_MS)) {
+  for (const end = Date.now() + timeoutMs; processExists(file.pid); await wait(RETRY_MS)) {
     if (Date.now() > end) throw new Error(`Process ${file.pid} of session ${id} does not end`);
   }
   await removeHostFiles(dataDir, id, file);
@@ -220,9 +247,16 @@ class HostProcess extends HostClient implements SessionProcess {
 
   override async connect(timeoutMs?: number): Promise<void> {
     await super.connect(timeoutMs);
-    const { programPid, exit } = this.facts;
-    // After its end the PID may belong to another process.
-    if (programPid !== null && exit === null) this.tree = new ProcessTree(programPid);
+    this.backend.connections.set(this.id, this);
+    const { pid, programPid, exit } = this.facts;
+    // After its end the PID may belong to another process; the end may also not be told yet, or
+    // never, when the host dies. The host is the program's parent.
+    if (!windows && programPid !== null && exit === null) this.tree = new ProcessTree(programPid, pid);
+  }
+
+  protected override connectionEnded(): void {
+    const { connections } = this.backend;
+    if (connections.get(this.id) === this) connections.delete(this.id);
   }
 
   protected override programEnded(exit: HostExit): void {
@@ -231,8 +265,8 @@ class HostProcess extends HostClient implements SessionProcess {
   }
 
   async kill(signal: NodeJS.Signals = 'SIGHUP'): Promise<void> {
-    if (windows) this.send(TO.HANGUP);
-    else await this.tree?.signal(signal);
+    // The host knows its program without a process table.
+    if (windows || (this.tree && !(await this.tree.signal(signal)))) this.send(TO.HANGUP);
   }
 
   async foreground(options: { cached?: boolean } = {}): Promise<string | null | undefined> {
@@ -241,16 +275,19 @@ class HostProcess extends HostClient implements SessionProcess {
   }
 
   end(): Promise<void> {
-    return (this.ending ??= this.endNow());
+    return (this.ending ??= this.endNow().catch((error: unknown) => {
+      this.ending = null;
+      throw error;
+    }));
   }
 
   private async endNow(): Promise<void> {
-    const { dataDir, endTimeoutMs = END_TIMEOUT_MS } = this.backend.options;
+    const { dataDir, endTimeoutMs } = this.backend.options;
     this.ignore();
     this.send(TO.END);
-    if (!(await this.whenClosed(endTimeoutMs))) {
+    if (!(await this.whenClosed(endTimeoutMs ?? END_TIMEOUT_MS))) {
       // The connection is still open, so this is its process.
-      await killHost(dataDir, this.id, this.file);
+      await killHost(dataDir, this.id, this.file, endTimeoutMs);
       return this.disconnect();
     }
     // The connection may have ended before, and the host lives on: its file is still there.
@@ -269,6 +306,7 @@ export interface HostBackendOptions {
   /** More variables for the hosts themselves (tests); their programs do not get them. */
   env?: Record<string, string>;
   /** Tests shorten these times. */
+  startTimeoutMs?: number;
   connectTimeoutMs?: number;
   answerTimeoutMs?: number;
   endTimeoutMs?: number;
@@ -277,6 +315,10 @@ export interface HostBackendOptions {
 /** Runs each session in a `mindal-host`. */
 export class HostBackend implements SessionBackend {
   private copy: Promise<string> | null = null;
+  /** The connections that are there, by session. */
+  readonly connections = new Map<string, HostProcess>();
+  /** The sessions whose process is being started. */
+  private readonly starting = new Set<string>();
 
   constructor(readonly options: HostBackendOptions) {}
 
@@ -289,7 +331,19 @@ export class HostBackend implements SessionBackend {
 
   async start(start: SessionStart): Promise<SessionProcess> {
     const { id } = start;
-    const { dataDir, env, connectTimeoutMs } = this.options;
+    // Asking its process would take the connection away from whoever has it.
+    if (this.starting.has(id) || this.connections.get(id)?.isOpen) throw new Error(`Session ${id} has a process already`);
+    this.starting.add(id);
+    try {
+      return await this.startNew(start);
+    } finally {
+      this.starting.delete(id);
+    }
+  }
+
+  private async startNew(start: SessionStart): Promise<SessionProcess> {
+    const { id } = start;
+    const { dataDir, env, startTimeoutMs, connectTimeoutMs, endTimeoutMs } = this.options;
     const program = await this.program();
     // What an earlier one left is removed; one that is there must not lose its file to another.
     const present = await this.connect(id);
@@ -310,12 +364,15 @@ export class HostBackend implements SessionBackend {
       runId: start.runId ?? null,
       nonce: start.nonce ?? null,
     };
-    const file = await spawnHost(program, dataDir, id, request, { ...sanitizeEnv(process.env), ...env });
+    const file = await spawnHost(program, dataDir, id, request, { ...sanitizeEnv(process.env), ...env }, startTimeoutMs);
     const host = new HostProcess(file, id, this);
     try {
       await host.connect(connectTimeoutMs);
     } catch (error) {
-      await killHost(dataDir, id, file).catch((failure: unknown) => console.error(`HostBackend: ending the process of ${id} failed:`, failure));
+      // When it is gone already, its PID may be somebody else's.
+      const isGone = error instanceof HostError && error.kind === 'unreachable' && (await isHostGone(file, id, error.code));
+      const cleanUp = isGone ? removeHostFiles(dataDir, id, file) : killHost(dataDir, id, file, endTimeoutMs);
+      await cleanUp.catch((failure: unknown) => console.error(`HostBackend: ending the process of ${id} failed:`, failure));
       throw error;
     }
     return host;
@@ -323,6 +380,9 @@ export class HostBackend implements SessionBackend {
 
   async find(): Promise<string[]> {
     const { dataDir } = this.options;
+    const sessions = await hostedSessions(dataDir).catch((error: Error) => {
+      throw new Error(`Cannot tell which sessions are still running: ${error.message}`, { cause: error });
+    });
     try {
       await removeUnfinishedHostFiles(dataDir);
       await removeUnusedHostPrograms(dataDir, await this.program());
@@ -330,7 +390,7 @@ export class HostBackend implements SessionBackend {
       // The hosts that are there do not need the program.
       console.error('HostBackend: preparing mindal-host failed:', error);
     }
-    return hostedSessions(dataDir);
+    return sessions;
   }
 
   async connect(id: string): Promise<FoundSession | null> {
@@ -373,7 +433,7 @@ export class HostBackend implements SessionBackend {
     // The PID in the file alone proves nothing: somebody has to be at its socket, or the process
     // table has to show that it is a host.
     if (!found.file || !(found.isThere || (await isHostProcess(found.file, id)))) throw new Error(`Cannot tell which process holds session ${id}`);
-    await killHost(this.options.dataDir, id, found.file);
+    await killHost(this.options.dataDir, id, found.file, this.options.endTimeoutMs);
   }
 
   clearForegroundCache(): void {

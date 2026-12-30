@@ -21,7 +21,9 @@ function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () 
 function psReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
   return () =>
     new Promise<T | undefined>((resolve) => {
-      execFile('ps', ['-A', '-o', columns], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
+      // Start times are compared after days: another time zone must not change how they are written.
+      const env = { ...process.env, TZ: 'UTC' };
+      execFile('ps', ['-A', '-o', columns], { encoding: 'utf8', timeout: 2000, env }, (error, stdout) => {
         resolve(error ? undefined : parse(stdout));
       });
     });
@@ -204,18 +206,53 @@ export function clearForegroundCache(): void {
   cachedForegroundRows.clear();
 }
 
+async function readProcessRows(): Promise<ProcessRow[] | undefined> {
+  const table = await readProcessTable();
+  return table === undefined ? undefined : parseProcessTable(table);
+}
+
+/** The process table as it was up to a second ago: one read for all programs that become known together. */
+const recentProcessRows = cachedReader(readProcessRows, 1000);
+
 /** The program with this PID, the leader of a session of its own, and everything that it started. */
 export class ProcessTree {
-  /** PID → group and start time of every process seen in the tree (at the first signal and later ones). */
+  /** PID → group and start time of every process seen in the tree. */
   private readonly members = new Map<number, TreeMember>();
   /** The program has exited (and was reaped): its PID may belong to another process now. */
   private exited = false;
   /** The last signal's round; the next one waits for it, so SIGKILL never goes before SIGHUP. */
-  private round: Promise<void> = Promise.resolve();
+  private round: Promise<unknown> = Promise.resolve();
 
-  constructor(readonly pid: number) {
+  /**
+   * With `parent`, the process that started the program and waits for its end, the PID alone is not
+   * trusted: the parent may be gone, and the program with it, without anybody saying so here. The
+   * program is then known by its start time, taken from a process table that shows it as a child of
+   * `parent`; that is read now, while the parent is there. Until one has shown it, nothing is
+   * signalled. Without `parent` the caller knows that the PID is the program's until `markExited`.
+   */
+  constructor(
+    readonly pid: number,
+    private readonly parent?: number,
+  ) {
     // A session leader's PID is also its process group.
-    this.members.set(pid, { pgid: pid });
+    if (parent === undefined) this.members.set(pid, { pgid: pid });
+    else this.round = this.recognize();
+  }
+
+  /** Finds the program in the process table while its parent is there. */
+  private async recognize(): Promise<void> {
+    // A program that has just started is not in a recent table, nor in one that is being read.
+    for (const read of [recentProcessRows.read, readProcessRows, readProcessRows]) {
+      const rows = await read();
+      if (rows === undefined || this.exited || this.isShown(rows)) return;
+    }
+  }
+
+  /** Whether the table shows the program as a child of its parent; its start time is noted then. */
+  private isShown(rows: ProcessRow[]): boolean {
+    const row = this.exited ? undefined : rows.find(({ pid, ppid }) => pid === this.pid && ppid === this.parent);
+    if (row) this.members.set(this.pid, { pgid: this.pid, start: row.start });
+    return row !== undefined;
   }
 
   /** To be called when the program has exited. */
@@ -230,12 +267,14 @@ export class ProcessTree {
    * out. Calls are signalled in order. Processes seen by an earlier call are remembered, so a later
    * SIGKILL still reaches jobs left behind after the program exited. A group is signalled only
    * while the process table shows one of those processes in it with the same group and start time
-   * (a PID or group ID reused after the tree is gone is never hit), except when `ps` fails: then
-   * the groups seen so far are signalled unchecked.
+   * (a PID or group ID reused after the tree is gone is never hit). When `ps` fails, a tree with a
+   * `parent` signals nothing and gives false; without one the groups seen so far are signalled
+   * unchecked.
    */
-  signal(signal: NodeJS.Signals): Promise<void> {
-    this.round = this.round.then(() => this.signalNow(signal));
-    return this.round;
+  signal(signal: NodeJS.Signals): Promise<boolean> {
+    const done = this.round.then(() => this.signalNow(signal));
+    this.round = done;
+    return done;
   }
 
   /**
@@ -256,30 +295,32 @@ export class ProcessTree {
    * Reads the tree before signalling: once the process exits, its jobs are reparented and can no
    * longer be found from its PID.
    */
-  private async signalNow(signal: NodeJS.Signals): Promise<void> {
-    const own = this.pid;
-    const table = await readProcessTable();
-    const rows = table === undefined ? undefined : parseProcessTable(table);
+  private async signalNow(signal: NodeJS.Signals): Promise<boolean> {
+    const rows = await readProcessRows();
+    if (rows === undefined && this.parent !== undefined) return false;
+    if (rows !== undefined && this.parent !== undefined) this.isShown(rows);
     // Without a table (`ps` failed) the groups seen so far are signalled.
     const groups = rows === undefined ? new Set([...this.members.values()].map((m) => m.pgid)) : liveTreeGroups(this.members, rows);
-    // Not yet in its own group (just spawned, before `setsid`): the process alone gets the signal.
-    // Never after it exited: its PID may have been reused.
-    const ownShown = !this.exited && (rows === undefined || rows.some((row) => row.pid === own));
     let ownSignalled = false;
     for (const pgid of groups) {
       try {
         process.kill(-pgid, signal);
-        if (pgid === own) ownSignalled = true;
+        if (pgid === this.pid) ownSignalled = true;
       } catch {
         // That group is gone.
       }
     }
-    if (!ownSignalled && ownShown) {
+    // Not yet in its own group (just spawned, before `setsid`): the process alone gets the signal.
+    // Never after it exited, nor when the table shows another process with its PID.
+    const own = this.members.get(this.pid);
+    const isOwn = (row: ProcessRow): boolean => row.pid === this.pid && (own?.start === undefined || own.start === row.start);
+    if (own && !ownSignalled && (rows === undefined || rows.some(isOwn))) {
       try {
-        process.kill(own, signal);
+        process.kill(this.pid, signal);
       } catch {
         // Already gone.
       }
     }
+    return true;
   }
 }

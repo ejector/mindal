@@ -246,3 +246,9 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - A conversation with a host of protocol 1 is recorded and kept as it is. Why: such hosts may still run beside a later Mindal, and a test against the present host would not notice when the client stops understanding them.
 - The length of a host's answers is not limited to 64 MiB. Why: 10,000 wide lines with a colour in every cell come near it, and closing the connection would come back with every new try.
 - The process tree over `ps` is a module of its own. Why: the old and the new way of running programs both need it until node-pty is removed.
+- Mindal signals a host's program only after a process table has shown it as the host's child, and later only while its start time is the same. Why: the end of a program is not told when its host died or the connection was lost, or is told up to 2 seconds late, and the PID may be another process's by then.
+- One process table, up to a second old, serves all sessions that connect together; only a program that is not in it yet costs another read. Why: many sessions connect at the start of Mindal.
+- When the process table cannot be read, the host closes the program's terminal and no signal is sent. Why: the host knows its program for certain. A program that ignores the hangup then stays, which is better than ending a stranger.
+- On Windows only the host ends its programs, and without a connection Mindal sends nothing. Why: it needs no PID there, and the programs' console closes with the host.
+- `find` rejects when the folder of the host files cannot be read, and gives an empty list only when nothing is there. Why: programs that still run would be lost from sight, and their sessions restored a second time.
+- A refused second start of a session does not ask its process. Why: a host has one client, and asking would take the connection from the session that works.

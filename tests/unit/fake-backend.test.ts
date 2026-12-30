@@ -73,6 +73,13 @@ describe('the fake backend', () => {
     expect(await backend.connect('s_test')).toBeNull();
   });
 
+  it('answers no question that waits when Mindal leaves', async () => {
+    const { session } = await start();
+    const answer = expect(session.readText()).rejects.toMatchObject({ kind: 'closed' });
+    await session.leave();
+    await answer;
+  });
+
   it('has sessions without a process, without a program and without an answer', async () => {
     const { backend } = await start();
     backend.silent.add('s_test');
@@ -89,5 +96,7 @@ describe('the fake backend', () => {
     await failed.end();
     backend.startError = new Error('no mindal-host');
     await expect(backend.start(START)).rejects.toThrow('no mindal-host');
+    backend.findError = new Error('no access');
+    await expect(backend.find()).rejects.toThrow('no access');
   });
 });

@@ -150,6 +150,11 @@ export class HostClient {
     });
   }
 
+  /** Whether the connection is there and nobody here has ended it. */
+  get isOpen(): boolean {
+    return this._facts !== null && !this.ended && !this.leaving;
+  }
+
   /** How things were when Mindal connected; events tell what changed since. */
   get facts(): HostFacts {
     if (!this._facts) throw new Error('Not connected to the host');
@@ -273,8 +278,12 @@ export class HostClient {
     this.closed = true;
     for (const id of [...this.questions.keys()]) this.settle(id)!.reject(new HostError('closed', 'its process went away'));
     for (const resolve of this.closedWaiters.splice(0)) resolve();
+    this.connectionEnded();
     this.report('onClosed');
   }
+
+  /** The connection ended, whoever ended it. */
+  protected connectionEnded(): void {}
 
   // -------------------------------------------------------------------------------------------
 

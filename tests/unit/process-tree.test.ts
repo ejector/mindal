@@ -1,6 +1,19 @@
-// The pure part of the foreground check: which program runs in front of a shell, from `ps` rows.
-import { describe, expect, it } from 'vitest';
+// Which program runs in front of a shell, and who gets the signals to a program, from `ps` rows that
+// the tests write.
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { cachedReader, foregroundOf, parseForegroundTable } from '../../src/core/process-tree';
+
+/** What `ps` prints, null: it fails; and how often it ran. */
+const ps = vi.hoisted(() => ({ rows: null as string[] | null, runs: 0 }));
+
+vi.mock('node:child_process', () => ({
+  execFile: (_file: string, _args: string[], _options: object, done: (error: Error | null, stdout: string) => void) => {
+    ps.runs++;
+    const { rows } = ps;
+    // What it prints is how things were when it started.
+    setImmediate(() => (rows ? done(null, rows.join('\n')) : done(new Error('no ps'), '')));
+  },
+}));
 
 const table = (lines: string[]) => parseForegroundTable(lines.join('\n'));
 
@@ -121,5 +134,103 @@ describe('cachedReader', () => {
     // The read started after the clear fills the cache.
     expect(await reader.read()).toBe(2);
     expect(reads).toBe(2);
+  });
+});
+
+describe('a program whose parent may be gone', () => {
+  const HOST = 2 ** 30;
+  const PROGRAM = HOST + 1;
+  const JOB = HOST + 2;
+  const T1 = 'Tue Oct 20 20:14:20 2026';
+  const T2 = 'Wed Oct 21 08:00:00 2026';
+  const running = [`${HOST} 1 ${HOST} ${T1}`, `${PROGRAM} ${HOST} ${PROGRAM} ${T1}`];
+  let signals: Array<[number, unknown]>;
+  let tree: typeof import('../../src/core/process-tree');
+
+  beforeEach(async () => {
+    Object.assign(ps, { rows: running, runs: 0 });
+    signals = [];
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => (signals.push([pid, signal]), true));
+    // With an empty cache.
+    vi.resetModules();
+    tree = await import('../../src/core/process-tree');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const later = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('gets a signal with everything it started, also when the parent died since', async () => {
+    const program = new tree.ProcessTree(PROGRAM, HOST);
+    await later();
+    ps.rows = [`${PROGRAM} 1 ${PROGRAM} ${T1}`, `${JOB} ${PROGRAM} ${JOB} ${T2}`];
+    expect(await program.signal('SIGHUP')).toBe(true);
+    expect(signals).toEqual([[-PROGRAM, 'SIGHUP'], [-JOB, 'SIGHUP']]);
+    // The job outlives it.
+    ps.rows = [`${JOB} 1 ${JOB} ${T2}`];
+    await program.signal('SIGKILL');
+    expect(signals.slice(2)).toEqual([[-JOB, 'SIGKILL']]);
+  });
+
+  it('is not taken for another process that has its PID now', async () => {
+    const program = new tree.ProcessTree(PROGRAM, HOST);
+    await later();
+    // It leads a group, or is in somebody else's.
+    for (const group of [PROGRAM, JOB]) {
+      ps.rows = [`${PROGRAM} 1 ${group} ${T2}`];
+      expect(await program.signal('SIGKILL')).toBe(true);
+    }
+    expect(signals).toEqual([]);
+  });
+
+  it('gets nothing when nobody has seen it as a child of its parent', async () => {
+    // It had ended when Mindal connected, and its PID was used again.
+    ps.rows = [running[0]!, `${PROGRAM} 1 ${PROGRAM} ${T2}`];
+    const program = new tree.ProcessTree(PROGRAM, HOST);
+    expect(await program.signal('SIGHUP')).toBe(true);
+    ps.rows = [];
+    await program.signal('SIGKILL');
+    expect(signals).toEqual([]);
+  });
+
+  it('gets nothing while the process table cannot be read, and is found when it can be again', async () => {
+    ps.rows = null;
+    const program = new tree.ProcessTree(PROGRAM, HOST);
+    expect(await program.signal('SIGHUP')).toBe(false);
+    // One read when it became known, without another try, and one for the signal.
+    expect(ps.runs).toBe(2);
+    ps.rows = running;
+    expect(await program.signal('SIGHUP')).toBe(true);
+    ps.rows = null;
+    expect(await program.signal('SIGKILL')).toBe(false);
+    expect(signals).toEqual([[-PROGRAM, 'SIGHUP']]);
+  });
+
+  it('is known by its parent while that is there, whatever start time is shown', async () => {
+    const program = new tree.ProcessTree(PROGRAM, HOST);
+    await later();
+    // The clock was set: Linux counts the start time from it.
+    ps.rows = [`${PROGRAM} ${HOST} ${PROGRAM} ${T2}`];
+    await program.signal('SIGHUP');
+    expect(signals).toEqual([[-PROGRAM, 'SIGHUP']]);
+  });
+
+  it('costs one read for many programs, and one more for those that started since', async () => {
+    const programs = Array.from({ length: 20 }, (_, n) => `${PROGRAM + 2 * n} ${HOST + 2 * n} ${PROGRAM + 2 * n} ${T1}`);
+    ps.rows = programs.slice(0, 10);
+    for (let n = 0; n < 10; n++) {
+      new tree.ProcessTree(PROGRAM + 2 * n, HOST + 2 * n);
+      // One after another, and also at once.
+      if (n % 2) await later();
+    }
+    expect(ps.runs).toBe(1);
+    ps.rows = programs;
+    const more = Array.from({ length: 10 }, (_, n) => new tree.ProcessTree(PROGRAM + 20 + 2 * n, HOST + 20 + 2 * n));
+    await later();
+    expect(ps.runs).toBe(2);
+    // They are known: their parents are not needed any more.
+    ps.rows = programs.map((row) => row.replace(/^(\d+) \d+/, '$1 1'));
+    await Promise.all(more.map((program) => program.signal('SIGHUP')));
+    expect(ps.runs).toBe(3);
+    expect(signals.map(([pid]) => -pid)).toEqual(more.map(({ pid }) => pid));
   });
 });

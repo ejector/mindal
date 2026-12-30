@@ -112,7 +112,7 @@ class NodePtyProcess implements PtyProcess {
   }
 
   kill(signal: NodeJS.Signals = 'SIGHUP'): Promise<void> {
-    if (!isWindows) return this.tree.signal(signal);
+    if (!isWindows) return this.tree.signal(signal).then(() => {});
     // As on macOS/Linux, an exited PTY is not signalled again (the SIGKILL round runs after exit).
     if (this.exited) return Promise.resolve();
     try {

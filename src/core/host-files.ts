@@ -16,23 +16,20 @@ const programsFolder = (dataDir: string): string => join(dataDir, 'host');
 export const hostsFolder = (dataDir: string): string => join(dataDir, 'hosts');
 export const hostFilePath = (dataDir: string, id: string): string => join(hostsFolder(dataDir), `${id}.json`);
 
-/** `readFile` that gives null for a file that is not there. */
-async function readIfThere(path: string): Promise<Buffer | null> {
+/** What an operation on a path gives, or null when there is nothing at the path. */
+async function ifThere<T>(result: Promise<T>): Promise<T | null> {
   try {
-    return await readFile(path);
+    return await result;
   } catch (error) {
     if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
     throw error;
   }
 }
 
-async function namesIn(folder: string): Promise<string[]> {
-  try {
-    return await readdir(folder);
-  } catch {
-    return [];
-  }
-}
+const readIfThere = (path: string): Promise<Buffer | null> => ifThere(readFile(path));
+
+/** The names in a folder, none when it is not there; rejects when it cannot be read. */
+const namesIn = async (folder: string): Promise<string[]> => (await ifThere(readdir(folder))) ?? [];
 
 /**
  * Copies `mindal-host` into the data folder, where it goes on when Mindal is replaced or its disk
@@ -79,7 +76,7 @@ export async function removeUnusedHostPrograms(dataDir: string, copy: string): P
   for (const name of unfinished) await rm(join(copy, '..', name), { force: true }).catch(() => {});
 }
 
-/** The sessions for which there is a host file. */
+/** The sessions for which there is a host file; rejects when the folder is there and cannot be read. */
 export async function hostedSessions(dataDir: string): Promise<string[]> {
   return (await namesIn(hostsFolder(dataDir))).flatMap((name) => /^([\w-]+)\.json$/.exec(name)?.[1] ?? []);
 }

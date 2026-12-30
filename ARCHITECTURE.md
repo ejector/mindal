@@ -96,7 +96,7 @@ session" and the skill's "Showing a page to the user".
 | Viewer content | `src/core/viewer-target.ts`, `src/core/viewer.ts`, `src/core/markdown.ts` | what `mindal view open` shows: a target's kind (`viewerKind`: `.md`/`.markdown`, `.html`/`.htm`, an absolute `http(s)` URL; `viewer-target.ts`, no Node APIs, for the CLI's check before it connects); a file page's scope (`viewerScope`: the file's folder, null for the root, a drive's root or the home folder; `scopedPath`: a request path, the file's absolute path (`requestedFile`), refused out of the scope before and after `realpath`, the opened file itself always served (also as a symbolic link out of its folder), only that file when the scope resolves to a root or the home folder); the responses of the `mindal-view://<token>/<absolute path>` scheme (`viewerFileUrl`: each part URL-encoded, Windows paths as `/C:/…`, UNC paths as `/UNC/<server>/<share>/…`, so a page's `../` link names the real file; `viewerResponse`: an open viewer's token only, 403/404/415 helper pages in the theme's colours, markdown rendered up to 8 MB, other files streamed by the type of the name asked for with `Range` support, HTML and CSS UTF-8 unless they name their encoding, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, `Referrer-Policy: no-referrer`, a CSP that runs scripts only with `--js`); `renderMarkdown` (`markdown.ts`: markdown-it CommonMark with tables and strikethrough, raw HTML as text, `diff` fences coloured, the page in the terminal theme's colours) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
-| Process tree | `src/core/process-tree.ts` | `ProcessTree`: a program and everything it started, on macOS and Linux from `ps`: signals to all its process groups, never to a reused PID (`liveTreeGroups`), and the program in the terminal's foreground (`foregroundOf`, a 1 s cache) | **implemented** |
+| Process tree | `src/core/process-tree.ts` | `ProcessTree`: a program and everything it started, on macOS and Linux from `ps`: signals to all its process groups, never to a reused PID (`liveTreeGroups`; the program of a host is known by its start time once a table has shown it as the host's child), and the program in the terminal's foreground (`foregroundOf`, a 1 s cache) | **implemented** |
 | Session backend | `src/core/session-backend.ts`, `src/core/host-client.ts`, `src/core/host-protocol.ts`, `src/core/host-files.ts` | Mindal's side of `mindal-host` (see "Mindal's side of `mindal-host`" under Build): the interface `SessionBackend` / `SessionProcess` and `HostBackend`, its real implementation; one connection (`HostClient`); the frames and what is in them; the copy of the program and the host files | **implemented**, not used by the core yet |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
 | Character widths | `src/core/char-width.ts`, `src/core/char-width-table.ts` | `useCharWidths(terminal)`: the columns of every character in an xterm.js and which characters share a cell, as in libghostty-vt's grapheme mode; used by the window's terminals and the headless ones | **implemented** |
@@ -2183,12 +2183,14 @@ its own files there too.
 - Mindal's side of `mindal-host` (`src/core/session-backend.ts`; the core does not use it yet):
   - `HostBackend.start` copies the program into the data folder once per run of Mindal
     (`copyHostProgram`: `<dataDir>/host/<hash of the content>/`, written beside its place and
-    renamed, checked when it is there), starts the copy detached (`spawnHost`: the request on stdin,
+    renamed, checked when it is there), refuses a session that has a process, without touching an
+    open connection to it (`connections`), starts the copy detached (`spawnHost`: the request on stdin,
     the host file's content on stdout, the reason of a failure on stderr; the host's own environment
     is Mindal's without `MINDAL_*`, `CLAUDECODE` and the like) and connects.
   - `find` lists the sessions with a host file and tidies up: unfinished host files, copies from
     which no process runs (the process table on macOS and Linux; Windows refuses to delete a
-    running program). `connect(id)` gives the session's process, or why it cannot be used, or null
+    running program). It rejects when `<dataDir>/hosts` is there and cannot be read: programs may be
+    running then. `connect(id)` gives the session's process, or why it cannot be used, or null
     when it is gone. A host is accepted only by its HELLO after the token. It counts as gone only
     when nobody is at its socket and its PID is free or belongs to a process that is no
     `mindal-host` of the session by its command line (on Windows: when its pipe is gone); only then are its files removed. One
@@ -2201,8 +2203,10 @@ its own files there too.
     rejects, a frame that makes no sense ends the connection.
   - `end` sends END and kills the host when its connection stays open for 10 seconds; when the
     connection was lost before, it connects again for that. `leave` disconnects when the host has
-    taken everything. `kill` signals the program's tree by its PID (`ProcessTree`), on Windows it
-    sends HANGUP.
+    taken everything. `kill` signals the program's tree (`ProcessTree`): at the connection one
+    process table, shared by all sessions that connect within a second, shows which process is the
+    host's child, and its start time tells it from a later one with its PID, also when the host is
+    gone. Without a process table, and always on Windows, it sends HANGUP instead.
 - `scripts/postinstall.mjs` makes node-pty's `spawn-helper` executable on macOS/Linux.
 
 ### Packaging and releases

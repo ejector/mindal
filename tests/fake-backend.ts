@@ -4,7 +4,7 @@
 // delay: `output` has been reported when it returns. Only right after an answer (`await
 // session.sync()`), and before somebody listens, it waits as the real one does: `await output(…)`.
 import * as serializeModule from '@xterm/addon-serialize';
-import { encodeJson } from '../src/core/host-protocol';
+import { encodeJson, MAX_NOTE_BYTES } from '../src/core/host-protocol';
 import {
   HostError,
   type FoundSession,
@@ -27,7 +27,8 @@ const { SerializeAddon } = ((serializeModule as { default?: SerializeExports }).
 /** What may end in an event: the end of an OSC (of `ESC \` the ESC), a mode, a reset. */
 const CAUSES = /(?<=\x07|\x1b(?=\\)|\x1b\[\?[\d;]*[hl]|\x1bc)/;
 
-let lastPid = 40_000;
+/** Not the PIDs of real processes: a test may end what is left of the processes that it started. */
+let lastPid = 2 ** 30;
 
 /** The process of a session, seen from its other side. It stays when Mindal disconnects. */
 export class FakeProcess {
@@ -247,6 +248,7 @@ class Connection implements SessionProcess {
   private waiting: Array<() => void> = [];
   private held = true;
   private isOpen = true;
+  private isLeaving = false;
 
   constructor(
     private readonly process: FakeProcess,
@@ -287,7 +289,7 @@ class Connection implements SessionProcess {
   private ask<T>(answer: () => T): Promise<T> {
     return new Promise((resolve, reject) => {
       this.after(() => {
-        if (this.isOpen) resolve(answer());
+        if (this.isOpen && !this.isLeaving) resolve(answer());
         else reject(new HostError('closed', 'its process went away'));
         this.hold();
       });
@@ -322,8 +324,10 @@ class Connection implements SessionProcess {
   }
 
   setNote(note: unknown): boolean {
+    const json = encodeJson(note);
+    if (Buffer.byteLength(json) > MAX_NOTE_BYTES) return false;
     // As it comes back from JSON.
-    this.send(() => (this.process.note = JSON.parse(encodeJson(note))));
+    this.send(() => (this.process.note = JSON.parse(json)));
     return true;
   }
 
@@ -369,9 +373,11 @@ class Connection implements SessionProcess {
   }
 
   async leave(): Promise<void> {
-    this.held = false;
     this.events = {};
-    this.pump();
+    // All that was sent is done, also what waits behind an answer. A host may still answer what
+    // waits, or not; here nobody can count on it.
+    this.isLeaving = true;
+    while (this.waiting.length > 0) this.waiting.shift()!();
     this.close();
   }
 }
@@ -381,6 +387,8 @@ export class FakeBackend implements SessionBackend {
   readonly started: FakeProcess[] = [];
   /** `start` rejects with it: there is no process. */
   startError: Error | null = null;
+  /** `find` rejects with it: nobody can tell what is still running. */
+  findError: Error | null = null;
   /** The program of the next processes cannot be started, for this reason. */
   programError: string | null = null;
   /** Sessions whose process is there and does not answer. */
@@ -406,6 +414,7 @@ export class FakeBackend implements SessionBackend {
   }
 
   find(): Promise<string[]> {
+    if (this.findError) return Promise.reject(this.findError);
     return Promise.resolve(this.started.filter((process) => !process.ended).map((process) => process.id));
   }
 
