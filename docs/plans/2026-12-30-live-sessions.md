@@ -150,12 +150,12 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] Test helpers stop the hosts they started and fail on leftovers; unit, integration and E2E green on the three systems; `npm run perf` compared with main
 
 ### Task 7: Sessions go on after Mindal is gone (user-facing)
-- [ ] Adoption at start: screen, title, folder, running command, exit code, and from the note the shown and the reported status, message, bar, lock, restore line and Claude id; the exit line printed once; no separator, no retyped lines, no pruning; hosts without a session; splits, bar and statuses of adopted sessions kept
-- [ ] `session wait --status done` returns at once after a restart when `done` was reported and the session opened before it
-- [ ] Run ids per session; hooks and `bar report` of an adopted session are accepted
-- [ ] macOS folder permissions: read a file in `~/Documents` from a session left running, as far as it can be tried without the user; otherwise it goes to the report as a check by hand
-- [ ] A dead host affects only its session; a failed core start stops no adopted host; SIGTERM leaves, the system's shutdown stops
-- [ ] E2E on the three systems: a counter without gaps after a kill of the app; vim (macOS, Linux) looks the same and takes input; an exit code from the time without Mindal
+- [x] Adoption at start: screen, title, folder, running command, exit code, and from the note the shown and the reported status, message, bar, lock, restore line and Claude id; the exit line printed once; no separator, no retyped lines, no pruning; hosts without a session; splits, bar and statuses of adopted sessions kept
+- [x] `session wait --status done` returns at once after a restart when `done` was reported and the session opened before it
+- [x] Run ids per session; hooks and `bar report` of an adopted session are accepted
+- [x] macOS folder permissions: read a file in `~/Documents` from a session left running, as far as it can be tried without the user; otherwise it goes to the report as a check by hand
+- [x] A dead host affects only its session; a failed core start stops no adopted host; SIGTERM leaves, the system's shutdown stops
+- [x] E2E on the three systems: a counter without gaps after a kill of the app; vim (macOS, Linux) looks the same and takes input; an exit code from the time without Mindal
 
 ### Task 8: The quit question (user-facing)
 - [ ] When a program counts as running (the close question's rule, child processes where it cannot tell, background and stopped jobs)
@@ -299,3 +299,4 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - The state is saved at once when a workspace or session is made, closed or moved, with one write for all changes of one turn of the event loop. Why: killed within the 200 ms, Mindal brought back closed sessions and put new ones into the first workspace; closing many at once must not write for each.
 - Taking on a session asks for no screen; only output that was dropped with nobody showing the session does. Why: every session paid for a full screen at each start, and nobody looked at it.
 - A terminal in the window keeps the size of a screen it was given until that is parsed. Why: the screen's rows and the cursor's place fit only that size; a window that got smaller meanwhile showed empty rows and a second prompt.
+- Not done: reading a file in `~/Documents` from a session that was left running, on macOS; it is a check by hand in the final report. Why: macOS asks the person at the computer for that permission, so no test can answer it.
