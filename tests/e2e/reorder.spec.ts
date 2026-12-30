@@ -4,7 +4,7 @@
 // the terminal moves nothing and types nothing.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
-import { launchApp, mindalJson, readySelectedSession, screenshot, sessionRow, terminalText, workspaceGroup, type LaunchedApp } from './helpers';
+import { launchApp, mindalJson, readySelectedSession, screenshot, sessionRow, terminalText, windows, workspaceGroup, type LaunchedApp } from './helpers';
 
 let launched: LaunchedApp | null = null;
 
@@ -27,6 +27,9 @@ async function setup(options: { pageMenu?: boolean } = {}): Promise<{ launch: La
   await expect(sessionRow(window, 'two')).toBeVisible();
   await expect(sessionRow(window, 'bee')).toBeVisible();
   await expect(workspaceGroup(window, 'C')).toBeVisible();
+  // ConPTY gives every session a title once its shell runs: its row grows by a line and moves those
+  // below it, also under a pointer that is just about to drop.
+  if (windows) for (const name of ['shell', 'one', 'two', 'bee']) await expect(sessionRow(window, name).locator('.session-title')).toHaveText(/\S/, { timeout: 30_000 });
   return { launch, shell };
 }
 
