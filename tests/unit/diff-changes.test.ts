@@ -1,0 +1,156 @@
+// The diff page's changes and the steps between them, and the text copied from a diff.
+import { describe, expect, it } from 'vitest';
+import { changesOf, changesUpTo, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
+import { copiedText, type TextPlace } from '../../src/diff-view/diff-copy';
+import { diffFiles } from '../../src/diff-view/diff-files';
+
+// a.ts: lines 10-15 → 10-15, and at the end 40 → 40-41; b.png binary; c.ts new; d.ts loses its last line.
+const FILES = diffFiles(`diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -10,5 +10,5 @@
+ ten
+-eleven
+-twelve
++ELEVEN
++TWELVE
+ thirteen
+-fourteen
++FOURTEEN
+@@ -40 +40,2 @@
+ forty
++forty-one
+diff --git a/b.png b/b.png
+index 1..2 100644
+Binary files a/b.png and b/b.png differ
+diff --git a/c.ts b/c.ts
+new file mode 100644
+--- /dev/null
++++ b/c.ts
+@@ -0,0 +1,2 @@
++const c = 1;
++c;
+diff --git a/d.ts b/d.ts
+--- a/d.ts
++++ b/d.ts
+@@ -5 +4,0 @@ d
+-five
+`);
+
+const place = (file: number, side: Side, line: number): LinePlace => ({ file, side, line });
+
+describe('changesOf', () => {
+  it('has one change for each run of changed lines', () => {
+    expect(changesOf(FILES)).toEqual([
+      { file: 0, side: 'deletions', oldLine: 11, removed: 2, newLine: 11, added: 2 },
+      { file: 0, side: 'deletions', oldLine: 14, removed: 1, newLine: 14, added: 1 },
+      { file: 0, side: 'additions', oldLine: 41, removed: 0, newLine: 41, added: 1 },
+      { file: 2, side: 'additions', oldLine: 1, removed: 0, newLine: 1, added: 2 },
+      { file: 3, side: 'deletions', oldLine: 5, removed: 1, newLine: 5, added: 0 },
+    ]);
+  });
+
+  it('leaves out the changes of collapsed files', () => {
+    expect(changesOf(FILES, new Set(['a.ts', 'd.ts'])).map(({ file }) => file)).toEqual([2]);
+  });
+
+  it('keeps a run whole that the library splits to pair similar lines', () => {
+    const files = diffFiles('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,4 @@\n top\n-const value = one();\n+import one;\n+\n+const value = one(1);\n');
+    expect(files[0]!.diff.hunks[0]!.hunkContent.length).toBeGreaterThan(2);
+    expect(changesOf(files)).toEqual([{ file: 0, side: 'additions', oldLine: 2, removed: 1, newLine: 2, added: 3 }]);
+  });
+});
+
+describe('steps between changes', () => {
+  const changes = changesOf(FILES);
+  const numberAt = (step: 1 | -1, at: LinePlace) => {
+    const change = stepFrom(changes, at, step);
+    return change && changes.indexOf(change) + 1;
+  };
+
+  it('goes through all changes over files, both ways, and stops at the ends', () => {
+    let at: LinePlace = place(0, 'additions', 0);
+    const there: number[] = [];
+    for (let change = stepFrom(changes, at, 1); change; change = stepFrom(changes, at, 1)) {
+      at = startOf(change);
+      there.push(changesUpTo(changes, at));
+    }
+    expect(there).toEqual([1, 2, 3, 4, 5]);
+    const back: number[] = [];
+    for (let change = stepFrom(changes, at, -1); change; change = stepFrom(changes, at, -1)) {
+      at = startOf(change);
+      back.push(changesUpTo(changes, at));
+    }
+    expect(back).toEqual([4, 3, 2, 1]);
+  });
+
+  it('steps from any line: before, inside and after a change', () => {
+    expect(numberAt(1, place(0, 'additions', 10))).toBe(1);
+    expect(numberAt(-1, place(0, 'additions', 10))).toBeNull();
+    // Inside a change: back to its own start, and on to the next.
+    expect(numberAt(-1, place(0, 'deletions', 12))).toBe(1);
+    expect(numberAt(-1, place(0, 'additions', 11))).toBe(1);
+    expect(numberAt(1, place(0, 'additions', 11))).toBe(2);
+    expect(numberAt(1, place(0, 'deletions', 40))).toBe(3);
+    expect(numberAt(-1, place(0, 'additions', 13))).toBe(1);
+    // A file without lines, and a removed line seen from the new side.
+    expect(numberAt(1, place(1, 'additions', 0))).toBe(4);
+    expect(numberAt(-1, place(1, 'additions', 0))).toBe(3);
+    expect(numberAt(1, place(3, 'additions', 4))).toBe(5);
+    expect(numberAt(-1, place(3, 'additions', 5))).toBe(5);
+  });
+
+  it('passes collapsed files by, also from inside one', () => {
+    const open = changesOf(FILES, new Set(['c.ts']));
+    expect(stepFrom(open, startOf(open[2]!), 1)?.file).toBe(3);
+    expect(stepFrom(open, startOf(open[3]!), -1)?.file).toBe(0);
+    expect(stepFrom(open, place(2, 'additions', 1), 1)?.file).toBe(3);
+    expect(changesUpTo(open, place(2, 'additions', 1))).toBe(3);
+    expect(open).toHaveLength(4);
+  });
+
+  it('has no step in a diff without changed lines', () => {
+    expect(stepFrom([], place(0, 'additions', 1), 1)).toBeNull();
+    expect(stepFrom([], place(0, 'additions', 1), -1)).toBeNull();
+    expect(changesUpTo([], place(0, 'additions', 1))).toBe(0);
+  });
+});
+
+describe('copiedText', () => {
+  const at = (file: number, side: Side, line: number, column = 0): TextPlace => ({ file, side, line, column });
+
+  it('copies within a line and over lines, in either order', () => {
+    expect(copiedText(FILES, at(0, 'additions', 13, 2), at(0, 'additions', 13, 6))).toBe('irte');
+    expect(copiedText(FILES, at(0, 'additions', 13, 6), at(0, 'additions', 13, 2))).toBe('irte');
+    expect(copiedText(FILES, at(0, 'deletions', 12, 3), at(0, 'additions', 11, 3))).toBe('lve\nELE');
+    expect(copiedText(FILES, at(0, 'additions', 11, 3), at(0, 'deletions', 12, 3))).toBe('lve\nELE');
+  });
+
+  it('copies one column in the order it shows, removed lines before added ones, over hunks', () => {
+    expect(copiedText(FILES, at(0, 'additions', 10), at(0, 'additions', 41, 5))).toBe(
+      'ten\neleven\ntwelve\nELEVEN\nTWELVE\nthirteen\nfourteen\nFOURTEEN\nforty\nforty',
+    );
+  });
+
+  it('copies one side of two columns', () => {
+    expect(copiedText(FILES, at(0, 'deletions', 10, 1), at(0, 'deletions', 14, 4), 'deletions')).toBe('en\neleven\ntwelve\nthirteen\nfour');
+    expect(copiedText(FILES, at(0, 'additions', 10, 1), at(0, 'additions', 14, 4), 'additions')).toBe('en\nELEVEN\nTWELVE\nthirteen\nFOUR');
+  });
+
+  it('puts each further file’s path before its lines, also of a file without lines', () => {
+    expect(copiedText(FILES, at(0, 'additions', 41, 6), at(2, 'additions', 1, 5))).toBe('one\n\nb.png\n\nc.ts\nconst');
+    expect(copiedText(FILES, at(2, 'additions', 1, 5), at(0, 'additions', 41, 6))).toBe('one\n\nb.png\n\nc.ts\nconst');
+    expect(copiedText(FILES, at(2, 'additions', 0), at(3, 'deletions', 5, 4))).toBe('c.ts\nconst c = 1;\nc;\n\nd.ts\nfive');
+  });
+
+  it('goes on from the next line when a place’s line is not in the diff', () => {
+    expect(copiedText(FILES, at(0, 'additions', 20, 3), at(0, 'additions', 40, 5))).toBe('forty');
+    expect(copiedText(FILES, at(2, 'additions', 2), at(2, 'additions', 99, 1))).toBe('c;');
+  });
+
+  it('leaves out line ends, CRLF too, and copies nothing between equal places', () => {
+    const crlf = diffFiles('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+2\r\n');
+    expect(copiedText(crlf, at(0, 'additions', 1), at(0, 'additions', 2, 9), 'additions')).toBe('one\n2');
+    expect(copiedText(crlf, at(0, 'additions', 1, 2), at(0, 'additions', 1, 2))).toBe('');
+  });
+});

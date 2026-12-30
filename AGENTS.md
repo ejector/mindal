@@ -63,6 +63,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Code and logs in the viewer (a text file as a page of Mindal's own: line numbers, highlighting,
   following a log, search, wrapping) plan and decisions:
   [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
+- Diff view (a git diff that an agent passes in shown as a page over its session: the module
+  `src/diff-view/` over `@pierre/diffs`; being built) plan and decisions:
+  [`docs/plans/2026-12-31-diff-view.md`](docs/plans/2026-12-31-diff-view.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -130,7 +133,7 @@ Tests must never touch the real user setup:
 | `npm start` | build everything and launch the app |
 | `npm run dev` | `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
 | `npm run build` | `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
-| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`), for the renderer (`src/renderer/tsconfig.json`) and for the viewer's text page (`src/viewer-page/tsconfig.json`) |
+| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`), for the renderer (`src/renderer/tsconfig.json`), for the viewer's text page (`src/viewer-page/tsconfig.json`) and for its diff page (`src/diff-view/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing and the stated statuses against the real `claude` (`tests/real-claude/`, real login, five Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
@@ -330,6 +333,14 @@ src/
                         selection, copying, the width lines wrap at), find-bar.ts (`FindBar`: the
                         search field and its keys); all but text-page.ts, row-view.ts and
                         find-bar.ts without DOM
+  diff-view/            the viewer's diff page, a module of its own that knows nothing of git, agents
+                        or sessions (own tsconfig with DOM types; bundled with `@pierre/diffs` into
+                        one string by `?page-script`): diff-text.ts (a diff's lines, git's colouring
+                        taken out, why a text is refused; no library, for the CLI and the core),
+                        diff-files.ts (the files: names, kinds, counts, parsed hunks), languages.ts
+                        (the languages in the bundle, a file's language), changes.ts (the runs of
+                        changed lines, steps between them), diff-copy.ts (the text between two
+                        places), diff-page.ts (the entry); all but diff-page.ts without DOM
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -390,13 +401,21 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   syntax with `bash -n` / `zsh -n` after editing; the bash script must keep working with
   macOS's bash 3.2.
 - `import script from '….ts?page-script'` gives a page's entry bundled by esbuild into one string,
-  escaped to stand inside an inline `<script>`, with highlight.js's licence at its top
+  escaped to stand inside an inline `<script>`, with the licences of the bundled packages at its top
   (`scripts/page-script.mjs`: the plugins for `build-cli.mjs`, electron-vite's main and every
   vitest project). highlight.js is a dev dependency for that reason: nothing loads it at run time.
-  The CLI must not import the page (`cli.test.ts` checks the bundle). The page's modules without
+  The CLI must not import a page (`cli.test.ts` checks the bundle). The page's modules without
   DOM are type-checked for Node through their unit tests (`tests/unit/text-*.test.ts`), so a DOM type
   in them fails `npm run typecheck`; `text-file.test.ts` runs `TextFile` against a fake file that
   answers as main does, with small limits passed in.
+- `@pierre/diffs` and `@shikijs/langs` (its grammars) are dev dependencies at exact versions, as the
+  diff page's bundle replaces modules that the library imports (`REPLACED` in
+  `scripts/page-script.mjs`: WebAssembly, bundled themes, Shiki's list of languages); the build fails
+  when one of them is no longer imported. On an upgrade keep `@shikijs/langs` at the version `shiki`
+  has, and check the page and the script's size (`page-script.test.ts`: under 5 MB). A new language
+  is an entry of `bundledLanguages` in `src/diff-view/languages.ts`. The texts in
+  `diff-files.test.ts` are written as git writes them: take new ones from a real `git diff` in a
+  scratch repository.
 - Core-level tests call `startCore()` with a temp data folder, a temp `home`, the shell override
   `/bin/bash --noprofile --norc` and `loginEnv: sanitizedEnv()`; tests that need a separate
   process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses

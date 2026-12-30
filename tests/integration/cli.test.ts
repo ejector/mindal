@@ -50,8 +50,8 @@ async function jsonError(args: string[]): Promise<{ exit: number | null; code: s
   return { exit: result.code, ...parsed.error };
 }
 
-it('is bundled without the text page and highlight.js', () => {
-  expect(readFileSync(CLI, 'utf8')).not.toMatch(/hljs-|highlight\.js/);
+it('is bundled without the viewer’s pages and their libraries', () => {
+  expect(readFileSync(CLI, 'utf8')).not.toMatch(/hljs-|highlight\.js|@pierre\/|shiki/i);
 });
 
 let core: RunCore | undefined;
