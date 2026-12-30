@@ -161,8 +161,12 @@ describe('a quit', () => {
   it('names what an exec session runs behind a command of its shell', async () => {
     const core = await start();
     const name = newName();
-    const make = async (exec: string): Promise<string> =>
-      ((await core.dispatch('session.create', { workspace: core.model.listWorkspaces()[0]!.id, exec })) as Session).id;
+    const make = async (exec: string): Promise<string> => {
+      const { id } = (await core.dispatch('session.create', { workspace: core.model.listWorkspaces()[0]!.id, exec })) as Session;
+      // The program may run before Mindal is connected; its name is not known until then.
+      await core.host.get(id)!.whenSpawned();
+      return id;
+    };
     const id = await make(`cd ${windows ? '/d ' : ''}"${root}" && ${command(name)}`);
     const pids = [await pidOf(name)];
     expect((await core.programsToLose()).get(id)).toBe('node');
