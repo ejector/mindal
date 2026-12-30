@@ -181,6 +181,23 @@ describe('TextRows', () => {
     expect(texts(rows)).toEqual(Array.from({ length: 60 }, (_, i) => `строка ${20_000 - 60 + i}`));
   });
 
+  it('takes a last line without a line break off, unless no whole line is held', () => {
+    const long = 'x'.repeat(2 * MAX_ROW_BYTES);
+    for (const wrap of [undefined, 5]) {
+      const rows = rowsOf(`first\n${long}`, { wrap });
+      expect(rows.dropOpenLine()).toBe(true);
+      expect([dump(rows), rows.byteLength, rows.nextLine, rows.lastLineOpen]).toEqual([['0:0:first'], 6, 1, false]);
+      rows.append(encoder.encode('next'));
+      expect(dump(rows)).toEqual(['0:0:first', '1:0:next']);
+      expect(rowsOf(long, { wrap }).dropOpenLine()).toBe(false);
+    }
+    const cut = rowsOf(encoder.encode('a\nж').subarray(0, 3));
+    expect([cut.dropOpenLine(), cut.byteLength]).toEqual([true, 2]);
+    cut.append(encoder.encode('b'));
+    expect(dump(cut)).toEqual(['0:0:a', '1:0:b']);
+    expect(rowsOf('').dropOpenLine()).toBe(false);
+  });
+
   it('copies text between two places', () => {
     const rows = rowsOf('abcdef\r\ngh\r\nij', { wrap: 4 });
     expect(rows.all()).toBe('abcdef\ngh\nij');

@@ -50,6 +50,16 @@ describe('highlight', () => {
     }
   });
 
+  it('leaves a text with very long words plain, which some grammars take minutes for', () => {
+    for (const word of ['x'.repeat(65_536), '7'.repeat(65_536), 'a-b.c$_1'.repeat(8192), `${'x'.repeat(4096)}\n`.repeat(9)]) {
+      const start = performance.now();
+      for (const language of ['ini', 'java', 'typescript']) expect(highlight(word, language)).toBeNull();
+      expect(performance.now() - start).toBeLessThan(1000);
+    }
+    expect(highlight(`const a = "${'x'.repeat(11_000)}";`, 'typescript')).not.toBeNull();
+    expect(highlight(`const a = "${'ab+/'.repeat(50_000)}";`, 'typescript')).not.toBeNull();
+  });
+
   it('is null for a language it does not know', () => {
     expect(knowsLanguage('nonsense')).toBe(false);
     expect(highlight('text', 'nonsense')).toBeNull();

@@ -43,7 +43,10 @@ export interface TextRequests {
 export type TextChange =
   /** `rows` is a new object with other text. */
   | { kind: 'replaced' }
-  /** Text was appended: `line` is the first line that is new or goes on; `dropped` rows left the top. */
+  /**
+   * Text was appended: `line` is the first line that is new or goes on; `dropped` rows left the top.
+   * At a limit `line` may be gone instead: a last line that no longer fits as a whole.
+   */
   | { kind: 'grown'; line: number; dropped: number }
   /** Only what the page says about the file changed: numbers, following, missing, more. */
   | { kind: 'state' };
@@ -67,7 +70,7 @@ class Utf8Stream {
   private atStart: boolean;
 
   constructor(encoding: TextEncodingName, atStart: boolean) {
-    this.decoder = encoding === 'utf-8' ? null : new TextDecoder(encoding);
+    this.decoder = encoding === 'utf-8' ? null : new TextDecoder(encoding, { ignoreBOM: !atStart });
     this.atStart = atStart;
   }
 
@@ -84,20 +87,27 @@ function unitOf(encoding: TextEncodingName): number {
   return encoding === 'utf-8' ? 1 : 2;
 }
 
-/**
- * How many of the bytes to take so that they hold at most `lines` line breaks, and with
- * `wholeLines` end after the last one (all of them when there is none).
- */
-function clip(raw: Uint8Array, encoding: TextEncodingName, lines: number, wholeLines: boolean): number {
-  const unit = unitOf(encoding);
+/** Whether the character unit at `at` is a line break. */
+function isBreak(raw: Uint8Array, at: number, encoding: TextEncodingName): boolean {
+  if (encoding === 'utf-8') return raw[at] === 10;
   const low = encoding === 'utf-16be' ? 1 : 0;
-  let last = 0;
+  return raw[at + low] === 10 && raw[at + 1 - low] === 0;
+}
+
+/** How many of the bytes to take so that they hold at most `lines` line breaks. */
+function clip(raw: Uint8Array, encoding: TextEncodingName, lines: number): number {
+  const unit = unitOf(encoding);
   for (let at = 0, count = 0; at + unit <= raw.length; at += unit) {
-    if (raw[at + low] !== 10 || (unit === 2 && raw[at + 1 - low] !== 0)) continue;
-    last = at + unit;
-    if (++count === lines) return last;
+    if (isBreak(raw, at, encoding) && ++count === lines) return at + unit;
   }
-  return wholeLines && last > 0 ? last : raw.length;
+  return raw.length;
+}
+
+/** The end of the last line break in the bytes; 0 when there is none. */
+function lastBreakEnd(raw: Uint8Array, encoding: TextEncodingName): number {
+  const unit = unitOf(encoding);
+  for (let end = raw.length - (raw.length % unit); end > 0; end -= unit) if (isBreak(raw, end - unit, encoding)) return end;
+  return 0;
 }
 
 /** A part of the file: the bytes `from <= at < to`, of which the top lines may be dropped again. */
@@ -111,7 +121,9 @@ class Part {
   firstNumber: number | null;
   /** The bytes before `to`, all of a small file's: a changed file that still has them has grown. */
   private kept: Uint8Array = new Uint8Array(0);
-  private readonly stream: Utf8Stream;
+  /** `to` and `kept` as they were after the last line break; null when the part may not go back there. */
+  private whole: { to: number; kept: Uint8Array } | null = null;
+  private stream: Utf8Stream;
 
   constructor(
     readonly from: number,
@@ -126,6 +138,28 @@ class Part {
 
   add(raw: Uint8Array): void {
     this.rows.append(this.stream.push(raw));
+    const end = lastBreakEnd(raw, this.encoding);
+    if (end > 0) {
+      this.keep(raw.subarray(0, end));
+      this.whole = { to: this.to, kept: this.kept };
+    }
+    if (end < raw.length) this.keep(raw.subarray(end));
+  }
+
+  /** Has the line that starts at `to` stay, also when it is cut. */
+  holdNextLine(): void {
+    this.whole = null;
+  }
+
+  /** Takes the last line off when it has no line break and a whole line is held; tells whether it did. */
+  dropOpenLine(): boolean {
+    if (!this.whole || this.whole.to === this.to || !this.rows.dropOpenLine()) return false;
+    ({ to: this.to, kept: this.kept } = this.whole);
+    this.stream = new Utf8Stream(this.encoding, false);
+    return true;
+  }
+
+  private keep(raw: Uint8Array): void {
     this.to += raw.length;
     const all = this.from === 0 && this.to <= WHOLE_CHECK_BYTES;
     const size = all ? this.to : Math.min(this.kept.length + raw.length, TAIL_CHECK_BYTES);
@@ -230,7 +264,7 @@ export class TextFile {
    * paused and there is more. False for a part that never reached the end.
    */
   get pausedAtLimit(): boolean {
-    return this.full;
+    return this.full && !this.follows;
   }
 
   /** How many lines came since following paused (while `pausedAtLimit`, those read before it). */
@@ -288,7 +322,8 @@ export class TextFile {
       this.follows = true;
       this.changed({ kind: 'state' });
     }
-    if (this.holdsEnd) return;
+    // While requests are under way, the held part and the size it is compared with are about to change.
+    if (this.holdsEnd && this.jobs === 0) return;
     await this.run(async () => {
       if (!this.follows || this.holdsEnd) return;
       const info = await this.look();
@@ -323,7 +358,9 @@ export class TextFile {
     const info = await this.look();
     if (!info) return;
     const { part, info: was } = this;
-    if (was && info.ino === was.ino && info.encoding === was.encoding) {
+    // A page that follows holds the file's end, unless going there failed: then it is read now.
+    const astray = this.follows && !this.holdsEnd;
+    if (was && !astray && info.ino === was.ino && info.encoding === was.encoding) {
       if (info.size === was.size && info.mtimeMs === was.mtimeMs) {
         this.countLines();
         return;
@@ -409,6 +446,7 @@ export class TextFile {
     const before = await this.fill(part, target.offset, { bytes, lines: Math.floor(lines / 2) }, () => true);
     if (before === 'short') return null;
     part.firstNumber = target.line - part.rows.nextLine;
+    part.holdNextLine();
     if ((await this.fill(part, size, this.limits, () => false)) === 'short') return null;
     this.dropCutLine(part);
     return part;
@@ -421,7 +459,7 @@ export class TextFile {
 
   /**
    * Reads up to the byte `until`. With `keepEnd` the top is dropped to stay within the limits,
-   * else reading stops at them, after a line break when there is one.
+   * else reading stops at them, and a line cut there is left out when a whole one is held.
    */
   private async fill(part: Part, until: number, limits: Limits, keepEnd: () => boolean, changed?: (change: TextChange) => void): Promise<Filled> {
     const unit = unitOf(part.encoding);
@@ -433,20 +471,25 @@ export class TextFile {
       const lines = limits.lines - (rows.lineCount - (rows.lastLineOpen ? 1 : 0));
       if (!toEnd) {
         const room = limits.bytes - rows.byteLength;
-        if (room < unit || lines <= 0) return 'full';
+        if (room < unit || lines <= 0) {
+          if (part.dropOpenLine()) changed?.({ kind: 'grown', line: rows.nextLine, dropped: 0 });
+          return 'full';
+        }
         atLimit = room - (room % unit) <= want;
         if (atLimit) want = room - (room % unit);
       }
       const end = Math.min(until, part.to + want);
       const raw = await this.requests.bytes(part.to, end);
       if (this.stopped || !raw || raw.length < end - part.to) return 'short';
-      const taken = toEnd ? raw.length : clip(raw, part.encoding, lines, atLimit && end < until);
+      const taken = toEnd ? raw.length : clip(raw, part.encoding, lines);
+      const full = taken < raw.length || (atLimit && end < until);
       const line = rows.lastLineOpen ? rows.nextLine - 1 : rows.nextLine;
       part.add(raw.subarray(0, taken));
+      if (full) part.dropOpenLine();
       // Following may have paused while the bytes were on their way: then nothing leaves the top.
       const dropped = toEnd && keepEnd() ? rows.dropTo(limits.bytes, limits.lines) : 0;
       changed?.({ kind: 'grown', line, dropped });
-      if (taken < raw.length || (atLimit && end < until)) return 'full';
+      if (full) return 'full';
     }
     return 'done';
   }

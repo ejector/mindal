@@ -62,6 +62,11 @@ class Numbers<A extends NumberArray> {
     this.head += count;
   }
 
+  /** Keeps the first `length` numbers. */
+  truncate(length: number): void {
+    this.tail = this.head + length;
+  }
+
   clear(): void {
     this.head = this.tail = 0;
   }
@@ -258,6 +263,22 @@ export class TextRows {
       if (nextLine <= last) row = nextLine;
     }
     return this.dropRows(row);
+  }
+
+  /**
+   * Takes back what was appended after the last line break; false, and nothing goes, when no whole
+   * line is held.
+   */
+  dropOpenLine(): boolean {
+    if (this.lineCount < (this.open ? 2 : 1)) return false;
+    if (this.open) {
+      const row = this.firstRowOf(--this.next);
+      this.indexed = this.starts.at(row);
+      for (const numbers of [this.starts, this.lines, this.columns]) numbers.truncate(row);
+      this.open = false;
+    }
+    this.end = this.indexed;
+    return true;
   }
 
   /** The last row always stays: appended text may go on with it. */

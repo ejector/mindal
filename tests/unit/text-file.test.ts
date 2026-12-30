@@ -120,6 +120,12 @@ describe('the held part', () => {
     expect(byLines.file.holdsEnd).toBe(false);
   });
 
+  it('ends at the last whole line when the line at the limit is longer than a piece', async () => {
+    const { file, shown } = await open(new FakeFile(`${lines(1, 5)}${'x'.repeat(90)}\n`), { maxBytes: 60, pieceBytes: 20 });
+    expect(shown()).toEqual(numbered(1, 5));
+    expect([file.rows.byteLength, file.holdsEnd]).toEqual([35, false]);
+  });
+
   it("is a log's last part, its numbers known once counted", async () => {
     const fake = new FakeFile(lines(1, 9));
     const { file, shown, changes } = await open(fake, { ...LOG, maxBytes: 24, pieceBytes: 10 });
@@ -145,6 +151,12 @@ describe('the held part', () => {
     const { file, shown } = await open(new FakeFile(lines(1, 99)), { line: 50, maxLines: 10 });
     expect(shown()).toEqual(numbered(45, 54));
     expect(file.holdsEnd).toBe(false);
+  });
+
+  it('keeps the asked line, cut, when it alone is longer than the rest of the part', async () => {
+    const { file, shown } = await open(new FakeFile(`${lines(1, 9)}${'x'.repeat(200)}\n${lines(11, 19)}`), { line: 10, maxBytes: 60, pieceBytes: 20 });
+    expect(shown()).toEqual([...numbered(6, 9), `10:${'x'.repeat(30)}`]);
+    expect(file.findLine(10)?.exact).toBe(true);
   });
 
   it('is the start for a line near it, and the end for one near the end or past it', async () => {
@@ -377,6 +389,57 @@ describe('following', () => {
     expect([file.pausedAtLimit, file.holdsEnd]).toEqual([true, false]);
   });
 
+  it('ends at a whole line when the byte limit is reached while paused', async () => {
+    const fake = new FakeFile(lines(1, 9));
+    const { file, shown } = await open(fake, { ...LOG, maxBytes: 26 });
+    file.pause();
+    fake.append(lines(10, 12));
+    await file.poll();
+    expect(shown()).toEqual(numbered(7, 9));
+    expect([file.pausedAtLimit, file.holdsEnd, file.newLines]).toEqual([true, false, 0]);
+    fake.append(lines(13, 13));
+    await file.poll();
+    expect(shown()).toEqual(numbered(7, 9));
+    await file.reachedEnd();
+    expect(shown()).toEqual(numbered(11, 13));
+  });
+
+  it('takes the start of a line back when its rest does not fit', async () => {
+    for (const pieceBytes of [4, 100]) {
+      const fake = new FakeFile(`${lines(1, 3)}li`);
+      const { file, shown, changes } = await open(fake, { ...LOG, maxBytes: 30, pieceBytes });
+      file.pause();
+      expect(shown()).toEqual([...numbered(1, 3), '4:li']);
+      changes.length = 0;
+      fake.append(`ne 4 ${'x'.repeat(50)}\n`);
+      await file.poll();
+      expect(shown()).toEqual(numbered(1, 3));
+      expect(changes.at(-2)).toEqual({ kind: 'grown', line: 3, dropped: 0 });
+      expect(file.pausedAtLimit).toBe(true);
+      // What was taken back is forgotten: the file cut there and grown again goes on after line 3.
+      fake.write(lines(1, 3));
+      await file.poll();
+      expect([file.pausedAtLimit, file.holdsEnd]).toEqual([false, true]);
+      fake.append(lines(4, 4));
+      await file.poll();
+      expect(shown()).toEqual(numbered(1, 4));
+    }
+  });
+
+  it('knows a rewritten large file after a line was taken back', async () => {
+    const first = `${'x'.repeat(1024 * 1024)}\n${lines(2, 2)}`;
+    const fake = new FakeFile(first);
+    const { file, changes } = await open(fake, { ...LOG, maxBytes: first.length + 20 });
+    file.pause();
+    fake.append('y'.repeat(5000));
+    await file.poll();
+    expect([file.rows.byteLength, file.pausedAtLimit]).toEqual([first.length, true]);
+    changes.length = 0;
+    fake.write(`${first.slice(0, -2)}!\n${'y'.repeat(6000)}`);
+    await file.poll();
+    expect(changes).toContainEqual({ kind: 'replaced' });
+  });
+
   it('reads no more once paused at the limit, and the end again when the end is reached', async () => {
     const fake = new FakeFile(lines(1, 9));
     const { file, shown } = await open(fake, { ...LOG, maxLines: 9 });
@@ -436,6 +499,76 @@ describe('following', () => {
     answer();
     await Promise.all([poll, end]);
     expect([shown(), file.following]).toEqual([numbered(1, 9), false]);
+  });
+
+  describe('ends at the end of the file', () => {
+    /** Three more lines, a poll after each: a page that follows shows them all. */
+    async function expectFollowing(fake: FakeFile, { file, shown }: Pick<Opened, 'file' | 'shown'>, next: number): Promise<void> {
+      for (let line = next; line < next + 3; line++) {
+        fake.append(lines(line, line));
+        await file.poll();
+      }
+      await settled();
+      expect(shown()).toEqual(numbered(next - 6, next + 2));
+      expect([file.following, file.holdsEnd, file.pausedAtLimit]).toEqual([true, true, false]);
+    }
+
+    /** Calls `act` once, when bytes from `from` on are asked for. */
+    function whenAsked(fake: FakeFile, from: number, act: () => void): void {
+      const { bytes } = fake.requests;
+      fake.requests.bytes = (start, to) => {
+        if (start === from) {
+          fake.requests.bytes = bytes;
+          act();
+        }
+        return bytes(start, to);
+      };
+    }
+
+    it('when the user goes there while the first part is read', async () => {
+      const fake = new FakeFile(lines(1, 20));
+      const file: TextFile = new TextFile({ requests: fake.requests, log: false, line: null, changed: () => undefined, maxLines: 9 });
+      const shown = (): string[] => Array.from({ length: file.rows.length }, (_, row) => `${file.numberOf(file.rows.lineOf(row))}:${file.rows.text(row)}`);
+      let end: Promise<void> | null = null;
+      whenAsked(fake, 0, () => (end = file.goToEnd()));
+      await file.poll();
+      await end;
+      await settled();
+      expect(shown()).toEqual(numbered(12, 20));
+      await expectFollowing(fake, { file, shown }, 21);
+    });
+
+    it('when the user goes there while an append that reaches the limit is read', async () => {
+      const fake = new FakeFile(lines(1, 7));
+      const opened = await open(fake, { ...LOG, maxLines: 9 });
+      const { file, shown } = opened;
+      file.pause();
+      const held = file.rows.byteLength;
+      fake.append(lines(8, 12));
+      let end: Promise<void> | null = null;
+      whenAsked(fake, held, () => (end = file.reachedEnd()));
+      await file.poll();
+      expect(end).not.toBeNull();
+      await end;
+      expect(shown()).toEqual(numbered(4, 12));
+      await expectFollowing(fake, opened, 13);
+    });
+
+    it('when the request that takes the user there fails', async () => {
+      const fake = new FakeFile(lines(1, 20));
+      const opened = await open(fake, { maxLines: 9 });
+      const { info } = fake.requests;
+      fake.requests.info = () => {
+        fake.requests.info = info;
+        return Promise.reject(new Error('no answer'));
+      };
+      await opened.file.goToEnd();
+      expect([opened.file.following, opened.file.holdsEnd]).toEqual([true, false]);
+      await opened.file.poll();
+      await settled();
+      expect(opened.shown()).toEqual(numbered(12, 20));
+      await expectFollowing(fake, opened, 21);
+    });
   });
 
   it('shows a truncated and a rotated log', async () => {
@@ -508,6 +641,23 @@ describe('encodings', () => {
       expect(around.shown()).toContain('5:line 5');
       expect(around.file.holdsStart || around.file.holdsEnd).toBe(false);
     });
+  });
+
+  it('takes a cut UTF-16 line back and goes on after it', async () => {
+    const encode = (text: string): Buffer => Buffer.from(text, 'utf16le');
+    const fake = new FakeFile(encode('\ufeffone\n'));
+    fake.encoding = 'utf-16le';
+    const { file, shown } = await open(fake, { ...LOG, maxBytes: 11 });
+    file.pause();
+    // Six more bytes fit: two units and the first half of the pair.
+    fake.append(encode('ab😀 more\n'));
+    await file.poll();
+    expect([shown(), file.pausedAtLimit]).toEqual([['1:one'], true]);
+    fake.write(encode('\ufeffone\n'));
+    await file.poll();
+    fake.append(encode('b\n'));
+    await file.poll();
+    expect(shown()).toEqual(['1:one', '2:b']);
   });
 
   it('reads the file again when its encoding changes', async () => {

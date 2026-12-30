@@ -21,6 +21,13 @@ for (const [name, language] of Object.entries(MORE_LANGUAGES)) hljs.registerLang
 /** Larger files stay plain: highlighting works on the whole text at once and stops the page. */
 export const MAX_HIGHLIGHT_BYTES = 1024 * 1024;
 
+/**
+ * Texts with longer words stay plain too: several grammars look at the rest of a word again from
+ * each of its characters, so a word costs the square of its length. The most the squares of a text's
+ * words may add up to: one word of 11,585 characters, or 1 MB of words of 128.
+ */
+export const MAX_WORD_COST = 2 ** 27;
+
 /** A piece of a line in one colour; `start` is a column of the line. */
 export interface HighlightRun {
   start: number;
@@ -111,9 +118,17 @@ export function markupRuns(markup: string, text: string): HighlightedText | null
   return at === text.length && read === markup.length ? result : null;
 }
 
-/** Highlights a whole text; null when the language is unknown or highlight.js fails. */
+/** Whether the words of a text are short enough to highlight it without stopping the page for long. */
+function hasShortWords(text: string): boolean {
+  const word = /[\w$.-]+/g;
+  let cost = 0;
+  for (let match = word.exec(text); match && cost <= MAX_WORD_COST; match = word.exec(text)) cost += match[0].length ** 2;
+  return cost <= MAX_WORD_COST;
+}
+
+/** Highlights a whole text; null when the language is unknown, its words are too long or highlight.js fails. */
 export function highlight(text: string, language: string): HighlightedText | null {
-  if (!knowsLanguage(language)) return null;
+  if (!knowsLanguage(language) || !hasShortWords(text)) return null;
   try {
     return markupRuns(hljs.highlight(text, { language, ignoreIllegals: true }).value, text);
   } catch {

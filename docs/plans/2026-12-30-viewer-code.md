@@ -149,8 +149,12 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Highlighting is by the file's name or `#!` line only. Why: guessing from the content is slow and often wrong.
 - UTF-16 files with a byte order mark are shown. Why: Windows PowerShell writes such logs, and a clicked one shows today.
 - Files up to 1 MB are highlighted. Why: highlighting 1 MB takes 0.04 to 0.2 s (TypeScript, CSS, JSON, XML, bash, YAML, markdown; Node 25 on an Apple silicon Mac), well under the 1 s allowed.
+- A file up to 1 MB stays plain when its long words (runs of letters, digits, `_`, `$`, `.` and `-`) are too much for highlight.js: when the squares of the lengths of its words add up to more than 2^27, e.g. one word of 11,585 characters. Why: several of its grammars take the square of a word's length (64 KB of one character: ini 16 s, java 13 s, typescript 10 s), and the page stands still meanwhile; at the limit ini takes 0.6 s and java 0.8 to 1.4 s, C and C++ up to 2 s for eight words of 4,096 characters with only spaces between them. Minified scripts and base64, whose `+` and `/` part the words, stay coloured; a long hexadecimal string leaves its file plain.
+- Not done: C and C++ files that are hundreds of KB of words of 100 characters and more with nothing but spaces between them still take seconds to highlight (1 MB: 14 s). Why: no such source file is known; ordinary words take 0.13 s for 256 KB.
 - "Paused at the limit" is a page whose held text ended at the file's end until the file outgrew the limits, also a page that never followed. Why: scrolling to that end started following before the file grew, and goes on doing so.
 - A held part that starts or ends inside the file starts and ends at a whole line, unless one line is all it holds. Why: a cut line looks like a line of the file.
+- The start of a line that was the file's end is taken off the page when the rest of that line does not fit. Why: it is a cut line then.
+- The line a page is opened at stays, cut, when it alone is longer than the room left for it. Why: it is the line asked for.
 - A lone `\r` breaks no line, and a line break at the file's end starts no empty line. Why: line numbers match compilers and `wc -l`; an empty last line under a followed log says nothing.
 - The page's script carries highlight.js's licence text. Why: the licence asks for it in every copy, and the script is a copy.
 - Not done: search in rendered markdown, HTML and web pages. Why: Mindal runs no script in them; the README says so.

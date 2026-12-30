@@ -115,6 +115,19 @@ describe('TextSearch', () => {
     expect(found(search)).toEqual(['1:2:1', '2:0:1', '3:0:1']);
   });
 
+  it('forgets the matches of a cut line that was taken back', async () => {
+    const rows = rowsOf('a\nb a a');
+    const search = searchIn(rows);
+    await search.start('a');
+    expect(search.count).toBe(3);
+    rows.dropOpenLine();
+    await search.grown();
+    expect(found(search)).toEqual(['0:0:1']);
+    rows.append(encoder.encode('a a\n'));
+    await search.grown();
+    expect(found(search)).toEqual(['0:0:1', '1:0:1', '1:2:1']);
+  });
+
   it('drops a search when another query comes, and searches again over new rows', async () => {
     let rows = rowsOf(`${'x'.repeat(MAX_ROW_BYTES * 20)}\nab`);
     let changes = 0;

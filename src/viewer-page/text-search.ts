@@ -98,10 +98,19 @@ export class TextSearch {
     if (this.query !== '') await this.start(this.query);
   }
 
-  /** Rows were appended, and some perhaps dropped from the top: only the new text is searched. */
+  /**
+   * Rows were appended, and some perhaps dropped from the top or a cut line from the end: only the
+   * new text is searched.
+   */
   async grown(): Promise<void> {
     if (this.query === '') return;
     const rows = this.options.rows();
+    if (this.at.line >= rows.nextLine) this.at = { line: rows.nextLine, column: 0 };
+    const gone = this.indexFrom({ line: rows.nextLine, column: 0 });
+    if (gone < this.count) {
+      for (const list of [this.lines, this.columns, this.lengths]) list.length = gone;
+      this.options.changed();
+    }
     const kept = this.indexFrom({ line: rows.firstLine, column: rows.length === 0 ? 0 : rows.columnOf(0) });
     if (kept > 0) {
       this.forget(kept);
@@ -120,13 +129,10 @@ export class TextSearch {
     const token = {};
     this.running = token;
     const pattern = queryPattern(this.query);
-    for (let found = 0; ; ) {
+    for (;;) {
       const before = this.count;
-      const more = this.searchSlice(pattern);
-      found += this.count - before;
-      if (!more) break;
-      if (found > 0) this.options.changed();
-      found = 0;
+      if (!this.searchSlice(pattern)) break;
+      if (this.count > before) this.options.changed();
       await this.pause();
       if (this.running !== token) return;
     }
