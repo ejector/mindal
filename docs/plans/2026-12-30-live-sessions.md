@@ -137,9 +137,9 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] Before anything old is removed: on GitHub's Windows a throwaway NSIS installer run from `release.yml` (which gets a push trigger for `live-sessions`; publishing stays limited to tags) replaces an installed app while a host runs from the data folder, and the host goes on (stop and report if this cannot work)
 
 ### Task 5: Mindal's side of the protocol
-- [ ] `host-protocol.ts`, `host-client.ts`, `host-files.ts`, `session-backend.ts` with its real implementation: start, find, adopt, stop, the copied binary, stale files, a host that does not answer
-- [ ] Protocol compatibility: tests with a host that announces another version, a higher protocol number, unknown frames and fields; recorded version 1 frames kept as a fixture
-- [ ] `tests/fake-backend.ts`
+- [x] `host-protocol.ts`, `host-client.ts`, `host-files.ts`, `session-backend.ts` with its real implementation: start, find, adopt, stop, the copied binary, stale files, a host that does not answer
+- [x] Protocol compatibility: tests with a host that announces another version, a higher protocol number, unknown frames and fields; recorded version 1 frames kept as a fixture
+- [x] `tests/fake-backend.ts`
 
 ### Task 6: Sessions run in mindal-host
 - [ ] `session-host.ts` over `session-backend.ts`, with the mirror and async reads; `core.ts`, `bridge.ts`, `run-core.ts` follow; ordering rules kept (command text before command start, command end before line end, all before exit; events before a later answer)
