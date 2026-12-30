@@ -208,7 +208,7 @@ describe('?from&to', () => {
 describe('counting lines', () => {
   /** An answer with the file read in pieces of a few bytes. */
   const count = async (query: string, pieceBytes: number): Promise<unknown> =>
-    JSON.parse((await textAnswer({ token: TOKEN, file, query: new URLSearchParams(query), start: start() }, pieceBytes)).body.toString());
+    JSON.parse((await textAnswer({ token: TOKEN, file: Promise.resolve(file), query: new URLSearchParams(query), start: start() }, pieceBytes)).body.toString());
 
   it('tells the line breaks before a byte and where a line starts, whatever the piece', async () => {
     writeFileSync(file, 'a\r\n\nжук\nlast');
@@ -252,20 +252,35 @@ describe('counting lines', () => {
     for (const query of ['?lineAt=-1', '?lineAt=', '?offsetOf=0', '?offsetOf=x']) expect((await ask(query)).status, query).toBe(400);
   });
 
-  it('stops when the viewer closes or asks again; another viewer goes on', async () => {
+  it('stops when the viewer closes or asks again, from the request on; another viewer goes on', async () => {
     writeFileSync(file, 'line\n'.repeat(4000));
     const slow = (token: string, query: string): Promise<unknown> =>
-      textAnswer({ token, file, query: new URLSearchParams(query), start: start() }, 8).then((r) => JSON.parse(r.body.toString()));
-    const soon = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+      textAnswer({ token, file: Promise.resolve(file), query: new URLSearchParams(query), start: start() }, 8).then((r) => JSON.parse(r.body.toString()));
     const other = slow('other', 'lineAt=20000');
-    const first = slow(TOKEN, 'lineAt=20000');
-    await soon();
-    const second = slow(TOKEN, 'offsetOf=4000');
-    expect(await first).toBeNull();
+    const older = slow(TOKEN, 'lineAt=20000');
+    const newer = slow(TOKEN, 'offsetOf=4000');
+    expect(await older).toBeNull();
+    expect(await newer).toEqual({ line: 4000, offset: 19_995 });
+    const closed = slow(TOKEN, 'lineAt=20000');
     stopCounting(TOKEN);
-    expect(await second).toBeNull();
+    expect(await closed).toBeNull();
     expect(await other).toBe(4000);
     expect(await count('lineAt=20000', 1000)).toBe(4000);
+  });
+
+  it('stops from the request of the scheme on, before the path is resolved', async () => {
+    // The older request's path is resolved after the newer one's.
+    let resolveOlder = (): void => undefined;
+    const held = new Promise<void>((resolve) => (resolveOlder = resolve));
+    const older = ask('?lineAt=14', { realpath: (path) => held.then(() => path) });
+    expect(await askJson('?lineAt=8')).toBe(2);
+    const newer = askJson('?offsetOf=3');
+    resolveOlder();
+    expect(jsonOf(await older)).toBeNull();
+    expect(await newer).toEqual({ line: 3, offset: 8 });
+    const closed = askJson('?lineAt=14');
+    stopCounting(TOKEN);
+    expect(await closed).toBeNull();
   });
 });
 

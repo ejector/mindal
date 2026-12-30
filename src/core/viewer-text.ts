@@ -108,8 +108,11 @@ export function textPage(start: TextPageStart, nonce: string): string {
 /** One request to an open text viewer. */
 export interface TextRequest {
   token: string;
-  /** The opened file, its links resolved; null when it is missing. */
-  file: string | null;
+  /**
+   * The opened file, its links resolved; null when it is missing. Still being looked up, so that a
+   * count takes its viewer's place when it is asked for, not once the file is found.
+   */
+  file: Promise<string | null>;
   query: URLSearchParams;
   start: TextPageStart;
 }
@@ -164,14 +167,12 @@ export async function textAnswer(request: TextRequest, countPieceBytes = COUNT_P
   if (query.has('lineAt')) {
     const byte = wholeNumber(query.get('lineAt'));
     if (byte === null) return refusal(400, 'Not a byte.');
-    const counted = await withFile(request.file, async (handle) => ({ lines: await lineAt(new BreakScan(handle, token, countPieceBytes), byte) }));
-    return counted ? json(counted.lines) : fileMissing();
+    return countAnswer(request, countPieceBytes, (scan, handle) => lineAt(scan, handle, byte));
   }
   if (query.has('offsetOf')) {
     const line = wholeNumber(query.get('offsetOf'));
     if (line === null || line === 0) return refusal(400, 'Not a line.');
-    const counted = await withFile(request.file, async (handle, size) => ({ place: await offsetOf(new BreakScan(handle, token, countPieceBytes), line, size) }));
-    return counted ? json(counted.place) : fileMissing();
+    return countAnswer(request, countPieceBytes, (scan, handle, size) => offsetOf(scan, handle, line, size));
   }
   const nonce = randomBytes(16).toString('base64');
   return { status: 200, type: 'text/html; charset=utf-8', csp: textPageCsp(token, nonce), body: Buffer.from(textPage(start, nonce)) };
@@ -182,7 +183,8 @@ function fileMissing(): TextAnswer {
 }
 
 /** Works with the opened regular file and closes it; null when there is none or it cannot be opened. */
-async function withFile<T>(file: string | null, work: (handle: FileHandle, size: number) => Promise<T>): Promise<T | null> {
+async function withFile<T>(found: Promise<string | null>, work: (handle: FileHandle, size: number) => Promise<T>): Promise<T | null> {
+  const file = await found;
   if (file === null) return null;
   let handle: FileHandle;
   try {
@@ -225,7 +227,7 @@ async function encodingOf(handle: FileHandle): Promise<TextEncodingName> {
   return 'utf-8';
 }
 
-/** The counting that goes on for each viewer, by its token: at most one. */
+/** The counting that goes on for each viewer, by its token: at most one, the last asked for. */
 const counting = new Map<string, BreakScan>();
 
 /** Stops the counting of lines for a viewer: it closed. */
@@ -233,44 +235,63 @@ export function stopCounting(token: string): void {
   counting.delete(token);
 }
 
-/** Looks for line breaks from a file's start, a piece at a time; a newer one of the same viewer stops it. */
+/** The answer that `count` finds with a scan of the file. The scan is made before anything is awaited. */
+async function countAnswer(request: TextRequest, pieceBytes: number, count: (scan: BreakScan, handle: FileHandle, size: number) => Promise<unknown>): Promise<TextAnswer> {
+  const scan = new BreakScan(request.token, pieceBytes);
+  try {
+    const counted = await withFile(request.file, async (handle, size) => ({ result: await count(scan, handle, size) }));
+    return counted ? json(counted.result) : fileMissing();
+  } finally {
+    scan.end();
+  }
+}
+
+/**
+ * Looks for line breaks from a file's start, a piece at a time. It is its viewer's counting from
+ * the moment it is made until `end`; a newer one of the same viewer, or `stopCounting`, stops it.
+ */
 class BreakScan {
   constructor(
-    private readonly handle: FileHandle,
     private readonly token: string,
     private readonly pieceBytes: number,
-  ) {}
+  ) {
+    counting.set(token, this);
+  }
+
+  private get stopped(): boolean {
+    return counting.get(this.token) !== this;
+  }
+
+  end(): void {
+    if (!this.stopped) counting.delete(this.token);
+  }
 
   /**
    * Calls `found` with the end of each line break before the byte `until`, until it returns true.
    * Tells whether that is done: false when it was stopped or the file ends before `until`.
    */
-  async run(until: number, found: (end: number) => boolean): Promise<boolean> {
-    counting.set(this.token, this);
-    try {
-      const encoding = await encodingOf(this.handle);
-      const unit = encoding === 'utf-8' ? 1 : 2;
-      const low = encoding === 'utf-16be' ? 1 : 0;
-      const piece = Math.max(unit, this.pieceBytes - (this.pieceBytes % unit));
-      for (let from = 0; from < until; from += piece) {
-        const length = Math.min(piece, until - from);
-        const bytes = await readBytes(this.handle, from, length);
-        if (counting.get(this.token) !== this || bytes.length < length) return false;
-        for (let at = 0; at + unit <= length; at += unit) {
-          if (bytes[at + low] === 10 && (unit === 1 || bytes[at + 1 - low] === 0) && found(from + at + unit)) return true;
-        }
+  async run(handle: FileHandle, until: number, found: (end: number) => boolean): Promise<boolean> {
+    if (this.stopped) return false;
+    const encoding = await encodingOf(handle);
+    const unit = encoding === 'utf-8' ? 1 : 2;
+    const low = encoding === 'utf-16be' ? 1 : 0;
+    const piece = Math.max(unit, this.pieceBytes - (this.pieceBytes % unit));
+    for (let from = 0; from < until; from += piece) {
+      const length = Math.min(piece, until - from);
+      const bytes = await readBytes(handle, from, length);
+      if (this.stopped || bytes.length < length) return false;
+      for (let at = 0; at + unit <= length; at += unit) {
+        if (bytes[at + low] === 10 && (unit === 1 || bytes[at + 1 - low] === 0) && found(from + at + unit)) return true;
       }
-      return true;
-    } finally {
-      if (counting.get(this.token) === this) counting.delete(this.token);
     }
+    return true;
   }
 }
 
 /** The number of line breaks before a byte; null when it is not known. */
-async function lineAt(scan: BreakScan, byte: number): Promise<number | null> {
+async function lineAt(scan: BreakScan, handle: FileHandle, byte: number): Promise<number | null> {
   let lines = 0;
-  const done = await scan.run(byte, () => {
+  const done = await scan.run(handle, byte, () => {
     lines++;
     return false;
   });
@@ -281,10 +302,10 @@ async function lineAt(scan: BreakScan, byte: number): Promise<number | null> {
  * Where a line (from 1) starts; past the end of a file of `size` bytes, the last line and its
  * start: a line break at the file's end starts no line. Null when it is not known.
  */
-async function offsetOf(scan: BreakScan, line: number, size: number): Promise<{ line: number; offset: number } | null> {
+async function offsetOf(scan: BreakScan, handle: FileHandle, line: number, size: number): Promise<{ line: number; offset: number } | null> {
   const place = { line: 1, offset: 0 };
   if (line === 1) return place;
-  const done = await scan.run(size, (end) => {
+  const done = await scan.run(handle, size, (end) => {
     if (end === size) return true;
     place.line++;
     place.offset = end;

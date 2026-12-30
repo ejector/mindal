@@ -241,7 +241,8 @@ export interface ViewerResponse {
   status: number;
   headers: Record<string, string>;
   /**
-   * The bytes of a page Mindal makes (a helper page, rendered markdown, an empty file), or a
+   * The bytes of what Mindal makes (a helper page, rendered markdown, an empty file, the text page)
+   * and of the text page's answers (`textAnswer`: JSON, or a range of the file's own bytes), or a
    * stream of the served file's bytes (main hands it on as the response's body).
    */
   body: Buffer | Readable;
@@ -541,10 +542,9 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
   }
   const where = shownPath(parsed.pathname, options.platform ?? process.platform);
   const isText = entry.kind === 'text';
-  const found = await scopedPath(isText ? null : entry.scope, entry.file, parsed.pathname, options);
-  if ('outside' in found) {
-    return helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);
-  }
+  const finding = scopedPath(isText ? null : entry.scope, entry.file, parsed.pathname, options);
+  const outside = (): ViewerResponse =>
+    helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);
   if (isText) {
     const start = {
       name: requestedName(entry.file, options.platform ?? process.platform),
@@ -552,9 +552,13 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
       column: options.position?.column ?? null,
       look: textLook(theme, options.font ?? { family: DEFAULT_TERMINAL_FONT_FAMILY, size: TERMINAL_FONT_SIZE.default }),
     };
-    const answer = await textAnswer({ token: entry.token, file: 'path' in found ? found.path : null, query: parsed.searchParams, start });
-    return response(answer.status, answer.type, answer.csp, answer.body);
+    // Asked before the path is resolved: a close or a newer request from now on stops a count.
+    const file = finding.then((found) => ('path' in found ? found.path : null));
+    const [found, answer] = await Promise.all([finding, textAnswer({ token: entry.token, file, query: parsed.searchParams, start })]);
+    return 'outside' in found ? outside() : response(answer.status, answer.type, answer.csp, answer.body);
   }
+  const found = await finding;
+  if ('outside' in found) return outside();
   if ('missing' in found) return helper(404, theme, 'File not found', `${where} does not exist.`);
   const notAFile = (): ViewerResponse => helper(415, theme, 'Cannot be shown here', `${where} is not a file.`);
   let handle: FileHandle;
