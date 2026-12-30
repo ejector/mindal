@@ -47,10 +47,10 @@ test.afterEach(async () => {
 
 /** The app is killed, and some time later there is a new one. */
 async function comeBack(between: () => void = () => {}): Promise<LaunchedApp> {
-  const { window } = launched!;
   await killApp(launched!);
   launched = null;
-  expect(window.isClosed()).toBe(true);
+  // No Mindal is there.
+  expect((await mindal(dataDir, ['workspace', 'list'])).code).toBe(4);
   between();
   await new Promise((resolve) => setTimeout(resolve, 1500));
   launched = await launchApp({ dataDir });
