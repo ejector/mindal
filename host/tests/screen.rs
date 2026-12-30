@@ -283,3 +283,13 @@ fn the_text_has_no_gap_before_a_wide_character_that_wrapped() {
     let lines = ["✅", "❤️", "🇺🇦", "👩🏽‍💻", "語"].map(|wide| format!("{}{wide}yz", "x".repeat(usize::from(COLS) - 1)));
     assert_eq!(screen(lines.join("\r\n").as_bytes()).text(None).unwrap(), lines.join("\n"));
 }
+
+#[test]
+fn cells_put_before_a_wide_character_that_wrapped_stay_in_its_row() {
+    let mut original = Screen::new(6, ROWS, 100).unwrap();
+    original.write("👩x1️⃣⌚\u{8}\u{8}\x1b[@ष".as_bytes());
+    let mut copy = Screen::new(6, ROWS, 100).unwrap();
+    copy.write(&original.window().unwrap());
+    assert_eq!(copy.text(None).unwrap(), "👩x1️⃣\nष⌚");
+    assert_eq!(replies(&mut copy, "\x1b[6n"), replies(&mut original, "\x1b[6n"));
+}

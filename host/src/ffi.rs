@@ -67,6 +67,8 @@ pub const ROW_DATA_WRAP_CONTINUATION: c_int = 2;
 pub const CELL_DATA_WIDE: c_int = 3;
 pub const CELL_DATA_HAS_TEXT: c_int = 4;
 pub const CELL_DATA_PROTECTED: c_int = 8;
+/// The first half of a wide character.
+pub const CELL_WIDE_WIDE: c_int = 1;
 /// The second half of a wide character.
 pub const CELL_WIDE_SPACER_TAIL: c_int = 2;
 /// The empty last cell of a row when the next character was too wide for it.

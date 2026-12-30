@@ -102,6 +102,10 @@ struct Written {
 /// Owns a terminal handle.
 struct Handle(Terminal);
 
+// SAFETY: the library keeps nothing per thread; only one thread at a time uses a handle, as it is
+// not `Sync`.
+unsafe impl Send for Handle {}
+
 impl Handle {
     fn set<T>(&self, what: &'static str, option: c_int, value: &T) -> Result<(), Error> {
         // SAFETY: the handle is live and every caller passes the type the option documents.
@@ -189,15 +193,18 @@ impl Handle {
     /// Whether the line that wraps into `row` must be given as two, because a program changed a
     /// part of it. Where it is empty around the wrap, the formatter steps over the empty cells,
     /// and a terminal does not wrap at that: what follows would land in the row above. The same
-    /// happens when only one of the two rows still belongs to the line.
+    /// happens when only one of the two rows still belongs to the line, and when a wide character
+    /// wrapped but the row does not begin with it any more.
     fn breaks(&self, row: usize) -> Result<bool, Error> {
         let (wraps, continues) = (self.row_flag(row - 1, ROW_DATA_WRAP)?, self.row_flag(row, ROW_DATA_WRAP_CONTINUATION)?);
         if !wraps || !continues {
             return Ok(wraps != continues);
         }
-        let (first_is_empty, _) = self.look(&self.cell(0, row)?)?;
+        let (first_is_empty, first) = self.look(&self.cell(0, row)?)?;
         let (last_is_empty, _) = self.look(&self.last_cell(row - 1)?)?;
-        Ok(first_is_empty || last_is_empty)
+        // The row above has room for a narrow character if it was left for a wide one.
+        let (_, end) = self.look(&self.cell(self.cols() - 1, row - 1)?)?;
+        Ok(first_is_empty || last_is_empty || (end == CELL_WIDE_SPACER_HEAD && first != CELL_WIDE_WIDE))
     }
 
     fn row_flag(&self, row: usize, data: c_int) -> Result<bool, Error> {
@@ -433,6 +440,10 @@ impl Screen {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.window.colors.theme = theme;
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.terminal.cols(), self.window.rows())
     }
 
     pub fn facts(&self) -> &Facts {

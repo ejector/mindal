@@ -1,13 +1,141 @@
 //! `mindal-host`: holds one session's program and screen, so that both outlive Mindal.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+use mindal_host::protocol::Request;
+use mindal_host::session::{Session, VERSION};
 use mindal_host::screen;
+use std::io::{self, Read, Write};
+use std::path::Path;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--version"] => println!("mindal-host {} (libghostty-vt {})", env!("CARGO_PKG_VERSION"), screen::library_version()),
+        ["--version"] => println!("mindal-host {VERSION} (libghostty-vt {})", screen::library_version()),
+        #[cfg(windows)]
+        ["--console-processes", pid] => pid.parse().into_iter().for_each(mindal_host::pty::print_console_processes),
+        [folder, session] if !folder.starts_with('-') => match start(Path::new(folder), session) {
+            Ok(session) => system::serve(&session),
+            Err(error) => {
+                eprintln!("mindal-host: {error}");
+                std::process::exit(1);
+            }
+        },
         _ => {
-            eprintln!("usage: mindal-host --version");
+            eprintln!("usage: mindal-host <data folder> <session id>  (the request comes on stdin)\n       mindal-host --version");
             std::process::exit(2);
+        }
+    }
+}
+
+fn start(folder: &Path, id: &str) -> io::Result<std::sync::Arc<Session>> {
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+    // It becomes a part of file names.
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)) {
+        return Err(invalid(format!("{id:?} is no session ID")));
+    }
+    system::detach();
+    // Relative to where it was started; then it works in the data folder and keeps no other busy.
+    let folder = std::path::absolute(folder)?;
+    std::env::set_current_dir(&folder)?;
+    let mut request = Vec::new();
+    io::stdin().read_to_end(&mut request)?;
+    let request: Request = serde_json::from_slice(&request).map_err(|error| invalid(format!("wrong request: {error}")))?;
+    Session::start(&folder, id, request, |host_file| {
+        // The starter may be gone already.
+        let _ = writeln!(io::stdout(), "{host_file}");
+        system::close_stdio();
+    })
+}
+
+#[cfg(unix)]
+mod system {
+    use mindal_host::session::Session;
+    use std::ptr::null_mut;
+
+    /// The signals that `serve` waits for. Blocked in every thread, they do nothing else.
+    fn signals() -> libc::sigset_t {
+        // SAFETY: the set is made by `sigemptyset`.
+        unsafe {
+            let mut set = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                libc::sigaddset(&mut set, signal);
+            }
+            set
+        }
+    }
+
+    /// Lets go of what the starter left to this process: its terminal and its open files, which
+    /// may keep a mounted folder busy. Runs before there are other threads.
+    pub fn detach() {
+        let open: Vec<i32> = std::fs::read_dir("/dev/fd")
+            .map(|entries| entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect())
+            .unwrap_or_default();
+        // SAFETY: nothing in this process has opened a file yet, except the folder above, which is
+        // closed again.
+        unsafe {
+            open.into_iter().filter(|fd| *fd > 2).for_each(|fd| {
+                libc::close(fd);
+            });
+            // It fails when the starter did that already.
+            libc::setsid();
+            libc::pthread_sigmask(libc::SIG_BLOCK, &signals(), null_mut());
+        }
+    }
+
+    pub fn close_stdio() {
+        // SAFETY: plain system calls; the three stay open, so that no other file gets their numbers.
+        unsafe {
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+            if null >= 0 {
+                (0..3).for_each(|fd| {
+                    libc::dup2(null, fd);
+                });
+                if null > 2 {
+                    libc::close(null);
+                }
+            }
+        }
+    }
+
+    /// Waits for the signal to end; a closed terminal of the starter is none.
+    pub fn serve(session: &Session) -> ! {
+        let signals = signals();
+        loop {
+            let mut signal = 0;
+            // SAFETY: the set is valid, the number is written.
+            if unsafe { libc::sigwait(&signals, &mut signal) } == 0 && signal != libc::SIGHUP {
+                session.end(true);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use mindal_host::session::Session;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+
+    pub fn detach() {}
+
+    pub fn close_stdio() {
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: nothing uses these handles any more; the standard library takes none for a
+            // closed output.
+            unsafe {
+                let handle = GetStdHandle(which);
+                SetStdHandle(which, std::ptr::null_mut());
+                if !handle.is_null() {
+                    CloseHandle(handle);
+                }
+            }
+        }
+    }
+
+    /// The system ends the process by itself at a sign-out.
+    pub fn serve(_session: &Session) -> ! {
+        loop {
+            std::thread::park();
         }
     }
 }

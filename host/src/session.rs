@@ -1,0 +1,590 @@
+//! The session of a host: its program, its screen and the client that is connected.
+//!
+//! Every thread works on the one `State` under its lock and holds it only for as long as that
+//! takes; what may block (the program's input, the connection, the disk) is done without it.
+//! Nothing here may end the process by a panic: the program would end with it.
+use crate::client::Outgoing;
+use crate::files::{private_folder, Replacement};
+use crate::osc::Osc;
+use crate::protocol::{self, from_host, to_host, AnswerError, Exit, Failed, Hello, HostFile, Modes, OscFrame, Request};
+use crate::pty::{Program, Pty};
+use crate::screen::{Error, Event, Screen};
+use crate::socket::{Listener, Stream};
+use serde_json::value::RawValue;
+use std::io::{self, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+const HISTORY_LINES: usize = 10_000;
+
+/// The largest terminal: a wrong size must not take all the memory.
+const MAX_SIDE: u32 = 4096;
+
+/// The longest note that is kept.
+const MAX_NOTE: usize = 256 << 10;
+
+/// How long the frames since the start wait for the first client.
+const FIRST_CLIENT: Duration = Duration::from_secs(10);
+
+/// How long a new connection has for its HELLO.
+const HELLO: Duration = Duration::from_secs(5);
+
+/// How often the history is written while no client is connected.
+const SAVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The version of Mindal that the host was built for.
+pub const VERSION: &str = match option_env!("MINDAL_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+struct State {
+    screen: Screen,
+    program: ProgramState,
+    /// The program's terminal, while it runs.
+    pty: Option<Pty>,
+    client: Option<Client>,
+    /// How many clients there were; the number of the present one.
+    clients: u64,
+    note: Option<Box<RawValue>>,
+    /// Output came since the history was last saved, by Mindal or here.
+    unsaved: bool,
+    /// The host ends: nothing is written any more.
+    ending: bool,
+}
+
+enum ProgramState {
+    None,
+    Running(u32),
+    Exited(u32, Exit),
+    Failed(String),
+}
+
+struct Client {
+    /// None until the first client comes, for which the frames since the start are kept.
+    stream: Option<Arc<Stream>>,
+    outgoing: Outgoing,
+    /// It got the history, but maybe did not save it.
+    got_history: bool,
+}
+
+impl State {
+    fn is_connected(&self) -> bool {
+        self.client.as_ref().is_some_and(|client| client.stream.is_some())
+    }
+
+    fn send(&mut self, kind: u8, content: &impl serde::Serialize) {
+        if let Some(client) = &mut self.client {
+            client.outgoing.event(kind, content);
+        }
+    }
+
+    /// Shows text that did not come from the program: what it asks for is not answered.
+    fn show(&mut self, text: &str) {
+        let screen = &mut self.screen;
+        let _ = guarded(|| screen.write(text.as_bytes()));
+    }
+}
+
+/// Runs something that must not fail; None when it panicked.
+fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(run)).ok()
+}
+
+pub struct Session {
+    state: Mutex<State>,
+    /// There may be something to send.
+    to_send: Condvar,
+    /// The history may have to be saved.
+    to_save: Condvar,
+    /// The output that was read is in the screen.
+    processed: Condvar,
+    /// Output was read and is not in the screen yet.
+    processing: AtomicBool,
+    listener: Listener,
+    token: String,
+    host_file: PathBuf,
+    history_file: PathBuf,
+    save_interval: Duration,
+    run_id: Option<String>,
+    nonce: Option<String>,
+}
+
+impl Session {
+    /// Listens for clients, writes the host file and starts the program. `ready` gets the host
+    /// file's content before the program starts: without that file nobody would find it again.
+    pub fn start(folder: &Path, id: &str, request: Request, ready: impl FnOnce(&str)) -> io::Result<Arc<Self>> {
+        let side = |side: u32| side.clamp(1, MAX_SIDE) as u16;
+        let (cols, rows) = (side(request.cols), side(request.rows));
+        let mut screen = Screen::new(cols, rows, HISTORY_LINES).map_err(io::Error::other)?;
+        screen.set_theme(request.theme.into());
+
+        let hosts = folder.join("hosts");
+        private_folder(&hosts)?;
+        let token = random()?;
+        let listener = Listener::new(&hosts, id, &random()?)?;
+        let mut state = State {
+            screen,
+            program: ProgramState::None,
+            pty: None,
+            client: None,
+            clients: 0,
+            note: request.note,
+            unsaved: false,
+            ending: false,
+        };
+        state.show(&request.text);
+        let save_interval = std::env::var("MINDAL_TEST_HOST_SAVE_MS").ok().and_then(|ms| ms.parse().ok());
+        let session = Arc::new(Self {
+            state: Mutex::new(state),
+            to_send: Condvar::new(),
+            to_save: Condvar::new(),
+            processed: Condvar::new(),
+            processing: AtomicBool::new(false),
+            listener,
+            token,
+            host_file: hosts.join(format!("{id}.json")),
+            history_file: folder.join("history").join(format!("{id}.snap")),
+            save_interval: save_interval.map_or(SAVE_INTERVAL, Duration::from_millis),
+            run_id: request.run_id,
+            nonce: request.nonce,
+        });
+
+        // A client that connects now waits for this lock until the program was started.
+        let mut state = session.lock();
+        if let Err(error) = session.announce(ready) {
+            session.remove_files();
+            return Err(error);
+        }
+        if let Some(file) = request.program {
+            let mut env = request.env;
+            // Windows does not tell `Path` from `PATH`.
+            env.retain(|name, _| !name.eq_ignore_ascii_case("MINDAL_APP_PID"));
+            env.insert("MINDAL_APP_PID".into(), std::process::id().to_string());
+            let keep_text = !request.text.is_empty();
+            session.run(&mut state, Program { file, args: request.args, cwd: request.cwd, env, cols, rows, keep_text });
+        }
+        session.expect_first_client(&mut state);
+        drop(state);
+        Ok(session)
+    }
+
+    /// Writes the host file and starts the threads that serve the clients and save the history.
+    fn announce(self: &Arc<Self>, ready: impl FnOnce(&str)) -> io::Result<()> {
+        let socket = self.listener.address();
+        let file = HostFile { protocol: protocol::PROTOCOL, version: VERSION, pid: std::process::id(), socket: &socket, token: &self.token };
+        let file = serde_json::to_string(&file)?;
+        Replacement::write(&self.host_file, file.as_bytes())?.put()?;
+        let session = self.clone();
+        thread("clients", move || session.accept())?;
+        let session = self.clone();
+        thread("history", move || session.keep_history())?;
+        ready(&file);
+        Ok(())
+    }
+
+    fn run(self: &Arc<Self>, state: &mut State, program: Program) {
+        let (output, exit) = (self.clone(), self.clone());
+        let started = Pty::start(&program, move |bytes| output.take_output(bytes), move |how| exit.program_ended(how));
+        match started {
+            Ok(pty) => {
+                state.program = ProgramState::Running(pty.pid());
+                state.pty = Some(pty);
+            }
+            Err(reason) => state.program = ProgramState::Failed(reason),
+        }
+    }
+
+    /// Keeps the frames from here on for the first client, as if it was connected already.
+    fn expect_first_client(self: &Arc<Self>, state: &mut State) {
+        let mut client = Client { stream: None, outgoing: Outgoing::default(), got_history: false };
+        client.outgoing.watching = true;
+        client.outgoing.event(from_host::HELLO, &self.hello(state, true));
+        if let ProgramState::Failed(reason) = &state.program {
+            client.outgoing.event(from_host::FAILED, &Failed { reason });
+        }
+        state.client = Some(client);
+        let session = self.clone();
+        let _ = thread("first client", move || {
+            std::thread::sleep(FIRST_CLIENT);
+            let mut state = session.lock();
+            if state.clients == 0 {
+                state.client = None;
+                session.to_save.notify_all();
+            }
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hello<'a>(&'a self, state: &'a State, watching: bool) -> Hello<'a> {
+        let (facts, (cols, rows)) = (state.screen.facts(), state.screen.size());
+        let (program_pid, exit, failed) = match &state.program {
+            ProgramState::None => (None, None, None),
+            ProgramState::Running(pid) => (Some(*pid), None, None),
+            ProgramState::Exited(pid, exit) => (Some(*pid), Some(*exit), None),
+            ProgramState::Failed(reason) => (None, None, Some(&reason[..])),
+        };
+        Hello {
+            protocol: protocol::PROTOCOL,
+            version: VERSION,
+            pid: std::process::id(),
+            program_pid,
+            cols,
+            rows,
+            exit,
+            failed,
+            title: facts.title.as_ref().map(OscFrame::from),
+            folder: facts.folder.as_ref().map(|osc: &Osc| &osc.data[..]),
+            marks: facts.marks.iter().map(OscFrame::from).collect(),
+            modes: state.screen.input_modes().into(),
+            note: state.note.as_deref(),
+            run_id: self.run_id.as_deref(),
+            nonce: self.nonce.as_deref(),
+            watching,
+        }
+    }
+
+    /// Takes what the program printed.
+    fn take_output(&self, output: &[u8]) {
+        self.processing.store(true, Ordering::SeqCst);
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        // Something may still come when the program's end was already told.
+        if !matches!(state.program, ProgramState::Exited(..)) {
+            let screen = &mut state.screen;
+            let events = guarded(|| screen.write(output)).unwrap_or_default();
+            let mut sent = 0;
+            for (at, event) in events {
+                if let Some(client) = &mut state.client {
+                    client.outgoing.output(&output[sent..at]);
+                    sent = at;
+                }
+                match event {
+                    Event::Reply(reply) => {
+                        if let Some(pty) = &state.pty {
+                            pty.reply(&reply);
+                        }
+                    }
+                    Event::Osc(osc) => state.send(from_host::OSC, &OscFrame::from(&osc)),
+                    Event::InputModes(modes) => state.send(from_host::MODES, &Modes::from(modes)),
+                }
+            }
+            if let Some(client) = &mut state.client {
+                client.outgoing.output(&output[sent..]);
+            }
+            self.changed(state);
+        }
+        self.processing.store(false, Ordering::SeqCst);
+        drop(guard);
+        self.processed.notify_all();
+    }
+
+    /// Something new is on the screen.
+    fn changed(&self, state: &mut State) {
+        if !state.unsaved {
+            state.unsaved = true;
+            state.send(from_host::DIRTY, &serde_json::json!({}));
+            self.to_save.notify_all();
+        }
+        self.sent(state);
+    }
+
+    /// Frames were added: wakes the thread that sends them, and lets a client go that takes none.
+    fn sent(&self, state: &mut State) {
+        if state.client.as_ref().is_some_and(|client| client.outgoing.is_stuck()) {
+            self.disconnect(state);
+        }
+        self.to_send.notify_all();
+    }
+
+    fn program_ended(&self, how: Exit) {
+        let mut state = self.lock();
+        if let ProgramState::Running(pid) = state.program {
+            state.program = ProgramState::Exited(pid, how);
+        }
+        state.pty = None;
+        state.send(from_host::EXIT, &how);
+        self.sent(&mut state);
+    }
+
+    fn accept(self: Arc<Self>) {
+        loop {
+            let started = self.listener.accept().and_then(|stream| {
+                let session = self.clone();
+                thread("client", move || session.serve(Arc::new(stream)))
+            });
+            if started.is_err() {
+                // No descriptors or threads are left: that may pass.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Reads what a client sends, until it goes.
+    fn serve(self: Arc<Self>, stream: Arc<Stream>) {
+        let mut from = &*stream;
+        let hello = stream.set_timeout(Some(HELLO)).and_then(|()| protocol::read_frame(&mut from, protocol::MAX_HELLO));
+        let known = hello.is_ok_and(|(kind, payload)| {
+            let hello = serde_json::from_slice::<protocol::ClientHello>(&payload);
+            kind == to_host::HELLO && hello.is_ok_and(|hello| hello.token == self.token)
+        });
+        if known && stream.set_timeout(None).is_ok() {
+            if let Ok(number) = self.connect(&stream) {
+                guarded(|| {
+                    while let Ok((kind, payload)) = protocol::read_frame(&mut from, protocol::MAX_PAYLOAD) {
+                        if !self.handle(number, kind, &payload) {
+                            break;
+                        }
+                    }
+                });
+                let mut state = self.lock();
+                if state.clients == number {
+                    self.disconnect(&mut state);
+                }
+            }
+        }
+        stream.close();
+    }
+
+    /// Makes this the client, in place of an earlier one. Returns its number.
+    fn connect(self: &Arc<Self>, stream: &Arc<Stream>) -> io::Result<u64> {
+        let mut state = self.lock();
+        let number = state.clients + 1;
+        let (session, to) = (self.clone(), stream.clone());
+        thread("frames", move || session.send_frames(number, &to))?;
+        if state.is_connected() {
+            self.disconnect(&mut state);
+        }
+        state.clients = number;
+        let mut client = state.client.take().unwrap_or_else(|| {
+            let mut client = Client { stream: None, outgoing: Outgoing::default(), got_history: false };
+            client.outgoing.event(from_host::HELLO, &self.hello(&state, false));
+            if state.unsaved {
+                client.outgoing.event(from_host::DIRTY, &serde_json::json!({}));
+            }
+            client
+        });
+        client.stream = Some(stream.clone());
+        state.client = Some(client);
+        self.to_send.notify_all();
+        Ok(number)
+    }
+
+    fn disconnect(&self, state: &mut State) {
+        if let Some(client) = state.client.take() {
+            if let Some(stream) = client.stream {
+                stream.close();
+            }
+            state.unsaved |= client.got_history;
+        }
+        self.to_send.notify_all();
+        self.to_save.notify_all();
+    }
+
+    /// Sends the frames to client `number` for as long as it is the present one.
+    fn send_frames(&self, number: u64, mut to: &Stream) {
+        let mut state = self.lock();
+        // The thread may be here before the client is.
+        while state.clients < number || (state.clients == number && state.is_connected()) {
+            let frame = if state.clients == number { state.client.as_mut().and_then(|client| client.outgoing.next()) } else { None };
+            state = match frame {
+                Some(frame) => {
+                    drop(state);
+                    let sent = to.write_all(&frame);
+                    let mut state = self.lock();
+                    if sent.is_err() && state.clients == number {
+                        self.disconnect(&mut state);
+                    }
+                    state
+                }
+                None => self.to_send.wait(state).unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+    }
+
+    /// Does what a frame of client `number` asks for. False when it makes no sense or the client
+    /// was replaced.
+    fn handle(&self, number: u64, kind: u8, payload: &[u8]) -> bool {
+        let mut guard = self.lock();
+        if matches!(kind, to_host::SCREEN | to_host::HISTORY | to_host::TEXT | to_host::SYNC) {
+            // What was read before is a part of the answer.
+            while self.processing.load(Ordering::SeqCst) {
+                guard = self.processed.wait_timeout(guard, Duration::from_millis(10)).unwrap_or_else(PoisonError::into_inner).0;
+            }
+        }
+        if guard.clients != number || !guard.is_connected() {
+            return false;
+        }
+        if kind == to_host::HANGUP {
+            let pty = guard.pty.take();
+            drop(guard);
+            // On Windows this takes a while. Without a thread the terminal is closed all the same.
+            let _ = thread("hangup", move || pty.into_iter().for_each(Pty::hang_up));
+            return true;
+        }
+        if kind == to_host::END {
+            drop(guard);
+            self.end(false);
+        }
+        let done = self.apply(&mut guard, kind, payload);
+        self.sent(&mut guard);
+        done.is_ok()
+    }
+
+    fn apply(&self, state: &mut State, kind: u8, payload: &[u8]) -> serde_json::Result<()> {
+        match kind {
+            to_host::INPUT => state.pty.iter().for_each(|pty| pty.write(payload)),
+            to_host::RESIZE => {
+                let size: protocol::Resize = serde_json::from_slice(payload)?;
+                let [cols, rows] = [size.cols, size.rows].map(|side| side.clamp(1, MAX_SIDE) as u16);
+                if (cols, rows) != state.screen.size() {
+                    let screen = &mut state.screen;
+                    let _ = guarded(|| screen.resize(cols, rows));
+                    state.pty.iter().for_each(|pty| pty.resize(cols, rows));
+                }
+            }
+            to_host::THEME => state.screen.set_theme(serde_json::from_slice::<protocol::ThemeColors>(payload)?.into()),
+            to_host::NOTE => {
+                let note = serde_json::from_slice(payload)?;
+                if payload.len() <= MAX_NOTE {
+                    state.note = Some(note);
+                }
+            }
+            to_host::WATCH => {
+                let watch: protocol::Watch = serde_json::from_slice(payload)?;
+                if let Some(client) = &mut state.client {
+                    client.outgoing.watching = watch.on;
+                }
+            }
+            to_host::PRINT => {
+                let text = serde_json::from_slice::<protocol::Print>(payload)?.text;
+                state.show(&text);
+                if let Some(client) = &mut state.client {
+                    client.outgoing.output(text.as_bytes());
+                }
+                self.changed(state);
+            }
+            to_host::SCREEN | to_host::HISTORY | to_host::TEXT | to_host::SYNC => self.answer(state, kind, serde_json::from_slice(payload)?),
+            // Of a later version of the protocol.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn answer(&self, state: &mut State, kind: u8, ask: protocol::Ask) {
+        let screen = &state.screen;
+        let content: Option<Result<Vec<u8>, Error>> = guarded(|| match kind {
+            to_host::SCREEN => {
+                let (cols, rows) = screen.size();
+                Ok([&cols.to_le_bytes()[..], &rows.to_le_bytes(), &screen.window()?].concat())
+            }
+            to_host::HISTORY => screen.history(),
+            to_host::TEXT => screen.text(ask.lines).map(String::into_bytes),
+            _ => Ok(Vec::new()),
+        });
+        let Some(client) = &mut state.client else { return };
+        let content = match content {
+            Some(Ok(content)) => content,
+            error => {
+                let reason = error.and_then(Result::err).map_or("the screen could not be read".into(), |error| error.to_string());
+                return client.outgoing.event(from_host::ERROR, &AnswerError { id: ask.id, reason: &reason });
+            }
+        };
+        let kind = match kind {
+            to_host::SCREEN => from_host::SCREEN,
+            to_host::HISTORY => {
+                (client.got_history, state.unsaved) = (true, false);
+                from_host::HISTORY
+            }
+            to_host::TEXT => from_host::TEXT,
+            _ => from_host::SYNC,
+        };
+        client.outgoing.answer(kind, &[&ask.id.to_le_bytes(), &content]);
+    }
+
+    /// Saves the history from time to time while no client is there to do it.
+    fn keep_history(&self) {
+        let mut state = self.lock();
+        let mut since = None;
+        loop {
+            if !state.unsaved || state.is_connected() {
+                since = None;
+                state = self.to_save.wait(state).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let left = self.save_interval.saturating_sub(since.get_or_insert_with(Instant::now).elapsed());
+            if !left.is_zero() {
+                state = self.to_save.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
+                continue;
+            }
+            since = None;
+            let Some(history) = self.history(&mut state) else { continue };
+            drop(state);
+            // A full disk may pass: the next time it is tried again.
+            let written = self.write_history(&history);
+            state = self.lock();
+            let saved = !state.is_connected() && !state.ending && written.and_then(Replacement::put).is_ok();
+            state.unsaved |= !saved;
+        }
+    }
+
+    /// The history as `history/<session id>.snap` holds it, which counts as saved from now on.
+    fn history(&self, state: &mut State) -> Option<Vec<u8>> {
+        state.unsaved = false;
+        let screen = &state.screen;
+        let history = guarded(|| screen.history()).and_then(Result::ok);
+        state.unsaved = history.is_none();
+        history
+    }
+
+    fn write_history(&self, history: &[u8]) -> io::Result<Replacement> {
+        if let Some(folder) = self.history_file.parent() {
+            private_folder(folder)?;
+        }
+        Replacement::write(&self.history_file, history)
+    }
+
+    /// Ends the host, and its program when it still runs. `save`: the history is written first if
+    /// no client is there to do it.
+    pub fn end(&self, save: bool) -> ! {
+        let mut state = self.lock();
+        if save && state.unsaved && !state.is_connected() {
+            if let Some(history) = self.history(&mut state) {
+                let _ = self.write_history(&history).and_then(Replacement::put);
+            }
+        }
+        state.ending = true;
+        let pty = state.pty.take();
+        drop(state);
+        pty.into_iter().for_each(Pty::hang_up);
+        // Nothing else may write a file from here on.
+        let _state = self.lock();
+        self.remove_files();
+        std::process::exit(0)
+    }
+
+    fn remove_files(&self) {
+        self.listener.remove();
+        // A later host of the same session may have put its own there.
+        if std::fs::read_to_string(&self.host_file).is_ok_and(|file| file.contains(&self.token)) {
+            let _ = std::fs::remove_file(&self.host_file);
+        }
+    }
+}
+
+fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    std::thread::Builder::new().name(name.into()).spawn(run).map(drop)
+}
+
+/// 32 random hexadecimal digits.
+fn random() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}

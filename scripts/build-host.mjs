@@ -178,7 +178,8 @@ async function main() {
   await prepareLibrary(platform);
 
   // cargo runs in host/: it reads host/.cargo/config.toml from its working folder.
-  const env = { ...process.env, PATH: `${dirname(cargo)}${delimiter}${process.env.PATH ?? ''}` };
+  const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const env = { ...process.env, PATH: `${dirname(cargo)}${delimiter}${process.env.PATH ?? ''}`, MINDAL_VERSION: version };
   const target = platform.target ? ['--target', platform.target] : [];
   if (process.argv.includes('--test')) {
     run(cargo, ['test', '--locked', ...target], { cwd: host, env });
