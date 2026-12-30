@@ -79,8 +79,8 @@ struct Client {
 }
 
 impl Client {
-    fn new(stream: Option<Arc<Stream>>) -> Self {
-        Self { stream, outgoing: Outgoing::default(), got_history: false }
+    fn new(pause: Duration) -> Self {
+        Self { stream: None, outgoing: Outgoing::new(pause), got_history: false }
     }
 
     /// Sends nothing more, and lets the thread that reads the connection end it. It does first
@@ -106,6 +106,13 @@ impl State {
     fn send(&mut self, kind: u8, content: &impl serde::Serialize) {
         if let Some(client) = &mut self.client {
             client.outgoing.event(kind, content);
+        }
+    }
+
+    /// The output from now on may answer what the client sent for the program: a key, a new size.
+    fn expect_answer(&mut self) {
+        if let Some(client) = &mut self.client {
+            client.outgoing.input(Instant::now());
         }
     }
 
@@ -244,7 +251,7 @@ impl Session {
 
     /// Keeps the frames from here on for the first client, as if it was connected already.
     fn expect_first_client(self: &Arc<Self>, state: &mut State) {
-        let mut client = Client::new(None);
+        let mut client = Client::new(self.output_pause);
         client.outgoing.watching = true;
         client.outgoing.event(from_host::HELLO, &self.hello(state, true));
         if let ProgramState::Failed(reason) = &state.program {
@@ -303,10 +310,10 @@ impl Session {
         if !matches!(state.program, ProgramState::Exited(..)) {
             let screen = &mut state.screen;
             let events = guarded(|| screen.write(output)).unwrap_or_default();
-            let mut sent = 0;
+            let (mut sent, now) = (0, Instant::now());
             for (at, event) in events {
                 if let Some(client) = &mut state.client {
-                    client.outgoing.output(&output[sent..at]);
+                    client.outgoing.output(&output[sent..at], now);
                     sent = at;
                 }
                 match event {
@@ -320,7 +327,7 @@ impl Session {
                 }
             }
             if let Some(client) = &mut state.client {
-                client.outgoing.output(&output[sent..]);
+                client.outgoing.output(&output[sent..], now);
             }
             self.changed(state);
         }
@@ -414,7 +421,7 @@ impl Session {
             state = self.left.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
         let mut client = state.client.take().unwrap_or_else(|| {
-            let mut client = Client::new(None);
+            let mut client = Client::new(self.output_pause);
             client.outgoing.event(from_host::HELLO, &self.hello(&state, false));
             if state.unsaved {
                 client.outgoing.event(from_host::DIRTY, &serde_json::json!({}));
@@ -451,7 +458,7 @@ impl Session {
         let mut state = self.lock();
         while let Some(client) = state.client_of(stream) {
             let now = Instant::now();
-            let wait = client.outgoing.wait(self.output_pause, now);
+            let wait = client.outgoing.wait(now);
             if !wait.is_zero() {
                 state = self.to_send.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
                 continue;
@@ -501,15 +508,14 @@ impl Session {
     fn apply(&self, state: &mut State, kind: u8, payload: &[u8]) -> serde_json::Result<()> {
         match kind {
             to_host::INPUT => {
-                if let Some(client) = &mut state.client {
-                    client.outgoing.input(Instant::now());
-                }
+                state.expect_answer();
                 state.pty.iter().for_each(|pty| pty.write(payload));
             }
             to_host::RESIZE => {
                 let size: protocol::Resize = serde_json::from_slice(payload)?;
                 let [cols, rows] = [size.cols, size.rows].map(|side| side.clamp(1, MAX_SIDE) as u16);
                 if (cols, rows) != state.screen.size() {
+                    state.expect_answer();
                     let screen = &mut state.screen;
                     let _ = guarded(|| screen.resize(cols, rows));
                     state.pty.iter().for_each(|pty| pty.resize(cols, rows));
@@ -532,7 +538,7 @@ impl Session {
                 let text = serde_json::from_slice::<protocol::Print>(payload)?.text;
                 state.show(&text);
                 if let Some(client) = &mut state.client {
-                    client.outgoing.output(text.as_bytes());
+                    client.outgoing.output(text.as_bytes(), Instant::now());
                 }
                 self.changed(state);
             }

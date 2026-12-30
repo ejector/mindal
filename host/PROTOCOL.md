@@ -104,9 +104,10 @@ answer holds everything that the host had read from the program when it took the
 OUTPUT brings after a SCREEN answer continues exactly that screen: send WATCH before SCREEN.
 
 OUTPUT may be collected for a moment, so nobody may rely on it coming at once. This host sends the
-first output after a quiet moment at once; what comes then goes out 16 ms after the last one, or
-sooner when more than 64 KiB wait. No other frame waits, and the output before it goes out with it.
-For 0.1 seconds after an INPUT nothing is collected. A later host may have other times.
+first output after a quiet moment at once, and what follows it within 4 ms; what comes then goes out
+16 ms after the last one, or sooner when more than 64 KiB wait. No other frame waits, and the output
+before it goes out with it. For 0.1 seconds after an INPUT or a RESIZE nothing is collected. A later
+host may have other times.
 
 EXIT comes after the last output: when nobody has the terminal open any more, or nothing came for
 0.2 seconds (2 seconds at most).

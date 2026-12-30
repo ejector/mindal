@@ -335,13 +335,22 @@ describe('output that keeps coming', () => {
     expect(ticks).toEqual(ticks.map((_, n) => n + 1));
   });
 
-  it('holds up neither a new client nor the end', async () => {
+  it('goes out for a new size, and holds up neither a new client nor the end', async () => {
     const { file, client, hello } = await counting();
+    const before = client.frames.length;
+    let cols = 80;
+    await until('a new size brings what waits', () => {
+      client.send(TO.RESIZE, { cols: ++cols, rows: 24 });
+      return /tick/.test(client.output(before));
+    });
     client.close();
     const { client: second } = await connect(file);
     expect(await second.text()).toMatch(/tick 12\b/);
     second.send(TO.WATCH, { on: true });
     await second.next(FROM.OUTPUT);
+    // The first pieces go out one by one.
+    await wait(50);
+    await second.ask(TO.SYNC);
     const from = second.frames.length;
     await wait(100);
     expect(second.frames.length).toBe(from);

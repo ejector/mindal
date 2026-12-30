@@ -2191,8 +2191,9 @@ its own files there too.
   `State` (screen, program, client, note) under a lock that every thread takes only for short work,
   and no panic in it ends the process; `client.rs` the frames that wait for a client (4 MiB of
   OUTPUT, then RESYNC). `send_frames` sends them; `Outgoing::wait` says how long the next one waits:
-  output that keeps coming is collected for 16 ms (`PAUSE`), unless a full piece or another frame is
-  behind it or an INPUT came in the last 100 ms. It is a wait on the condition `to_send`, without the
+  output that keeps coming is collected for 16 ms (`PAUSE`), except in the first 4 ms after a quiet
+  moment (a redraw in several pieces must not be seen half done), for 100 ms after an INPUT or a new
+  size, and when a full piece or another frame is behind it. It is a wait on the condition `to_send`, without the
   lock, and output that joins a waiting piece wakes nobody. Clients are served one after the other, as they connected: one that goes,
   stops reading or is replaced is let go (`Stream::finish`: nothing more is written, and what has
   arrived is still read), so a last NOTE or END is never lost. `protocol.rs` holds the frames;
