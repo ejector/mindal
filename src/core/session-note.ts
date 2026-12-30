@@ -7,7 +7,7 @@ import { isClaudeJobId } from './claude-sessions';
 import { isClaudeSessionId } from './claude-id';
 import { MAX_BAR_MEMO_BYTES, parseBarItems } from './bar';
 import { NO_COMMAND, type CommandState } from './command-marks';
-import { nameProblem, type KeptFields, type RestoreLine } from './model';
+import { nameProblem, type KeptFields, type ReopenLine, type RestoreLine } from './model';
 import { isObject, STATUS_STATES, type BarItem, type SessionMode, type SessionStatus, type StatusState } from './protocol';
 
 /** Who the session is: for a Mindal whose `state.json` does not know it. */
@@ -29,8 +29,12 @@ export interface SessionNote {
   /** What the Model keeps of a session besides `state.json`. */
   kept: KeptFields;
   /** The running `claude` line, and the one of a Claude that the job control stopped (`core.ts`). */
+  /** `kept.restoreLine` does not run: it is the last run's, and still waits to be typed into the new shell (`typeSavedLines`). */
+  restoreLineWaits: boolean;
+  /** The Claude line of a reopened session that still waits to be typed (`typeReopenLines`). */
+  reopenLine: ReopenLine | null;
   claudeLine: RestoreLine | null;
-  stoppedClaude: { line: RestoreLine; claudeId: string | null } | null;
+  stoppedClaude: ReopenLine | null;
   /** The kind of job-control line that runs. */
   job: 'foreground' | 'other' | null;
   background: NotedJob | null;
@@ -39,8 +43,10 @@ export interface SessionNote {
   shell: { file: string; integrated: boolean } | null;
   /** The end of the program was shown already; its exit code is null when there never was one. */
   exited: { code: number | null } | null;
-  /** The session was closed, or Mindal was told to stop the programs: the process is to be ended. */
+  /** The process is to be ended: its session was closed, or Mindal was told to stop the programs. */
   closing: boolean;
+  /** Its session was closed (with `closing`), and is not to come back. */
+  closed: boolean;
   /** The fields that this version does not know. */
   rest: Record<string, unknown>;
 }
@@ -96,16 +102,24 @@ function commandState(value: unknown): CommandState {
 const KNOWN = [
   'session', 'status', 'reported', 'keptMsg', 'bar', 'memo', 'userInput', 'restoreLine', 'claudeSession',
   'claudeLine', 'stoppedClaude', 'job', 'background', 'commands', 'shell', 'exited', 'closing',
+  // Since these notes were read first: without them nothing waits, and a process that is being ended was not known to be closed.
+  'restoreLineWaits', 'reopenLine', 'closed',
 ];
+
+/** A `claude` line with the session it resumes. */
+function claudeLineOrNull(value: unknown): ReopenLine | null {
+  const { line, claudeId } = fields(value);
+  const known = lineOrNull(line);
+  return known && { line: known, claudeId: isClaudeSessionId(claudeId) ? claudeId : null };
+}
 
 /** Reads a note as a process gave it back, of whatever version. */
 export function parseNote(value: unknown): SessionNote {
   const note = fields(value);
-  const stopped = fields(note.stoppedClaude);
-  const stoppedLine = lineOrNull(stopped.line);
   const shell = fields(note.shell);
   const exited = isObject(note.exited) ? note.exited : null;
   const memo = note.memo ?? undefined;
+  const restoreLine = lineOrNull(note.restoreLine);
   return {
     session: sessionOrNull(note.session),
     kept: {
@@ -115,17 +129,20 @@ export function parseNote(value: unknown): SessionNote {
       bar: barItems(note.bar),
       memo: memo !== undefined && Buffer.byteLength(JSON.stringify(memo)) <= MAX_BAR_MEMO_BYTES ? memo : undefined,
       userInput: note.userInput === 'locked' || note.userInput === 'unlocked' ? note.userInput : null,
-      restoreLine: lineOrNull(note.restoreLine),
+      restoreLine,
       claudeSession: isClaudeSessionId(note.claudeSession) ? note.claudeSession : null,
     },
+    restoreLineWaits: note.restoreLineWaits === true && restoreLine !== null,
+    reopenLine: claudeLineOrNull(note.reopenLine),
     claudeLine: lineOrNull(note.claudeLine),
-    stoppedClaude: stoppedLine && { line: stoppedLine, claudeId: isClaudeSessionId(stopped.claudeId) ? stopped.claudeId : null },
+    stoppedClaude: claudeLineOrNull(note.stoppedClaude),
     job: note.job === 'foreground' || note.job === 'other' ? note.job : null,
     background: jobOrNull(note.background),
     commands: commandState(note.commands),
     shell: isText(shell.file) ? { file: shell.file, integrated: shell.integrated === true } : null,
     exited: exited && { code: Number.isSafeInteger(exited.code) ? (exited.code as number) : null },
     closing: note.closing === true,
+    closed: note.closing === true && note.closed === true,
     rest: Object.fromEntries(Object.entries(note).filter(([name]) => !KNOWN.includes(name))),
   };
 }
@@ -147,6 +164,9 @@ export function encodeNote(note: SessionNote): Fields {
     shell: note.shell,
     exited: note.exited,
     closing: note.closing || null,
+    restoreLineWaits: note.restoreLineWaits || null,
+    reopenLine: note.reopenLine,
+    closed: note.closed || null,
   };
   return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== null && value !== undefined));
 }
@@ -161,6 +181,8 @@ export function shortNote(note: SessionNote): Fields {
     ...note,
     session: null,
     kept: { ...kept, status: kept.status && { ...kept.status, msg: null }, keptMsg: null, restoreLine: null },
+    restoreLineWaits: false,
+    reopenLine: null,
     claudeLine: null,
     stoppedClaude: null,
     commands: { ...commands, line: null },

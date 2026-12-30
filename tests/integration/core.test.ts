@@ -440,9 +440,11 @@ describe.runIf(posix)('a host that does not answer', () => {
       return [pid, programPid!];
     });
     process.kill(pids[0]!, 'SIGSTOP');
+    // A name is saved with a delay.
+    await call(core, 'session.rename', { session: other.id, name: 'renamed' });
     const begin = Date.now();
     const done = stop(core);
-    expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('other');
+    expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('renamed');
     const file = join(dataDir, 'history', `${other.id}.snap`);
     await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toContain('last-42'), { timeout: 900 });
     await done;

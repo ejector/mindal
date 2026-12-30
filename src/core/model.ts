@@ -137,6 +137,8 @@ export interface AdoptedSession extends KeptFields {
   state: Session['state'];
   exitCode: number | null;
   title: string;
+  /** Its restore line and Claude id are still those of the run before the last restart (`Model.isLoaded`). */
+  isLoaded: boolean;
 }
 
 export interface ModelOptions {
@@ -438,6 +440,8 @@ export class Model {
    * the same value (a command started, a status line reported).
    */
   private readonly loadedFields = new Map<SessionId, { line: boolean; claudeId: boolean }>();
+  /** What the saved state goes on to say of the sessions that are let alone (`setLetAlone`). */
+  private readonly letAlone = new Map<SessionId, Pick<SavedSession, 'state' | 'exitCode' | 'restoreLine' | 'claudeSession'>>();
   private readonly onSavedChange: (id: SessionId) => void;
   private readonly onKeptChange: (id: SessionId) => void;
   /**
@@ -528,10 +532,11 @@ export class Model {
   /**
    * The persistent state: workspaces (with their splits) and sessions (without statuses, bars and
    * split fields, with their restore lines and Claude session ids when they have them) in order,
-   * the retired IDs and the list of recently closed sessions (when it holds any).
+   * the retired IDs and the list of recently closed sessions (when it holds any). A session that is
+   * let alone (`setLetAlone`) is saved as it was before.
    */
   exportState(): ModelState {
-    const sessions = this.listSessions().map((s) => this.savedSession(s));
+    const sessions = this.listSessions().map((s) => ({ ...this.savedSession(s), ...this.letAlone.get(s.id) }));
     const retired = this.retiredIds();
     const state: ModelState = { workspaces: this.listWorkspaces(), sessions, retiredIds: retired.filter((id) => !isId('sp', id)) };
     const splitIds = retired.filter((id) => isId('sp', id));
@@ -1303,6 +1308,7 @@ export class Model {
     this.claudeSessions.delete(s.id);
     this.restoreLines.delete(s.id);
     this.loadedFields.delete(s.id);
+    this.letAlone.delete(s.id);
     this.retired.add(s.id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== s.id);
   }
@@ -1634,7 +1640,14 @@ export class Model {
    */
   setSettings(state: SettingsState, options: { restoreOff?: boolean } = {}): void {
     this.settings = clone(state);
-    if (options.restoreOff) for (const id of [...this.restoreLines.keys()]) this.setRestoreLine(id, null);
+    if (options.restoreOff) {
+      for (const id of [...this.restoreLines.keys()]) this.setRestoreLine(id, null);
+      for (const [id, saved] of this.letAlone) {
+        if (!saved.restoreLine) continue;
+        delete saved.restoreLine;
+        this.onSavedChange(id);
+      }
+    }
     this.emitEvent('settings.changed', this.settings);
   }
 
@@ -1672,6 +1685,19 @@ export class Model {
     this.emitEvent('session.exited', s);
   }
 
+  /**
+   * The session's process is there, or may be, and cannot be used: it is shown as exited, and the
+   * saved state still says what it was, for the start that can use the process or knows that it is
+   * gone. A close removes both.
+   */
+  setLetAlone(id: SessionId): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const { state, exitCode, restoreLine, claudeSession } = this.savedSession(clone(s));
+    this.letAlone.set(id, { state, exitCode, ...(restoreLine && { restoreLine }), ...(claudeSession && { claudeSession }) });
+    this.setExited(id, null);
+  }
+
   // -------------------------------------------------------------------------------------------
   // Sessions whose process went on without Mindal
 
@@ -1694,21 +1720,22 @@ export class Model {
   /**
    * A session of the saved state goes on with the process that held it before: what that kept takes
    * the place of what `load` gave the session. Its line and Claude id are no longer the loaded ones
-   * (`isLoaded`): nobody types them again. `session.updated` comes first, so that a listener sees
+   * (`isLoaded`: nobody types them again), unless `adopted` says so. `session.updated` comes first, so that a listener sees
    * no change of the status in the `session.status` after it: it is no news.
    */
   adoptSession(id: SessionId, adopted: AdoptedSession): void {
     const s = this.sessions.get(id);
     if (!s) return;
     const wasRunning = s.state === 'running';
-    const { status, reported, keptMsg, bar, memo, userInput, restoreLine, claudeSession, state, exitCode, title } = clone(adopted);
+    const { status, reported, keptMsg, bar, memo, userInput, restoreLine, claudeSession, state, exitCode, title, isLoaded } = clone(adopted);
     s.state = state;
     s.exitCode = exitCode;
     s.title = title;
     if (status) s.status = status;
     if (userInput && s.owner !== 'user') s.userInput = userInput;
     this.reported.set(id, reported);
-    this.loadedFields.delete(id);
+    if (isLoaded) this.loadedFields.set(id, { line: true, claudeId: true });
+    else this.loadedFields.delete(id);
     for (const map of [this.keptMsg, this.barMemos, this.claudeSessions, this.restoreLines]) map.delete(id);
     if (keptMsg !== null) this.keptMsg.set(id, keptMsg);
     if (state === 'running') {

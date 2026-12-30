@@ -117,6 +117,8 @@ export class TerminalView {
   }
   /** Set while the terminal takes a snapshot's size, which the session already has. */
   private takingSnapshotSize = false;
+  /** While a snapshot is parsed: how the terminal fits after it (`fit`). */
+  private snapshotFit: 'paced' | 'at once' | null = null;
   /** A theme change dropped the colours the program set while hidden: a new snapshot brings them back when shown. */
   private colorsDropped = false;
 
@@ -264,7 +266,10 @@ export class TerminalView {
     this.terminal.write('', () => {
       if (this.disposed || run !== this.attachRun) return;
       this.terminal.reset();
-      // The snapshot is parsed at its own size; the window's size wins once it is parsed.
+      // The snapshot is parsed at its own size (its rows fill the screen, and the cursor's place
+      // counts from the first one); the window's size wins once it is parsed, which may take a
+      // while: `fit` waits for it.
+      this.snapshotFit = 'paced';
       if (snapshot.cols !== this.terminal.cols || snapshot.rows !== this.terminal.rows) {
         this.takingSnapshotSize = true;
         try {
@@ -273,7 +278,11 @@ export class TerminalView {
           this.takingSnapshotSize = false;
         }
       }
-      this.terminal.write(snapshot.data, () => this.fit());
+      this.terminal.write(snapshot.data, () => {
+        const paced = this.snapshotFit !== 'at once';
+        this.snapshotFit = null;
+        this.fit(paced);
+      });
       for (const batch of this.gate.ready(snapshot.seq)) this.writeBatch(batch);
     });
   }
@@ -355,10 +364,15 @@ export class TerminalView {
    * Fits the terminal to its element (only while shown); a new size goes to main through
    * `onResize`. A column change that `mayChangeColumns` holds back keeps the columns (their refit
    * comes later); the rows still change at once. `paced` false skips that check: a terminal just
-   * shown takes the window's columns at once, so main never gets a stale width for it.
+   * shown takes the window's columns at once, so main never gets a stale width for it. While a
+   * snapshot is parsed the terminal keeps the snapshot's size, and fits right after.
    */
   fit(paced = true): void {
     if (this.disposed || this.element.hidden) return;
+    if (this.snapshotFit) {
+      if (!paced) this.snapshotFit = 'at once';
+      return;
+    }
     const size = this.fitAddon.proposeDimensions();
     if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return;
     let cols = Math.max(2, size.cols);

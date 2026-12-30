@@ -717,8 +717,8 @@ describe('SessionHost (fake backend)', () => {
   });
 
   it('gives a session up that is lost again and again, and leaves its program alone', async () => {
-    const onLetGo = vi.fn();
-    const { backend, host, events } = makeHost({ killGraceMs: 10, extra: { savedHistory: async () => 'saved\r\n' }, events: { onLetGo } });
+    const onLetAlone = vi.fn();
+    const { backend, host, events } = makeHost({ killGraceMs: 10, extra: { savedHistory: async () => 'saved\r\n' }, events: { onLetAlone } });
     const s = await running(host);
     const p = backend.last();
     // Another Mindal takes it, this one takes it back, and so on.
@@ -729,12 +729,42 @@ describe('SessionHost (fake backend)', () => {
       other = p.connect(false);
     }
     await s.whenExited();
-    expect(await s.readText()).toMatch(/^saved\n\nmindal: .*another Mindal may have taken the session over$/);
-    expect(onLetGo).toHaveBeenCalledWith('s_aaaa');
+    expect(await s.readText()).toMatch(/^saved\n\nmindal: .*another Mindal may have taken the session over\. Its program may still be running: .*close the session to end it\.$/);
+    expect(onLetAlone).toHaveBeenCalledWith('s_aaaa');
     expect(events.onExit).not.toHaveBeenCalled();
+    expect([p.isRunning, p.isConnected, p.signals]).toEqual([true, true, []]);
+    // Only the user ends it.
     host.close('s_aaaa');
     await host.dispose();
-    expect([p.isRunning, p.isConnected, p.signals]).toEqual([true, true, []]);
+    expect([p.isRunning, p.signals]).toEqual([false, ['SIGHUP', 'SIGKILL']]);
+    expect(p.note).toEqual({ closing: true, closed: true });
+  });
+
+  it('leaves a session that was given up alone when Mindal goes', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 10 });
+    const s = await running(host);
+    const p = backend.last();
+    vi.spyOn(backend, 'connect').mockRejectedValueOnce(new Error('EMFILE'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Nobody could look: that says nothing about the process.
+    await p.loseConnection();
+    await s.whenExited();
+    expect(await s.readText()).toMatch(/^\nmindal: EMFILE\. Its program may still be running: /);
+    await host.dispose();
+    expect([p.isRunning, p.signals]).toEqual([true, []]);
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('types a line only when what has to come before it is done', async () => {
+    const { backend, host } = makeHost();
+    const s = await running(host);
+    const p = backend.last();
+    void p.prompt();
+    const claim = vi.fn(() => p.written.length === 0);
+    expect(await s.writeLine('first', { prompt: true, claim })).toBe(true);
+    expect(await s.writeLine('second', { prompt: true, claim })).toBe(false);
+    expect([claim.mock.calls.length, p.written.join('')]).toEqual([2, 'first\r']);
+    await host.dispose();
   });
 
   it('ends a process that nobody wants; a session with its ID starts when it is gone', async () => {
@@ -746,7 +776,7 @@ describe('SessionHost (fake backend)', () => {
     const [a, b, c] = backend.started as [FakeProcess, FakeProcess, FakeProcess];
     b.exit(0);
     backend.silent.add('s_cccc');
-    for (const { id } of [a, b, c]) host.lookUp(id, (found) => host.endLeftover(id, found!));
+    for (const { id } of [a, b, c]) host.lookUp(id, (found) => host.endLeftover(id, found!, false));
     const s = host.start(shellSpec());
     await s.whenSpawned();
     expect([a.ended, a.signals]).toEqual([true, ['SIGHUP', 'SIGKILL']]);

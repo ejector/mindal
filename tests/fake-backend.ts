@@ -57,6 +57,8 @@ export class FakeProcess {
   watched = true;
   /** `end` was called, or the process died. */
   ended = false;
+  /** It died without removing its file: `find` names it until somebody looks (`connect`). */
+  leftFile = false;
   /** What `foreground` answers, or how. */
   foreground: Foreground | (() => Promise<Foreground>) = null;
   /** The options of each question for it. */
@@ -166,10 +168,10 @@ export class FakeProcess {
     return this.happens(() => this.connection?.lose());
   }
 
-  /** The process is killed, and its program with it. */
+  /** The process is killed, and its program with it (also: the computer went down). */
   die(): Promise<void> {
     return this.happens(() => {
-      this.ended = true;
+      this.ended = this.leftFile = true;
       this.connection?.lose();
     });
   }
@@ -368,10 +370,17 @@ class Connection implements SessionProcess {
     if (this.isListenedTo) this.events.onClosed?.();
   }
 
-  /** The Mindal that made it is gone: it notices nothing any more, and what it sends goes nowhere. */
+  /** The Mindal that made it is gone: it notices nothing any more, and what it sends from now on goes nowhere. */
   forget(): void {
     this.isForgotten = true;
+    this.finish();
+  }
+
+  /** What was sent is done, also what waits behind an answer; then the connection ends. */
+  private finish(): void {
     this.events = {};
+    this.isLeaving = true;
+    while (this.waiting.length > 0) this.waiting.shift()!();
     if (this.isOpen) this.close();
   }
 
@@ -449,12 +458,8 @@ class Connection implements SessionProcess {
   }
 
   async leave(): Promise<void> {
-    this.events = {};
-    // All that was sent is done, also what waits behind an answer. A host may still answer what
-    // waits, or not; here nobody can count on it.
-    this.isLeaving = true;
-    while (this.waiting.length > 0) this.waiting.shift()!();
-    this.close();
+    // A host may still answer what waits, or not; here nobody can count on it.
+    this.finish();
   }
 }
 
@@ -494,6 +499,7 @@ export class FakeBackend implements SessionBackend {
   start(start: SessionStart): Promise<SessionProcess> {
     if (this.startError) return Promise.reject(this.startError);
     if (this.processOf(start.id)) return Promise.reject(new Error(`Session ${start.id} has a process already`));
+    this.removeFile(start.id);
     const process = new FakeProcess(start, start.program === null ? null : this.programError);
     this.started.push(process);
     const connection = process.connect(true);
@@ -503,15 +509,23 @@ export class FakeBackend implements SessionBackend {
 
   find(): Promise<string[]> {
     if (this.findError) return Promise.reject(this.findError);
-    return Promise.resolve(this.started.filter((process) => !process.ended).map((process) => process.id));
+    return Promise.resolve(this.started.filter((process) => !process.ended || process.leftFile).map((process) => process.id));
+  }
+
+  /** What a process that died left is removed. */
+  private removeFile(id: string): void {
+    for (const process of this.started) if (process.id === id) process.leftFile = false;
   }
 
   async connect(id: string): Promise<FoundSession | null> {
     await this.slow.get(id);
     const process = this.processOf(id);
-    if (!process) return null;
+    if (!process) {
+      this.removeFile(id);
+      return null;
+    }
     if (!this.silent.has(id)) return { id, process: process.connect(false) };
-    return { id, process: null, reason: 'its process does not answer', kill: () => process.die() };
+    return { id, process: null, reason: 'its process does not answer', kill: () => process.die().then(() => this.removeFile(id)) };
   }
 
   clearForegroundCache(): void {

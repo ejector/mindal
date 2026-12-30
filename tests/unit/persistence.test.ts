@@ -80,6 +80,22 @@ describe('Persistence state', () => {
     expect(existsSync(`${persistence.statePath}.${process.pid}.tmp`)).toBe(false);
   });
 
+  it('saves once for all changes of one turn, instead of a save that waits', async () => {
+    const { persistence, getState } = makePersistence(sampleState, { debounceMs: 5 });
+    const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+    persistence.scheduleSave();
+    for (let i = 0; i < 50; i++) persistence.saveSoon();
+    expect(getState).not.toHaveBeenCalled();
+    await turn();
+    expect(getState).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getState).toHaveBeenCalledTimes(1);
+    persistence.saveSoon();
+    persistence.dispose();
+    await turn();
+    expect(getState).toHaveBeenCalledTimes(1);
+  });
+
   it('debounces saves: several changes in a row are written once', () => {
     vi.useFakeTimers();
     const { persistence, getState } = makePersistence(sampleState, { debounceMs: 200 });

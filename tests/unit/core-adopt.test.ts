@@ -7,11 +7,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { waitForSession } from '../../src/core/api-server';
 import { startCore, type Core, type CoreOptions } from '../../src/core/core';
+import type { SavedSession } from '../../src/core/model';
 import type { EventMessage, Session, SessionId, Workspace } from '../../src/core/protocol';
 import { FakeBackend, type FakeProcess } from '../fake-backend';
 
 const CLAUDE_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
 const RESTORE_ON = 'restore:\n  enabled: true\n';
+const RESTORE_NPM = 'restore:\n  enabled: true\n  commands: [claude, npm]\n';
 const EXITED_LINE = /\[Session exited \(code \d+\)\]/g;
 
 const roots: string[] = [];
@@ -70,8 +72,30 @@ class Machine {
     await this.core.shutdown(...how);
   }
 
-  saved(): { sessions: Session[]; workspaces: Workspace[] } {
-    return JSON.parse(readFileSync(join(this.dataDir, 'state.json'), 'utf8'));
+  get statePath(): string {
+    return join(this.dataDir, 'state.json');
+  }
+
+  saved(): { sessions: SavedSession[]; workspaces: Workspace[] } {
+    return JSON.parse(readFileSync(this.statePath, 'utf8'));
+  }
+
+  /** What the state says of a session. */
+  savedSession(id: SessionId): SavedSession | undefined {
+    return this.saved().sessions.find((s) => s.id === id);
+  }
+
+  /** Everything goes down at once, the processes too. */
+  async crash(): Promise<void> {
+    this.kill();
+    for (const process of this.backend.started) if (!process.ended) await process.die();
+  }
+
+  /** What was typed into a session's present process, once it is decided what is. */
+  async typed(id: SessionId): Promise<string> {
+    await this.core.whenRestored();
+    await this.core.whenReopened();
+    return this.backend.processOf(id)!.written.join('');
   }
 
   call<T = Session>(method: string, params?: Record<string, unknown>): Promise<T> {
@@ -240,6 +264,37 @@ describe('a session whose process went on without Mindal', () => {
     expect([machine.backend.processOf(id), program.printed]).toEqual([program, []]);
   });
 
+  it('leaves nothing of its title to the new shell when it died', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id, program } = machine.first();
+    await program.output('\x1b]0;vim notes.txt\x07');
+    machine.core.persistence.saveNow();
+    expect(machine.savedSession(id)!.title).toBe('vim notes.txt');
+    await machine.crash();
+    await machine.start();
+    await machine.core.host.get(id)!.whenSpawned();
+    expect(machine.get(id)).toMatchObject({ state: 'running', title: '' });
+  });
+
+  it('is not asked for its screen while nobody shows it, and its output goes on after some was dropped', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id, program } = machine.first();
+    const asked = vi.spyOn(program, 'window');
+    const core = await machine.restart();
+    const hosted = core.host.get(id)!;
+    await program.loseConnection();
+    expect(await machine.read(id)).toBe('');
+    expect(asked).not.toHaveBeenCalled();
+    await program.dropOutput();
+    const chunks: string[] = [];
+    hosted.onOutput((data) => chunks.push(data));
+    await machine.read(id);
+    await program.output('goes on');
+    expect([asked.mock.calls.length, chunks]).toEqual([1, ['goes on']]);
+  });
+
   it('that had ended stays as it is, also when it was restored without a program', async () => {
     const machine = new Machine();
     await machine.start();
@@ -254,6 +309,151 @@ describe('a session whose process went on without Mindal', () => {
     await machine.restart();
     expect(machine.get(id)).toMatchObject({ state: 'exited', exitCode: 5 });
     expect(await machine.read(id)).toBe(text);
+  });
+});
+
+describe('a saved line that is not typed yet when Mindal goes', () => {
+  /** A machine whose session ran `npm run dev` when the computer went down; its new shell has not shown a prompt. */
+  const restored = async (settings = RESTORE_NPM): Promise<{ machine: Machine; id: SessionId; program: FakeProcess }> => {
+    const machine = new Machine(settings);
+    await machine.start();
+    const { id, program } = machine.first();
+    await program.run('npm run dev', '/w');
+    await vi.waitFor(() => expect(machine.savedSession(id)?.restoreLine?.line).toBe('npm run dev'));
+    await machine.crash();
+    await machine.start();
+    await machine.core.host.get(id)!.whenSpawned();
+    await turn();
+    return { machine, id, program: machine.backend.processOf(id)! };
+  };
+
+  for (const how of ['a signal', 'a crash']) {
+    it(`is typed by the next one, once (${how})`, async () => {
+      const { machine, id, program } = await restored();
+      if (how === 'a signal') await machine.quit('leave');
+      else machine.kill();
+      await machine.start();
+      expect(machine.core.model.restoreLineOf(id)?.line).toBe('npm run dev');
+      await program.prompt();
+      expect(await machine.typed(id)).toBe('npm run dev\r');
+      // The shell has not said that it runs. It is with the process that nothing waits any more.
+      machine.kill();
+      await machine.start();
+      expect(machine.core.model.restoreLineOf(id)).toBeNull();
+      expect(await machine.typed(id)).toBe('npm run dev\r');
+      expect(machine.backend.processOf(id)).toBe(program);
+    });
+  }
+
+  it('is not typed again when Mindal is killed while it types', async () => {
+    const { machine, id, program } = await restored();
+    const { input } = program;
+    program.input = (data) => {
+      input.call(program, data);
+      machine.kill();
+    };
+    await program.prompt();
+    await vi.waitFor(() => expect(program.written).toEqual(['npm run dev']));
+    program.input = input;
+    await machine.start();
+    expect(await machine.typed(id)).toBe('npm run dev');
+    expect(machine.core.model.restoreLineOf(id)).toBeNull();
+  });
+
+  it('is typed when the prompt came while Mindal was away', async () => {
+    const { machine, id, program } = await restored();
+    machine.kill();
+    await program.prompt();
+    await machine.start();
+    expect(await machine.typed(id)).toBe('npm run dev\r');
+    await program.run('npm run dev', '/w');
+    await machine.restart();
+    expect(machine.core.model.restoreLineOf(id)?.line).toBe('npm run dev');
+    expect(await machine.typed(id)).toBe('npm run dev\r');
+  });
+
+  it('is typed when the state was lost too', async () => {
+    const { machine, id, program } = await restored();
+    machine.kill();
+    rmSync(machine.statePath);
+    await machine.start();
+    await program.prompt();
+    expect(await machine.typed(id)).toBe('npm run dev\r');
+  });
+
+  it('is not typed when a line ran meanwhile, or a program runs', async () => {
+    const ran = await restored();
+    ran.machine.kill();
+    await ran.program.run('make', '/w');
+    await ran.program.endLine(0);
+    await ran.machine.start();
+    expect(await ran.machine.typed(ran.id)).toBe('');
+    expect(ran.machine.core.model.restoreLineOf(ran.id)).toBeNull();
+
+    const running = await restored();
+    running.machine.kill();
+    await running.program.prompt();
+    running.program.foreground = 'vim';
+    await running.machine.start();
+    expect(await running.machine.typed(running.id)).toBe('');
+    expect(running.machine.core.model.restoreLineOf(running.id)).toBeNull();
+  });
+
+  it('is not typed after restore was turned off', async () => {
+    const { machine, id, program } = await restored();
+    machine.kill();
+    await program.prompt();
+    writeFileSync(join(machine.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    await machine.start();
+    expect(await machine.typed(id)).toBe('');
+    expect(machine.savedSession(id)).not.toHaveProperty('restoreLine');
+  });
+
+  it('waits as long as the settings cannot be read, and is not typed onto what was typed since', async () => {
+    const broken = 'restore: [\n';
+    for (const by of ['nobody', 'the user', 'an agent']) {
+      const { machine, id, program } = await restored();
+      machine.kill();
+      writeFileSync(join(machine.dataDir, 'settings.yaml'), broken);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await machine.start();
+      await program.prompt();
+      await machine.core.host.get(id)!.whenReady(1000, true);
+      expect(await machine.typed(id)).toBe('');
+      if (by === 'the user') machine.core.host.get(id)!.input('l', true);
+      if (by === 'an agent') await machine.call('session.write', { session: id, text: 'l' });
+      await turn();
+      machine.kill();
+      writeFileSync(join(machine.dataDir, 'settings.yaml'), RESTORE_NPM);
+      await machine.start();
+      expect(await machine.typed(id), by).toBe(by === 'nobody' ? 'npm run dev\r' : 'l');
+    }
+  });
+
+  it('of a reopened Claude session is typed by the next one, once', async () => {
+    const machine = new Machine();
+    const claudeConfigDir = join(machine.root, 'claude');
+    mkdirSync(join(claudeConfigDir, 'projects', '-w'), { recursive: true });
+    writeFileSync(join(claudeConfigDir, 'projects', '-w', `${CLAUDE_ID}.jsonl`), '{}\n');
+    await machine.start({ claudeConfigDir });
+    const { id, program } = machine.first();
+    await program.run('claude "a task"', '/w');
+    await machine.call('session.setBar', { session: id, items: [], claudeSession: CLAUDE_ID });
+    await machine.call('session.close', { session: id });
+    await machine.call('session.reopen', { session: id });
+    await machine.core.host.get(id)!.whenSpawned();
+    const reopened = machine.backend.processOf(id)!;
+    await turn();
+    machine.kill();
+    await machine.start({ claudeConfigDir });
+    // It is no saved line: it is typed whatever `restore.enabled` says, and is not in the state.
+    expect(machine.savedSession(id)).not.toHaveProperty('restoreLine');
+    await reopened.prompt();
+    expect(await machine.typed(id)).toBe(`claude --resume ${CLAUDE_ID}\r`);
+    expect(machine.core.model.claudeSessionOf(id)).toBe(CLAUDE_ID);
+    machine.kill();
+    await machine.start({ claudeConfigDir });
+    expect(await machine.typed(id)).toBe(`claude --resume ${CLAUDE_ID}\r`);
   });
 });
 
@@ -295,15 +495,66 @@ describe('a process that nobody wants', () => {
   });
 });
 
+describe('the saved state', () => {
+  it('has what was made, moved or closed at once, written once for all that happens together', async () => {
+    const machine = new Machine();
+    await machine.start({ saveDebounceMs: 60_000 });
+    const { model, persistence } = machine.core;
+    const { id: shell } = machine.first();
+    const saves = vi.spyOn(persistence, 'saveNow');
+    const { id: workspace } = model.createWorkspace({ name: 'other', cwd: machine.home });
+    const made = Array.from({ length: 20 }, () => model.createSession({ workspace }).id);
+    await turn();
+    expect(saves).toHaveBeenCalledTimes(1);
+    model.moveSession({ session: made[0], to: 20 });
+    await turn();
+    expect(machine.saved().workspaces[1]!.sessions).toEqual([...made.slice(1), made[0]]);
+    for (const session of made.slice(2)) model.closeSession({ session });
+    await turn();
+    expect(saves).toHaveBeenCalledTimes(3);
+    // Everything else waits.
+    model.renameSession({ session: shell, name: 'renamed' });
+    await turn();
+    expect(saves).toHaveBeenCalledTimes(3);
+    machine.kill();
+    await machine.start();
+    expect(machine.core.model.listSessions().map((s) => [s.id, s.workspace === workspace])).toEqual([[shell, false], [made[1], true], [made[0], true]]);
+  });
+
+  it('may still have a session that was closed: it does not come back while its process says so', async () => {
+    const machine = new Machine();
+    await machine.start({ host: { killGraceMs: 1_000 } });
+    const { id } = machine.first();
+    const closed = await machine.open();
+    await closed.program.output('output');
+    await machine.core.saveSnapshots();
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(2));
+    const state = readFileSync(machine.statePath, 'utf8');
+    closed.program.ignoresSignals = true;
+    void machine.call('session.close', { session: closed.id });
+    await turn();
+    machine.kill();
+    writeFileSync(machine.statePath, state);
+    await machine.start();
+    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([id]);
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    // It was closed like any other.
+    await machine.call('session.reopen', { session: closed.id });
+    expect(await machine.read(closed.id)).toMatch(/^output\n── reopened · /);
+  });
+});
+
 describe('a process whose session the saved state does not know', () => {
   it('comes back as a session in the first workspace', async () => {
     const machine = new Machine();
-    await machine.start({ saveDebounceMs: 60_000 });
+    await machine.start();
     const { id } = machine.first();
+    const state = readFileSync(machine.statePath, 'utf8');
     const late = await machine.open({ name: 'worker', exec: 'npm run dev', owner: id, parent: id });
     await machine.call('session.setStatus', { session: late.id, state: 'working', msg: 'half done' });
     await turn();
     machine.kill();
+    writeFileSync(machine.statePath, state);
     await machine.start();
     expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([id, late.id]);
     expect(machine.get(late.id)).toMatchObject({
@@ -321,7 +572,7 @@ describe('a process whose session the saved state does not know', () => {
     await program.run('vim', '/w');
     await turn();
     machine.kill();
-    writeFileSync(join(machine.dataDir, 'state.json'), 'broken');
+    writeFileSync(machine.statePath, 'broken');
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await machine.start();
     const sessions = machine.core.model.listSessions();
@@ -336,7 +587,7 @@ describe('a process whose session the saved state does not know', () => {
     await machine.start();
     const { id, program } = machine.first();
     machine.kill();
-    rmSync(join(machine.dataDir, 'state.json'));
+    rmSync(machine.statePath);
     machine.backend.silent.add(id);
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     await machine.start();
@@ -370,6 +621,146 @@ describe('a process that does not answer', () => {
     await machine.restart();
     await machine.call('session.close', { session: id });
     await vi.waitFor(() => expect(program.isRunning).toBe(false));
+  });
+
+  it('keeps what is saved of its session until it is known that the process is gone', async () => {
+    const machine = new Machine(RESTORE_NPM);
+    await machine.start();
+    const { id, program } = machine.first();
+    await program.run('npm run dev', '/w');
+    await machine.call('session.setBar', { session: id, items: [], claudeSession: CLAUDE_ID });
+    const kept = { state: 'running', exitCode: null, restoreLine: { line: 'npm run dev', cwd: '/w' }, claudeSession: CLAUDE_ID };
+    await vi.waitFor(() => expect(machine.savedSession(id)).toMatchObject(kept));
+    machine.backend.silent.add(id);
+    for (let start = 1; start <= 2; start++) {
+      await machine.restart();
+      expect(machine.get(id)).toMatchObject({ state: 'exited', exitCode: null });
+      machine.core.persistence.saveNow();
+      expect(machine.savedSession(id)).toMatchObject(kept);
+    }
+    await machine.quit();
+    expect(machine.savedSession(id)).toMatchObject(kept);
+    // The computer went down: the session is restored like any other.
+    await program.die();
+    machine.backend.silent.clear();
+    await machine.start();
+    await machine.core.host.get(id)!.whenSpawned();
+    expect(machine.get(id).state).toBe('running');
+    await machine.backend.processOf(id)!.prompt();
+    expect(await machine.typed(id)).toBe('npm run dev\r');
+  });
+
+  it('keeps no line in the state when restore is turned off', async () => {
+    const machine = new Machine(RESTORE_NPM);
+    await machine.start();
+    const { id, program } = machine.first();
+    await program.run('TOKEN=x npm run dev', '/w');
+    await vi.waitFor(() => expect(machine.savedSession(id)?.restoreLine).toBeDefined());
+    machine.backend.silent.add(id);
+    await machine.restart();
+    writeFileSync(join(machine.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    await vi.waitFor(() => expect(machine.savedSession(id)).not.toHaveProperty('restoreLine'));
+    writeFileSync(join(machine.dataDir, 'settings.yaml'), RESTORE_NPM);
+    await vi.waitFor(() => expect(machine.core.settings().values.restore.enabled).toBe(true));
+    machine.kill();
+    const state = machine.saved();
+    state.sessions[0]!.restoreLine = { line: 'TOKEN=x npm run dev', cwd: '/w' };
+    writeFileSync(machine.statePath, JSON.stringify(state));
+    writeFileSync(join(machine.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
+    await machine.start();
+    expect(machine.savedSession(id)).toMatchObject({ state: 'running' });
+    expect(readFileSync(machine.statePath, 'utf8')).not.toContain('TOKEN');
+  });
+
+  it('is let alone, too, when that happens while Mindal runs; a close ends it and removes what was kept', async () => {
+    const machine = new Machine(RESTORE_NPM);
+    await machine.start();
+    const { id, program } = machine.first();
+    await program.run('npm run dev', '/w');
+    await program.output('saved output');
+    await machine.core.saveSnapshots();
+    machine.backend.silent.add(id);
+    await program.loseConnection();
+    await vi.waitFor(() => expect(machine.get(id).state).toBe('exited'));
+    expect(await machine.read(id)).toMatch(/saved output\nmindal: its process does not answer\. Its program may still be running: /);
+    machine.core.persistence.saveNow();
+    const kept = { state: 'running', restoreLine: { line: 'npm run dev' } };
+    expect(machine.savedSession(id)).toMatchObject(kept);
+    await machine.quit();
+    expect([program.isRunning, program.signals]).toEqual([true, []]);
+    expect(machine.savedSession(id)).toMatchObject(kept);
+    // It answers again.
+    machine.backend.silent.clear();
+    await machine.start();
+    expect(machine.get(id).state).toBe('running');
+    expect(machine.core.model.restoreLineOf(id)?.line).toBe('npm run dev');
+    machine.backend.silent.add(id);
+    await program.loseConnection();
+    await vi.waitFor(() => expect(machine.get(id).state).toBe('exited'));
+    await machine.call('session.close', { session: id });
+    await vi.waitFor(() => expect(program.isRunning).toBe(false));
+    await vi.waitFor(() => expect(machine.saved().sessions).toEqual([]));
+    expect(machine.core.model.closedEntry({ session: id }).sessions[0]).not.toHaveProperty('restoreLine');
+  });
+
+  it('is let alone when Mindal goes while the lost connection is made again, and ended when its session is closed then', async () => {
+    for (const how of ['leave', 'stop', 'close'] as const) {
+      const machine = new Machine();
+      await machine.start();
+      const { id, program } = machine.first();
+      let answer!: () => void;
+      machine.backend.silent.add(id);
+      machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+      await program.loseConnection();
+      const gone = how === 'close' ? machine.call('session.close', { session: id }) : machine.quit(how);
+      await turn();
+      answer();
+      await gone;
+      if (how === 'close') await vi.waitFor(() => expect(program.isRunning).toBe(false));
+      else expect([how, program.isRunning, program.signals]).toEqual([how, true, []]);
+    }
+  });
+
+  it('is let alone by a quit that comes before it is known, which starts nothing either', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id, program } = machine.first();
+    const [usable, dead, held] = [await machine.open(), await machine.open(), await machine.open()];
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(4));
+    machine.kill();
+    await dead.program.die();
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    for (const session of [id, usable.id, dead.id]) machine.backend.slow.set(session, slow);
+    machine.backend.silent.add(id);
+    await machine.start();
+    // The quit waits for the history of another session.
+    held.program.isSilent = true;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const quit = machine.quit();
+    await turn();
+    answer();
+    await quit;
+    expect([program.isRunning, program.signals, usable.program.ended]).toEqual([true, [], true]);
+    expect(machine.backend.started).toHaveLength(4);
+    expect(machine.saved().sessions.map((s) => s.state)).toEqual(['running', 'running', 'running', 'running']);
+  });
+
+  it('is ended when its session was closed before a signal came', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id, program } = machine.first();
+    await turn();
+    machine.kill();
+    let answer!: () => void;
+    machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+    await machine.start();
+    await machine.call('session.close', { session: id });
+    const left = machine.quit('leave');
+    await turn();
+    answer();
+    await left;
+    expect(program.ended).toBe(true);
   });
 
   it('holds up neither the start nor the others, and its session goes on when it answers', async () => {
@@ -486,11 +877,11 @@ describe('restore.enabled: false', () => {
     await machine.start();
     const { id, program } = machine.first();
     await program.run('TOKEN=x claude', '/w');
-    await vi.waitFor(() => expect(readFileSync(join(machine.dataDir, 'state.json'), 'utf8')).toContain('TOKEN'));
+    await vi.waitFor(() => expect(readFileSync(machine.statePath, 'utf8')).toContain('TOKEN'));
     machine.kill();
     writeFileSync(join(machine.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
     await machine.start();
     expect(machine.core.model.restoreLineOf(id)).toBeNull();
-    expect(readFileSync(join(machine.dataDir, 'state.json'), 'utf8')).not.toContain('TOKEN');
+    expect(readFileSync(machine.statePath, 'utf8')).not.toContain('TOKEN');
   });
 });

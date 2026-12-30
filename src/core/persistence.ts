@@ -346,6 +346,7 @@ export class Persistence {
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
   private timer: NodeJS.Timeout | null = null;
+  private immediate: NodeJS.Immediate | null = null;
 
   constructor(private readonly options: PersistenceOptions) {
     this.dataDir = options.dataDir;
@@ -402,17 +403,23 @@ export class Persistence {
   /** Saves the state after the debounce period (several calls in a row write once). */
   scheduleSave(): void {
     if (this.timer) return;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      try {
-        this.saveNow();
-      } catch (error) {
-        this.onError(error);
-      }
-    }, this.debounceMs);
+    this.timer = setTimeout(() => this.save(), this.debounceMs);
   }
 
-  /** Writes the state now (cancelling a waiting debounced save). */
+  /** Saves the state as soon as what is being done now is done: all changes in one turn of the event loop write once. */
+  saveSoon(): void {
+    this.immediate ??= setImmediate(() => this.save());
+  }
+
+  private save(): void {
+    try {
+      this.saveNow();
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+
+  /** Writes the state now, instead of a save that waits. */
   saveNow(): void {
     this.cancelPendingSave();
     const saved: SavedState = { version: STATE_VERSION, ...this.options.getState() };
@@ -421,7 +428,8 @@ export class Persistence {
 
   private cancelPendingSave(): void {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    if (this.immediate) clearImmediate(this.immediate);
+    this.timer = this.immediate = null;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -475,7 +483,7 @@ export class Persistence {
     }
   }
 
-  /** Stops the debounce timer without writing. */
+  /** Drops a save that waits, without writing. */
   dispose(): void {
     this.cancelPendingSave();
   }

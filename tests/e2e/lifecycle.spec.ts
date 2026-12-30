@@ -19,6 +19,7 @@ import {
   selectedSession,
   sessionRow,
   tempDir,
+  terminalSize,
   terminalText,
   typeCommand,
   workspaceGroup,
@@ -194,8 +195,7 @@ test('a termination signal quits without asking, saves and leaves the programs r
 
   launched = await launchApp({ dataDir });
   expect(await readySelectedSession(launched)).toBe(shell);
-  // The shell draws its prompt again when the window gets another size (on a display smaller than it).
-  expect(await terminalText(launched.window, shell)).toMatch(/^\$ echo before-signal\nbefore-signal\n(\$ *\n)*\$ $/);
+  expect(await terminalText(launched.window, shell)).toMatch(/^\$ echo before-signal\nbefore-signal\n\$ $/);
 });
 
 test('the shutdown of the system stops the programs', async () => {
@@ -354,6 +354,38 @@ test('a reloaded window shows the sessions with their output again and goes on w
   await window.locator('.terminal-view:not([hidden]) .xterm-helper-textarea').focus();
   await typeCommand(launched, 'echo after-reload');
   await expectTerminalText(window, shell, /^after-reload$/m);
+});
+
+test('a window that gets smaller while a terminal takes its screen shows that screen as it is', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const shell = await readySelectedSession(launched);
+  await typeCommand(launched, 'echo before-attach');
+  await expectTerminalText(window, shell, /^before-attach$/m);
+  await expectTerminalText(window, shell, PROMPT_AT_END);
+  const text = await terminalText(window, shell);
+  const attaches = await window.evaluate((id) => (window as unknown as { mindalDebug: { attaches(session: string): number } }).mindalDebug.attaches(id), shell);
+  // As on a slow computer: the terminal has no time for more than one piece of what it was given
+  // (its parser goes on later after 12 ms), and its place shrinks until it parses the next one.
+  await window.evaluate(() => {
+    const real = globalThis.setTimeout;
+    let now = performance.now();
+    performance.now = () => (now += 20);
+    globalThis.setTimeout = ((handler: () => void, ms = 0) => real(handler, ms + 300)) as typeof globalThis.setTimeout;
+  });
+  const rows = (await terminalSize(window, shell))!.rows;
+  // A new theme makes the terminal take the screen again.
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).code).toBe(0);
+  await expect
+    .poll(() => window.evaluate((id) => (window as unknown as { mindalDebug: { attaches(session: string): number } }).mindalDebug.attaches(id), shell), { intervals: [10] })
+    .toBe(attaches + 1);
+  for (let step = 1; step <= 20; step++) {
+    await app.evaluate(({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0]!.setSize(1200, height), 800 - step * 15);
+    await window.waitForTimeout(50);
+  }
+  await expect.poll(async () => (await terminalSize(window, shell))!.rows).toBeLessThan(rows - 10);
+  await window.waitForTimeout(1000);
+  expect((await terminalText(window, shell)).trimEnd()).toBe(text.trimEnd());
 });
 
 test('a corrupted state file is kept aside; the app starts with the default workspace and says so', async () => {

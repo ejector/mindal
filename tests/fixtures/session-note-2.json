@@ -1,0 +1,7 @@
+{
+  "restoreLine": { "line": "claude --model opus \"fix it\"", "cwd": "/work/project" },
+  "restoreLineWaits": true,
+  "reopenLine": { "line": { "line": "claude --resume cccccccc-4444-4444-8444-444444444444", "cwd": "/work" }, "claudeId": "cccccccc-4444-4444-8444-444444444444" },
+  "closing": true,
+  "closed": true
+}

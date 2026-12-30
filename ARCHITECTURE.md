@@ -625,7 +625,9 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   Decisions). Every event except `session.status`, `session.bar`, `settings.changed` and a
   `session.updated` that only changes the title (programs animate their titles) schedules a
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
-  the shutdown.
+  the shutdown. Making, closing and moving workspaces and sessions saves at the end of the same turn
+  of the event loop (`Persistence.saveSoon`, one write for all of them): a Mindal killed right
+  after it does not bring back what was closed.
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`; `onCommandStart` with a line `keptLine` keeps for `restore.commands` (split with
   the quoting of the session's shell) → while `restore.enabled` is true
@@ -688,14 +690,22 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
     note says (below) and sends `session.updated`, `session.status` and `session.bar`, in this order, so no
     notification sees a new status; `HostedSession.adopt` takes size, run id, nonce, title, folder
     and command marks from the facts of the HELLO and reports what happened since the note
-    (`catchUp`), an exit of the program with its line. Nothing is started, typed or printed
-    otherwise, and nothing about it is restored: no separator, no saved line.
+    (`catchUp`), an exit of the program with its line. Nothing is started or printed otherwise: no
+    separator. Whoever shows the session asks for its screen; the core asks for none. Only a line
+    that waited to be typed when the last Mindal went (`restoreLineWaits`, `reopenLine`) is typed
+    now, as after a restart ("Typing the saved lines"), when the shell has not run a line since
+    (`hasRunLine`) and nothing else is in the terminal's foreground; otherwise it is dropped.
   - no process (it is certainly gone): the restore as below, for this session alone.
-  - a note with `closing`: the session was closed, or a quit was ending it, when Mindal was killed.
-    The process is ended, then the session is restored.
-  - one that is there and cannot be used (`process: null`): the session is shown as exited, without
-    a code, with its saved history and the reason. A close ends the process; a quit does not touch it, and the next
-    start tries again.
+  - a note with `closing`: Mindal was killed while it ended the process, which is ended now. With
+    `closed` its session was closed and is closed now too (it can be reopened); without, a quit was
+    ending it, and the session is restored.
+  - one that is there and cannot be used (`process: null`): it is let alone (`SessionHost.letAlone`).
+    The session is shown as exited, without a code, with its saved history and the reason.
+    `Model.setLetAlone` keeps what `state.json` says of it (state, exit code, restore line, Claude id) until a later
+    start can use the process or knows that it is gone; turning restore off still removes the line. Only
+    a close of the session ends the process, and it removes what was kept.
+  - a process that is found when Mindal is already going: it goes on, or is ended, like the others; nothing is
+    restored any more.
   A process whose session is not in the state (the state was lost, or Mindal was killed before it
   was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
   kind from the note, owned by the user); one that cannot be used is logged and left alone. When
@@ -704,8 +714,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   in `host/PROTOCOL.md`, at most 256 KiB; when the whole is longer, `shortNote` without messages,
   lines and names). A host may hold it for weeks, so a later version must read every earlier one: a
   field that is missing or makes no sense counts as not known, and fields of another version are
-  kept when the note is written again. `tests/fixtures/session-note.json` is a recorded example. Fields that
-  say nothing are left out:
+  kept when the note is written again. `tests/fixtures/session-note.json` is a recorded example,
+  `session-note-2.json` one of the fields added later. Fields that say nothing are left out:
 
   | Field | Content |
   | --- | --- |
@@ -720,15 +730,21 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   | `shell` | `{file, integrated}` of the shell that runs |
   | `exited` | `{code}`: the end of the program was shown |
   | `closing` | the process is to be ended |
+  | `closed` | with `closing`: its session was closed, and not only ended by a quit |
+  | `restoreLineWaits` | `restoreLine` does not run: it is the last run's and waits to be typed |
+  | `reopenLine` | `{line, claudeId}`: the Claude line of a reopened session, which waits to be typed |
 
+  A line waits until something is sent to the shell at its first prompt or a line runs there. The
+  note that says so no more goes to the host before the line itself does (`writeLine`'s `claim`), and
+  before the first other input: no Mindal types a line twice.
   It goes with the start request and is written again after a change (`Model`'s `onKeptChange`, a
   command's start and end; several changes at once make one note), at once with the exit line, and
   only when it differs. Folder and title are not in it: the host knows them.
 - Two Mindals on one data folder: the app allows one instance and a core with the API takes the
   socket before it looks for sessions, so the second one does not start. Where that did not
   help, each connection to a host replaces the other; a session whose connection was made again
-  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more is given up (`onLetGo`): it is shown
-  as exited, with the reason, and its program goes on in the other Mindal.
+  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more is let
+  alone like one that cannot be used: shown as exited, with the reason, and its program goes on in the other Mindal.
 - History: every 30 s the sessions with output since their last snapshot are asked for their
   history, all at once, except those that have not answered since an earlier round; each history is
   written when it comes, one file after another. A session whose history could not be had is asked
@@ -1328,7 +1344,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
   then drops those with `lastSeq <= seq` and writes the rest in order. The renderer resets its
   xterm.js, takes the snapshot's size and writes the snapshot in order with xterm's write queue
   (in an empty write's callback, so batches of an earlier attach still queued are parsed first),
-  and fits the window's size once the snapshot is parsed. A snapshot still being taken when its
+  and fits the window's size once the snapshot is parsed: a fit asked for meanwhile waits, since the
+  snapshot's rows and its cursor fit only its own size. A snapshot still being taken when its
   session closes or the window reloads fails with `not_found`.
 - **Batching and flow control:** a host already collects output that keeps coming (16 ms, see
   `mindal-host` under Build). In main chunks are collected per attached session and flushed at most
@@ -2083,7 +2100,8 @@ its own files there too.
 - `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended), closed (the list of closed sessions, newest first, when it holds any)}`, written
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
-  statuses, bars and titles (titles are written with the next other change), debounced 200 ms, and at once at startup and shutdown. `retiredIds` keeps closed IDs
+  statuses, bars and titles (titles are written with the next other change), debounced 200 ms, and at once at startup,
+  at the shutdown and when a workspace or session was made, closed or moved. `retiredIds` keeps closed IDs
   from being reused after a restart. It is never pruned (an agent may still hold a closed ID):
   it grows by about 14 bytes per closed workspace or session, some 0.5 MB after 36,000 closes,
   and with the 200 ms debounce a burst of changes (a `cd` per OSC 7 cwd update) writes at most

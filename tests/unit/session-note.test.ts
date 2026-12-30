@@ -1,12 +1,15 @@
 // The note that a session's process keeps for the next Mindal. `tests/fixtures/session-note.json` is
 // one as this version writes it, with every field: programs that run for weeks hold such notes, so
-// every later version must read it. Never change what is in it; a new field gets a new example.
+// every later version must read it. Never change what is in it; a new field gets a new example, as
+// `session-note-2.json` has those that say what still waits, and that the session was closed.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { encodeNote, parseNote, shortNote } from '../../src/core/session-note';
 
-const recorded = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'fixtures', 'session-note.json'), 'utf8')) as Record<string, unknown>;
+const fixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(join(import.meta.dirname, '..', 'fixtures', name), 'utf8')) as Record<string, unknown>;
+const recorded = fixture('session-note.json');
+const waiting = fixture('session-note-2.json');
 
 describe('the note of a session', () => {
   it('is read as it was recorded, and written the same', () => {
@@ -25,10 +28,30 @@ describe('the note of a session', () => {
       shell: { file: '/bin/zsh', integrated: true },
       exited: { code: 3 },
       closing: true,
+      // What a note of its time cannot say: nothing waits, and nobody knows that the session was closed.
+      restoreLineWaits: false,
+      reopenLine: null,
+      closed: false,
       rest: {},
     });
     expect(note.kept.bar).toHaveLength(2);
     expect(JSON.parse(JSON.stringify(encodeNote(note)))).toEqual(recorded);
+  });
+
+  it('says which line still waits to be typed, and that its session was closed', () => {
+    const note = parseNote(waiting);
+    expect(note).toMatchObject({ restoreLineWaits: true, kept: { restoreLine: waiting.restoreLine }, reopenLine: waiting.reopenLine, closing: true, closed: true, rest: {} });
+    expect(JSON.parse(JSON.stringify(encodeNote(note)))).toEqual(waiting);
+    // Only a line can wait, and only a process that is to be ended belongs to a closed session.
+    expect(parseNote({ restoreLineWaits: true, closed: true })).toMatchObject({ restoreLineWaits: false, closed: false });
+    for (const name of Object.keys(waiting)) {
+      for (const value of [null, 7, 'text', [], {}, { line: 2 }, { line: { line: 'claude' }, claudeId: 3 }]) {
+        const wrong = parseNote({ ...waiting, [name]: value });
+        expect(parseNote(JSON.parse(JSON.stringify(encodeNote(wrong)))), `${name}: ${JSON.stringify(value)}`).toEqual(wrong);
+      }
+    }
+    // Without its line it does not wait either.
+    expect(shortNote(note)).toEqual({ closing: true, closed: true });
   });
 
   it('may be missing or have any field missing or wrong', () => {

@@ -117,10 +117,14 @@ describe('a session whose process does not answer', () => {
     const [silent, other] = [await open('silent'), await open('other')];
     silent.program.isSilent = true;
     await other.program.output('last output');
-    expect(sessionNames(dataDir)).not.toContain('other');
+    await vi.waitFor(() => expect(sessionNames(dataDir)).toContain('other'));
+    // A name is saved with a delay.
+    await core.dispatch('session.rename', { session: other.id, name: 'renamed' });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(sessionNames(dataDir)).not.toContain('renamed');
     const done = quit(core);
     // Before anything is waited for.
-    expect(sessionNames(dataDir)).toEqual(expect.arrayContaining(['silent', 'other']));
+    expect(sessionNames(dataDir)).toEqual(expect.arrayContaining(['silent', 'renamed']));
     await vi.waitFor(() => expect(saved(other.id)).toContain('last output'));
     // Nothing was ended before its history was there, or its time was over.
     expect(other.program.signals).toEqual([]);

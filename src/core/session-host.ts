@@ -62,8 +62,8 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
-  /** Its process goes on, but not with this Mindal: the session shows what was saved of it. */
-  onLetGo?(id: SessionId): void;
+  /** Its process is there, or may be, and cannot be used (`SessionHost.letAlone`): the session shows what was saved of it. */
+  onLetAlone?(id: SessionId): void;
   /**
    * A command line starts: OSC 133 C while no command line runs, with the line the shell sent in an
    * OSC 633 E with the session's nonce right before it (null when it sent none). A C right after
@@ -253,6 +253,7 @@ export class HostedSession {
   private _exitCode: number | null = null;
   private mapExit: Launch['mapExit'];
   private killRequested = false;
+  private _isClosed = false;
   private ended: Promise<void> | null = null;
   /** Ends the grace period of a kill, and most of the patience with its process (`killNow`). */
   private hurry: () => void = () => {};
@@ -273,6 +274,8 @@ export class HostedSession {
   private promptSeen = false;
   /** The user typed into the session (`input` with `typed`) after its first prompt mark (see `typedAtPrompt`). */
   private _typedAtPrompt = false;
+  /** The user or an agent sent it input after its first prompt mark (see `isUntouched`). */
+  private isTouched = false;
   private sawOutput = false;
   /** The command lines, as the marks reported until now tell them. */
   private commands: CommandState = NO_COMMAND;
@@ -490,7 +493,7 @@ export class HostedSession {
     }
     this.updateWatch();
     // Whoever shows the session has shown nothing until now.
-    this.outputDropped();
+    this.showAgain();
   }
 
   /** Reports what happened while nobody was connected to the process. */
@@ -503,15 +506,16 @@ export class HostedSession {
     if (exit) this.programExited(exit);
   }
 
-  /** Leaves the note of now with the process, if it has another one. */
-  saveNote(): void {
-    if (!this.process || this.killRequested) return;
+  /** Leaves the note of now with the process, if it has another one. Returns whether it has that of now, or a short one. */
+  saveNote(): boolean {
+    if (!this.process || this.killRequested) return false;
     const note = this.host.noteOf(this.id);
-    if (!note) return;
+    if (!note) return false;
     const json = JSON.stringify(note.whole);
-    if (json === this.savedNote) return;
-    if (!this.process.setNote(note.whole) && !this.process.setNote(note.short)) return;
+    if (json === this.savedNote) return true;
+    if (!this.process.setNote(note.whole) && !this.process.setNote(note.short)) return false;
     this.savedNote = json;
+    return true;
   }
 
   private connect(process: SessionProcess): void {
@@ -552,9 +556,14 @@ export class HostedSession {
     this.emit(data);
   }
 
-  /** Output was dropped: whoever shows it asks for the screen, after which it goes on. */
+  /** Whoever shows the session misses output, and asks for the screen. */
+  private showAgain(): void {
+    for (const dropped of [...this.listeners.values()]) dropped();
+  }
+
+  /** The process dropped output, and none comes until it is asked for the screen: by who shows it, or else here. */
   private outputDropped(): void {
-    if (this.listeners.size > 0) for (const dropped of [...this.listeners.values()]) dropped();
+    if (this.listeners.size > 0) this.showAgain();
     else this.process?.screen().catch(() => {});
   }
 
@@ -582,7 +591,7 @@ export class HostedSession {
     // What was sent last may be lost.
     this.savedNote = null;
     this.saveNote();
-    this.outputDropped();
+    this.showAgain();
   }
 
   /** Whether the connection was made again too often to try it once more (`MAX_RECONNECTS`). */
@@ -605,7 +614,7 @@ export class HostedSession {
     if (text !== this.text) {
       // The window shows something else until it asks again.
       this.text = text;
-      for (const dropped of [...this.listeners.values()]) dropped();
+      this.showAgain();
     }
     if (reason === null) this.abort();
     else {
@@ -814,6 +823,7 @@ export class HostedSession {
     return this.enqueue(async () => {
       await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
       const process = await this.runningProcess();
+      this.touched();
       process.input(this.textData(text));
     });
   }
@@ -823,9 +833,10 @@ export class HostedSession {
    * queued input between them), once the session is ready (with `prompt`, once its shell showed a
    * prompt mark: see `whenReady`). The wait for a prompt mark comes before the line joins the input
    * queue, so agent input does not wait behind it. After the wait, `cancelled()` (when given)
-   * returning true types nothing; resolves whether anything was typed.
+   * returning true types nothing, and so does `claim()` returning false: it is called right before
+   * the line is sent, for what has to be with the process before that. Resolves whether anything was typed.
    */
-  async writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean; prompt?: boolean } = {}): Promise<boolean> {
+  async writeLine(text: string, options: WriteOptions & { cancelled?: () => boolean; claim?: () => boolean; prompt?: boolean } = {}): Promise<boolean> {
     const timeoutMs = options.timeoutMs ?? WRITE_TIMEOUT_MS;
     if (options.prompt) await this.whenReady(timeoutMs, true);
     let typed = false;
@@ -833,7 +844,7 @@ export class HostedSession {
       await this.whenReady(timeoutMs);
       if (options.cancelled?.()) return;
       const process = await this.runningProcess();
-      if (options.cancelled?.()) return;
+      if (options.cancelled?.() || options.claim?.() === false) return;
       process.input(this.textData(text));
       process.input(keySequence('enter', { applicationCursorKeys: this.modes.applicationCursor }));
       typed = true;
@@ -862,6 +873,7 @@ export class HostedSession {
     }
     const send = async (): Promise<void> => {
       const process = await this.runningProcess();
+      this.touched();
       process.input(keySequence(key, { applicationCursorKeys: this.modes.applicationCursor }));
     };
     return key.trim().toLowerCase() === 'ctrl+c' ? send() : this.enqueue(send);
@@ -965,8 +977,23 @@ export class HostedSession {
    */
   input(data: string | Buffer, typed = false): void {
     if (this._state === 'exited') return;
-    if (typed && this.promptSeen) this._typedAtPrompt = true;
+    if (typed && this.promptSeen) {
+      this._typedAtPrompt = true;
+      this.touched();
+    }
     this.send((process) => process.input(data));
+  }
+
+  /** Input is about to be sent. At the prompt, the process first gets the note that no longer lets a line be typed there. */
+  private touched(): void {
+    if (!this.promptSeen || this.isTouched) return;
+    this.isTouched = true;
+    this.saveNote();
+  }
+
+  /** Nobody has sent it anything since its shell's first prompt mark, as far as this Mindal knows: its prompt is empty. */
+  get isUntouched(): boolean {
+    return !this.isTouched;
   }
 
   /**
@@ -1037,14 +1064,16 @@ export class HostedSession {
   /**
    * Ends the program with everything it started, and the process: SIGHUP, then SIGKILL after the
    * grace period, even when the program itself has exited by then (jobs that ignore SIGHUP are
-   * left behind). A program that has not been started yet never starts. `first`: what still needs
+   * left behind). A program that has not been started yet never starts. `isClosed`: the session was
+   * closed, and not only its program is to end because Mindal goes. `first`: what still needs
    * the program as it is; it is waited for, but not for long.
    */
-  kill(first?: Promise<unknown>): void {
+  kill(isClosed: boolean, first?: Promise<unknown>): void {
     if (this.killRequested) return;
     // A Mindal that ends before the process does must not leave a session that nobody wants.
-    this.send((process) => process.setNote({ closing: true }));
+    this.send((process) => process.setNote(endingNote(isClosed)));
     this.killRequested = true;
+    this._isClosed = isClosed;
     if (this.phase === 'preparing') return this.goWithout(this.text, null);
     if (this.unreachable) {
       const { unreachable } = this;
@@ -1101,7 +1130,15 @@ export class HostedSession {
   get killed(): boolean {
     return this.killRequested;
   }
+
+  /** Killed because the session was closed. */
+  get isClosed(): boolean {
+    return this._isClosed;
+  }
 }
+
+/** The note of a process that is being ended (`SessionNote`): the next Mindal ends it if this one cannot. */
+const endingNote = (isClosed: boolean): unknown => (isClosed ? { closing: true, closed: true } : { closing: true });
 
 /** Signals a program and everything it started: SIGHUP, then SIGKILL after `graceMs`, or once `hurried` resolves. */
 async function endProgram(process: SessionProcess, id: SessionId, graceMs: number, hurried: Promise<unknown>): Promise<void> {
@@ -1130,8 +1167,6 @@ export class SessionHost {
   private readonly lookUps = new Map<SessionId, Promise<void>>();
   /** The processes that an earlier Mindal left and nobody wants, until they are gone. */
   private readonly leftovers = new Map<SessionId, Promise<void>>();
-  /** Set by `leave`: a process that is found now is left as it is. */
-  private isLeaving = false;
   private readonly home: string;
 
   constructor(private readonly options: SessionHostOptions) {
@@ -1190,23 +1225,35 @@ export class SessionHost {
 
   /**
    * Looks for the process that an earlier Mindal left for a session, and calls `decide` with what
-   * there is (null: it is certainly gone). It is not called when Mindal goes meanwhile. One that
-   * does not answer takes 5 seconds.
+   * there is (null: it is certainly gone), also when Mindal goes meanwhile. One that does not
+   * answer takes 5 seconds.
    */
-  lookUp(id: SessionId, decide: (found: FoundSession | null) => void): void {
-    const found = this.options.backend.connect(id).catch((error: unknown): FoundSession => {
-      console.error(`SessionHost: looking for the process of ${id} failed:`, error);
-      return { id, process: null, reason: messageOf(error), kill: () => Promise.reject(error as Error) };
-    });
-    const lookUp = found.then((result) => {
+  lookUp(id: SessionId, decide: (found: FoundSession | null) => void | Promise<void>): void {
+    const lookUp = this.look(id).then((found) => {
       this.lookUps.delete(id);
-      if (this.isLeaving) return result?.process?.leave();
-      decide(result);
+      return decide(found);
     });
     this.lookUps.set(
       id,
       lookUp.catch((error: unknown) => console.error(`SessionHost: taking session ${id} on failed:`, error)),
     );
+  }
+
+  /** The process of a session. When looking for it fails nobody knows that it is gone: it counts as one that cannot be used. */
+  private look(id: SessionId): Promise<FoundSession | null> {
+    return this.options.backend.connect(id).catch((error: unknown) => {
+      console.error(`SessionHost: looking for the process of ${id} failed:`, error);
+      return this.unusable(id, messageOf(error));
+    });
+  }
+
+  /** The process of a session that is let alone for this reason; to end it, it is looked for once more. */
+  private unusable(id: SessionId, reason: string): UnreachableSession {
+    const kill = async (): Promise<void> => {
+      const found = await this.options.backend.connect(id);
+      if (found) await this.endFound(id, found, true);
+    };
+    return { id, process: null, reason, kill };
   }
 
   /** Whether the process of any session is still being looked for. */
@@ -1223,17 +1270,18 @@ export class SessionHost {
     await this.lookUps.get(id);
   }
 
-  /** Ends a process that an earlier Mindal left; a session with its ID starts when it is gone. */
-  endLeftover(id: SessionId, found: FoundSession): void {
-    const gone = this.endFound(id, found)
+  /** Ends a process that an earlier Mindal left; a session with its ID starts when it is gone. `isClosed`: the session was closed. */
+  endLeftover(id: SessionId, found: FoundSession, isClosed: boolean): void {
+    const gone = this.endFound(id, found, isClosed)
       .catch((error: unknown) => console.error(`SessionHost: ending the process left by session ${id} failed:`, error))
       .finally(() => this.leftovers.delete(id));
     this.leftovers.set(id, gone);
   }
 
-  private async endFound(id: SessionId, found: FoundSession): Promise<void> {
+  private async endFound(id: SessionId, found: FoundSession, isClosed: boolean): Promise<void> {
     if (!found.process) return found.kill();
     const { process } = found;
+    process.setNote(endingNote(isClosed));
     const { programPid, exit } = process.facts;
     try {
       const exited = new Promise<void>((onExit) => process.listen({ onExit: () => onExit() }));
@@ -1387,39 +1435,35 @@ export class SessionHost {
 
   /**
    * The connection to a session's process was lost: it is made again if the process is still
-   * there. Otherwise what is left of its programs is ended, and the session has exited and shows
-   * the history that was saved last. One that is lost again and again belongs to another Mindal
-   * by now (`MAX_RECONNECTS`), or cannot be used: it is let alone, with its program.
+   * there. One that is certainly gone leaves the session exited, with the history that was saved
+   * last, and what is left of its programs is ended. One that cannot be used, or is lost again and
+   * again and belongs to another Mindal by now (`MAX_RECONNECTS`), is let alone.
    */
   async connectionLost(session: HostedSession, process: SessionProcess): Promise<void> {
     if (session.killed) return session.letGo();
-    if (session.isLostForGood) return this.giveUp(session);
-    let found: FoundSession | null = null;
-    let reason = 'its process ended unexpectedly';
-    try {
-      found = await this.options.backend.connect(session.id);
-    } catch (error) {
-      reason = messageOf(error);
-    }
+    const { id } = session;
+    const found = session.isLostForGood
+      ? this.unusable(id, 'the connection to its process is lost again and again; another Mindal may have taken the session over')
+      : await this.look(id);
     if (found?.process) return session.reattach(found.process);
-    if (found) reason = found.reason;
-    try {
-      if (found) await found.kill();
-      else await endProgram(process, session.id, this.killGraceMs, session.hurried);
-    } catch (error) {
-      console.error(`SessionHost: ending what is left of ${session.id} failed:`, error);
-    }
-    const history = (await this.options.savedHistory?.(session.id).catch(() => null)) ?? '';
-    session.goWithout(history, session.killed ? null : `\x1b[0m\r\nmindal: the session was lost: ${reason}`);
+    if (!found) await endProgram(process, id, this.killGraceMs, session.hurried);
+    const history = (await this.options.savedHistory?.(id).catch(() => null)) ?? '';
+    if (!found) return session.goWithout(history, session.killed ? null : '\x1b[0m\r\nmindal: the session was lost: its process ended unexpectedly');
+    // Closed meanwhile.
+    if (session.isClosed) await found.kill().catch((error: unknown) => console.error(`SessionHost: ending ${id} failed:`, error));
+    this.letAlone(session, found, history);
   }
 
-  /** The session shows what was saved of it last, and its process goes on without this Mindal. */
-  private async giveUp(session: HostedSession): Promise<void> {
-    const history = (await this.options.savedHistory?.(session.id).catch(() => null)) ?? '';
-    const reason = 'the connection to its process is lost again and again; another Mindal may have taken the session over';
-    const kill = (): Promise<void> => Promise.resolve();
-    session.goWithout(history, session.killed ? null : `\x1b[0m\r\nmindal: ${reason}`, { id: session.id, process: null, reason, kill });
-    if (!session.killed) this.report('onLetGo', session.id);
+  /**
+   * The process of a session is there, or may be, and cannot be used: the session has exited and
+   * shows its saved history and the reason. Its program may work on, so nothing but a close of the
+   * session ends it.
+   */
+  letAlone(session: HostedSession, found: UnreachableSession, history: string): void {
+    if (session.killed) return session.goWithout(history, null, found);
+    const line = `mindal: ${found.reason}. Its program may still be running: start Mindal again to try once more, or close the session to end it.`;
+    session.goWithout(history, `\x1b[0m\r\n${line}`, found);
+    this.report('onLetAlone', session.id);
   }
 
   /**
@@ -1445,13 +1489,17 @@ export class SessionHost {
   close(id: SessionId, options: { history?: boolean } = {}): Promise<string | null> {
     const session = this.sessions.get(id);
     if (!session) return Promise.resolve(null);
-    this.sessions.delete(id);
     const history = options.history ? session.history() : null;
-    session.kill(history ?? undefined);
+    this.end(session, true, history ?? undefined);
+    return history ?? Promise.resolve(null);
+  }
+
+  private end(session: HostedSession, isClosed: boolean, first?: Promise<unknown>): void {
+    this.sessions.delete(session.id);
+    session.kill(isClosed, first);
     // Kept until its process is gone: a shutdown meanwhile ends it at once, a reopen waits for it.
     this.closing.add(session);
     void session.whenEnded().then(() => this.closing.delete(session));
-    return history ?? Promise.resolve(null);
   }
 
   /**
@@ -1464,7 +1512,7 @@ export class SessionHost {
   async dispose(): Promise<void> {
     for (const [id, session] of this.sessions) {
       if (session.isUnreachable) this.sessions.delete(id);
-      else void this.close(id);
+      else this.end(session, false);
     }
     await this.settle();
   }
@@ -1474,7 +1522,6 @@ export class SessionHost {
    * is being started. The processes of the others are ended, those of closed sessions too.
    */
   async leave(keep: (session: HostedSession) => boolean = (session) => session.state !== 'exited'): Promise<void> {
-    this.isLeaving = true;
     const left: Array<Promise<void>> = [];
     for (const [id, session] of this.sessions) {
       if (!keep(session)) continue;

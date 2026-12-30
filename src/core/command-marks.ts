@@ -63,6 +63,10 @@ function markOf({ osc, data }: Osc): string | null {
 /** Whether an OSC says that a prompt starts (OSC 133 A). */
 export const isPromptMark = (osc: Osc): boolean => markOf(osc) === 'A';
 
+/** Whether these marks show that the shell has run a command line: one started (C), or the shell itself ended one. */
+export const hasRunLine = (marks: readonly Osc[], nonce: string): boolean =>
+  marks.some((osc) => markOf(osc) === 'C' || (markOf(osc) === 'D' && commandEndNonce(osc.data) === nonce));
+
 /**
  * Takes the next OSC 133 or 633 of a shell with this nonce. A C starts a command line, a D or an A
  * ends it. The shell sends the line in an E with its nonce right before the C; an E without it was
