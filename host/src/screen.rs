@@ -202,9 +202,18 @@ impl Handle {
         }
         let (first_is_empty, first) = self.look(&self.cell(0, row)?)?;
         let (last_is_empty, _) = self.look(&self.last_cell(row - 1)?)?;
-        // The row above has room for a narrow character if it was left for a wide one.
+        if first_is_empty || last_is_empty {
+            return Ok(true);
+        }
+        // The row above has room for a narrow character if it was left for a wide one. One that
+        // U+FE0E made narrow is wide when it is printed, and wraps again.
         let (_, end) = self.look(&self.cell(self.cols() - 1, row - 1)?)?;
-        Ok(first_is_empty || last_is_empty || (end == CELL_WIDE_SPACER_HEAD && first != CELL_WIDE_WIDE))
+        if end != CELL_WIDE_SPACER_HEAD || first == CELL_WIDE_WIDE {
+            return Ok(false);
+        }
+        let characters = self.characters(&self.cell(0, row)?)?;
+        // SAFETY: the call has no conditions.
+        Ok(characters.first().is_none_or(|character| unsafe { ghostty_unicode_codepoint_width(*character) } != 2))
     }
 
     fn row_flag(&self, row: usize, data: c_int) -> Result<bool, Error> {

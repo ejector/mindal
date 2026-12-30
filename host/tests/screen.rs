@@ -293,3 +293,17 @@ fn cells_put_before_a_wide_character_that_wrapped_stay_in_its_row() {
     assert_eq!(copy.text(None).unwrap(), "👩x1️⃣\nष⌚");
     assert_eq!(replies(&mut copy, "\x1b[6n"), replies(&mut original, "\x1b[6n"));
 }
+
+#[test]
+fn a_wide_character_made_narrow_after_it_wrapped_wraps_again() {
+    let mut original = Screen::new(6, ROWS, 100).unwrap();
+    original.write(".....⌚\u{fe0e}|".as_bytes());
+    let mut copy = Screen::new(6, ROWS, 100).unwrap();
+    copy.write(&original.window().unwrap());
+    // One line still: a wider terminal shows it in one row.
+    for screen in [&mut original, &mut copy] {
+        screen.resize(20, ROWS).unwrap();
+    }
+    assert_eq!(copy.text(None).unwrap(), original.text(None).unwrap());
+    assert_eq!(replies(&mut copy, "\x1b[6n"), replies(&mut original, "\x1b[6n"));
+}

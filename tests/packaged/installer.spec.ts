@@ -46,7 +46,7 @@ test('the Windows installer replaces the app while a host runs, and the host goe
     writeFileSync(archive, 'old');
     await install('--updated');
     expect(statSync(archive).size).toBe(size);
-    expect((await run(app, ['-p', '6 * 7'], { env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' } })).stdout.trim()).toBe('42');
+    expect((await run(app, ['-e', "process.stdout.write('it runs')"], { env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' } })).stdout).toBe('it runs');
     expect(isAlive(starter.pid!), 'the installer closed the app').toBe(false);
 
     expect(isAlive(file.pid), 'the host goes on').toBe(true);

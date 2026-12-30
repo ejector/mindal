@@ -1,0 +1,118 @@
+# The protocol of `mindal-host`, version 1
+
+One `mindal-host` holds one session: its program in a pseudo terminal and its screen. Mindal starts
+it, talks to it over a socket, may go, and comes back later, also in another version. This file is
+what the two agree on; `src/protocol.rs` holds the frames. It also says which rules the host keeps,
+because an old host may live beside a newer Mindal.
+
+## Start
+
+`mindal-host <data folder> <session id>`, started detached. The ID has only letters, digits, `_`
+and `-`. The request is one JSON object on stdin, up to its end:
+
+| Field | |
+| --- | --- |
+| `program` | the file to run (a name is looked up in the PATH of `env`); missing or null: no program, the session only shows its text |
+| `args` | a list; on Windows also a string, which is the rest of the command line as it is |
+| `cwd`, `env` | its folder and its whole environment, nothing is inherited. The host sets `MINDAL_APP_PID` to its own PID and, except on Windows, `PWD` |
+| `cols`, `rows` | the size, 1 to 4096 each (a value outside is brought inside) |
+| `text` | shown before the program starts: a restored history, a notice. On Windows it makes ConPTY go on at the cursor instead of clearing the screen |
+| `theme` | the colours for the answers to colour queries: `{foreground, background, cursor, ansi: [16]}`, each `#rrggbb`; one that is missing or wrong is that of the theme `dark` |
+| `note` | the first NOTE, any JSON |
+| `runId`, `nonce` | given back in HELLO |
+
+Texts must be well-formed Unicode. When the host listens, it writes the host file and prints its
+content as one line on stdout; then it closes stdin, stdout and stderr. When it cannot start, it
+prints the reason on stderr and ends with 1 (2 for wrong arguments), and no program was started.
+
+The host file is `<data folder>/hosts/<session id>.json` (mode 0600, the folder 0700):
+`{protocol, version, pid, socket, token}`. `socket` is a Unix socket beside it (0600), one in
+`/tmp/mindal-<uid>/` (0700) when that path is over 100 bytes, or a named pipe that only the user can
+open. Every host has a new name for it. The host removes both at its end.
+
+## Frames
+
+A frame is a type (u8), the length of the payload (u32, little-endian) and the payload. A payload is
+JSON unless the tables say bytes. Both sides ignore types and JSON fields that they do not know. A
+frame of a known type with a payload that makes no sense, or over 64 MiB, ends the connection.
+
+The first frame is HELLO with the token; without it, within 5 seconds, the connection is closed
+without an answer. There is one client: a new one with the token takes the place of the old one,
+whose connection is closed.
+
+### To the host
+
+| Type | | Payload |
+| --- | --- | --- |
+| 1 | HELLO | `{protocol, token}`; the host answers whatever `protocol` says |
+| 2 | INPUT | bytes for the program |
+| 3 | RESIZE | `{cols, rows}` |
+| 4 | THEME | as `theme` above |
+| 5 | NOTE | any JSON up to 256 KiB, kept in place of the last one (a longer one is not kept) |
+| 6 | WATCH | `{on}`: whether OUTPUT is sent |
+| 7 | SCREEN | `{id}` |
+| 8 | HISTORY | `{id}` |
+| 9 | TEXT | `{id, lines?}`: only the last `lines` lines |
+| 10 | PRINT | `{text}`: Mindal's own text, shown as if the program had printed it; queries in it are not answered |
+| 11 | SYNC | `{id}` |
+| 12 | HANGUP | closes the pseudo terminal. macOS and Linux send the program SIGHUP; on Windows the processes of its console are told to end, and ended after 2 seconds. EXIT follows when the program is gone |
+| 13 | END | ends the host, with a HANGUP before it if the program still runs. No answer: the connection closes |
+
+### From the host
+
+| Type | | Payload |
+| --- | --- | --- |
+| 64 | HELLO | see below |
+| 65 | OUTPUT | bytes the program printed, or a PRINT; only while watched |
+| 66 | OSC | `{osc, data}`: an OSC 0, 2, 7, 133 or 633, as it is |
+| 67 | MODES | `{bracketedPaste, applicationCursor}`, when one changed |
+| 68 | DIRTY | output came since the last HISTORY answer; sent once until the next one |
+| 69 | SCREEN | bytes: id (u32), columns (u16), rows (u16), then what brings an empty xterm.js of that size to this screen |
+| 70 | HISTORY | bytes: id (u32), then the normal screen without modes, as `history/<session id>.snap` holds it |
+| 71 | TEXT | bytes: id (u32), then the text of the active screen, wrapped lines whole, without spaces at the ends of lines and empty lines at the end |
+| 72 | SYNC | bytes: id (u32) |
+| 73 | RESYNC | output was dropped; none comes until the next SCREEN answer |
+| 74 | EXIT | `{code, signal}`: the program ended; no more output of it comes. When a signal ended it, `code` is 0 and `signal` its number, else null |
+| 75 | FAILED | `{reason}`: the program could not be started. The host goes on without one |
+| 76 | ERROR | `{id, reason}`: in place of an answer that could not be given |
+
+HELLO: `{protocol, version, pid, programPid, cols, rows, exit, failed, title, folder, marks, modes,
+note, runId, nonce, watching}`.
+
+- `programPid`: null without a program. `exit`: the content of EXIT, null before it. `failed`: the
+  reason of FAILED, or null.
+- `title`: the last OSC 0 or 2 as `{osc, data}`; `folder`: the data of the last OSC 7; `marks`: the
+  OSC 133 and 633 since the last prompt began (a list of `{osc, data}`, with the OSC 133 D right
+  before that prompt; the last 64 of them, up to 1 MiB). `modes`: the content of MODES.
+- `watching`: whether OUTPUT is on already. It is for the first client that comes within 10 seconds
+  of the start: it gets everything since the start, as if it had been connected all the time, and
+  its HELLO says how things were then. A later one gets a HELLO with how things are now.
+
+## Order
+
+All frames come in the order in which things happened. An OSC or MODES comes right after the output
+that ends with its cause (with only the ESC of an ending `ESC \`), the output after it follows. An
+answer holds everything that the host had read from the program when it took the question, so what
+OUTPUT brings after a SCREEN answer continues exactly that screen: send WATCH before SCREEN.
+EXIT comes after the last output: when nobody has the terminal open any more, or nothing came for
+0.2 seconds (2 seconds at most).
+
+## Limits
+
+- A slow client never slows the program. When more than 4 MiB of OUTPUT wait for it, they are
+  dropped and RESYNC is sent. Answers and the other frames are never dropped. A client that lets
+  16 MiB of OSC, MODES and the like wait has stopped reading: its connection is closed.
+- Input that the program does not read waits; over 64 MiB it is lost, answers to queries over 1 MiB.
+- 10,000 lines of history.
+
+## Without a client
+
+The host goes on, and stays when its program has ended, until a client sends END. When output came,
+it writes `history/<session id>.snap` every 30 seconds; when that fails, it tries again later.
+SIGTERM and SIGINT write it once more, if no client is there, and end the host; SIGHUP does nothing.
+
+## Changes
+
+New frame types and fields need no new number, as long as the other side may ignore them. A change
+that needs more raises the number, and Mindal keeps speaking every number since 1: the host's HELLO
+and its file say which one it speaks.

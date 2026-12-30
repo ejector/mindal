@@ -52,6 +52,9 @@ process.on('SIGINT', () => {
 });
 process.stdout.on('resize', () => out(`size=${process.stdout.columns}x${process.stdout.rows}\n`));
 
+// On Windows Node tells of a new size only while a program reads keys one by one.
+if (process.platform === 'win32') setInterval(() => process.stdout._refreshSize(), 50);
+
 process.stdin.setEncoding('utf8');
 let rest = '';
 process.stdin.on('data', (data) => {

@@ -80,6 +80,10 @@ impl Outgoing {
         Some(frame)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
     pub fn is_stuck(&self) -> bool {
         self.events > MAX_EVENTS
     }

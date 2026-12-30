@@ -33,7 +33,15 @@ afterEach(async () => {
     }
   }
   await until('the processes are gone', () => !started.some(isAlive));
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  // Windows lets go of the folder of a process a little after its end.
+  await until('the folder is removed', () => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  });
 });
 
 async function start(request: HostRequest = {}, env: Record<string, string> = {}, dataDir = dir): Promise<HostFile> {
@@ -111,7 +119,8 @@ describe('a program in a host', () => {
   it('is told its modes, titles and marks in their place in the output', async () => {
     const { client } = await run();
     type(client, 'osc 0;a title; с пробелом');
-    expect(json(await client.next(FROM.OSC))).toEqual({ osc: 0, data: 'a title; с пробелом' });
+    // On Windows the console gives the program's path as the first title.
+    await client.next(FROM.OSC, (frame) => frame.payload.toString() === JSON.stringify({ osc: 0, data: 'a title; с пробелом' }));
     if (windows) return; // ConPTY tells the rest in its own order.
     const from = client.frames.length;
     type(client, `raw ${JSON.stringify('before\x1b]133;A\x07after\x1b[?2004hend')}`);
@@ -292,7 +301,7 @@ describe('a host whose client went', () => {
     // Too long to be kept.
     client.send(TO.NOTE, { text: 'x'.repeat(300_000) });
     type(client, 'osc 0;the title');
-    await client.next(FROM.OSC);
+    await client.next(FROM.OSC, (frame) => json(frame).data === 'the title');
     type(client, 'count');
     await client.printed(/tick 3\b/);
     client.close();
@@ -398,9 +407,12 @@ describe('the connection', () => {
       const script =
         `$pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '${name}', 'InOut'); $pipe.Connect(5000); ` +
         "$security = [IO.Pipes.PipesAclExtensions]::GetAccessControl($pipe); $security.GetSecurityDescriptorSddlForm('Access'); " +
-        '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value';
-      const [access, user] = execFileSync('pwsh', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim().split(/\r?\n/);
-      expect(access).toBe(`D:P(A;;FA;;;${user})`);
+        '$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ' +
+        // Written the same way: some users have a short name there.
+        '[Security.AccessControl.RawSecurityDescriptor]::new("D:P(A;;FA;;;$user)").GetSddlForm(\'Access\')';
+      const [access, expected] = execFileSync('pwsh', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim().split(/\r?\n/);
+      expect(access).toMatch(/^D:P\(A;;FA;;;[^)]+\)$/);
+      expect(access).toBe(expected);
       return;
     }
     expect(statSync(file.socket).mode & 0o777).toBe(0o600);

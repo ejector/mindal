@@ -300,7 +300,9 @@ impl Session {
         if state.client.as_ref().is_some_and(|client| client.outgoing.is_stuck()) {
             self.disconnect(state);
         }
-        self.to_send.notify_all();
+        if state.client.as_ref().is_some_and(|client| !client.outgoing.is_empty()) {
+            self.to_send.notify_all();
+        }
     }
 
     fn program_ended(&self, how: Exit) {

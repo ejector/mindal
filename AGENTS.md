@@ -292,7 +292,14 @@ scripts/                build-cli.mjs (esbuild), build-host.mjs (libghostty-vt b
 host/                   `mindal-host` (Rust; in progress, Mindal does not use it yet)
   build.rs              links the static libghostty-vt of vendor/ghostty-vt (git-ignored)
   .cargo/config.toml    linker and C runtime for Windows
-  src/                  main.rs (the program), screen.rs (a session's screen and history over
+  PROTOCOL.md           how Mindal starts a host and talks to it: the request, the host file, the
+                        frames, their order, the limits
+  src/                  main.rs (the program: start, signals), session.rs (the program, the screen
+                        and the client of one session), client.rs (the frames that wait for a
+                        client), protocol.rs (the frames), pty/ (the program in a pseudo terminal:
+                        unix.rs, windows.rs with ConPTY), socket/ (Unix socket, named pipe),
+                        files.rs (atomic writes, private folders), win.rs,
+                        screen.rs (a session's screen and history over
                         libghostty-vt: what the window, the history file and `session read` get),
                         parser.rs (splits output into text and sequences by xterm.js's rules),
                         window.rs (the window's modes, the replies to queries), colors.rs (the
@@ -323,13 +330,16 @@ tests/
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
   packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
-                        its own playwright.config.ts
+                        the Windows installer over an installed app while a host runs
+                        (`installer.spec.ts`, only in CI), its own playwright.config.ts
   fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E)
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts;
                         `claudeEnv()`: the same for Claude Code's hook and status line commands
                         (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
+  host-process.ts       `startHost()` / `startHostFrom()`: the real `mindal-host` as a process;
+                        `HostClient`: a client that speaks `host/PROTOCOL.md`
   screen-check.ts       `HostScreen` (the host's screen in a `screen-check` process), `XtermScreen`
                         (an xterm.js as the window has it) and `differences()` between two
 ```
@@ -404,6 +414,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   recording is made by `node host/check/record.mjs <name>` from files made up there, never from
   real folders or programs that show user names, machine names or conversations: the repository is
   public.
+- `mindal-host` outlives what starts it: a test that starts one notes its PID and its program's and
+  ends both, also when it fails (`tests/integration/host-process.test.ts`). `HostClient.printed()`
+  waits for output, `ask()` for an answer; never wait a fixed time. `MINDAL_TEST_HOST_SAVE_MS`
+  shortens the 30 seconds between two writes of the history without a client. A change of the
+  protocol goes into `host/PROTOCOL.md` in the same commit.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
