@@ -150,15 +150,7 @@ impl Pty {
         if ended(&self.process, Duration::ZERO) {
             return;
         }
-        // One may have ended since, and another have its number: the time tells. Held open from
-        // here on, it keeps the number.
-        let processes: Vec<OwnedHandle> = programs(self.pid)
-            .into_iter()
-            .filter_map(|(pid, time)| {
-                let process = open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).ok()?;
-                (created(&process) == Some(time)).then_some(process)
-            })
-            .collect();
+        let processes: Vec<OwnedHandle> = programs(self.pid).into_iter().filter_map(|(pid, time)| open_same(pid, time)).collect();
         let console = self.console.clone();
         let _ = thread("close", move || console.close());
         let end = Instant::now() + GRACE;
@@ -170,6 +162,13 @@ impl Pty {
             }
         }
     }
+}
+
+/// The process with this number that was made at this time, to end it. It may have ended since, and
+/// another have its number: then there is none. Held open, it keeps the number.
+fn open_same(pid: u32, time: u64) -> Option<OwnedHandle> {
+    let process = open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).ok()?;
+    (created(&process) == Some(time)).then_some(process)
 }
 
 fn ended(process: &OwnedHandle, wait: Duration) -> bool {
@@ -375,5 +374,22 @@ fn processes() -> Option<Vec<PROCESSENTRY32W>> {
             is_there = Process32NextW(raw(&snapshot), &mut entry);
         }
         Some(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_a_process_only_with_the_time_that_it_was_made_at() {
+        let mut child = Command::new("cmd.exe").arg("/d").stdin(std::process::Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        let pid = child.id();
+        let time = created(&open_process(pid, 0).unwrap()).unwrap();
+        assert!(open_same(pid, time).is_some());
+        // As if the one that was listed had ended, and this one had got its number.
+        assert!(open_same(pid, time - 1).is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }
