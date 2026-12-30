@@ -249,6 +249,11 @@ export class TextFile {
     return this.stopped;
   }
 
+  /** The file's size in bytes when the held text was last brought up to date. */
+  get fileSize(): number {
+    return this.size;
+  }
+
   /** Whether the held text begins at the file's start. */
   get holdsStart(): boolean {
     return this.part.from === 0 && this.rows.firstLine === 0 && (this.rows.length === 0 || this.rows.columnOf(0) === 0);

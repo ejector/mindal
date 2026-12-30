@@ -88,8 +88,11 @@ body { display: flex; flex-direction: column; min-height: 100%; margin: 0; font-
 .marked .number { box-shadow: inset 3px 0 var(--yellow); }
 .marked .number::before { color: var(--foreground); }
 .code { flex: 1 0 auto; padding-right: 2ch; white-space: pre; cursor: text; }
-footer { position: fixed; inset: auto 0 0; padding: 0.25em 2ch; border-top: 1px solid var(--border); background: var(--background); color: var(--muted); user-select: none; cursor: default; }
-footer[hidden] { display: none; }
+footer { position: fixed; inset: auto 0 0; display: flex; align-items: center; gap: 2ch; box-sizing: border-box; height: 2em; padding: 0 2ch; border-top: 1px solid var(--border); background: var(--background); color: var(--muted); font-size: 0.85em; line-height: normal; white-space: nowrap; user-select: none; cursor: default; }
+footer .says { overflow: hidden; text-overflow: ellipsis; }
+footer button { flex: none; padding: 0 1ch; border: 1px solid var(--border); border-radius: 3px; background: none; color: var(--foreground); font: inherit; }
+footer button:hover { background: color-mix(in srgb, var(--background), var(--foreground) 10%); }
+footer[hidden], footer button[hidden] { display: none; }
 ::selection { background: var(--selection); }
 ::highlight(column) { background: var(--foreground); color: var(--background); }
 ${highlights.join('\n')}

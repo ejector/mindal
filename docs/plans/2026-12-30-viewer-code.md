@@ -119,11 +119,11 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - [x] README (Showing pages, Links in the terminal, CLI table), `ARCHITECTURE.md`, `AGENTS.md`
 
 ### Task 4: Logs and large files (user-facing)
-- [ ] Logs open at their end and follow; paused and resumed; the bottom line; the part shown of a large file with true line numbers, its note and "Go to end" (also for files that are not logs)
-- [ ] Truncation, rotation, a file far over the limit, a line outside the held part
-- [ ] Measured on generated files (a 300 MB log, a 50 MB log with 500,000 lines, a 30 MB one-line JSON, a 1 MB source file): time to show, the frame's process memory, also while growing fast, main's longest stop; the limits lowered if needed, the numbers in Decisions
-- [ ] E2E in `viewer-text.spec.ts`: every log criterion, the large log, a log over a session that is not shown, a following and a paused log hidden and shown again, a log over the limit paused, grown and scrolled back to its end
-- [ ] README (which files are logs, following, limits), `skill.md`, `ARCHITECTURE.md`, `AGENTS.md`
+- [x] Logs open at their end and follow; paused and resumed; the bottom line; the part shown of a large file with true line numbers, its note and "Go to end" (also for files that are not logs)
+- [x] Truncation, rotation, a file far over the limit, a line outside the held part
+- [x] Measured on generated files (a 300 MB log, a 50 MB log with 500,000 lines, a 30 MB one-line JSON, a 1 MB source file): time to show, the frame's process memory, also while growing fast, main's longest stop; the limits lowered if needed, the numbers in Decisions
+- [x] E2E in `viewer-text.spec.ts`: every log criterion, the large log, a log over a session that is not shown, a following and a paused log hidden and shown again, a log over the limit paused, grown and scrolled back to its end
+- [x] README (which files are logs, following, limits), `skill.md`, `ARCHITECTURE.md`, `AGENTS.md`
 
 ### Task 5: Search and wrapping (user-facing)
 - [ ] `find-bar.ts` and its keys, also from the viewer's strip; marks; the count, also for a part and a growing file; a step pauses following; the first match by the place of the view (the last one at the end); a match brought into view sideways
@@ -170,6 +170,15 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - A click on the strip's name goes back to the line the page was opened at; without a line it does nothing. Why: a text page has no links to come back from.
 - Colours that arrive while a mouse button is down are drawn after it is released. Why: they replace the text, and setting the selection again ends the drag's selecting in Chromium.
 - A new terminal theme or font does not reach a page while its file is missing. Why: the look comes with the file's info; it is applied once the file is back.
+- The limits stay at 50 MB and 500,000 lines. Why: measured (Apple silicon Mac, the built app, from the start of `mindal view open`): a 300 MB log shows its last lines after 0.25 to 0.4 s and their numbers after 0.6 s, the part around line 1,500,000 after 0.9 s, a 50 MB log of 500,000 lines after 0.35 s, a 30 MB one-line JSON after 0.4 to 0.9 s, a 1 MB source file with its colours after 0.4 s. The frame's process takes 185 to 200 MB with 50 MB held (96 MB with an empty page); while the log grows by 3 MB/s and by 21 MB/s at most 252 MB, by 85 MB/s 279 MB. Main's longest stop was 14 ms.
+- The frame's memory is measured in an app that Playwright does not drive. Why: Playwright's inspector keeps the bodies of the page's requests in the frame's process (up to 550 MB were seen with it, 279 MB without).
+- A scroll position is taken as the user's when the page's height is the one it was last drawn at and the page itself did not set the position. Why: a new size, new rows or a new font move the position too, and must not pause or resume.
+- The bottom line shows only when it has something to say: always for a log; for other text while it is followed, when lines came, or when a part is shown. Why: "Paused" under source code that was read to its end says nothing.
+- The bottom line is one row, cut at its end when it does not fit (the whole text is its tooltip). Why: its height must not change while the text is read.
+- The part's note names the part and the file's size, not the part's own size. Why: the line numbers show what is held; a part may end at the limit of lines as well as of bytes.
+- Cmd+Down on macOS does what End does. Why: it is the End of keyboards without that key.
+- While a page goes to the end of a large file, its text stays until the last part is read. Why: a jump to the end of the held part first would show a place nobody asked for.
+- Not done: a paused page at the end part of a large file that is rewritten keeps its place by its distance from the part's start, not by its line number, which is not known yet. Why: a large log is appended or rotated, hardly ever rewritten.
 - Not done: search in rendered markdown, HTML and web pages. Why: Mindal runs no script in them; the README says so.
 - Not done: rendered markdown is not scrolled to a clicked line. Why: beyond the task.
 - Not done: terminal colour codes in logs are shown as characters. Why: beyond the task.

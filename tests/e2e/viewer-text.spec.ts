@@ -6,15 +6,22 @@
 // becomes markup; a selection over more than a screen and Select All copy the text without the
 // numbers; a page opened over a hidden session is at its line once it is shown, and hiding and
 // resizing keep the place; a file renamed over, deleted and written again; the last line in view
-// past a sideways scrollbar and past the note; a file that is empty when it is opened at a line. A
-// click on a path is `terminal-links.spec.ts`'s.
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// past a sideways scrollbar and past the note; a file that is empty when it is opened at a line.
+// Logs: opened at their end and followed, paused by a scroll up and resumed, cut, replaced, hidden and
+// shown; any other file followed from its end; a 300 MB log: its last part, the part around a line,
+// the first part of the same file under a name that is no log's, the frame's memory while it grows
+// (screenshots of a following, a paused and a large one). A click on a path is
+// `terminal-links.spec.ts`'s.
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, rmSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
   expectTerminalText,
+  isolatedEnv,
   launchApp,
   literal,
   mac,
@@ -22,6 +29,7 @@ import {
   mindalJson,
   readySelectedSession,
   removeTempDir,
+  repoRoot,
   screenshot,
   sessionRow,
   tempDir,
@@ -275,11 +283,11 @@ test('copies a selection over more than a screen and all the text, without the l
   expect(await copied(app)).toBe([...rows.slice(99, last - 1), ''].join('\n'));
   await screenshot(window, 'viewer-text-selection');
 
-  // Scrolled away from both ends, and with the file rewritten below it, the selection is the same.
+  // Scrolled away from both ends, and with text appended there, the selection is the same.
   await wheel(window, id, 0, 100_000);
   await expect.poll(async () => (await view(window, id)).lines.at(-1)).toBe(900);
   writeFileSync(join(dir, 'main.ts'), text + 'appended();\n');
-  await expect.poll(async () => (await view(window, id)).lines.length > 0 && (await textFrame(window, id)).evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY)).toBeGreaterThan(10);
+  await expect(line(window, id, 901)).toHaveText('appended();');
   expect(await copied(app)).toBe([...rows.slice(99, last - 1), ''].join('\n'));
 
   // Select All by the menu's role, and by the key off macOS (where the role has no key).
@@ -430,10 +438,10 @@ test('goes to its line once a file that was empty has its text, and never again'
   expect(await topLine(window, id)).toBe(top);
 });
 
-test('scrolls the last line to above the note, also when the note came while hidden or grows with a narrower pane', async () => {
+test('scrolls the last line to above the note, also when the note came while hidden or does not fit into a narrower pane', async () => {
   const { app, window, dataDir, id, dir } = await start({ 'main.ts': source(100).trimEnd() });
   const [first] = await mindalJson<Session[]>(dataDir, ['session', 'list']);
-  // A large font, so that the note takes two lines in a narrower window.
+  // A large font, so that the note does not fit into a narrower window.
   expect((await mindal(dataDir, ['settings', 'set', 'terminal.font-size', '28'])).code).toBe(0);
   const file = join(dir, 'main.ts');
   await viewOpen(dataDir, id, file);
@@ -457,7 +465,309 @@ test('scrolls the last line to above the note, also when the note came while hid
     const [, tall] = win!.getSize();
     win!.setSize(700, tall!);
   });
-  await expect.poll(height).toBeGreaterThan(before + 10);
+  await expect.poll(() => frame.evaluate(() => document.querySelector('.says')!.scrollWidth > document.querySelector('.says')!.clientWidth)).toBe(true);
+  expect(await height()).toBe(before);
   await expect.poll(() => atEnd(window, id)).toEqual({ last: 100, left: 0, covered: false });
   await screenshot(window, 'viewer-text-note-narrow');
+});
+
+/** The lines `from` to `to` of a log. */
+function logLines(from: number, to: number): string {
+  return Array.from({ length: to - from + 1 }, (_, i) => `12:00:00 INFO  request ${from + i} handled\n`).join('');
+}
+
+/** What the page's bottom line says, with its button's text in brackets; null while it is hidden. */
+async function bottom(window: Page, session: string): Promise<string | null> {
+  return (await textFrame(window, session)).evaluate(() => {
+    const line = document.querySelector('footer')!;
+    const button = line.querySelector('button')!;
+    return line.hidden ? null : line.querySelector('.says')!.textContent + (button.hidden ? '' : ` [${button.textContent}]`);
+  });
+}
+
+/** The last line wholly in view above the bottom line. */
+async function lastLine(window: Page, session: string): Promise<number | undefined> {
+  return (await textFrame(window, session)).evaluate(() => {
+    const end = document.querySelector('footer')!.getBoundingClientRect().top;
+    const rows = [...document.querySelectorAll('.row')].filter((row) => row.getBoundingClientRect().bottom <= end + 0.5);
+    return Number(rows.at(-1)?.querySelector<HTMLElement>('.number')!.dataset.number);
+  });
+}
+
+test('opens a log at its end and follows it; a scroll up pauses, End, the button and a scroll to the end resume', async () => {
+  const { window, dataDir, id, dir } = await start({ 'app.log': logLines(1, 500), 'notes.txt': logLines(1, 500) });
+  const file = join(dir, 'app.log');
+  await viewOpen(dataDir, id, file);
+  await expect.poll(() => lastLine(window, id)).toBe(500);
+  expect(await bottom(window, id)).toBe('Following');
+  appendFileSync(file, logLines(501, 800));
+  await expect.poll(() => lastLine(window, id)).toBe(800);
+  expect(await bottom(window, id)).toBe('Following');
+  await screenshot(window, 'viewer-text-log-following');
+
+  // Up: the text stays while lines come, and they are counted.
+  await wheel(window, id, 0, -400);
+  await expect.poll(() => bottom(window, id)).toBe('Paused [Resume]');
+  await expect.poll(() => lastLine(window, id)).toBeLessThan(790);
+  const top = await topLine(window, id);
+  appendFileSync(file, logLines(801, 812));
+  await expect.poll(() => bottom(window, id)).toBe('Paused · 12 new lines [Resume]');
+  expect(await topLine(window, id)).toBe(top);
+  await screenshot(window, 'viewer-text-log-paused');
+  // Opened again without a line: nothing changes.
+  await viewOpen(dataDir, id, file);
+  appendFileSync(file, logLines(813, 813));
+  await expect.poll(() => bottom(window, id)).toBe('Paused · 13 new lines [Resume]');
+  expect(await topLine(window, id)).toBe(top);
+
+  await window.keyboard.press('End');
+  await expect.poll(() => lastLine(window, id)).toBe(813);
+  expect(await bottom(window, id)).toBe('Following');
+  appendFileSync(file, logLines(814, 900));
+  await expect.poll(() => lastLine(window, id)).toBe(900);
+
+  await window.keyboard.press('PageUp');
+  await expect.poll(() => bottom(window, id)).toBe('Paused [Resume]');
+  const page = viewerFrame(window, id);
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await expect.poll(() => lastLine(window, id)).toBe(900);
+  expect(await bottom(window, id)).toBe('Following');
+  // The keys still scroll the text.
+  await window.keyboard.press('Home');
+  await expect.poll(() => topLine(window, id)).toBe(1);
+  expect(await bottom(window, id)).toBe('Paused [Resume]');
+  appendFileSync(file, logLines(901, 950));
+  await expect.poll(() => bottom(window, id)).toBe('Paused · 50 new lines [Resume]');
+  await expect.poll(async () => (await atEnd(window, id)).last).toBeGreaterThan(900);
+  await expect.poll(() => bottom(window, id)).toBe('Following');
+  await expect.poll(() => lastLine(window, id)).toBe(950);
+
+  // Cut and written on, and replaced by a rename as a rotation does it.
+  truncateSync(file);
+  await expect(page.locator('.row')).toHaveCount(0);
+  appendFileSync(file, `after the cut\n${logLines(2, 120)}`);
+  await expect.poll(() => lastLine(window, id)).toBe(120);
+  renameSync(file, `${file}.1`);
+  writeFileSync(file, `after the rotation\n${logLines(2, 3)}`);
+  await expect(line(window, id, 1)).toHaveText('after the rotation');
+  appendFileSync(file, logLines(4, 300));
+  await expect.poll(() => lastLine(window, id)).toBe(300);
+  expect(await bottom(window, id)).toBe('Following');
+
+  // At a line it starts paused.
+  await viewOpen(dataDir, id, file, '--line', '100');
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([100]);
+  expect(await bottom(window, id)).toBe('Paused [Resume]');
+
+  // Another text file opens at its top and is followed once it is scrolled to its end.
+  const notes = join(dir, 'notes.txt');
+  await viewOpen(dataDir, id, notes);
+  await expect(page.locator('footer')).toBeHidden();
+  expect(await topLine(window, id)).toBe(1);
+  appendFileSync(notes, logLines(501, 510));
+  await expect.poll(() => bottom(window, id)).toBe('10 new lines [Go to end]');
+  expect(await topLine(window, id)).toBe(1);
+  await wheel(window, id, 0, 100_000);
+  await expect.poll(() => bottom(window, id)).toBe('Following');
+  appendFileSync(notes, logLines(511, 600));
+  await expect.poll(() => lastLine(window, id)).toBe(600);
+});
+
+test('a log is at its end when its session is shown, first and again; a paused one keeps its place; a resize pauses nothing', async () => {
+  const { app, window, dataDir, id, dir } = await start({ 'app.log': logLines(1, 500) });
+  const file = join(dir, 'app.log');
+  const { name, workspace } = (await mindalJson<Session[]>(dataDir, ['session', 'list']))[0]!;
+  expect((await mindal(dataDir, ['session', 'new', '--name', 'other', '--workspace', workspace])).code).toBe(0);
+  const shown = async (): Promise<boolean | undefined> => (await viewerState(window, id))?.shown;
+  const hide = async (): Promise<void> => {
+    await sessionRow(window, 'other').click();
+    await expect.poll(shown).not.toBe(true);
+  };
+  const show = async (): Promise<void> => {
+    await sessionRow(window, name).click();
+    await expect.poll(shown).toBe(true);
+  };
+
+  await hide();
+  await viewOpen(dataDir, id, file);
+  await expect.poll(async () => (await viewerState(window, id))?.src).toBeTruthy();
+  appendFileSync(file, logLines(501, 520));
+  await show();
+  await expect.poll(() => lastLine(window, id)).toBe(520);
+  expect(await bottom(window, id)).toBe('Following');
+
+  await hide();
+  appendFileSync(file, logLines(521, 700));
+  await show();
+  await expect.poll(() => lastLine(window, id)).toBe(700);
+  expect(await bottom(window, id)).toBe('Following');
+  // With nothing new meanwhile, too.
+  await hide();
+  await show();
+  await expect.poll(() => lastLine(window, id)).toBe(700);
+  appendFileSync(file, logLines(701, 710));
+  await expect.poll(() => lastLine(window, id)).toBe(710);
+
+  const resize = (by: number): Promise<void> =>
+    app.evaluate(({ BrowserWindow }, change) => {
+      const [win] = BrowserWindow.getAllWindows();
+      const [width, height] = win!.getSize();
+      win!.setSize(width! + change, height! + change);
+    }, by);
+  const count = (await view(window, id)).lines.length;
+  await resize(-150);
+  await expect.poll(async () => (await view(window, id)).lines.length).toBeLessThan(count - 4);
+  await expect.poll(() => lastLine(window, id)).toBe(710);
+  await resize(150);
+  await expect.poll(async () => (await view(window, id)).lines.length).toBe(count);
+  await expect.poll(() => lastLine(window, id)).toBe(710);
+  expect(await bottom(window, id)).toBe('Following');
+
+  await wheel(window, id, 0, -2000);
+  await expect.poll(() => lastLine(window, id)).toBeLessThan(680);
+  const top = await topLine(window, id);
+  await hide();
+  appendFileSync(file, logLines(711, 800));
+  await show();
+  await expect.poll(() => bottom(window, id)).toBe('Paused · 90 new lines [Resume]');
+  expect(await topLine(window, id)).toBe(top);
+});
+
+/** The memory of an app's page processes in MB, by their ids (macOS: elsewhere they are not its children). */
+function pageProcesses(app: ChildProcess): Map<number, number> {
+  const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' }).split('\n');
+  const found = rows.map((row) => /^ *(\d+) +(\d+) +(\d+) .*--type=renderer/.exec(row)).filter((match) => match !== null);
+  return new Map(found.filter((match) => Number(match[2]) === app.pid).map((match) => [Number(match[1]), Number(match[3]) / 1024]));
+}
+
+/**
+ * A file open in another Mindal that Playwright does not drive, and the memory of its frame's
+ * process: Playwright's inspector keeps the answers a page got in that process, hundreds of MB more.
+ */
+async function openedWithoutPlaywright(file: string): Promise<{ memory(): number; close(): Promise<void> }> {
+  const dataDir = tempDir('mindal-e2e-');
+  extraDirs.push(dataDir);
+  const app = spawn(require('electron') as unknown as string, [repoRoot], { env: isolatedEnv(dataDir), stdio: 'ignore' });
+  const exited = once(app, 'exit');
+  const close = async (): Promise<void> => {
+    app.kill();
+    await exited;
+  };
+  try {
+    await expect.poll(async () => (await mindal(dataDir, ['session', 'list'])).code, { timeout: 20_000 }).toBe(0);
+    // The window's own page is there; the next one is the frame's.
+    await expect.poll(() => pageProcesses(app).size).toBe(1);
+    const [own] = pageProcesses(app).keys();
+    const [session] = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+    await viewOpen(dataDir, session!.id, file);
+    let frame: number | undefined;
+    await expect.poll(() => (frame = [...pageProcesses(app).keys()].find((pid) => pid !== own))).toBeDefined();
+    return { memory: () => pageProcesses(app).get(frame!)!, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+test('shows a part of a 300 MB file: a log’s last one within two seconds, the one around a line, another file’s first one; its memory stays bounded', async () => {
+  test.setTimeout(180_000);
+  const { window, dataDir, id, dir } = await start({});
+  const file = join(dir, 'large.log');
+  const MB = 1024 * 1024;
+  // 100 bytes a line, so the last 50 MB hold 524,288 lines: over the limit of lines too.
+  const block = (first: number, count: number): string =>
+    Array.from({ length: count }, (_, i) => `line ${first + i} `.padEnd(99, '.')).join('\n') + '\n';
+  let lines = 0;
+  const written = openSync(file, 'w');
+  for (let size = 0; size < 300 * MB; lines += 20_000) size += writeSync(written, block(lines + 1, 20_000));
+  closeSync(written);
+  const append = (count: number): void => {
+    appendFileSync(file, block(lines + 1, count));
+    lines += count;
+  };
+
+  /** The file's size as the page says it. */
+  const megabytes = (): number => Math.round((lines * 100) / MB);
+
+  const page = viewerFrame(window, id);
+
+  const asked = Date.now();
+  const opened = viewOpen(dataDir, id, file);
+  await expect(page.locator('.code', { hasText: `line ${lines} ` })).toBeVisible();
+  expect(Date.now() - asked).toBeLessThan(2000);
+  await opened;
+  await expect.poll(() => lastLine(window, id)).toBe(lines);
+  await expect(line(window, id, lines - 5)).toHaveText(new RegExp(`^line ${lines - 5} `));
+  expect(await bottom(window, id)).toBe(`Following · Last part of a ${megabytes()} MB file`);
+  await screenshot(window, 'viewer-text-large-log');
+
+  // Grown by 80 MB: the oldest lines leave the page, in the app without Playwright too.
+  const plain = mac ? await openedWithoutPlaywright(file) : null;
+  try {
+    for (let i = 0; i < 40; i++) {
+      append(20_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (plain) expect(plain.memory()).toBeLessThan(400);
+    }
+    await expect.poll(() => lastLine(window, id)).toBe(lines);
+    // The page there asks for changes twice a second too.
+    for (let i = 0; plain && i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(plain.memory()).toBeLessThan(400);
+    }
+    // It holds the 50 MB: the process measured is the page's.
+    if (plain) expect(plain.memory()).toBeGreaterThan(100);
+  } finally {
+    await plain?.close();
+  }
+  expect(await bottom(window, id)).toBe(`Following · Last part of a ${megabytes()} MB file`);
+
+  // Paused at the limit it reads no further; its end resumes from the file's end.
+  await wheel(window, id, 0, -3000);
+  await expect.poll(() => bottom(window, id)).toBe(`Paused · Last part of a ${megabytes()} MB file [Resume]`);
+  const top = await topLine(window, id);
+  const held = lines;
+  append(100_000);
+  await expect.poll(() => bottom(window, id)).toBe(`Paused · more new lines · Part of a ${megabytes()} MB file [Resume]`);
+  expect(await topLine(window, id)).toBe(top);
+  await wheel(window, id, 0, 100_000);
+  await expect.poll(() => lastLine(window, id)).toBe(lines);
+  expect(lines).toBe(held + 100_000);
+  expect(await bottom(window, id)).toBe(`Following · Last part of a ${megabytes()} MB file`);
+
+  // A line far outside that part: the part around it. Its end is not the file's.
+  await viewOpen(dataDir, id, file, '--line', '1500000');
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([1_500_000]);
+  await expect(line(window, id, 1_500_000)).toHaveText(/^line 1500000 /);
+  expect(await bottom(window, id)).toBe(`Paused · Part of a ${megabytes()} MB file [Go to end]`);
+  await screenshot(window, 'viewer-text-large-part');
+  await wheel(window, id, 0, 100_000_000);
+  await expect.poll(async () => (await textFrame(window, id)).evaluate(() => Math.round(document.documentElement.scrollHeight - document.documentElement.clientHeight - scrollY))).toBe(0);
+  const partEnd = (await lastLine(window, id))!;
+  expect(partEnd).toBeLessThan(1_800_000);
+  append(1000);
+  await expect.poll(async () => (await textFrame(window, id)).evaluate(async () => ((await (await fetch('?info')).json()) as { size: number }).size)).toBe(lines * 100);
+  expect(await lastLine(window, id)).toBe(partEnd);
+  expect(await bottom(window, id)).toBe(`Paused · Part of a ${megabytes()} MB file [Go to end]`);
+  await window.keyboard.press('End');
+  await expect.poll(() => lastLine(window, id)).toBe(lines);
+  expect(await bottom(window, id)).toBe(`Following · Last part of a ${megabytes()} MB file`);
+
+  // The same file as any other text: its first part, and its end by the button.
+  const text = join(dir, 'large.txt');
+  renameSync(file, text);
+  await viewOpen(dataDir, id, text);
+  await expect.poll(() => bottom(window, id)).toBe(`First part of a ${megabytes()} MB file [Go to end]`);
+  expect(await topLine(window, id)).toBe(1);
+  await screenshot(window, 'viewer-text-large-first');
+  await page.getByRole('button', { name: 'Go to end' }).click();
+  await expect.poll(() => lastLine(window, id)).toBe(lines);
+  appendFileSync(text, 'the last line\n');
+  await expect(page.locator('.code', { hasText: 'the last line' })).toBeVisible();
+  expect(await bottom(window, id)).toBe(`Following · Last part of a ${megabytes()} MB file`);
+
+  // Cut to a small file: all of it.
+  writeFileSync(text, 'all new\n');
+  await expect(line(window, id, 1)).toHaveText('all new');
+  expect(await bottom(window, id)).toBe('Following');
 });

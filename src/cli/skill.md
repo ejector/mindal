@@ -298,6 +298,11 @@ mindal view close "$MINDAL_SESSION_ID"
   not in the path: `src/main.ts:42` names no file. To show several places, or a diff with your
   words around it, write a markdown file; a ```` ```diff ```` block colours its added and removed
   lines.
+- A log opens at its end and follows the file while it grows, until the user scrolls up: open it
+  once, while the program writes it. A log is a file named `*.log`, `*.out`, `*.output`
+  or `*.err` (rotated ones too), `syslog`, `*_log` or `*-log`; name the output you want followed so.
+  With `--line` it opens there, paused. A file of any size opens; over 50 MB or 500,000 lines the
+  page holds a part: a log's last one, another file's first one, or the one around `--line`.
 - It covers only that session's terminal (only its pane in a split); the session bar under it
   stays. The terminal underneath keeps running and keeps its size. A session has one viewer:
   another `view open` replaces it, and the same target again reloads it (a text file goes to the

@@ -46,6 +46,10 @@ export interface RowViewOptions {
   runs(line: number, column: number, text: string): HighlightRun[];
   /** The height that the page's bottom line covers now: the last rows scroll up to above it. */
   covered(): number;
+  /** Whether the view stays at the text's end, whatever its size and its text become. */
+  staysAtEnd(): boolean;
+  /** The user scrolled up or down, to the text's end or to another place. */
+  userScrolled(toEnd: boolean): void;
 }
 
 function before(a: TextPlace, b: TextPlace): boolean {
@@ -79,6 +83,13 @@ export class RowView {
   private width = 0;
 
   private at: ViewPlace = { place: { line: 0, column: 0 }, offset: 0, left: 0 };
+  /**
+   * The scroll position the page itself left or the user was last seen at, and the page's height
+   * then: another position at the same height is the user's scrolling.
+   */
+  private known = { scroll: 0, height: 0 };
+  /** Whether the text is being changed: what is drawn meanwhile would be of two texts. */
+  private updating = false;
   private mark: Mark | null = null;
   /** Whether a mouse button is down: a drag may be selecting. */
   private pressed = false;
@@ -138,16 +149,17 @@ export class RowView {
 
   /**
    * Shows another text in place of the held one. The view stays at its line, the selection too when
-   * its text is still the same. `shift` is what a line's index grew by for the same number.
+   * its text is still the same. `shift` is what a line's index grew by for the same number; the
+   * mark is the caller's to place (`setMark`).
    */
   replace(rows: TextRows, shift: number): void {
+    this.noticeBeforeUpdate();
     const from = this.whereNow(0);
     const selected = this.selected();
     const text = selected && this.textOf(selected);
     const moved = (place: TextPlace): TextPlace => ({ line: Math.max(0, place.line + shift), column: place.column });
     if (shift !== 0) this.dropRows(() => true);
     this.rows = rows;
-    if (this.mark) this.mark = { ...this.mark, line: this.mark.line + shift };
     if (this.goal) this.goal = { ...this.goal, line: this.goal.line + shift };
     if (from.left === 0) this.forgetWidth();
     const kept = selected && { anchor: moved(selected.anchor), focus: moved(selected.focus) };
@@ -158,12 +170,18 @@ export class RowView {
 
   /** Text was appended, and `dropped` rows left the top. */
   grown(dropped: number): void {
+    this.noticeBeforeUpdate();
     this.goBack(this.whereNow(dropped));
   }
 
   /** Draws the rows again where their numbers or colours changed, above the page's bottom line as it is now. */
   refresh(): void {
-    this.redraw(true);
+    if (!this.updating) this.redraw(true);
+  }
+
+  /** Marks another place, or none, from the next drawing on. */
+  setMark(mark: Mark | null): void {
+    this.mark = mark;
   }
 
   /** Scrolls to a place, at once or once the page has a size, and marks it. */
@@ -190,13 +208,36 @@ export class RowView {
     return { place: this.startOfRow(now), offset: top - this.geometry.rowTop(row), left: this.page.scrollLeft };
   }
 
-  /** Measures the page anew and has the view at a place, with the rows drawn. */
+  private get isAtEnd(): boolean {
+    return this.geometry.scrollAt(this.geometry.maxTop) - this.page.scrollTop < 1;
+  }
+
+  /**
+   * Tells when the user scrolled up or down since the last look. The page's own positions are known,
+   * and one that came with another height is the browser's: a `resize` event follows.
+   */
+  private noticeScroll(): void {
+    if (!this.hasSize || this.goal || this.page.clientHeight !== this.known.height) return;
+    const scroll = this.page.scrollTop;
+    if (Math.abs(scroll - this.known.scroll) < 1) return;
+    this.known.scroll = scroll;
+    this.options.userScrolled(this.isAtEnd);
+  }
+
+  /** A scroll whose event is still to come counts before the text changes under it. */
+  private noticeBeforeUpdate(): void {
+    this.updating = true;
+    this.noticeScroll();
+    this.updating = false;
+  }
+
+  /** Measures the page anew and has the view at a place, or at the end it stays at, with the rows drawn. */
   private goBack(at: ViewPlace, selected?: Selected | null): void {
     this.at = at;
     if (!this.hasSize) return;
     const last = Math.max(0, this.rows.length - 1);
     const row = Math.min(last, this.rows.rowOf(at.place.line, at.place.column).row);
-    this.drawAt(() => this.geometry.rowTop(row) + at.offset, selected);
+    this.drawAt(() => (this.options.staysAtEnd() ? this.geometry.maxTop : this.geometry.rowTop(row) + at.offset), selected);
     if (this.page.scrollLeft !== at.left) this.page.scrollLeft = at.left;
     this.at = this.whereNow(0);
   }
@@ -224,16 +265,20 @@ export class RowView {
       this.measure();
       this.scrollTo(top());
       this.draw(true, selected);
-      if (this.isMeasured) return;
+      if (this.isMeasured) break;
     }
+    this.known = { scroll: this.page.scrollTop, height: this.page.clientHeight };
   }
 
   /** Draws where the view is; when its height changed, the page's end stays its end, any other row its place. */
   private redraw(all: boolean, selected?: Selected): void {
+    this.noticeScroll();
     this.draw(all, selected);
-    if (!this.hasSize || this.isMeasured) return;
+    const stays = this.options.staysAtEnd();
+    if (!this.hasSize || (this.isMeasured && (!stays || this.isAtEnd))) return;
     const { maxTop } = this.geometry;
-    if (maxTop > 0 && !this.goal && this.geometry.topAt(this.page.scrollTop) >= maxTop) this.drawAt(() => this.geometry.maxTop);
+    if (stays) this.drawAt(() => this.geometry.maxTop);
+    else if (maxTop > 0 && !this.goal && this.geometry.topAt(this.page.scrollTop) >= maxTop) this.drawAt(() => this.geometry.maxTop);
     else this.goBack(this.whereNow(0));
   }
 

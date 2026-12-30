@@ -322,7 +322,8 @@ src/
                         (`TextRows`: the held UTF-8 bytes and the index of their rows, wrapping,
                         copying), text-file.ts (`TextFile`: which part of a file is held, following
                         it), text-search.ts (`TextSearch`), text-highlight.ts (highlight.js's markup
-                        as runs, `PacedWork`), row-geometry.ts (rows by scroll position),
+                        as runs, `PacedWork`), bottom-line.ts (what the page's bottom line says),
+                        row-geometry.ts (rows by scroll position),
                         row-view.ts (`RowView`: the rows in view, the marked place, selection,
                         copying); all but text-page.ts and row-view.ts without DOM
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
@@ -656,6 +657,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   clipboard in main: `clipboard.readText()` answers a promise, so await it, and put the person's own
   text back in a `finally`. macOS's scrollbars take no room: a check of those that do styles
   `::-webkit-scrollbar` through `document.adoptedStyleSheets` in an init script of the context.
+  `bottom(window, session)` reads the bottom line with its button, `lastLine(window, session)` the
+  last line above it. The 300 MB log is generated once, in the test's temp folder, and renamed for
+  the case of a file that is no log. The frame's memory is measured (macOS only, with `ps`) in a
+  second Mindal started without Playwright, whose inspector keeps the bodies of a page's requests in
+  the frame's process (hundreds of MB more).
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into

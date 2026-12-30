@@ -1,11 +1,13 @@
 // The script of the viewer's text page: it runs in the viewer's sandboxed frame, in an origin and a
 // process of its own, and reads the opened file from the page's own URL. It asks every 500 ms
-// whether the file or the terminal's look changed.
+// whether the file or the terminal's look changed. A log opens at its end and follows it; the line
+// at the page's bottom says so.
+import { bottomLine } from './bottom-line';
 import type { TextLook, TextPageStart } from './page-data';
 import { RowView } from './row-view';
 import { TextFile, type FileInfo, type TextRequests } from './text-file';
 import { highlight, MAX_HIGHLIGHT_BYTES, PacedWork, type HighlightedText } from './text-highlight';
-import { languageOf } from './text-names';
+import { isLogName, languageOf } from './text-names';
 
 /** How often the page asks whether the file changed. */
 const POLL_MS = 500;
@@ -65,47 +67,84 @@ const view = new RowView(document.body, {
     const at = line - highlighted.firstLine;
     return highlighted.text.has(at, column, text) ? highlighted.text.runs(at, column, column + text.length) : [];
   },
-  covered: () => note.offsetHeight,
+  covered: () => footer.offsetHeight,
+  // Until its real end is read, a part's end is not the file's.
+  staysAtEnd: () => file.following && file.holdsEnd,
+  userScrolled: (toEnd) => {
+    if (toEnd) void file.reachedEnd();
+    else file.pause();
+  },
 });
 
-const note = document.createElement('footer');
-note.hidden = true;
-document.body.append(note);
+const footer = document.createElement('footer');
+footer.hidden = true;
+const says = document.createElement('span');
+says.className = 'says';
+const toEnd = document.createElement('button');
+toEnd.type = 'button';
+toEnd.addEventListener('click', () => {
+  // The keys go on scrolling the text.
+  toEnd.blur();
+  void file.goToEnd();
+});
+footer.append(says, toEnd);
+document.body.append(footer);
+
+const log = isLogName(start.name);
+
+/** Says at the page's bottom what the file does; the view measures the line with every change it draws. */
+function showBottomLine(): void {
+  const { missing, following, holdsStart, holdsEnd, pausedAtLimit, newLines, fileSize, rows } = file;
+  const line = bottomLine({ log, empty: rows.length === 0, missing, following, holdsStart, holdsEnd, pausedAtLimit, newLines, fileSize });
+  footer.hidden = line === null;
+  if (!line) return;
+  if (says.textContent !== line.text) says.textContent = says.title = line.text;
+  toEnd.hidden = line.button === null;
+  toEnd.textContent = line.button;
+}
 
 /** Whether the page has gone to the line it was opened at. */
 let arrived = start.line === null;
-/** The number of the rows' line 0, from 1. */
+/** The number and the column of the marked place; null when nothing is marked. */
+let marked: { number: number; column: number | null } | null = null;
+/** The number of the rows' line 0, from 1: the last one known. */
 let firstNumber = 1;
 
 const file: TextFile = new TextFile({
   requests,
-  // A log opens as any other text for now: following it is the feature's next task.
-  log: false,
+  log,
   line: start.line,
   changed: (change) => {
-    // The view measures it with every change it draws.
-    note.hidden = !file.missing;
-    if (file.missing) note.textContent = file.rows.length === 0 ? 'File not found' : 'File not found: this is the text last read';
+    showBottomLine();
+    const first = file.numberOf(0) ?? firstNumber;
+    placeMark();
     if (change.kind === 'replaced') {
-      const first = file.numberOf(0) ?? firstNumber;
       view.replace(file.rows, firstNumber - first);
-      firstNumber = first;
       // Highlighted files are small and held from their start.
       colours.request();
     } else if (change.kind === 'grown') {
       view.grown(change.dropped);
       colours.request();
     } else view.refresh();
+    firstNumber = first;
     // Text that came into an empty file is appended; `state` follows once all of it is in.
     if (!arrived && change.kind !== 'grown' && file.rows.length > 0) goToStart();
   },
 });
 
+/** Has the mark at its line, wherever that is in the held part now; none while the numbers are not known. */
+function placeMark(): void {
+  const found = marked && file.findLine(marked.number);
+  view.setMark(found?.exact ? { line: found.line, column: marked!.column } : null);
+}
+
 function goToStart(): void {
   arrived = true;
   const found = file.findLine(start.line!);
   // Past the end: the last line, with nothing marked.
-  if (found) view.goTo({ line: found.line, column: found.exact && start.column !== null ? start.column - 1 : null }, found.exact);
+  if (!found) return;
+  if (found.exact) marked = { number: start.line!, column: start.column === null ? null : start.column - 1 };
+  view.goTo({ line: found.line, column: marked?.column ?? null }, found.exact);
 }
 
 const colours = new PacedWork(() => {
@@ -115,6 +154,14 @@ const colours = new PacedWork(() => {
   if (!text && !highlighted) return;
   highlighted = text && { text, firstLine: rows.firstLine };
   view.refresh();
+});
+
+document.addEventListener('keydown', (event) => {
+  const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
+  // Cmd+Down is a Mac's other End; Shift selects.
+  if (altKey || shiftKey || !(key === 'End' ? !metaKey : key === 'ArrowDown' && metaKey && !ctrlKey)) return;
+  event.preventDefault();
+  void file.goToEnd();
 });
 
 // The page is at its own place at every load.

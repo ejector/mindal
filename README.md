@@ -272,6 +272,16 @@ file's path in the terminal opens it here too (see
   click on `main.ts:42:7` is scrolled to the middle and marked, its column too; the same file
   opened again goes to the new line, or stays where it is without one. Long lines scroll sideways.
   Text is read as UTF-8, or as UTF-16 with a byte order mark.
+- A log opens at its end and follows the file: new lines show within about a second. A log is told
+  by its name: `.log`, `.out`, `.output` or `.err`, also with a rotation's ending (`app.log.1`,
+  `app.log.2026-12-29`), and `syslog`, `*_log`, `*-log`. Scrolling up pauses: the text stays still,
+  and the line at the bottom counts the new lines. Resume, the End key or scrolling to the end
+  follows again. A log opened at a line starts paused. Any other text opens at its top and is
+  followed once you scroll to its end.
+- A file of any size opens. Up to 50 MB and 500,000 lines it is shown whole. Of a larger one you see
+  a part of that size, with its true line numbers and a note at the bottom: a log's last part,
+  another file's first part, or the part around the given line. Go to end (or the End key) goes to
+  the file's real end and follows it from there.
 - The viewer covers the session's terminal; the session bar under it stays. The terminal keeps
   running and keeps its size underneath. In a split it covers only that session's pane: the
   other panes stay usable. A viewer opened on a session you are not looking at shows when you
