@@ -43,7 +43,8 @@ There is one client: a new one with the token takes the place of the old one, wh
 closed. A client may write its last frames and go at once, without waiting for anything: the host
 does all that has arrived, up to the last whole frame, also when it cannot write to that client any
 more, when it closes the connection because the client stopped reading, and when a new client comes.
-The new one gets its HELLO after that. Nothing is read after a frame that makes no sense.
+The new one gets its HELLO after that. Nothing is read after a frame that makes no sense. New is the
+one that connected later: a connection without a HELLO is closed when a client comes after it.
 
 ### To the host
 

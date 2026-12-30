@@ -2168,10 +2168,11 @@ its own files there too.
   the starter's files, blocks SIGTERM/SIGINT/SIGHUP and waits for them); `session.rs` holds the one
   `State` (screen, program, client, note) under a lock that every thread takes only for short work,
   and no panic in it ends the process; `client.rs` the frames that wait for a client (4 MiB of
-  OUTPUT, then RESYNC). Clients are served one after the other: one that goes, stops reading or is
-  replaced is let go (`Stream::finish`: nothing more is written, and what has arrived is still read),
-  so a last NOTE or END is never lost. `protocol.rs` holds the frames; `files.rs` atomic writes and
-  private folders. `pty/` runs the program: `unix.rs` over `openpty` with node-pty's terminal settings, `windows.rs`
+  OUTPUT, then RESYNC). Clients are served one after the other, as they connected: one that goes,
+  stops reading or is replaced is let go (`Stream::finish`: nothing more is written, and what has
+  arrived is still read), so a last NOTE or END is never lost. `protocol.rs` holds the frames;
+  `files.rs` atomic writes and private folders.
+  `pty/` runs the program: `unix.rs` over `openpty` with node-pty's terminal settings, `windows.rs`
   over ConPTY with node-pty's flags and quoting (Ctrl+C turned back on before the start; at a
   hangup the processes of the console, asked for by a second `mindal-host --console-processes`,
   get 2 seconds). `socket/` listens: a Unix socket or a named pipe that only the user can open.

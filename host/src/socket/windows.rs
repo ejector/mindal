@@ -196,6 +196,12 @@ impl Stream {
         end_as_0(read).map(Option::unwrap_or_default)
     }
 
+    /// The client closed its end, and everything was read.
+    pub fn is_gone(&self) -> bool {
+        // SAFETY: the call only looks whether the pipe can still be read.
+        unsafe { PeekNamedPipe(raw(&self.pipe), null_mut(), 0, null_mut(), null_mut(), null_mut()) == 0 }
+    }
+
     /// Nothing is written any more, and only what the client has sent until now is read.
     pub fn finish(&self) {
         // SAFETY: the handle is open.

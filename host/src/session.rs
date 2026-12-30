@@ -15,7 +15,7 @@ use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const HISTORY_LINES: usize = 10_000;
@@ -49,11 +49,11 @@ struct State {
     /// The terminal is being closed: the host must not end before that is done.
     hanging_up: bool,
     client: Option<Client>,
-    /// How many clients came, and how many of them left. They are served one after the other.
+    /// How many clients there were.
     clients: u64,
-    left: u64,
-    /// The connection of the last one that came, which may still wait for its turn.
-    newest: Weak<Stream>,
+    /// The open connections in the order in which they came. A client is served when the ones
+    /// before it are gone.
+    connections: Vec<Arc<Stream>>,
     note: Option<Box<RawValue>>,
     /// Output came since the history was last saved, by Mindal or here.
     unsaved: bool,
@@ -129,8 +129,8 @@ pub struct Session {
     to_save: Condvar,
     /// The history was written, or could not be.
     saved: Condvar,
-    /// A client left.
-    client_left: Condvar,
+    /// A connection ended.
+    left: Condvar,
     /// The output that was read is in the screen.
     processed: Condvar,
     /// The terminal was closed.
@@ -168,8 +168,7 @@ impl Session {
             hanging_up: false,
             client: None,
             clients: 0,
-            left: 0,
-            newest: Weak::new(),
+            connections: Vec::new(),
             note: request.note,
             unsaved: false,
             saving: false,
@@ -181,7 +180,7 @@ impl Session {
             to_send: Condvar::new(),
             to_save: Condvar::new(),
             saved: Condvar::new(),
-            client_left: Condvar::new(),
+            left: Condvar::new(),
             processed: Condvar::new(),
             hung_up: Condvar::new(),
             processing: AtomicBool::new(false),
@@ -368,8 +367,10 @@ impl Session {
     fn accept(self: Arc<Self>) {
         loop {
             let started = self.listener.accept().and_then(|stream| {
-                let session = self.clone();
-                thread("client", move || session.serve(Arc::new(stream)))
+                let stream = Arc::new(stream);
+                self.lock().connections.push(stream.clone());
+                let (session, served) = (self.clone(), stream.clone());
+                thread("client", move || session.serve(&served)).inspect_err(|_| self.leave(&stream))
             });
             if started.is_err() {
                 // No descriptors or threads are left: that may pass.
@@ -379,8 +380,8 @@ impl Session {
     }
 
     /// Reads what a client sends, until it goes.
-    fn serve(self: Arc<Self>, stream: Arc<Stream>) {
-        let mut from = Incoming::new(&stream, Instant::now() + self.hello_time);
+    fn serve(self: &Arc<Self>, stream: &Arc<Stream>) {
+        let mut from = Incoming::new(stream, Instant::now() + self.hello_time);
         let hello = protocol::read_frame(&mut from, protocol::MAX_HELLO);
         from.deadline = None;
         let known = hello.is_ok_and(|(kind, payload)| {
@@ -389,29 +390,26 @@ impl Session {
         });
         if known {
             guarded(|| {
-                self.connect(&stream);
+                self.connect(stream);
                 while let Ok((kind, payload)) = protocol::read_frame(&mut from, protocol::MAX_PAYLOAD) {
                     if !self.handle(kind, &payload) {
                         break;
                     }
                 }
             });
-            self.disconnect();
         }
-        stream.close();
+        self.leave(stream);
     }
 
-    /// Makes this the client. An earlier one is let go, and what it sent is done before that: it
-    /// may have written its last frames and gone just now.
+    /// Makes this the client. The connections before it are let go, and what came over them is
+    /// done before that: a client may have written its last frames and gone just now.
     fn connect(self: &Arc<Self>, stream: &Arc<Stream>) {
         let mut state = self.lock();
         state.clients += 1;
-        let number = state.clients;
-        if let Some(earlier) = std::mem::replace(&mut state.newest, Arc::downgrade(stream)).upgrade() {
-            earlier.finish();
-        }
-        while state.left + 1 < number {
-            state = self.client_left.wait(state).unwrap_or_else(PoisonError::into_inner);
+        let is_this = |other: &Arc<Stream>| Arc::ptr_eq(other, stream);
+        state.connections.iter().take_while(|other| !is_this(other)).for_each(|earlier| earlier.finish());
+        while !state.connections.first().is_none_or(is_this) {
+            state = self.left.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
         let mut client = state.client.take().unwrap_or_else(|| {
             let mut client = Client::new(None);
@@ -429,15 +427,18 @@ impl Session {
         state.client = Some(client);
     }
 
-    /// The client left, or is not listened to any more.
-    fn disconnect(&self) {
+    /// Ends a connection, which is not read any more.
+    fn leave(&self, stream: &Arc<Stream>) {
+        stream.close();
         let mut state = self.lock();
-        if let Some(client) = state.client.take() {
-            state.unsaved |= client.got_history;
+        if let Some(client) = state.client_of(stream) {
+            let got_history = client.got_history;
+            state.client = None;
+            state.unsaved |= got_history;
         }
-        state.left += 1;
+        state.connections.retain(|other| !Arc::ptr_eq(other, stream));
         drop(state);
-        self.client_left.notify_all();
+        self.left.notify_all();
         self.to_send.notify_all();
         self.to_save.notify_all();
     }
@@ -624,6 +625,10 @@ impl Session {
     pub fn end(&self, save: bool) -> ! {
         let mut state = self.lock();
         if save {
+            // A client that went just now may not have been noticed yet.
+            while state.client.as_ref().and_then(|client| client.stream.as_ref()).is_some_and(|stream| stream.is_gone()) {
+                state = self.left.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
             state = self.when_saved(state);
             if state.unsaved && !state.is_connected() {
                 if let Some(history) = self.history(&mut state) {

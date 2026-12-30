@@ -376,13 +376,7 @@ describe('a host whose client went', () => {
     type(client, 'say what was said');
     await client.printed(/said\r\n.*said/s);
     client.close();
-    // The host may not have noticed that the client went.
-    const second = await connect(file);
-    second.client.close();
-    await until('the host is alone', () => {
-      if (isAlive(file.pid)) process.kill(file.pid, 'SIGTERM');
-      return !isAlive(file.pid);
-    });
+    process.kill(file.pid, 'SIGTERM');
     await expectGone(file, hello.programPid);
     expect(readFileSync(join(dir, 'history', `${SESSION}.snap`), 'utf8')).toContain('what was said');
   });
@@ -412,19 +406,10 @@ describe('a client that goes', () => {
       }
       await client.send(TO.NOTE, { round });
       if (how !== 'only when the next one comes') client.close();
-      const next = await connect(file);
-      next.client.close();
-      if (how === 'without waiting for anything') {
-        // The host may not have known it yet when the next one came.
-        await until(`note ${round} is there`, async () => {
-          const later = await connect(file);
-          later.client.close();
-          return later.hello.note?.round === round;
-        });
-      } else {
-        expect(next.hello.note).toEqual({ round });
-      }
+      const { client: next, hello } = await connect(file);
+      expect(hello.note).toEqual({ round });
       await client.whenClosed();
+      next.close();
     }
   });
 
@@ -577,8 +562,12 @@ describe('the connection', () => {
 
   it('goes to a new client, which replaces the old one', async () => {
     const { file, client } = await run();
+    const silent = await HostClient.open(file);
+    clients.push(silent);
     const second = await connect(file);
     await client.whenClosed();
+    // It came before the new one and may not take its place later.
+    await silent.whenClosed();
     second.client.send(TO.WATCH, { on: true });
     type(second.client, 'say second');
     await second.client.printed(/second/);

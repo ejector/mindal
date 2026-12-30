@@ -95,6 +95,14 @@ impl Stream {
         (&self.socket).read(buffer)
     }
 
+    /// The client closed its end.
+    pub fn is_gone(&self) -> bool {
+        // Without POLLIN macOS tells nothing.
+        let mut socket = libc::pollfd { fd: self.socket.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: the structure lives during the call, which does not wait.
+        unsafe { libc::poll(&mut socket, 1, 0) > 0 && socket.revents & libc::POLLHUP != 0 }
+    }
+
     /// Nothing is written any more, and only what the client has sent until now is read.
     pub fn finish(&self) {
         let _ = self.finish.shutdown(Shutdown::Both);
