@@ -607,6 +607,86 @@ describe('the saved state', () => {
   });
 });
 
+describe('a session that was closed and reopened while its process is being ended', () => {
+  /** A machine whose Claude session was closed, and whose process takes its time to end. */
+  const closed = async () => {
+    const machine = new Machine();
+    const claudeConfigDir = join(machine.root, 'claude');
+    mkdirSync(join(claudeConfigDir, 'projects', '-w'), { recursive: true });
+    writeFileSync(join(claudeConfigDir, 'projects', '-w', `${CLAUDE_ID}.jsonl`), '{}\n');
+    const options = { claudeConfigDir, host: { killGraceMs: 1_000, promptSettleMs: 5, platform: 'linux' as const } };
+    await machine.start(options);
+    const { id, program } = machine.first();
+    await program.output('output\r\n');
+    await machine.core.saveSnapshots();
+    await program.run('claude "a task"', '/w');
+    await machine.call('session.setBar', { session: id, items: [], claudeSession: CLAUDE_ID });
+    program.ignoresSignals = true;
+    return { machine, options, id, program };
+  };
+  /** The session is there with a new shell, into which this line is typed. */
+  const expectBack = async (machine: Machine, id: SessionId, old: FakeProcess, line: string): Promise<void> => {
+    expect(machine.core.model.listSessions().map((s) => [s.id, s.state])).toEqual([[id, 'running']]);
+    await machine.core.host.get(id)!.whenSpawned();
+    expect(old.ended).toBe(true);
+    await machine.backend.processOf(id)!.prompt();
+    expect(await machine.typed(id)).toBe(line);
+    expect(await machine.read(id)).toMatch(/^output\n/);
+  };
+
+  it('comes back when Mindal is killed then', async () => {
+    const { machine, options, id, program } = await closed();
+    await machine.call('session.close', { session: id });
+    await machine.call('session.reopen', { session: id });
+    await vi.waitFor(() => expect(machine.saved().sessions.map((s) => s.id)).toEqual([id]));
+    await turn();
+    expect(program.note).toMatchObject({ closing: true });
+    machine.kill();
+    await machine.start(options);
+    await expectBack(machine, id, program, `claude --resume ${CLAUDE_ID}\r`);
+  });
+
+  it.each(['before', 'after'])('comes back also when it was closed while its process was looked for, which was found %s the reopen', async (when) => {
+    const { machine, options, id, program } = await closed();
+    await turn();
+    machine.kill();
+    let answer!: () => void;
+    machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+    await machine.start(options);
+    await machine.call('session.close', { session: id });
+    if (when === 'before') {
+      answer();
+      await vi.waitFor(() => expect(program.note).toEqual({ closing: true, closed: true }));
+    }
+    await machine.call('session.reopen', { session: id });
+    answer();
+    await vi.waitFor(() => expect(program.note).toMatchObject({ closing: true }));
+    await vi.waitFor(() => expect(machine.saved().sessions.map((s) => s.id)).toEqual([id]));
+    await turn();
+    expect(program.note).not.toHaveProperty('closed');
+    machine.kill();
+    machine.backend.slow.clear();
+    await machine.start(options);
+    // Its Claude line was only in the note, which nobody had read when it was closed.
+    await expectBack(machine, id, program, '');
+  });
+
+  it('stays closed when it is closed again', async () => {
+    const { machine, options, id, program } = await closed();
+    const other = await machine.open();
+    await machine.call('session.close', { session: id });
+    await machine.call('session.reopen', { session: id });
+    await machine.call('session.close', { session: id });
+    await vi.waitFor(() => expect(machine.saved().sessions.map((s) => s.id)).toEqual([other.id]));
+    // For a next Mindal whose state still has the session.
+    expect(program.note).toEqual({ closing: true, closed: true });
+    machine.kill();
+    await machine.start(options);
+    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([other.id]);
+    await vi.waitFor(() => expect(program.ended).toBe(true), 5_000);
+  });
+});
+
 describe('a process whose session the saved state does not know', () => {
   it('comes back as a session in the first workspace', async () => {
     const machine = new Machine();
@@ -643,6 +723,56 @@ describe('a process whose session the saved state does not know', () => {
     expect(sessions.map((s) => [s.name, s.state, s.exitCode])).toEqual([['shell', 'running', null], ['shell-2', 'running', null], ['over', 'exited', 2]]);
     expect(machine.get(id).cwd).toBe('/w');
     expect(machine.backend.started).toHaveLength(3);
+  });
+
+  it('is part of the quit question while it is looked for, and ended by Stop only then', async () => {
+    for (const how of ['stop', 'leave', 'not asked'] as const) {
+      const machine = new Machine();
+      await machine.start();
+      const { id, program } = machine.first();
+      await program.run('claude', '/w');
+      program.foreground = 'claude';
+      await turn();
+      machine.kill();
+      rmSync(machine.statePath);
+      let answer!: () => void;
+      machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+      const core = await machine.start();
+      const [{ id: idle }] = core.model.listSessions() as [Session];
+      expect([idle === id, core.host.isLookedFor(id)]).toEqual([false, true]);
+      if (how !== 'not asked') expect([...(await core.programsToLose(20))]).toEqual([[id, null]]);
+      const quit = machine.quit(how === 'leave' ? 'leave' : 'stop');
+      await turn();
+      answer();
+      await quit;
+      expect([how, program.isRunning, program.signals.length > 0]).toEqual([how, how !== 'stop', how === 'stop']);
+      if (how === 'stop') continue;
+      // It is there again at the next start.
+      machine.backend.slow.clear();
+      await machine.start();
+      expect(machine.get(id)).toMatchObject({ state: 'running' });
+    }
+  }, 20_000);
+
+  it('is waited for by the quit question, which then knows its name and its program', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id, program } = machine.first();
+    program.foreground = 'claude';
+    const over = await machine.open({ name: 'over' });
+    await over.program.exit(0);
+    await turn();
+    machine.kill();
+    rmSync(machine.statePath);
+    const answers: Array<() => void> = [];
+    for (const session of [id, over.id]) machine.backend.slow.set(session, new Promise((resolve) => answers.push(resolve)));
+    const core = await machine.start();
+    const programs = core.programsToLose();
+    await turn();
+    for (const answer of answers) answer();
+    expect([...(await programs)]).toEqual([[id, 'claude']]);
+    // The new shell of this start has its name.
+    expect(machine.get(id).name).toBe('shell-2');
   });
 
   it('is let alone when it cannot be used', async () => {

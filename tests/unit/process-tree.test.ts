@@ -184,7 +184,7 @@ describe('a program whose parent may be gone', () => {
   const later = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
 
   it('gets a signal with everything it started, also when the parent died since', async () => {
-    const program = new tree.ProcessTree(PROGRAM, HOST);
+    const program = new tree.ProcessTree(PROGRAM, { parent: HOST });
     await later();
     ps.rows = [`${PROGRAM} 1 ${PROGRAM} ${T1}`, `${JOB} ${PROGRAM} ${JOB} ${T2}`];
     expect(await program.signal('SIGHUP')).toBe(true);
@@ -196,7 +196,7 @@ describe('a program whose parent may be gone', () => {
   });
 
   it('is not taken for another process that has its PID now', async () => {
-    const program = new tree.ProcessTree(PROGRAM, HOST);
+    const program = new tree.ProcessTree(PROGRAM, { parent: HOST });
     await later();
     // It leads a group, or is in somebody else's.
     for (const group of [PROGRAM, JOB]) {
@@ -209,7 +209,7 @@ describe('a program whose parent may be gone', () => {
   it('gets nothing when nobody has seen it as a child of its parent', async () => {
     // It had ended when Mindal connected, and its PID was used again.
     ps.rows = [running[0]!, `${PROGRAM} 1 ${PROGRAM} ${T2}`];
-    const program = new tree.ProcessTree(PROGRAM, HOST);
+    const program = new tree.ProcessTree(PROGRAM, { parent: HOST });
     expect(await program.signal('SIGHUP')).toBe(true);
     ps.rows = [];
     await program.signal('SIGKILL');
@@ -218,7 +218,7 @@ describe('a program whose parent may be gone', () => {
 
   it('gets nothing while the process table cannot be read, and is found when it can be again', async () => {
     ps.rows = null;
-    const program = new tree.ProcessTree(PROGRAM, HOST);
+    const program = new tree.ProcessTree(PROGRAM, { parent: HOST });
     expect(await program.signal('SIGHUP')).toBe(false);
     // One read when it became known, without another try, and one for the signal.
     expect(ps.runs).toBe(2);
@@ -230,7 +230,7 @@ describe('a program whose parent may be gone', () => {
   });
 
   it('is known by its parent while that is there, whatever start time is shown', async () => {
-    const program = new tree.ProcessTree(PROGRAM, HOST);
+    const program = new tree.ProcessTree(PROGRAM, { parent: HOST });
     await later();
     // The clock was set: Linux counts the start time from it.
     ps.rows = [`${PROGRAM} ${HOST} ${PROGRAM} ${T2}`];
@@ -238,17 +238,36 @@ describe('a program whose parent may be gone', () => {
     expect(signals).toEqual([[-PROGRAM, 'SIGHUP']]);
   });
 
+  it('is known by a time at which it was there, and a later process with its PID gets nothing', async () => {
+    ps.rows = [`${PROGRAM} 1 ${PROGRAM} ${T1}`, `${JOB} ${PROGRAM} ${JOB} ${T2}`];
+    const at = Date.parse('2026-10-20T20:14:20.300Z');
+    const program = new tree.ProcessTree(PROGRAM, { thereAt: at });
+    expect(program.isKnown).toBe(false);
+    expect([await program.signal('SIGHUP'), program.isKnown]).toEqual([true, true]);
+    expect(signals).toEqual([[-PROGRAM, 'SIGHUP'], [-JOB, 'SIGHUP']]);
+    // It ended, and its PID was used again.
+    ps.rows = [`${PROGRAM} 1 ${PROGRAM} ${T2}`];
+    await program.signal('SIGKILL');
+    // The PID was used again before the first look, or the start cannot be read, or the table.
+    for (const rows of [ps.rows, [`${PROGRAM} 1 ${PROGRAM} Tue 20. Okt 20:14:20 2026`], null]) {
+      ps.rows = rows;
+      const other = new tree.ProcessTree(PROGRAM, { thereAt: at });
+      expect([await other.signal('SIGKILL'), other.isKnown]).toEqual([rows !== null, false]);
+    }
+    expect(signals).toHaveLength(2);
+  });
+
   it('costs one read for many programs, and one more for those that started since', async () => {
     const programs = Array.from({ length: 20 }, (_, n) => `${PROGRAM + 2 * n} ${HOST + 2 * n} ${PROGRAM + 2 * n} ${T1}`);
     ps.rows = programs.slice(0, 10);
     for (let n = 0; n < 10; n++) {
-      new tree.ProcessTree(PROGRAM + 2 * n, HOST + 2 * n);
+      new tree.ProcessTree(PROGRAM + 2 * n, { parent: HOST + 2 * n });
       // One after another, and also at once.
       if (n % 2) await later();
     }
     expect(ps.runs).toBe(1);
     ps.rows = programs;
-    const more = Array.from({ length: 10 }, (_, n) => new tree.ProcessTree(PROGRAM + 20 + 2 * n, HOST + 20 + 2 * n));
+    const more = Array.from({ length: 10 }, (_, n) => new tree.ProcessTree(PROGRAM + 20 + 2 * n, { parent: HOST + 20 + 2 * n }));
     await later();
     expect(ps.runs).toBe(2);
     // They are known: their parents are not needed any more.

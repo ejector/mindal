@@ -28,11 +28,11 @@ export interface SessionNote {
   session: NotedSession | null;
   /** What the Model keeps of a session besides `state.json`. */
   kept: KeptFields;
-  /** The running `claude` line, and the one of a Claude that the job control stopped (`core.ts`). */
   /** `kept.restoreLine` does not run: it is the last run's, and still waits to be typed into the new shell (`typeSavedLines`). */
   restoreLineWaits: boolean;
   /** The Claude line of a reopened session that still waits to be typed (`typeReopenLines`). */
   reopenLine: ReopenLine | null;
+  /** The running `claude` line, and the one of a Claude that the job control stopped (`core.ts`). */
   claudeLine: RestoreLine | null;
   stoppedClaude: ReopenLine | null;
   /** The kind of job-control line that runs. */
@@ -43,7 +43,7 @@ export interface SessionNote {
   shell: { file: string; integrated: boolean } | null;
   /** The end of the program was shown already; its exit code is null when there never was one. */
   exited: { code: number | null } | null;
-  /** The process is to be ended: its session was closed, or Mindal was told to stop the programs. */
+  /** The process is to be ended: its session was closed (and maybe reopened since), or Mindal was told to stop the programs. */
   closing: boolean;
   /** Its session was closed (with `closing`), and is not to come back. */
   closed: boolean;

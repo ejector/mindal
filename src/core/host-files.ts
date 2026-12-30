@@ -3,7 +3,7 @@
 // (`hosts/<session id>.json`).
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteAsync } from './atomic-write';
 import { parseHostFile, type HostFile } from './host-protocol';
@@ -88,6 +88,23 @@ export async function readHostFile(dataDir: string, id: string): Promise<HostFil
     return text === null ? null : (parseHostFile(text.toString()) ?? 'unreadable');
   } catch {
     return 'unreadable';
+  }
+}
+
+/**
+ * When the host of a file wrote it (ms since 1970): its PID was the host's then. Null when another
+ * host's file is there by now, or none.
+ */
+export async function hostFileTime(dataDir: string, id: string, file: HostFile): Promise<number | null> {
+  const handle = await open(hostFilePath(dataDir, id)).catch(() => null);
+  if (!handle) return null;
+  try {
+    const present = parseHostFile(await handle.readFile('utf8'));
+    return present?.token === file.token ? (await handle.stat()).mtimeMs : null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
   }
 }
 

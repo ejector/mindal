@@ -441,6 +441,15 @@ export function shellIntegration(
 
 const RESERVED_WORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', '{', '}', '!', 'function', 'select', 'time', '[[']);
 
+/** Commands of sh and cmd.exe themselves with which a line may begin that runs a program later. */
+const BUILTINS = new Set(['.', ':', 'call', 'cd', 'chdir', 'command', 'echo', 'eval', 'exec', 'export', 'pushd', 'read', 'set', 'source', 'start', 'trap', 'ulimit', 'umask', 'unset', 'wait']);
+
+/** Whether an exec session's command line is one command whose first word is the program that runs. */
+export function namesItsProgram(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  const { program } = execPlan(command, platform);
+  return program !== null && !BUILTINS.has(program.toLowerCase());
+}
+
 /** Quotes a string for POSIX sh. */
 export function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;

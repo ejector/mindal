@@ -1,8 +1,9 @@
 //! A pseudo console (ConPTY) of Windows.
+use super::programs::{belonging, Process};
 use super::{command_line, thread, Input, Program, LAST_OUTPUT, QUIET};
 use crate::protocol::Exit;
-use crate::win::{check, own, raw, wide};
-use std::collections::BTreeMap;
+use crate::win::{check, created, open_process, own, raw, wide};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::OwnedHandle;
@@ -12,7 +13,7 @@ use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
     AttachConsole, ClosePseudoConsole, CreatePseudoConsole, FreeConsole, GetConsoleProcessList, GetConsoleWindow, ResizePseudoConsole,
     SetConsoleCtrlHandler, COORD, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR,
@@ -23,7 +24,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcessId, GetExitCodeProcess, InitializeProcThreadAttributeList,
-    OpenProcess, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
@@ -149,13 +150,13 @@ impl Pty {
         if ended(&self.process, Duration::ZERO) {
             return;
         }
-        // Held open, a process cannot give its number to another one.
+        // One may have ended since, and another have its number: the time tells. Held open from
+        // here on, it keeps the number.
         let processes: Vec<OwnedHandle> = programs(self.pid)
             .into_iter()
-            .filter_map(|pid| {
-                // SAFETY: a call without conditions; the handle is owned.
-                let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
-                (!process.is_null()).then(|| own(process))
+            .filter_map(|(pid, time)| {
+                let process = open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).ok()?;
+                (created(&process) == Some(time)).then_some(process)
             })
             .collect();
         let console = self.console.clone();
@@ -260,41 +261,69 @@ fn environment(variables: &BTreeMap<String, String>) -> Vec<u16> {
     block
 }
 
-/// The PIDs of the programs that end with the program `pid`, as `print_programs` tells them. Only a
-/// process inside a console can ask for them, and one that is inside is ended with it.
-fn programs(pid: u32) -> Vec<u32> {
+/// The PIDs of the programs that end with the program `pid`, as `print_programs` tells them, and when
+/// each was made. Only a process inside a console can ask for them, and one that is inside is ended
+/// with it.
+fn programs(pid: u32) -> Vec<(u32, u64)> {
     let ask = || {
         let this = std::env::current_exe().ok()?;
         let answer = Command::new(this).args(["--programs", &pid.to_string()]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
         let lines = String::from_utf8(answer.stdout).ok()?;
-        Some(lines.lines().filter_map(|line| line.split('\t').next()?.parse().ok()).collect())
+        let program = |line: &str| Some((line.split('\t').next()?.parse().ok()?, line.rsplit('\t').next()?.parse().ok()?));
+        Some(lines.lines().filter_map(program).collect())
     };
     ask().unwrap_or_default()
 }
 
 /// `mindal-host --programs <pid>`: the programs that end with the program `pid` of a session, each
-/// on a line with its PID, its parent's and its name. They are the others in its console, and what
-/// these started in a console without a window (a job of PowerShell). A program with a window of
-/// its own or without any console goes on by itself. False when they cannot be told.
+/// on a line with its PID, its parent's, its name and when it was made. They are the others in its
+/// console, and what these started in a console without a window (a job of PowerShell). A program
+/// with a window of its own or without any console goes on by itself. False when they cannot be told.
 pub fn print_programs(pid: u32) -> bool {
-    let mut found = attached(pid);
-    let Some(processes) = processes().filter(|_| found.contains(&pid)) else { return false };
-    let mut next = 0;
-    while let Some(&parent) = found.get(next) {
-        next += 1;
-        for child in processes.iter().filter(|process| process.th32ParentProcessID == parent).map(|process| process.th32ProcessID) {
-            if !found.contains(&child) && is_hidden(child) {
-                found.push(child);
-            }
-        }
-    }
+    // All are held open before the system is asked about them: what it says of a number is then
+    // said of the process whose time was read. One that starts meanwhile has no time.
+    let Some(before) = processes() else { return false };
+    let open = |entry: &PROCESSENTRY32W| {
+        let process = open_process(entry.th32ProcessID, 0).ok()?;
+        created(&process).map(|time| (entry.th32ProcessID, (process, time)))
+    };
+    let held: HashMap<u32, (OwnedHandle, u64)> = before.iter().filter_map(open).collect();
+    let console = attached(pid);
+    let Some(now) = processes().filter(|_| console.contains(&pid)) else { return false };
+    let list: Vec<Process> = now
+        .iter()
+        .map(|entry| {
+            let length = entry.szExeFile.iter().position(|unit| *unit == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
+            let created = held.get(&entry.th32ProcessID).map(|(_, time)| *time);
+            Process { pid: entry.th32ProcessID, parent: entry.th32ParentProcessID, name, created }
+        })
+        .collect();
     let mut lines = String::new();
-    for process in processes.iter().filter(|process| process.th32ProcessID != pid && found.contains(&process.th32ProcessID)) {
-        let length = process.szExeFile.iter().position(|unit| *unit == 0).unwrap_or(process.szExeFile.len());
-        let name = String::from_utf16_lossy(&process.szExeFile[..length]);
-        lines += &format!("{}\t{}\t{name}\n", process.th32ProcessID, process.th32ParentProcessID);
+    for Process { pid, parent, name, created } in belonging(pid, &console, &list, is_hidden) {
+        lines += &format!("{pid}\t{parent}\t{name}\t{}\n", created.unwrap_or_default());
     }
     io::stdout().write_all(lines.as_bytes()).is_ok()
+}
+
+/// `mindal-host --end <pid> <time>`: ends a process that was there at that time, in milliseconds since
+/// 1970, and returns whether it is gone. One that was made later, or whose time cannot be read, is
+/// another one or may be: it is let alone.
+pub fn end_process(pid: u32, there_at: u64) -> bool {
+    /// 1970 in the units and from the start of `created`.
+    const EPOCH: u64 = 116_444_736_000_000_000;
+    let process = match open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE) {
+        Ok(process) => process,
+        // There is none with this number.
+        Err(error) => return error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),
+    };
+    let was_there = created(&process).is_some_and(|time| time.saturating_sub(EPOCH) / 10_000 <= there_at);
+    if !was_there {
+        return false;
+    }
+    // SAFETY: the handle is open.
+    unsafe { TerminateProcess(raw(&process), 1) };
+    ended(&process, GRACE)
 }
 
 /// The processes of the console that `pid` runs in, without this one; none when they cannot be told.

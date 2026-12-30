@@ -12,6 +12,11 @@ fn main() {
         ["--version"] => println!("mindal-host {VERSION} (libghostty-vt {})", screen::library_version()),
         #[cfg(windows)]
         ["--programs", pid] => std::process::exit(if pid.parse().is_ok_and(mindal_host::pty::print_programs) { 0 } else { 1 }),
+        #[cfg(windows)]
+        ["--end", pid, time] => {
+            let is_gone = pid.parse().is_ok_and(|pid| time.parse().is_ok_and(|time| mindal_host::pty::end_process(pid, time)));
+            std::process::exit(if is_gone { 0 } else { 1 });
+        }
         [folder, session] if !folder.starts_with('-') => match start(Path::new(folder), session) {
             Ok(session) => system::serve(&session),
             Err(error) => {

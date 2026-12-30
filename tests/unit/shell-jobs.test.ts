@@ -1,6 +1,6 @@
 // Which programs would be lost with a shell whose prompt is there (`src/core/shell-jobs.ts`).
 import { describe, expect, it } from 'vitest';
-import { isWslShell, jobOf, parseJobTable, readWindowsJob, windowsJobOf } from '../../src/core/shell-jobs';
+import { execProgramOf, isWslShell, jobOf, parseJobTable, readWindowsJob, windowsJobOf } from '../../src/core/shell-jobs';
 
 /** An idle zsh (100) on ttys001 of a host (99), and what the test adds: `pid ppid pgid tpgid tty stat comm`. */
 const table = (...lines: string[]) => parseJobTable(['    1     0     1     0 ??       Ss   /sbin/launchd', '   99     1    99     0 ??       Ss   /d/mindal-host', '  100    99   100   100 ttys001  Ss+  -zsh', ...lines, ''].join('\n'));
@@ -55,8 +55,27 @@ describe('jobOf', () => {
   });
 });
 
+describe('execProgramOf', () => {
+  /** The process of an exec session (100) under its host, and what the test adds. */
+  const exec = (comm: string, ...lines: string[]) => parseJobTable([' 99 1 99 0 ?? Ss /d/mindal-host', `100 99 100 100 ttys001 Ss+ ${comm}`, ...lines].join('\n'));
+
+  it('names what the line runs now, through the shells between', () => {
+    expect(execProgramOf(exec('/bin/sh', '101 100 100 100 ttys001 S+ node server.js', '102 101 100 100 ttys001 S+ esbuild'), 100)).toBe('node');
+    expect(execProgramOf(exec('sh', '101 100 100 100 ttys001 S+ /bin/bash', '102 101 100 100 ttys001 S+ make'), 100)).toBe('make');
+    // The shell became the program.
+    expect(execProgramOf(exec('node', '101 100 100 100 ttys001 S+ esbuild'), 100)).toBe('node');
+    expect(execProgramOf(exec('sh', '101 100 100 100 ttys001 S+ /bin/zsh'), 100)).toBe('zsh');
+  });
+
+  it('knows no name when only the shell itself works, or the process is gone', () => {
+    expect(execProgramOf(exec('/bin/sh'), 100)).toBeNull();
+    expect(execProgramOf(exec('/bin/sh', '101 100 100 100 ttys001 Z (make)'), 100)).toBeNull();
+    expect(execProgramOf(exec('/bin/sh'), 200)).toBeNull();
+  });
+});
+
 describe('windowsJobOf', () => {
-  const lines = (...rows: Array<[number, number, string]>): string => rows.map((row) => `${row.join('\t')}\r\n`).join('');
+  const lines = (...rows: Array<[number, number, string]>): string => rows.map((row) => `${row.join('\t')}\t134000000000000000\r\n`).join('');
 
   it('names the first program besides the shell, without what belongs to consoles and prompts', () => {
     expect(windowsJobOf('', 100, 'C:\\pwsh.exe')).toBeNull();

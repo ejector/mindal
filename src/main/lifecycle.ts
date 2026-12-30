@@ -165,9 +165,13 @@ export function quitAnswer(button: number): 'leave' | 'stop' | null {
   return button === 0 ? 'leave' : button === 1 ? 'stop' : null;
 }
 
-/** A session in the quit question: `program` is `''` when its name is unknown, null when nobody can tell whether one runs. */
+/**
+ * A session in the quit question: `session` is its name, null when Mindal still looks for the process
+ * of a session that it does not know. `program` is `''` when its name is unknown, null when nobody
+ * can tell whether one runs.
+ */
 export interface QuitProgram {
-  session: string;
+  session: string | null;
   program: string | null;
 }
 
@@ -191,15 +195,20 @@ export function quitQuestion(running: QuitProgram[]): CloseQuestion | null {
   if (!only) return null;
   const isOne = running.length === 1;
   const isCertain = running.some(({ program }) => program !== null);
-  const label = ({ session, program }: QuitProgram): string => `"${shortName(session)}"${program ? ` (${shortName(program)})` : ''}`;
+  const labels = running.flatMap(({ session, program }) => (session === null ? [] : [`"${shortName(session)}"${program ? ` (${shortName(program)})` : ''}`]));
+  const unknown = running.length - labels.length;
   let programs: string;
-  if (isOne && only.program) programs = `"${shortName(only.program)}" is still running in session "${shortName(only.session)}".`;
-  else if (isOne) programs = `A program ${isCertain ? 'is still' : 'may still be'} running in session ${label(only)}.`;
+  if (isOne && only.session !== null && only.program) programs = `"${shortName(only.program)}" is still running in session "${shortName(only.session)}".`;
+  else if (isOne) programs = `A program ${isCertain ? 'is still' : 'may still be'} running in ${unknown ? 'a session that is not in the sidebar yet' : `session ${labels[0]!}`}.`;
   else {
-    const named = running.length === NAMED_AT_QUIT + 1 ? running : running.slice(0, NAMED_AT_QUIT);
-    const list = named.map(label);
-    const last = running.length > named.length ? `${running.length - named.length} more` : list.pop()!;
-    programs = `Programs ${isCertain ? 'are still' : 'may still be'} running in ${running.length} sessions: ${list.join(', ')} and ${last}.`;
+    let where = ' that are not in the sidebar yet';
+    if (labels.length > 0) {
+      if (unknown > 0) labels.push(unknown === 1 ? 'one that is not in the sidebar yet' : `${unknown} that are not in the sidebar yet`);
+      const named = labels.length <= NAMED_AT_QUIT + 1 ? labels.slice(0, -1) : labels.slice(0, NAMED_AT_QUIT);
+      const last = labels.length <= NAMED_AT_QUIT + 1 ? labels.at(-1)! : `${running.length - NAMED_AT_QUIT} more`;
+      where = `: ${named.join(', ')} and ${last}`;
+    }
+    programs = `Programs ${isCertain ? 'are still' : 'may still be'} running in ${running.length} sessions${where}.`;
   }
   const leave = `Leave Running: ${isOne ? 'it goes on in the background, and you see it' : 'they go on in the background, and you see them'} again when you open Mindal.`;
   const stop = `Stop: ${isOne ? 'it ends' : 'they end'} now. Your sessions come back with their output when you open Mindal.`;

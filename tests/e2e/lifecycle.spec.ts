@@ -326,9 +326,10 @@ test('a window that gets smaller while a terminal takes its screen shows that sc
   expect(await terminalText(window, shell)).toBe('');
   await window.evaluate(() => (globalThis as unknown as { endSlowness(): void }).endSlowness());
   await expect.poll(async () => (await terminalSize(window, shell))!.rows).toBeLessThan(rows - 5);
-  // Whatever the shell draws for the new size is there too.
-  await window.waitForTimeout(1000);
-  expect((await terminalText(window, shell)).trimEnd()).toBe(text);
+  // What the shell draws for the new size comes before what it does with the next line.
+  await typeCommand(launched, 'echo after-resize');
+  await expectTerminalText(window, shell, /^after-resize *$/m);
+  expect((await terminalText(window, shell)).split('echo after-resize')[0]!.trimEnd()).toBe(text);
 });
 
 test('a corrupted state file is kept aside; the app starts with the default workspace and says so', async () => {

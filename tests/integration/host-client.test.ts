@@ -3,7 +3,7 @@
 // host are in `session-backend.test.ts`.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -353,7 +353,7 @@ describe('a host that does not answer', () => {
     expect(await next).toBe('in time');
   });
 
-  it('can be killed', async () => {
+  it('can be killed, but not a process that got its PID later', async () => {
     const socket = windows ? `\\\\.\\pipe\\mindal-test-${randomBytes(4).toString('hex')}` : join(dir, 'hung.sock');
     const silent = spawn(process.execPath, ['-e', `require('node:net').createServer(() => {}).listen(${JSON.stringify(socket)}, () => console.log('listens'))`], {
       env: sanitizedEnv(), stdio: ['ignore', 'pipe', 'inherit'], detached: true,
@@ -363,6 +363,13 @@ describe('a host that does not answer', () => {
       writeFileSync(join(dir, 'hosts', 's_hung.json'), JSON.stringify({ protocol: 1, version: '', pid: silent.pid, socket, token: 'x' }));
       const found = await new HostBackend({ dataDir: dir, program: HOST_PROGRAM, connectTimeoutMs: 200 }).connect('s_hung');
       if (!found || found.process) throw new Error('It should not answer');
+      // As if its host had written the file, and ended, before this process started.
+      const path = join(dir, 'hosts', 's_hung.json');
+      const { atime, mtime } = statSync(path);
+      utimesSync(path, atime, new Date(mtime.getTime() - 60_000));
+      await expect(found.kill()).rejects.toThrow('Cannot tell which process holds session s_hung');
+      expect(isAlive(silent.pid!)).toBe(true);
+      utimesSync(path, atime, mtime);
       await found.kill();
       await until('it is gone', () => !isAlive(silent.pid!));
       expect(existsSync(join(dir, 'hosts', 's_hung.json'))).toBe(false);

@@ -158,6 +158,26 @@ describe('a quit', () => {
     await expectStopped(core, [shell, worker!.pid]);
   }, 60_000);
 
+  it('names what an exec session runs behind a command of its shell', async () => {
+    const core = await start();
+    const name = newName();
+    const make = async (exec: string): Promise<string> =>
+      ((await core.dispatch('session.create', { workspace: core.model.listWorkspaces()[0]!.id, exec })) as Session).id;
+    const id = await make(`cd ${windows ? '/d ' : ''}"${root}" && ${command(name)}`);
+    const pids = [await pidOf(name)];
+    expect((await core.programsToLose()).get(id)).toBe('node');
+    if (!windows) {
+      const [trapped, inner] = [newName(), newName()];
+      const other = await make(`trap '' HUP; ${command(trapped)}; true`);
+      const nested = await make(`true; (cd / && ${command(inner)}; true)`);
+      const loop = await make('trap "" HUP; while :; do :; done');
+      pids.push(await pidOf(trapped), await pidOf(inner));
+      const lost = await core.programsToLose();
+      expect([other, nested, loop].map((session) => lost.get(session))).toEqual(['node', 'node', '']);
+    }
+    await expectStopped(core, pids);
+  }, 60_000);
+
   describe.runIf(windows)('on Windows', () => {
     it('counts a job of PowerShell, which has a console of its own, and stops it with what it runs', async () => {
       const core = await start();

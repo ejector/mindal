@@ -22,7 +22,7 @@ import { MindalError, type EventMessage, type Session, type SessionId, type Sett
 import type { FoundSession, SessionBackend, SessionProcess } from './session-backend';
 import { encodeNote, parseNote, shortNote, type SessionNote } from './session-note';
 import { HISTORY_WAIT_MS, inTime, parseOsc7, SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
-import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
+import { choiceSearchesPath, defaultShellChoice, namesItsProgram, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv, type Env } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
@@ -187,7 +187,9 @@ export interface Core {
    * names them; not part of the agent API): as `runningPrograms`, and also jobs of an idle shell, in
    * the background or stopped, and commands that only the shell itself works on. Null where nobody
    * can tell whether something runs, also when the answer takes longer than `timeoutMs` (default
-   * `QUIT_CHECK_MS`). In the order of `session list`. Never rejects.
+   * `QUIT_CHECK_MS`). In the order of `session list`; last, with null, the sessions that the saved
+   * state does not know and whose process has not answered by then: the Model does not have them
+   * yet. `shutdown('stop')` ends those only when this named them. Never rejects.
    */
   programsToLose(timeoutMs?: number): Promise<Map<SessionId, string | null>>;
   /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
@@ -1149,21 +1151,29 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /** The processes that are about to become sessions which the state does not know (`session.created`). */
   const foundSessions = new Map<SessionId, { process: SessionProcess; note: SessionNote }>();
-  /** Mindal goes: a process that is found only now goes the way of the others. One that cannot be used is let alone, and nothing is started any more. */
-  const foundTooLate = (id: SessionId, found: FoundSession | null): void | Promise<void> => {
+  /** The sessions of processes that the saved state does not know. */
+  const unknownSessions: SessionId[] = [];
+  /** Those of them that were still being looked for when the quit question was asked: it named them. */
+  let askedUnknown: ReadonlySet<SessionId> = new Set();
+  /**
+   * Mindal goes: a process that is found only now goes the way of the others, unless nobody could
+   * know that a quit would end it (`isAsked`). One that cannot be used is let alone, and nothing is
+   * started any more.
+   */
+  const foundTooLate = (id: SessionId, found: FoundSession | null, isAsked: boolean): void | Promise<void> => {
     if (!found?.process) return;
-    if (!endingPrograms) return found.process.leave();
+    if (!endingPrograms || !isAsked) return found.process.leave();
     host.endLeftover(id, found, false);
   };
   /** What becomes of a session of the saved state, once it is known what an earlier Mindal left of it. */
   const decide = (saved: SavedSession, hosted: HostedSession, found: FoundSession | null): void | Promise<void> => {
     const { id } = saved;
-    if (!model.getSession(id)) {
-      // Closed meanwhile.
-      if (found) host.endLeftover(id, found, true);
+    if (!model.getSession(id) || hosted.isClosed) {
+      // Closed meanwhile, and maybe reopened: that session starts when this process is gone.
+      if (found) host.endLeftover(id, found, !model.getSession(id));
       return;
     }
-    if (stopping) return foundTooLate(id, found);
+    if (stopping) return foundTooLate(id, found, true);
     if (!found) return restoreSession(saved, hosted);
     if (!found.process) {
       if (restoreOff) model.setRestoreLine(id, null);
@@ -1171,14 +1181,17 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     }
     const note = parseNote(found.process.facts.note);
     if (!note.closing) return adopt(saved, hosted, found.process, note);
-    // The last Mindal was killed while it ended the process: for a close that is not in the state yet, or for a quit.
+    // The last Mindal was killed while it ended the process: for a close that is not in the state
+    // yet, for one after which the session was reopened, or for a quit.
+    if (!note.closed && note.reopenLine) reopenLines.set(id, note.reopenLine);
     host.endLeftover(id, found, note.closed);
-    if (note.closed) model.closeSession({ session: id });
-    else restoreSession(saved, hosted);
+    if (note.closed) return void model.closeSession({ session: id });
+    restoreSession(saved, hosted);
+    typeReopened([id]);
   };
   /** What becomes of a process whose session the saved state does not know. */
   const decideUnknown = (id: SessionId, found: FoundSession | null): void | Promise<void> => {
-    if (stopping) return foundTooLate(id, found);
+    if (stopping) return foundTooLate(id, found, askedUnknown.has(id));
     if (!found) return;
     if (!found.process) {
       console.error(`Mindal: a process of a session ${id} that is not in ${STATE_FILE} is there, but ${found.reason}; it is let alone`);
@@ -1225,7 +1238,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         host.lookUp(saved.id, (process) => decide(saved, hosted, process));
       }
     }
-    for (const id of found) if (!savedIds.includes(id)) host.lookUp(id, (process) => decideUnknown(id, process));
+    unknownSessions.push(...[...found].filter((id) => !savedIds.includes(id)));
+    for (const id of unknownSessions) host.lookUp(id, (process) => decideUnknown(id, process));
     await inTime(host.whenAllFound(), ADOPT_WAIT_MS);
     if (!state && model.listSessions().length === 0) {
       const ws = model.listWorkspaces()[0] ?? model.createWorkspace({ name: 'default', cwd: home });
@@ -1394,8 +1408,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const programToLose = async (id: SessionId): Promise<string | null | undefined> => {
     const session = model.getSession(id);
     const hosted = host.get(id);
-    if (session?.mode === 'exec' && session.exec !== null) return programName(session.exec);
+    const isExec = session?.mode === 'exec' && session.exec !== null;
+    if (isExec && namesItsProgram(session.exec!, platform)) return programName(session.exec!, platform);
     const program = hosted && (await hosted.programToLose());
+    // Its line runs, whether or not a program is found below it.
+    if (isExec) return program === null ? '' : (program ?? null);
     if (!hosted || program === null) return undefined;
     // Windows tells the names of processes, and the shell the line: `claude` rather than `node`.
     const { running, line } = hosted.commandState;
@@ -1404,13 +1421,26 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   const programsToLose = async (timeoutMs = QUIT_CHECK_MS): Promise<Map<SessionId, string | null>> => {
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), timeoutMs)));
+    let isLate = false;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        isLate = true;
+        resolve(null);
+      }, timeoutMs);
+    });
+    const lookedFor = (): SessionId[] => unknownSessions.filter((id) => host.isLookedFor(id));
     const isRunning = (id: SessionId): boolean => model.getSession(id)?.state === 'running';
     const programs = new Map<SessionId, string | null | undefined>();
     for (;;) {
       // Again for those that were made during the check.
       const ids = model.listSessions().map((s) => s.id).filter((id) => isRunning(id) && !programs.has(id));
-      if (ids.length === 0) break;
+      if (ids.length === 0) {
+        const open = lookedFor();
+        if (isLate || open.length === 0) break;
+        // Once it is found, it is a session like the others.
+        await Promise.race([...open.map((id) => host.whenFound(id)), late]);
+        continue;
+      }
       const found = await Promise.all(ids.map((id) => Promise.race([programToLose(id).catch(() => null), late])));
       ids.forEach((id, i) => programs.set(id, found[i]));
     }
@@ -1420,6 +1450,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const program = programs.get(id);
       if (program !== undefined && isRunning(id)) lost.set(id, program);
     }
+    askedUnknown = new Set(lookedFor());
+    for (const id of askedUnknown) lost.set(id, null);
     return lost;
   };
   api?.serve({ model, dispatch });

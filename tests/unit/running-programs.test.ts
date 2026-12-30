@@ -110,6 +110,25 @@ describe('core.programsToLose', () => {
     expect((await core.programsToLose()).has(shell.id)).toBe(false);
   });
 
+  it('names what the line of an exec session really runs, not a command of its shell', async () => {
+    const { core, backend, shell } = await setup();
+    const { id } = (await core.dispatch('session.create', { workspace: shell.workspace, exec: 'cd /tmp && node server.js' })) as Session;
+    // Being started, or only its shell works: something runs, without a name.
+    expect((await core.programsToLose()).get(id)).toBe('');
+    await core.host.get(id)!.whenSpawned();
+    const program = backend.last();
+    expect((await core.programsToLose()).get(id)).toBe('');
+    program.background = 'node';
+    expect((await core.programsToLose()).get(id)).toBe('node');
+    // Nobody can tell, or not in time.
+    program.background = undefined;
+    expect((await core.programsToLose()).get(id)).toBeNull();
+    program.background = () => new Promise(() => {});
+    expect((await core.programsToLose(20)).get(id)).toBeNull();
+    await program.exit(0);
+    expect(await core.programsToLose()).toEqual(new Map());
+  });
+
   it('says so where nobody can tell: no process table, an error, no answer in time, a lost connection', async () => {
     const { core, backend, shell, shellProgram } = await setup();
     shellProgram.background = undefined;

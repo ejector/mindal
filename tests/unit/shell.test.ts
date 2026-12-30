@@ -7,6 +7,7 @@ import {
   defaultShell,
   defaultShellChoice,
   execPlan,
+  namesItsProgram,
   findExecutable,
   gitBashPath,
   parseShellOverride,
@@ -356,6 +357,14 @@ describe('execPlan', () => {
   it('uses cmd.exe with a raw command line on Windows', () => {
     const plan = execPlan('node app.js', 'win32', { ComSpec: 'C:\\Windows\\system32\\cmd.exe' });
     expect(plan).toEqual({ file: 'C:\\Windows\\system32\\cmd.exe', args: '/d /s /c "node app.js"', program: 'node' });
+  });
+
+  it('tells whether a line names the program that it runs', () => {
+    for (const line of ['npm run dev', 'FOO=1 /usr/bin/node x', `sh -c 'cd x && y'`]) expect(namesItsProgram(line, 'linux'), line).toBe(true);
+    for (const line of ['cd /tmp && node server.js', `trap '' HUP; make`, 'FOO=1 exec node x', '$EDITOR file', 'while :; do :; done', '']) {
+      expect(namesItsProgram(line, 'linux'), line).toBe(false);
+    }
+    expect(['npm run dev', 'START /wait node x', 'call dev.bat', 'cd /d C:\\x & node x'].map((line) => namesItsProgram(line, 'win32'))).toEqual([true, false, false, false]);
   });
 
   it('shQuote quotes single quotes', () => {

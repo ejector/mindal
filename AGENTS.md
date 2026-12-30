@@ -319,7 +319,8 @@ host/                   `mindal-host` (Rust): one process per session with its p
   src/                  main.rs (the program: start, signals), session.rs (the program, the screen
                         and the client of one session), client.rs (the frames that wait for a
                         client), protocol.rs (the frames), pty/ (the program in a pseudo terminal:
-                        unix.rs, windows.rs with ConPTY), socket/ (Unix socket, named pipe),
+                        unix.rs, windows.rs with ConPTY, programs.rs: which processes are a
+                        session's), socket/ (Unix socket, named pipe),
                         files.rs (atomic writes, private folders), win.rs,
                         screen.rs (a session's screen and history over
                         libghostty-vt: what the window, the history file and `session read` get),

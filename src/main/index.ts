@@ -520,7 +520,7 @@ async function confirmQuit(): Promise<ProgramsAtShutdown | null> {
   if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1' || !core) return 'stop';
   const { model } = core;
   const programs = await core.programsToLose();
-  const question = quitQuestion([...programs].map(([id, program]) => ({ session: model.getSession(id)?.name ?? id, program })));
+  const question = quitQuestion([...programs].map(([id, program]) => ({ session: model.getSession(id)?.name ?? null, program })));
   if (!question) return 'stop';
   // A signal or the end of the OS session came meanwhile.
   if (quitting) return null;

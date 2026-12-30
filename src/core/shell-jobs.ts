@@ -29,6 +29,8 @@ export function parseJobTable(psOutput: string): JobRow[] {
 
 const readJobTable = sharedPsReader('pid=,ppid=,pgid=,tpgid=,tty=,stat=,comm=', parseJobTable);
 
+const childrenOf = (rows: JobRow[], pid: number): JobRow[] => rows.filter((row) => row.ppid === pid && row.pid !== pid && !row.isDefunct);
+
 /** Programs that draw a prompt. They may stay beside an idle shell, and nobody would miss them. */
 const PROMPT_HELPER = /^(gitstatusd|starship|oh-my-posh)/;
 
@@ -45,14 +47,13 @@ export function jobOf(rows: JobRow[], shellPid: number, isPath: (comm: string) =
   const shell = rows.find((row) => row.pid === shellPid);
   if (!shell) return null;
   const nameOf = (row: JobRow): string => programName(row.comm, isPath);
-  const childrenOf = (pid: number): JobRow[] => rows.filter((row) => row.ppid === pid && row.pid !== pid && !row.isDefunct);
   const isForPrompt = (row: JobRow): boolean => {
-    const children = childrenOf(row.pid);
+    const children = childrenOf(rows, row.pid);
     if (!children.every(isForPrompt)) return false;
     const name = nameOf(row);
     return PROMPT_HELPER.test(name) || (shellKind(name) !== null && children.length > 0) || (name === nameOf(shell) && row.tty !== shell.tty);
   };
-  const job = childrenOf(shellPid).find((row) => !isForPrompt(row));
+  const job = childrenOf(rows, shellPid).find((row) => !isForPrompt(row));
   return job ? nameOf(job) : null;
 }
 
@@ -60,6 +61,32 @@ export function jobOf(rows: JobRow[], shellPid: number, isPath: (comm: string) =
 export async function readJob(shellPid: number): Promise<string | null | undefined> {
   const rows = await readJobTable();
   return rows && jobOf(rows, shellPid, existsSync);
+}
+
+const SHELL_NAME = /^(sh|bash|dash|ash|zsh|ksh|mksh|fish)$/;
+
+/**
+ * The program that the command line of an exec session runs now (`execPlan`): the process `pid`
+ * began as `/bin/sh -c <line>` and may have become the program itself; else the first one below it
+ * that is no shell, or the innermost shell. Null when only the shell of the line works.
+ */
+export function execProgramOf(rows: JobRow[], pid: number, isPath: (comm: string) => boolean = () => false): string | null {
+  const nameOf = (row: JobRow): string => programName(row.comm, isPath);
+  let program = rows.find((row) => row.pid === pid);
+  const seen = new Set<number>();
+  while (program && SHELL_NAME.test(nameOf(program)) && !seen.has(program.pid)) {
+    seen.add(program.pid);
+    const [child] = childrenOf(rows, program.pid);
+    if (!child) return program.pid === pid ? null : nameOf(program);
+    program = child;
+  }
+  return program ? nameOf(program) : null;
+}
+
+/** `execProgramOf` the present process table; undefined when it cannot be read. */
+export async function readExecProgram(pid: number): Promise<string | null | undefined> {
+  const rows = await readJobTable();
+  return rows && execProgramOf(rows, pid, existsSync);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -73,8 +100,8 @@ export const isWslShell = (shell: string): boolean => /(^|[\\/])wsl(\.exe)?$/i.t
 
 /**
  * The program that would be lost with the shell `shellPid`, whose file is `shell` (null: not
- * known), from the lines of `mindal-host --programs`: PID, parent's PID and name of each program
- * besides the shell. Null when there is none. A copy of the shell gives the name only when nothing
+ * known), from the lines of `mindal-host --programs`: PID, parent's PID, name and start of each
+ * program besides the shell. Null when there is none. A copy of the shell gives the name only when nothing
  * else does: PowerShell and Git Bash run their jobs under one.
  */
 export function windowsJobOf(output: string, shellPid: number, shell: string | null): string | null {

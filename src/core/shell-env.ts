@@ -152,7 +152,8 @@ export function captureLoginEnv(options: CaptureOptions = {}): Promise<Env> {
     const pid = child.pid;
     timer = setTimeout(() => {
       try {
-        if (pid) process.kill(-pid, 'SIGKILL');
+        // Once the shell itself is gone, the number may be another process's.
+        if (pid && child?.exitCode === null && child.signalCode === null) process.kill(-pid, 'SIGKILL');
       } catch {
         // Already gone.
       }

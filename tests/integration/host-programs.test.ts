@@ -65,4 +65,18 @@ describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
     started.push(own.pid);
     expect((await programs(pid)).map((one) => one.pid)).not.toContain(stranger);
   }, 240_000);
+
+  it('ends a process only when it was there at the time it is told', async () => {
+    const before = Date.now() - 60_000;
+    const { pid } = shell();
+    started.push(pid!);
+    const end = (time: number): Promise<number> => run(HOST_PROGRAM, ['--end', String(pid), String(time)], { env }).then(() => 0, (error: { code: number }) => error.code);
+    // As if another process had had its PID a minute ago.
+    expect(await end(before)).toBe(1);
+    expect(isAlive(pid!)).toBe(true);
+    expect(await end(Date.now())).toBe(0);
+    await until('it is gone', () => !isAlive(pid!));
+    // There is none any more.
+    expect(await end(Date.now())).toBe(0);
+  });
 });

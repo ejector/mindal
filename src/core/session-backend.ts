@@ -1,11 +1,12 @@
 // How a session's program runs apart from Mindal: `SessionBackend` starts and finds the processes
 // that hold a session, `SessionProcess` is one of them. The real ones (`HostBackend`) are
 // `mindal-host` processes; tests have a fake (`tests/fake-backend.ts`).
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import {
   copyHostProgram,
   exists,
   hostedSessions,
+  hostFileTime,
   isHostGone,
   isHostProcess,
   processExists,
@@ -17,7 +18,7 @@ import {
 import { CONNECT_TIMEOUT_MS, HostClient, HostError, type HostEvents, type HostScreen } from './host-client';
 import { encodeJson, hostTheme, parseHostFile, TO, type HostExit, type HostFacts, type HostFile, type HostRequest } from './host-protocol';
 import { clearForegroundCache, ProcessTree } from './process-tree';
-import { readJob, readWindowsJob } from './shell-jobs';
+import { readExecProgram, readJob, readWindowsJob } from './shell-jobs';
 import { sanitizeEnv } from './shell-env';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
@@ -98,9 +99,11 @@ export interface SessionProcess {
   /**
    * The program that would be lost with this one, a shell: in the foreground, in the background or
    * stopped (`shell-jobs.ts`); null: none, undefined when nobody can tell. The host is not asked, so
-   * it need not answer. `shell`: the shell's file, if it is known.
+   * it need not answer. `shell`: the shell's file, if it is known. `isExec`: it is the shell of an
+   * exec session (`execPlan`), which runs one command line: the program that this runs now, null
+   * when only the shell itself works.
    */
-  job(shell: string | null): Promise<string | null | undefined>;
+  job(shell: string | null, isExec?: boolean): Promise<string | null | undefined>;
   /**
    * Ends the process, with its program's terminal if that still runs (jobs that ignore a hangup
    * stay: `kill` them before). Resolves when it is gone; one that does not react is killed.
@@ -221,23 +224,32 @@ export async function spawnHost(
   });
 }
 
-/** Ends a host that does not react, with everything it started (`isHurried`: which had its time already), and removes its files. */
-async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs = END_TIMEOUT_MS, isHurried = false): Promise<void> {
+/** Ends a process of Windows that was there at a time, and no later one with its PID; whether it is gone. */
+function endWindowsProcess(program: string, pid: number, thereAt: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(program, ['--end', String(pid), String(Math.ceil(thereAt))], { timeout: END_TIMEOUT_MS, windowsHide: true }, (error) => resolve(!error));
+  });
+}
+
+/**
+ * Ends a host that does not react, with everything it started (`isHurried`: which had its time
+ * already), and removes its files. It may have ended just now, and another process have its PID:
+ * `thereAt` is a time (ms since 1970) at which the PID was certainly the host's. Rejects, and ends
+ * nothing, when that does not prove which process it is.
+ */
+async function killHost(backend: HostBackend, id: string, file: HostFile, thereAt: number, isHurried = false): Promise<void> {
+  const { dataDir, endTimeoutMs: timeoutMs = END_TIMEOUT_MS } = backend.options;
   if (windows) {
     // Its console closes with it, and the programs in there end.
-    try {
-      process.kill(file.pid);
-    } catch {
-      // Gone meanwhile, or it cannot be ended: that shows below.
-    }
+    if (!(await endWindowsProcess(await backend.program(), file.pid, thereAt)) && processExists(file.pid)) throw cannotTell(id);
   } else {
     // The host itself ignores the first signal.
-    const tree = new ProcessTree(file.pid);
-    if (!isHurried) {
-      await tree.signal('SIGHUP');
-      await wait(KILL_GRACE_MS);
+    const tree = new ProcessTree(file.pid, { thereAt });
+    for (const signal of isHurried ? (['SIGKILL'] as const) : (['SIGHUP', 'SIGKILL'] as const)) {
+      const isRead = await tree.signal(signal);
+      if (!(isRead && tree.isKnown) && processExists(file.pid)) throw cannotTell(id);
+      if (signal === 'SIGHUP') await wait(KILL_GRACE_MS);
     }
-    await tree.signal('SIGKILL');
   }
   for (const end = Date.now() + timeoutMs; processExists(file.pid); await wait(RETRY_MS)) {
     if (Date.now() > end) throw new Error(`Process ${file.pid} of session ${id} does not end`);
@@ -245,8 +257,12 @@ async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs =
   await removeHostFiles(dataDir, id, file);
 }
 
+const cannotTell = (id: string): Error => new Error(`Cannot tell which process holds session ${id}`);
+
 class HostProcess extends HostClient implements SessionProcess {
   private tree: ProcessTree | null = null;
+  /** When it answered (ms since 1970). */
+  private thereAt = 0;
   private ending: Promise<void> | null = null;
   /** The program has ended. */
   private hasEnded = false;
@@ -261,12 +277,13 @@ class HostProcess extends HostClient implements SessionProcess {
 
   override async connect(timeoutMs?: number): Promise<void> {
     await super.connect(timeoutMs);
+    this.thereAt = Date.now();
     this.backend.connections.set(this.id, this);
     const { pid, programPid, exit } = this.facts;
     // After its end the PID may belong to another process; the end may also not be told yet, or
     // never, when the host dies. The host is the program's parent.
     this.hasEnded = exit !== null;
-    if (!windows && programPid !== null && exit === null) this.tree = new ProcessTree(programPid, pid);
+    if (!windows && programPid !== null && exit === null) this.tree = new ProcessTree(programPid, { parent: pid });
   }
 
   protected override connectionEnded(): void {
@@ -290,10 +307,14 @@ class HostProcess extends HostClient implements SessionProcess {
     return this.tree ? this.tree.foreground(options) : null;
   }
 
-  async job(shell: string | null): Promise<string | null | undefined> {
+  async job(shell: string | null, isExec = false): Promise<string | null | undefined> {
     const { programPid } = this.facts;
     if (programPid === null || this.hasEnded) return null;
-    const name = await (windows ? readWindowsJob(await this.backend.program(), programPid, shell) : readJob(programPid));
+    const read = async (): Promise<string | null | undefined> => {
+      if (windows) return readWindowsJob(await this.backend.program(), programPid, isExec ? 'cmd.exe' : shell);
+      return isExec ? readExecProgram(programPid) : readJob(programPid);
+    };
+    const name = await read();
     // Ended while the table was read: its PID may belong to another process now.
     return this.hasEnded ? null : name;
   }
@@ -316,8 +337,7 @@ class HostProcess extends HostClient implements SessionProcess {
     });
     const patient = this.whenClosed(endTimeoutMs);
     if (!(await (inHurry ? Promise.race([patient, inHurry]) : patient))) {
-      // The connection is still open, so this is its process.
-      await killHost(dataDir, this.id, this.file, endTimeoutMs, isHurried);
+      await killHost(this.backend, this.id, this.file, this.thereAt, isHurried);
       return this.disconnect();
     }
     // The connection may have ended before, and the host lives on: its file is still there.
@@ -375,7 +395,7 @@ export class HostBackend implements SessionBackend {
 
   private async startNew(start: SessionStart): Promise<SessionProcess> {
     const { id } = start;
-    const { dataDir, env, startTimeoutMs, connectTimeoutMs, endTimeoutMs } = this.options;
+    const { dataDir, env, startTimeoutMs, connectTimeoutMs } = this.options;
     const program = await this.program();
     // What an earlier one left is removed; one that is there must not lose its file to another.
     const present = await this.connect(id);
@@ -397,13 +417,14 @@ export class HostBackend implements SessionBackend {
       nonce: start.nonce ?? null,
     };
     const file = await spawnHost(program, dataDir, id, request, { ...sanitizeEnv(process.env), ...env }, startTimeoutMs);
+    const thereAt = Date.now();
     const host = new HostProcess(file, id, this);
     try {
       await host.connect(connectTimeoutMs);
     } catch (error) {
       // When it is gone already, its PID may be somebody else's.
       const isGone = error instanceof HostError && error.kind === 'unreachable' && (await isHostGone(file, id, error.code));
-      const cleanUp = isGone ? removeHostFiles(dataDir, id, file) : killHost(dataDir, id, file, endTimeoutMs);
+      const cleanUp = isGone ? removeHostFiles(dataDir, id, file) : killHost(this, id, file, thereAt);
       await cleanUp.catch((failure: unknown) => console.error(`HostBackend: ending the process of ${id} failed:`, failure));
       throw error;
     }
@@ -464,8 +485,10 @@ export class HostBackend implements SessionBackend {
     if (found instanceof HostProcess) return found.end();
     // The PID in the file alone proves nothing: somebody has to be at its socket, or the process
     // table has to show that it is a host.
-    if (!found.file || !(found.isThere || (await isHostProcess(found.file, id)))) throw new Error(`Cannot tell which process holds session ${id}`);
-    await killHost(this.options.dataDir, id, found.file, this.options.endTimeoutMs);
+    if (!found.file || !(found.isThere || (await isHostProcess(found.file, id)))) throw cannotTell(id);
+    const thereAt = await hostFileTime(this.options.dataDir, id, found.file);
+    if (thereAt === null) throw cannotTell(id);
+    await killHost(this, id, found.file, thereAt);
   }
 
   clearForegroundCache(): void {

@@ -903,14 +903,15 @@ export class HostedSession {
    * What would be lost if Mindal quit and ended the programs now: as `runningProgram`, and also a
    * job of an idle shell, in the background or stopped, and a command line that runs by its marks
    * although only the shell itself works on it (a loop). Undefined when nobody can tell: the
-   * process table cannot be read, or the session's process is still being looked for.
+   * process table cannot be read, or the session's process is still being looked for. Of an exec
+   * session: the program that its command line runs now, null when none is known.
    */
   async programToLose(): Promise<string | null | undefined> {
     if (this._state === 'exited') return null;
     const { process } = this;
     // One that is only being started has run nothing yet.
     if (!process) return this.phase === 'lost' || this.host.isLookedFor(this.id) ? undefined : null;
-    const name = await process.job(this._shell?.file ?? null).catch(() => undefined);
+    const name = await process.job(this._shell?.file ?? null, this.isExec).catch(() => undefined);
     // It may have exited meanwhile.
     if ((this.state as string) === 'exited') return null;
     return name ?? (this.commands.running ? '' : name);
@@ -1112,6 +1113,11 @@ export class HostedSession {
     this.ended = this.end(first).catch((error: unknown) => console.error(`SessionHost: ending ${this.id} failed:`, error));
   }
 
+  /** Leaves another note with a process that is being ended. */
+  noteEnding(note: unknown): void {
+    this.send((process) => setEndingNote(process, note));
+  }
+
   private async end(first?: Promise<unknown>): Promise<void> {
     // Taken now: its connection may be lost during the wait, and it is to be ended all the same.
     const present = this.process;
@@ -1167,7 +1173,12 @@ export class HostedSession {
 }
 
 /** The note of a process that is being ended (`SessionNote`): the next Mindal ends it if this one cannot. */
-const endingNote = (isClosed: boolean): unknown => (isClosed ? { closing: true, closed: true } : { closing: true });
+const endingNote = (isClosed: boolean): object => (isClosed ? { closing: true, closed: true } : { closing: true });
+
+/** Leaves such a note, without what else is in it when it is too long: the old one must not stay. */
+function setEndingNote(process: SessionProcess, note: unknown): void {
+  if (!process.setNote(note)) process.setNote(endingNote(false));
+}
 
 /** Signals a program and everything it started: SIGHUP, then SIGKILL after `graceMs`, or once `hurried` resolves. */
 async function endProgram(process: SessionProcess, id: SessionId, graceMs: number, hurried: Promise<unknown>): Promise<void> {
@@ -1195,7 +1206,7 @@ export class SessionHost {
   /** The sessions whose process is still being looked for (`lookUp`). */
   private readonly lookUps = new Map<SessionId, Promise<void>>();
   /** The processes that an earlier Mindal left and nobody wants, until they are gone. */
-  private readonly leftovers = new Map<SessionId, Promise<void>>();
+  private readonly leftovers = new Map<SessionId, { found: FoundSession; gone: Promise<void> }>();
   private readonly home: string;
 
   constructor(private readonly options: SessionHostOptions) {
@@ -1280,7 +1291,7 @@ export class SessionHost {
   private unusable(id: SessionId, reason: string): UnreachableSession {
     const kill = async (): Promise<void> => {
       const found = await this.options.backend.connect(id);
-      if (found) await this.endFound(id, found, true);
+      if (found) await this.endFound(id, found, endingNote(true));
     };
     return { id, process: null, reason, kill };
   }
@@ -1306,16 +1317,34 @@ export class SessionHost {
 
   /** Ends a process that an earlier Mindal left; a session with its ID starts when it is gone. `isClosed`: the session was closed. */
   endLeftover(id: SessionId, found: FoundSession, isClosed: boolean): void {
-    const gone = this.endFound(id, found, isClosed)
+    const gone = this.endFound(id, found, isClosed ? endingNote(true) : this.noteBeside(id))
       .catch((error: unknown) => console.error(`SessionHost: ending the process left by session ${id} failed:`, error))
       .finally(() => this.leftovers.delete(id));
-    this.leftovers.set(id, gone);
+    this.leftovers.set(id, { found, gone });
   }
 
-  private async endFound(id: SessionId, found: FoundSession, isClosed: boolean): Promise<void> {
+  /**
+   * The note of a process that is being ended while its session is there: a next Mindal ends it, and
+   * restores the session with the line that waits to be typed into it.
+   */
+  private noteBeside(id: SessionId): unknown {
+    return { ...(this.noteOf(id)?.whole as object | null | undefined), ...endingNote(false) };
+  }
+
+  /** The session came back, or was closed again (`isClosed`): a process of it that is still being ended gets the note for that. */
+  private noteEnding(id: SessionId, isClosed: boolean): void {
+    const closing = [...this.closing].filter((session) => session.id === id);
+    const leftover = this.leftovers.get(id)?.found.process;
+    if (closing.length === 0 && !leftover) return;
+    const note = isClosed ? endingNote(true) : this.noteBeside(id);
+    for (const session of closing) session.noteEnding(note);
+    if (leftover) setEndingNote(leftover, note);
+  }
+
+  private async endFound(id: SessionId, found: FoundSession, note: unknown): Promise<void> {
     if (!found.process) return found.kill();
     const { process } = found;
-    process.setNote(endingNote(isClosed));
+    setEndingNote(process, note);
     const { programPid, exit } = process.facts;
     try {
       const exited = new Promise<void>((onExit) => process.listen({ onExit: () => onExit() }));
@@ -1333,7 +1362,7 @@ export class SessionHost {
   /** Resolves when no process has this session's ID any more. A closed one gets its grace period for as long as its program runs. */
   private async whenFree(id: SessionId): Promise<void> {
     await this.lookUps.get(id);
-    await this.leftovers.get(id);
+    await this.leftovers.get(id)?.gone;
     await this.endClosed([...this.closing].filter((session) => session.id === id));
   }
 
@@ -1352,6 +1381,8 @@ export class SessionHost {
     if (this.sessions.has(spec.id)) throw new Error(`Session ${spec.id} is already started`);
     const session = new HostedSession(spec, this, this.options.cols ?? DEFAULT_COLS, this.options.rows ?? DEFAULT_ROWS);
     this.sessions.set(spec.id, session);
+    // Before the state says that the session is there: until then it may stay closed.
+    this.noteEnding(spec.id, false);
     return session;
   }
 
@@ -1524,6 +1555,7 @@ export class SessionHost {
     const session = this.sessions.get(id);
     if (!session) return Promise.resolve(null);
     const history = options.history ? session.history() : null;
+    this.noteEnding(id, true);
     this.end(session, true, history ?? undefined);
     return history ?? Promise.resolve(null);
   }
@@ -1568,7 +1600,7 @@ export class SessionHost {
   /** Resolves when nothing is being ended or looked for any more. */
   private async settle(): Promise<void> {
     await this.whenAllFound();
-    await Promise.all([this.endClosed([...this.closing]), ...this.leftovers.values()]);
+    await Promise.all([this.endClosed([...this.closing]), ...[...this.leftovers.values()].map(({ gone }) => gone)]);
   }
 }
 

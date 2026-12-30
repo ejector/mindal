@@ -101,8 +101,8 @@ session" and the skill's "Showing a page to the user".
 | Terminal theme | `src/core/terminal-theme.ts` | `TerminalTheme` (background, foreground, cursor, selection, optional `cursorAccent`, `selectionForeground` and 16 ANSI colours), the built-in `DARK_THEME` (Mindal's colours before themes were a setting) and `LIGHT_THEME` (VS Code's Light+ terminal colours and palette), `builtInTheme`, `themeColor`, `relativeLuminance` and `parseThemeFile` (xterm.js theme keys; `#rgb`/`#rrggbb`; unknown keys and wrong colours as problems, the rest kept; the keys left out and the wrong ones come from the file's base: `"base": "dark"`/`"light"`, else `light` for a background with a relative luminance above 0.5 and `dark` otherwise, which the problem names; no JSON object: no theme). No Node APIs: the renderer imports it | **implemented** |
 | Viewer content | `src/core/viewer-target.ts`, `src/core/viewer.ts`, `src/core/markdown.ts` | what `mindal view open` shows: a target's kind (`viewerKind`: `.md`/`.markdown`, `.html`/`.htm`, an absolute `http(s)` URL; `viewer-target.ts`, no Node APIs, for the CLI's check before it connects); a file page's scope (`viewerScope`: the file's folder, null for the root, a drive's root or the home folder; `scopedPath`: a request path, the file's absolute path (`requestedFile`), refused out of the scope before and after `realpath`, the opened file itself always served (also as a symbolic link out of its folder), only that file when the scope resolves to a root or the home folder); the responses of the `mindal-view://<token>/<absolute path>` scheme (`viewerFileUrl`: each part URL-encoded, Windows paths as `/C:/…`, UNC paths as `/UNC/<server>/<share>/…`, so a page's `../` link names the real file; `viewerResponse`: an open viewer's token only, 403/404/415 helper pages in the theme's colours, markdown rendered up to 8 MB, other files streamed by the type of the name asked for with `Range` support, HTML and CSS UTF-8 unless they name their encoding, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, `Referrer-Policy: no-referrer`, a CSP that runs scripts only with `--js`); `renderMarkdown` (`markdown.ts`: markdown-it CommonMark with tables and strikethrough, raw HTML as text, `diff` fences coloured, the page in the terminal theme's colours) | **implemented** |
 | Protocol | `src/core/protocol.ts`, `src/core/types.ts` | NDJSON framing (16 MiB line cap), request/response/event types; `types.ts` (no Node APIs, also used by the renderer): the wire shapes of workspaces and sessions, method and event names, error codes, `MindalError` | **implemented** |
-| Process tree | `src/core/process-tree.ts` | `ProcessTree`: a program and everything it started, on macOS and Linux from `ps`: signals to all its process groups, never to a reused PID (`liveTreeGroups`; the program of a host is known by its start time once a table has shown it as the host's child), and the program in the terminal's foreground (`foregroundOf`, a 1 s cache) | **implemented** |
-| Shell jobs | `src/core/shell-jobs.ts` | what would be lost with a shell, for the quit question: `jobOf` (macOS, Linux: a `ps` table), `readWindowsJob` (`mindal-host --programs`) | **implemented** |
+| Process tree | `src/core/process-tree.ts` | `ProcessTree`: a program and everything it started, on macOS and Linux from `ps`: signals to all its process groups, never to a reused PID (`liveTreeGroups`; the program of a host is known by its start time once a table has shown it as the host's child, a host as a process that was there at a time when the PID was certainly its own; nothing is signalled before), and the program in the terminal's foreground (`foregroundOf`, a 1 s cache) | **implemented** |
+| Shell jobs | `src/core/shell-jobs.ts` | what would be lost with a shell, for the quit question: `jobOf`, for an exec session `execProgramOf` (macOS, Linux: a `ps` table), `readWindowsJob` (`mindal-host --programs`) | **implemented** |
 | Session backend | `src/core/session-backend.ts`, `src/core/host-client.ts`, `src/core/host-protocol.ts`, `src/core/host-files.ts` | Mindal's side of `mindal-host` (see "Mindal's side of `mindal-host`" under Build): the only way to a session's program: the interface `SessionBackend` / `SessionProcess` and `HostBackend`, its real implementation; one connection (`HostClient`); the frames and what is in them; the copy of the program and the host files | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
 | Character widths | `src/core/char-width.ts`, `src/core/char-width-table.ts` | `useCharWidths(terminal)`: the columns of every character in an xterm.js and which characters share a cell, as in libghostty-vt's grapheme mode; used by the window's terminals, and in tests by the ones without a window | **implemented** |
@@ -556,7 +556,13 @@ session" and the skill's "Showing a page to the user".
   - Windows (`mindal-host --programs <pid>`): the other processes in the shell's console, and what
     these started in a console without a window (PowerShell's `Start-Job`). A program with a window or
     without a console goes on by itself and does not count. Git's `bin\bash.exe` starts the real
-    bash: the two are one shell. A shell of WSL cannot tell.
+    bash: the two are one shell. A shell of WSL cannot tell. A process belongs to the console's
+    or to its parent only when it was made after that one: Windows keeps a dead parent's PID, which
+    another process may have by now. The times are read from handles that stay open while the
+    system is asked, and one whose time cannot be read is left out (`belonging`, `programs.rs`).
+  - An exec session (`job(null, true)`), when its command line does not begin with the program
+    (`namesItsProgram`: `cd x && node y`, `trap …; make`): what its shell runs, through the shells
+    between (`execProgramOf`), on Windows as beside `cmd.exe`; `''` when only the shell works.
   - Where that finds nothing, a command line that runs by its marks counts too (a loop that only the
     shell works on). A session whose process is being looked for cannot tell.
 - **Missing cwd:** the session starts in the home folder after the line
@@ -571,11 +577,11 @@ session" and the skill's "Showing a page to the user".
   that starts again with the same ID (a reopen) waits for that. Each
   `ProcessTree` remembers the processes it saw in its tree with their group and start time (`ps` `lstart`;
   the shell with its own group, start time taken when `ps` first shows it). Every round reads
-  `ps` again: a remembered process counts while `ps` shows its PID with the same group and start
+  `ps` again (its times in UTC, in English): a remembered process counts while `ps` shows its PID with the same group and start
   time, the descendants of the ones that count are remembered too, and only their groups are
   signalled, so a group emptied meanwhile, or a PID or group ID reused by an unrelated process,
   is never hit. Once the shell has exited it is forgotten and never signalled itself (its PID may
-  be reused). When `ps` fails, the groups remembered so far are signalled. The exit, title and
+  be reused). When `ps` fails, nothing is signalled. The exit, title and
   cwd of a closed session are not reported; a closed session counts as closing until its SIGKILL
   round is out. `dispose()` (shutdown)
   sends SIGHUP to every session, waits until their processes have exited (at most the grace
@@ -714,14 +720,17 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   - no process (it is certainly gone): the restore as below, for this session alone.
   - a note with `closing`: Mindal was killed while it ended the process, which is ended now. With
     `closed` its session was closed and is closed now too (it can be reopened); without, a quit was
-    ending it, and the session is restored.
+    ending it, or its session was reopened meanwhile, and the session is restored, with the Claude
+    line of the note (`reopenLine`). A reopen therefore writes the note of the process that is still
+    being ended again, without `closed` (`SessionHost.noteEnding`), before the state is saved.
   - one that is there and cannot be used (`process: null`): it is let alone (`SessionHost.letAlone`).
     The session is shown as exited, without a code, with its saved history and the reason.
     `Model.setLetAlone` keeps what `state.json` says of it (state, exit code, restore line, Claude id) until a later
     start can use the process or knows that it is gone; turning restore off still removes the line. Only
     a close of the session ends the process, and it removes what was kept.
   - a process that is found when Mindal is already going: it goes on, or is ended, like the others; nothing is
-    restored any more.
+    restored any more. One whose session the state does not know is ended only when the quit
+    question named it (`askedUnknown`), else it goes on.
   A process whose session is not in the state (the state was lost, or Mindal was killed before it
   was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
   kind from the note, owned by the user); one that cannot be used is logged and left alone. When
@@ -843,8 +852,10 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
   exited or unknown ones are left out.
 - `programsToLose(timeoutMs = 3000)` → `Map<SessionId, string | null>` (not in `dispatch` either): what
-  a quit would end, of all sessions in the order of `session list`: an exec session's program, a shell's
-  `programToLose()`. Null: nobody can tell, also when the answer takes longer than `timeoutMs`. Sessions
+  a quit would end, of all sessions in the order of `session list`: an exec session's program (the first
+  word of a simple command line, else `programToLose()`), a shell's `programToLose()`. It waits for the
+  processes of sessions that the state does not know; those that have not answered in time come
+  last, with null, and are not in the Model. Null: nobody can tell, also when the answer takes longer than `timeoutMs`. Sessions
   made during the check are checked too, those that ended meanwhile are left out. On Windows a name that is
   unknown is taken from the command line of the marks (`Start-Sleep`). Never rejects.
 - `shutdown(programs = 'stop')`: with `stop` first tells every process that it is to end (the note
@@ -1110,7 +1121,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
     core's start, then asks the core what would be lost (`programsToLose()`). Nothing (idle shells,
     exited sessions): `shutdownAndExit('stop')` without a question. Else `quitQuestion()`
     (`lifecycle.ts`): `Quit Mindal?`, the programs with their sessions (three, then `and N more`;
-    `may still be running` where nobody can tell), what the answers do, and the buttons `Leave
+    `may still be running` where nobody can tell; a session that the Model does not have is one
+    `that is not in the sidebar yet`), what the answers do, and the buttons `Leave
     Running` (the default), `Stop`, `Cancel` (Esc). `quitAnswer()` makes `'leave'`, `'stop'` or null of
     the button; `shutdownAndExit(programs)` (runs once) removes the IPC handlers and stops the window
     bridges, runs `core.shutdown(programs)`, removes the tray and exits. It acts on what is there
@@ -2306,7 +2318,10 @@ its own files there too.
   prints line by line does not wake it for every line; `Rests`), `windows.rs`
   over ConPTY, with the quoting of command lines (Ctrl+C turned back on before the start; at a
   hangup the programs that a second `mindal-host --programs <pid>` tells, those of the console and jobs
-  in a hidden console of their own, get 2 seconds). `socket/` listens: a Unix socket or a named pipe that only the user can open.
+  in a hidden console of their own, get 2 seconds; each is opened, and ended only when its
+  creation time on that handle is the one that was told). `programs.rs` chooses them from a process
+  table. `mindal-host --end <pid> <ms since 1970>` (Windows) ends a process only when it was there at
+  that time, and exits with 1 when it cannot tell. `socket/` listens: a Unix socket or a named pipe that only the user can open.
   Tests shorten the host's times with `MINDAL_TEST_HOST_HELLO_MS`, `MINDAL_TEST_HOST_FIRST_CLIENT_MS` and
   `MINDAL_TEST_HOST_SAVE_MS`, and stretch the one between two pieces of output with
   `MINDAL_TEST_HOST_PAUSE_MS`.
@@ -2326,6 +2341,10 @@ its own files there too.
     `mindal-host` of the session by its command line (on Windows: when its pipe is gone); only then are its files removed. One
     that is stopped, has lost its socket, speaks a newer protocol or has a broken file is
     `process: null` with a `reason`, and can be killed when it is certain which process it is.
+  - A host is killed only as the process that had its PID when that was certainly the host's: when
+    it answered, when `spawnHost` returned, or when it wrote its host file (the file's time). macOS
+    and Linux compare the start time of `ps` (`ProcessTree` with `thereAt`), Windows runs
+    `mindal-host --end`. Otherwise it rejects with `Cannot tell which process holds session <id>`.
   - `HostClient` reports events in the order of the frames and holds the next frame back until
     everything that waited for an answer has run (`hold`), so code after `await screen()` sees
     exactly the output that is in it. Nothing is reported before `listen`. Output is decoded across

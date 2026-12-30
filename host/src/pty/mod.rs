@@ -2,6 +2,8 @@
 //!
 //! `Pty::start` runs a program; its output and its end come in threads of their own. Dropping a
 //! `Pty` closes the terminal, which tells the program to end.
+#[cfg_attr(unix, allow(dead_code))]
+mod programs;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -9,7 +11,7 @@ pub use unix::Pty;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{print_programs, Pty};
+pub use windows::{end_process, print_programs, Pty};
 
 use crate::protocol::Args;
 use std::collections::BTreeMap;

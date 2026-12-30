@@ -91,6 +91,17 @@ describe('lifecycle', () => {
       );
     });
 
+    it('says where a program may run whose session is not known yet', () => {
+      const unknown = { session: null, program: null };
+      expect(programs([unknown])).toBe('A program may still be running in a session that is not in the sidebar yet.');
+      expect(programs([unknown, unknown])).toBe('Programs may still be running in 2 sessions that are not in the sidebar yet.');
+      expect(programs([TWO[0]!, unknown])).toBe('Programs are still running in 2 sessions: "api" (claude) and one that is not in the sidebar yet.');
+      expect(programs([...TWO, unknown, unknown])).toBe(
+        'Programs are still running in 4 sessions: "api" (claude), "build" (npm) and 2 that are not in the sidebar yet.',
+      );
+      expect(programs([...TWO, ...TWO, unknown])).toBe('Programs are still running in 5 sessions: "api" (claude), "build" (npm), "api" (claude) and 2 more.');
+    });
+
     it('leaves the programs by the default button and does nothing when it is cancelled or closed', () => {
       expect(quitQuestion(TWO)!.buttons.map((_, button) => quitAnswer(button))).toEqual(['leave', 'stop', null]);
       // Each question gets its own list of buttons.

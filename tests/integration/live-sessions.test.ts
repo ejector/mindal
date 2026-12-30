@@ -142,8 +142,13 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     await until('the shell says that it runs', () => stateOf(shell.id)?.restoreLine?.line === 'sleep 987');
     await core.leave('SIGKILL');
     core = await startRunCore(at);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect([await typed(), (await get(shell.id)).state, stateOf(shell.id)?.restoreLine?.line]).toEqual([1, 'running', 'sleep 987']);
+    expect([(await get(shell.id)).state, stateOf(shell.id)?.restoreLine?.line]).toEqual(['running', 'sleep 987']);
+    // At the next prompt the line would be typed before what comes now.
+    await cli('session', 'press', shell.id, 'ctrl+c');
+    await until('the line has ended', () => stateOf(shell.id)?.restoreLine === undefined);
+    await runLine(shell.id, 'echo "marker=$((40 + 2))"');
+    await until('the next line has run', async () => /^marker=42$/m.test(await read(shell.id)));
+    expect(await typed()).toBe(1);
   }, 60_000);
 
   it('are where they were made, and do not come back closed, when Mindal is killed right after that', async () => {
