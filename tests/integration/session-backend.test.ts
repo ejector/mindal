@@ -144,6 +144,12 @@ async function expectGone(...pids: number[]): Promise<void> {
   await until(`${pids.join(', ')} are gone`, () => !pids.some(isAlive));
 }
 
+/** Stops a process (not on Windows); it goes on for a moment after the signal. */
+async function stop(pid: number): Promise<void> {
+  process.kill(pid, 'SIGSTOP');
+  await until(`${pid} is stopped`, () => execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().startsWith('T'));
+}
+
 /** Nothing of the hosts is left in the data folder or beside it. */
 function expectNoFiles(): void {
   expect(readdirSync(join(dataDir, 'hosts'))).toEqual([]);
@@ -567,7 +573,7 @@ describe('a host that does not answer', () => {
     const { session, log } = await run(made);
     const pid = await child(session, log);
     const { socket } = hostFile();
-    process.kill(session.facts.pid, 'SIGSTOP');
+    await stop(session.facts.pid);
     await expect(session.readText()).rejects.toThrow('its process does not answer');
     expect(await made.find()).toEqual([ID]);
     const found = await made.connect(ID);
@@ -581,7 +587,7 @@ describe('a host that does not answer', () => {
     process.kill(session.facts.pid, 'SIGCONT');
     const again = await connected(made);
     expect(await again.session.readText()).toContain('ready');
-    process.kill(session.facts.pid, 'SIGSTOP');
+    await stop(session.facts.pid);
     await (await made.connect(ID) as { kill(): Promise<void> }).kill();
     await expectGone(session.facts.pid, session.facts.programPid!, pid);
     expectNoFiles();
@@ -590,7 +596,7 @@ describe('a host that does not answer', () => {
   it.skipIf(windows)('is killed by `end`', async () => {
     const { session, log } = await run(backend({ endTimeoutMs: 1_000 }));
     const pid = await child(session, log);
-    process.kill(session.facts.pid, 'SIGSTOP');
+    await stop(session.facts.pid);
     await session.end();
     await expectGone(session.facts.pid, session.facts.programPid!, pid);
     expectNoFiles();
@@ -598,7 +604,7 @@ describe('a host that does not answer', () => {
 
   it.skipIf(windows)('can be ended again when it did not end the first time', async () => {
     const { session } = await run(backend({ endTimeoutMs: 1_000 }));
-    process.kill(session.facts.pid, 'SIGSTOP');
+    await stop(session.facts.pid);
     // As if the system could not end it now.
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
     await expect(session.end()).rejects.toThrow(/does not end/);

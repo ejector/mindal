@@ -331,8 +331,10 @@ export class HostBackend implements SessionBackend {
 
   async start(start: SessionStart): Promise<SessionProcess> {
     const { id } = start;
-    // Asking its process would take the connection away from whoever has it.
-    if (this.starting.has(id) || this.connections.get(id)?.isOpen) throw new Error(`Session ${id} has a process already`);
+    // Asking its process would take the connection away from whoever has it. When the process is
+    // gone, the end of the connection may not have been noticed yet.
+    const present = this.connections.get(id);
+    if (this.starting.has(id) || (present?.isOpen && processExists(present.facts.pid))) throw new Error(`Session ${id} has a process already`);
     this.starting.add(id);
     try {
       return await this.startNew(start);
