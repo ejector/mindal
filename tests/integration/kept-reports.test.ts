@@ -1,11 +1,11 @@
 // Reports of agents while Mindal is closed, the whole way: the `mindal` shims, `mindal-host keep`
 // and the next start of Mindal, with real processes. On POSIX the hook commands are those that
 // `mindal setup claude` and `mindal setup codex` install, run as the agents run them.
-import { spawn } from 'node:child_process';
+import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { delimiter, join } from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
 import { setupCodex } from '../../src/cli/setup-codex';
 import { barText } from '../../src/core/bar';
@@ -13,7 +13,7 @@ import { writeCliShim } from '../../src/core/cli-shim';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session } from '../../src/core/protocol';
 import { programForShim } from '../../src/core/session-backend';
-import { gitBashPath } from '../../src/core/shell';
+import { gitBashPath, shQuote } from '../../src/core/shell';
 import { hostBackend, until, wait } from '../host-process';
 import { endHosts } from '../leftovers';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
@@ -41,10 +41,10 @@ const reportFolders = (dataDir: string): string[] => readdirSync(join(dataDir, '
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 /** A program that runs with this input: a string, or `open`: it never ends. */
-function run(command: string, args: string[], env: Record<string, string>, input: string | 'open', verbatim = false): Promise<ProcessResult & { ms: number }> {
+function run(command: string, args: string[], env: Record<string, string>, input: string | 'open', options: SpawnOptionsWithoutStdio = {}): Promise<ProcessResult & { ms: number }> {
   return new Promise((resolve, reject) => {
     const began = Date.now();
-    const child = spawn(command, args, { env, windowsVerbatimArguments: verbatim, windowsHide: true });
+    const child = spawn(command, args, { ...options, env, windowsHide: true });
     child.stdin.on('error', () => {});
     if (input !== 'open') child.stdin.end(input);
     const result = { code: null as number | null, stdout: '', stderr: '' };
@@ -57,20 +57,44 @@ function run(command: string, args: string[], env: Record<string, string>, input
 
 const gitBash = windows ? gitBashPath(process.env, () => null, existsSync) : null;
 
-/** The shims of this system: how a line of arguments, quoted for its shell, runs in each. */
-const shims: Array<[name: string, run: (shim: string, line: string, env: Record<string, string>, input?: string) => Promise<ProcessResult>]> = windows
-  ? [
-      ['mindal.cmd', (shim, line, env, input = '') => run('cmd.exe', ['/d', '/s', '/c', `""${shim}.cmd" ${line}"`], env, input, true)],
-      ...(gitBash === null ? [] : [['mindal in Git Bash', (shim, line, env, input = '') => run(gitBash, ['-c', `'${shim}' ${line}`], env, input)] as (typeof shims)[number]]),
-    ]
-  : [['mindal', (shim, line, env, input = '') => run('/bin/sh', ['-c', `'${shim}' ${line}`], env, input)]];
+/** A shell that runs a line, and how a shim is named in it. */
+interface ShimShell {
+  run: (line: string, env: Record<string, string>, input?: string, cwd?: string) => Promise<ProcessResult>;
+  extension: string;
+  quote: (text: string) => string;
+  separator: string;
+}
 
-describe.each(shims)('a report through %s', (_name, through) => {
-  // cmd.exe reads a batch file in another code page than the one it was written in.
-  const at = join(root, `dät a ${++counter}`);
-  const dataDir = join(at, 'data');
+const posixShell = (file: string): ShimShell => ({
+  run: (line, env, input = '', cwd) => run(file, ['-c', line], env, input, { cwd }),
+  extension: '',
+  quote: shQuote,
+  separator: '/',
+});
+const cmdExe: ShimShell = {
+  run: (line, env, input = '', cwd) => run('cmd.exe', ['/d', '/s', '/c', `"${line}"`], env, input, { cwd, windowsVerbatimArguments: true }),
+  extension: '.cmd',
+  // As Node and PowerShell 7 write an argument.
+  quote: (text) => `"${text.replace(/"/g, '\\"')}"`,
+  separator: '\\',
+};
+
+/** The shims of this system. */
+const shims: Array<[name: string, shell: ShimShell]> = windows
+  ? [['mindal.cmd', cmdExe], ...(gitBash === null ? [] : [['mindal in Git Bash', posixShell(gitBash)] as [string, ShimShell]])]
+  : [['mindal', posixShell('/bin/sh')]];
+
+describe.each(shims)('a report through %s', (_name, shell) => {
+  let at = '';
+  let dataDir = '';
   let core: Core | null = null;
   let shim = '';
+
+  beforeEach(() => {
+    // cmd.exe reads a batch file in another code page than the one it was written in.
+    at = join(root, `dät a ${++counter}`);
+    dataDir = join(at, 'data');
+  });
 
   const start = async (): Promise<Core> => {
     mkdirSync(dataDir, { recursive: true });
@@ -93,12 +117,21 @@ describe.each(shims)('a report through %s', (_name, through) => {
     rmSync(at, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  it('goes to Mindal while it is open, and is kept for its next start while it is closed', async () => {
+  /** Starts Mindal; the ID of its session, and the environment of a program in it. */
+  const open = async (): Promise<{ id: string; env: Record<string, string> }> => {
     await start();
     const [{ id }] = core!.model.listSessions() as [Session];
     await core!.host.get(id)!.whenSpawned();
-    const env = claudeEnv(join(at, 'c'), { MINDAL_SESSION_ID: id, MINDAL_RUN_ID: core!.host.get(id)!.runId, MINDAL_SOCKET: core!.socketPath, ANTHROPIC_API_KEY: SECRET });
-    const send = (line: string, input?: string): Promise<ProcessResult> => through(shim, line, env, input);
+    return { id, env: claudeEnv(join(at, 'c'), { MINDAL_SESSION_ID: id, MINDAL_RUN_ID: core!.host.get(id)!.runId, MINDAL_SOCKET: core!.socketPath, ANTHROPIC_API_KEY: SECRET }) };
+  };
+  const keptMessages = (id: string): string[] => {
+    const folder = join(dataDir, 'hosts', `${id}.reports`);
+    return readdirSync(folder).sort().map((name) => (JSON.parse(readFileSync(join(folder, name), 'utf8')) as { msg: string }).msg);
+  };
+
+  it('goes to Mindal while it is open, and is kept for its next start while it is closed', async () => {
+    const { id, env } = await open();
+    const send = (line: string, input?: string): Promise<ProcessResult> => shell.run(`"${shim}${shell.extension}" ${line}`, env, input);
     const status = (): object => {
       const { state, msg } = core!.model.getSession(id)!.status;
       return { state, msg };
@@ -144,6 +177,51 @@ describe.each(shims)('a report through %s', (_name, through) => {
     expect(failed).toMatchObject(CLOSED);
     expect(failed.stderr.trim()).toBe('mindal: Mindal is not running');
     expect(reportFolders(dataDir)).toEqual([]);
+  }, 120_000);
+
+  it('has its message as it was given, and its exit code, whatever is in the message', async () => {
+    const { id, env } = await open();
+    const send = (message: string, state = 'working'): Promise<ProcessResult> =>
+      shell.run(`"${shim}${shell.extension}" status set ${id} ${state} --msg ${shell.quote(message)}`, env);
+    const messages = ['5" left', 'a "b" c" d', '5" (left) :)', '50% of 100%', 'wow! !PATH! 3^2 & co', '', 'the last'];
+    for (const message of messages) {
+      expect(await send(message), message).toMatchObject(SILENT);
+      expect(core!.model.getSession(id)!.status.msg, message).toBe(message);
+      expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
+    }
+    await leave();
+    for (const message of messages) {
+      expect(await send(message), message).toMatchObject(SILENT);
+      expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
+    }
+    expect(keptMessages(id)).toEqual(messages);
+    await endHosts(dataDir);
+    for (const message of messages) expect(await send(message), message).toMatchObject(CLOSED);
+  }, 120_000);
+
+  it('finds its Mindal however the shim is called', async () => {
+    // An unquoted path has no spaces.
+    at = join(root, `dät${++counter}`);
+    dataDir = join(at, 'data');
+    const { id, env } = await open();
+    const { MINDAL_SOCKET: _, ...outside } = env;
+    const path = Object.keys(outside).find((name) => name.toUpperCase() === 'PATH')!;
+    outside[path] = `${join(dataDir, 'bin')}${delimiter}${outside[path]}`;
+    const cwd = join(at, 'work', 'app');
+    mkdirSync(cwd, { recursive: true });
+    const relative = ['..', '..', 'data', 'bin', 'mindal'].join(shell.separator);
+    const full = `${shim}${shell.extension}`.replaceAll('\\', shell.separator);
+    const names = ['mindal', `mindal${shell.extension}`, relative, full].flatMap((name) => [name, `"${name}"`]);
+    const call = (name: string, line: string): Promise<ProcessResult> => shell.run(`${name} ${line}`, outside, '', cwd);
+    for (const name of names) {
+      const settings = await call(name, 'settings --json');
+      expect(settings, name).toMatchObject({ code: 0 });
+      expect((JSON.parse(settings.stdout) as { path: string }).path, name).toBe(join(dataDir, 'settings.yaml'));
+      expect(await call(name, 'session list'), name).toMatchObject({ code: 0, stdout: expect.stringContaining(id) });
+    }
+    await leave();
+    for (const [i, name] of names.entries()) expect(await call(name, `status set ${id} working --msg ${i}`), name).toMatchObject(SILENT);
+    expect(keptMessages(id)).toEqual(names.map((_name, i) => `${i}`));
   }, 120_000);
 });
 
