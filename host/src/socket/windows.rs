@@ -181,12 +181,16 @@ impl Stream {
         end_as_0(run(&self.pipe, Some(&self.finished), deadline, |overlapped| unsafe { ReadFile(raw(&self.pipe), at, length, null_mut(), overlapped) }))
     }
 
-    /// How many bytes can be read without waiting.
-    pub(super) fn available(&self) -> io::Result<usize> {
+    fn peek(&self) -> io::Result<usize> {
         let mut length = 0;
         // SAFETY: the call writes one number and no data.
-        let peeked = check(unsafe { PeekNamedPipe(raw(&self.pipe), null_mut(), 0, null_mut(), &mut length, null_mut()) });
-        end_as_0(peeked.map(|()| Some(length as usize))).map(Option::unwrap_or_default)
+        check(unsafe { PeekNamedPipe(raw(&self.pipe), null_mut(), 0, null_mut(), &mut length, null_mut()) })?;
+        Ok(length as usize)
+    }
+
+    /// How many bytes can be read without waiting.
+    pub(super) fn available(&self) -> io::Result<usize> {
+        end_as_0(self.peek().map(Some)).map(Option::unwrap_or_default)
     }
 
     pub(super) fn read_available(&self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -198,8 +202,7 @@ impl Stream {
 
     /// The client closed its end, and everything was read.
     pub fn is_gone(&self) -> bool {
-        // SAFETY: the call only looks whether the pipe can still be read.
-        unsafe { PeekNamedPipe(raw(&self.pipe), null_mut(), 0, null_mut(), null_mut(), null_mut()) == 0 }
+        self.peek().is_err()
     }
 
     /// Nothing is written any more, and only what the client has sent until now is read.
