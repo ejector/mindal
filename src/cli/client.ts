@@ -103,8 +103,11 @@ export async function connectDiscovered(
   }
 }
 
-/** Errors of `connect` that mean nothing listens on the socket. */
-const NOT_RUNNING_CODES = new Set(['ENOENT', 'ECONNREFUSED', 'ENOTSOCK', 'ENOTDIR']);
+/**
+ * Errors of `connect` that mean nothing listens on the socket. ECONNRESET: Mindal went before it
+ * accepted the connection (Linux says so).
+ */
+const NOT_RUNNING_CODES = new Set(['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'ENOTSOCK', 'ENOTDIR']);
 
 /** One connection to Mindal: numbered requests answered by id, events to a listener. */
 export class MindalClient {

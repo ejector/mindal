@@ -1,12 +1,13 @@
 // The bundled `mindal` CLI (out/cli/mindal.js) against the bundled run-core with a temp data
 // folder and a clean bash: every command, plain and --json output, exit codes 1–4.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { MindalClient } from '../../src/cli/client';
+import { ConnectionLostError, MindalClient, NotRunningError } from '../../src/cli/client';
 import type { AppSettings, EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
 import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
 import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
@@ -982,6 +983,24 @@ describe.runIf(posix)('mindal session reopen against run-core', () => {
 });
 
 describe('mindal CLI without a running Mindal', () => {
+  it.runIf(posix)('knows that Mindal has gone when it goes before it accepts the connection', async () => {
+    const socket = join(root, 'going.sock');
+    const server = spawn(process.execPath, ['-e', 'require("net").createServer().listen(process.argv[1], () => console.log("ready"))', socket], { env: sanitizedEnv(), stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+      await once(server.stdout, 'data');
+      // Stopped, it leaves the connection waiting, and it is gone before this process looks at it again.
+      server.kill('SIGSTOP');
+      const answer = MindalClient.connect(socket).then((client) => client.call('app.ping'));
+      server.kill('SIGKILL');
+      spawnSync('sleep', ['0.5']);
+      const error: unknown = await answer.catch((reason: unknown) => reason);
+      // Linux fails the connection (ECONNRESET), macOS makes it and closes it.
+      expect(error).toBeInstanceOf(process.platform === 'linux' ? NotRunningError : ConnectionLostError);
+    } finally {
+      server.kill('SIGKILL');
+    }
+  });
+
   const env = { MINDAL_DATA_DIR: emptyDataDir };
   const serverCommands = [
     ['workspace', 'list'],
