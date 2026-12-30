@@ -158,9 +158,9 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] E2E on the three systems: a counter without gaps after a kill of the app; vim (macOS, Linux) looks the same and takes input; an exit code from the time without Mindal
 
 ### Task 8: The quit question (user-facing)
-- [ ] When a program counts as running (the close question's rule, child processes where it cannot tell, background and stopped jobs)
-- [ ] Leave Running, Stop, Cancel with the running programs' names; no question with idle shells only; texts in `lifecycle.ts`; the tray, the menu and Cmd+Q
-- [ ] Leave and Stop end to end on the three systems; Stop leaves no process; restored sessions after Stop as today
+- [x] When a program counts as running (the close question's rule, child processes where it cannot tell, background and stopped jobs)
+- [x] Leave Running, Stop, Cancel with the running programs' names; no question with idle shells only; texts in `lifecycle.ts`; the tray, the menu and Cmd+Q
+- [x] Leave and Stop end to end on the three systems; Stop leaves no process; restored sessions after Stop as today
 
 ### Task 9: Statuses reported while Mindal is closed (user-facing)
 - [ ] `mindal-host keep` and the shims (sh, cmd) for `status` and `bar`; bounded; exit codes; the time it adds to a report while Mindal runs is measured
