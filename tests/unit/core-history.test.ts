@@ -98,14 +98,17 @@ describe('a session whose process does not answer', () => {
     silent.program.isSilent = true;
     await core.dispatch('session.close', { session: silent.id });
     await core.dispatch('session.close', { session: other.id });
-    // The history of `silent` is never given: its end is held up too.
-    vi.spyOn(silent.program, 'signal').mockReturnValue(new Promise(() => {}));
+    // Its end, which would settle the question for its history, is held up until the reopens are done.
+    let endIt = (): void => {};
+    vi.spyOn(silent.program, 'signal').mockReturnValue(new Promise((resolve) => (endIt = resolve)));
     await Promise.all([silent.id, other.id].map((session) => core.dispatch('session.reopen', { session })));
     const hosted = core.host.get(silent.id)!;
     expect(await hosted.readText()).toContain('saved output');
     expect(saved(silent.id)).toContain('saved output');
-    vi.mocked(silent.program.signal).mockRestore();
-    void silent.program.die();
+    expect(silent.program.ended).toBe(false);
+    endIt();
+    await hosted.whenSpawned();
+    expect(silent.program.ended).toBe(true);
   });
 
   it('does not keep the state or the other histories from being saved at the shutdown', async () => {
