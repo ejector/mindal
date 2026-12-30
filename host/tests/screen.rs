@@ -82,7 +82,7 @@ fn output_goes_on_after_a_cut_at_any_byte() {
 
 #[test]
 fn output_with_the_alternate_screen_goes_on_after_a_cut_at_any_byte() {
-    goes_on_after_any_cut("one\r\n\x1b[1m$ vim\x1b[?1049h\x1b[2J\x1b[H\x1b[38;2;10;20;30mжц\x1b]0;title\x07\x1bP$qm\x1b\\\x1b_note\x1b\\\x1b[3;7H語\x1b[0m\x1b[?1049l\r\n\x1b[4mdone");
+    goes_on_after_any_cut("one\r\n\x1b[1m$ vim\x1b[?1049h\x1b[2J\x1b[H\x1b[38;2;10;20;30mжц\x1b]0;title\x07\x1bP1$qж\x1b\\\x1b_note\x1b\\\x1b[3;7H語\x1b[0m\x1b[?1049l\r\n\x1b[4mdone");
 }
 
 /// The replies to `output`, one after the other.

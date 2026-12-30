@@ -280,8 +280,10 @@ impl Parser {
             // An OSC that is no known one, whatever follows.
             Osc if self.too_long => b"\x1b]?".to_vec(),
             Osc => [b"\x1b]", &self.raw[..]].concat(),
-            // The window acts on none of these: it only has to wait for the end.
-            Ignored | DcsEntry | DcsParam | DcsIntermediate | DcsIgnore | DcsPayload => b"\x1b_".to_vec(),
+            // The window acts on none of these: it only has to wait for the end, in a DCS that is
+            // no known one or in an APC. A character that is not ASCII ends only the latter.
+            DcsEntry | DcsParam | DcsIntermediate | DcsIgnore | DcsPayload => b"\x1bPz".to_vec(),
+            Ignored => b"\x1b_".to_vec(),
             _ => self.raw.clone(),
         };
         if self.held {
