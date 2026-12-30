@@ -18,6 +18,7 @@ describe('shim content', () => {
         "MINDAL_DATA_DIR='/d'",
         'export MINDAL_DATA_DIR',
         "MINDAL_RUNTIME='/usr/bin/node'",
+        'export MINDAL_RUNTIME',
         '[ -e "$MINDAL_RUNTIME" ] || { echo "mindal: Mindal is not running, or its program has moved: $MINDAL_RUNTIME is not there" >&2; exit 4; }',
         `exec "$MINDAL_RUNTIME" '/app/out/cli/mindal.js' "$@"`,
         '',
@@ -66,6 +67,8 @@ describe('the shims with a copy of mindal-host', () => {
   it('let it keep a report before the CLI runs, in sh', () => {
     const text = shShim({ binDir: '/d/bin', dataDir: '/d', runtime: '/usr/bin/node', script: '/m.js', host: "/it's/host/ab/mindal-host" });
     expect(text.split('\n').slice(4)).toEqual([
+      "MINDAL_RUNTIME='/usr/bin/node'",
+      'export MINDAL_RUNTIME',
       "MINDAL_KEEP='/it'\\''s/host/ab/mindal-host'",
       'export MINDAL_KEEP',
       'MINDAL_REPORT=',
@@ -81,7 +84,13 @@ describe('the shims with a copy of mindal-host', () => {
       '    fi',
       '    ;;',
       'esac',
-      "MINDAL_RUNTIME='/usr/bin/node'",
+      'if [ -n "$MINDAL_REPORT" ]; then',
+      '  MINDAL_CODE=1',
+      `  if [ -e "$MINDAL_RUNTIME" ]; then { "$MINDAL_RUNTIME" '/m.js' "$@" 2>&3; } 3>&2 2>/dev/null; MINDAL_CODE=$?; fi`,
+      '  [ "$MINDAL_CODE" = 0 ] && exit 0',
+      '  { "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@" >/dev/null; } 2>/dev/null && exit 0',
+      '  [ -e "$MINDAL_RUNTIME" ] && exit "$MINDAL_CODE"',
+      'fi',
       expect.stringMatching(/^\[ -e "\$MINDAL_RUNTIME" \] \|\| .* exit 4; }$/),
       `exec "$MINDAL_RUNTIME" '/m.js' "$@"`,
       '',

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The report is kept.
 pub const KEPT: i32 = 0;
-/// Mindal is open, or this is nothing to keep: the CLI does what it always does.
+/// Mindal is open and the CLI can run, or this is nothing to keep: the CLI does what it always does.
 pub const GO_ON: i32 = 1;
 /// Mindal is closed and the report cannot be kept.
 pub const NOT_RUNNING: i32 = 4;
@@ -159,7 +159,7 @@ fn report_of(args: &[String], own: &str) -> Option<Report> {
 }
 
 fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
-    if open_address(folder).is_some() {
+    if open_address(folder).is_some() && has_cli() {
         return GO_ON;
     }
     let _ = say.send(Step::Closed);
@@ -186,7 +186,7 @@ fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
         return NOT_RUNNING;
     }
     let _ = say.send(Step::Kept);
-    // Opened meanwhile, it may have read the folder already.
+    // Opened meanwhile, or without its CLI, it may have read the folder already.
     if let Some(address) = open_address(folder) {
         let _ = tell(&address, name);
     }
@@ -410,6 +410,12 @@ fn essence(report: &Value) -> Value {
         }
     }
     essence
+}
+
+/// Whether the program that runs the CLI is there, which the shim names. While a new version starts,
+/// the shim is still the one before, whose program may be gone: the mounted image of an AppImage.
+fn has_cli() -> bool {
+    variable("MINDAL_RUNTIME").is_none_or(|path| Path::new(&path).exists())
 }
 
 /// The address at which Mindal answers, looked for as the CLI does it.

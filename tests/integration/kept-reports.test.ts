@@ -180,6 +180,21 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     expect(reportFolders(dataDir)).toEqual([]);
   }, 120_000);
 
+  it('reaches a Mindal that has just started, while the shim still names the program of the one before', async () => {
+    const { id, env } = await open();
+    await leave();
+    await start();
+    const host = await programForShim(hostBackend(dataDir));
+    const before = await writeCliShim({ binDir: join(dataDir, 'before'), dataDir, runtime: join(at, 'gone', 'Mindal'), script: CLI, host });
+    const send = (line: string, input?: string): Promise<ProcessResult> => shell.run(`"${before}${shell.extension}" ${line}`, env, input);
+    expect(await send(`status set ${id} working --msg one`)).toMatchObject(SILENT);
+    expect(core!.model.getSession(id)!.status).toMatchObject({ state: 'working', msg: 'one' });
+    expect(await send('bar report', JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } }))).toMatchObject(SILENT);
+    expect(barText(core!.model.getSession(id)!.bar, Date.now() / 1000)).toContain('$0.50');
+    expect(reportFolders(dataDir)).toEqual([]);
+    expect(await send('session list')).toMatchObject({ ...CLOSED, stderr: expect.stringContaining('its program has moved') });
+  }, 60_000);
+
   it('has its message as it was given, and its exit code, whatever is in the message', async () => {
     const { id, env } = await open();
     const send = (message: string, state = 'working', by = shim): Promise<ProcessResult> =>
@@ -233,9 +248,9 @@ describe.each(shims)('%s', (_name, shell) => {
   let at = '';
   let shim = '';
   /** A shim whose `mindal-host` waits for the file `go` and ends with `keepCode`, and whose CLI ends with 3. */
-  const prepare = async (keepCode: number, runtime = process.execPath, isForWindows = windows): Promise<void> => {
+  const prepare = async (keepCode: number, runtime = process.execPath): Promise<void> => {
     at = newRoot();
-    const host = join(at, 'host', 'fake', isForWindows ? 'mindal-host.exe' : 'mindal-host');
+    const host = join(at, 'host', 'fake', windows ? 'mindal-host.exe' : 'mindal-host');
     mkdirSync(join(host, '..'), { recursive: true });
     // It is called as `mindal-host keep …`: Node runs keep.js of the current folder then.
     if (windows) copyFileSync(process.execPath, host);
@@ -292,14 +307,11 @@ describe.each(shims)('%s', (_name, shell) => {
     expect(await call('status set s_1 working')).toMatchObject(SILENT);
   });
 
-  // As the installer does it on Windows; the shim of the other systems makes way for the CLI.
-  it('keeps a report whose CLI was ended together with Mindal, on Windows', async () => {
-    await prepare(1, process.execPath, true);
+  // By the installer on Windows, which knows no signals, or with the mounted image of an AppImage.
+  it('keeps a report whose CLI was ended together with Mindal', async () => {
+    await prepare(1);
     writeFileSync(join(at, 'go'), '');
-    expect(await call('status set s_1 working')).toMatchObject({ code: 3, stdout: expect.stringContaining('cli status set'), stderr: '' });
-    await prepare(1, process.execPath, true);
-    writeFileSync(join(at, 'go'), '');
-    writeFileSync(join(at, 'cli.js'), "require('fs').writeFileSync('keep.js', 'process.exitCode = 0');\nprocess.kill(process.pid);\n");
+    writeFileSync(join(at, 'cli.js'), "require('fs').writeFileSync('keep.js', 'process.exitCode = 0');\nif (process.platform === 'win32') process.kill(process.pid);\nprocess.exit(1);\n");
     expect(await call('status set s_1 working')).toMatchObject(SILENT);
   });
 });

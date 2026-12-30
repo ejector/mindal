@@ -130,7 +130,7 @@ SIGTERM and SIGINT write it once more, if no client is there, and end the host; 
 ## `mindal-host keep`
 
 `mindal-host keep <data folder> <arguments of the CLI>` holds no session: the `mindal` shims run it
-before the CLI for `status set` and `bar report` inside a session (on Windows once more when the CLI
+before the CLI for `status set` and `bar report` inside a session (and once more when the CLI
 failed), so that a report made while Mindal
 is closed waits for its next start. It prints nothing, and ends with
 
@@ -138,10 +138,12 @@ is closed waits for its next start. It prints nothing, and ends with
 | --- | --- |
 | 0 | the report is kept |
 | 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end, a hook of a background Claude session gave no JSON |
-| any other | Mindal is open, or this is no report of the session itself (`MINDAL_SESSION_ID`): the CLI is to run. Stdin is unread, unless it is a status line's and held no JSON object: the CLI says so |
+| any other | Mindal is open and the CLI can run, or this is no report of the session itself (`MINDAL_SESSION_ID`): the CLI is to run. Stdin is unread, unless it is a status line's and held no JSON object: the CLI says so |
 
 Mindal is open when something listens at `MINDAL_SOCKET` or at the address in `<data folder>/socket-path`;
-an error that does not say the opposite counts as open. Every step has a time limit: 2 seconds to find
+an error that does not say the opposite counts as open. When the program that runs the CLI
+(`MINDAL_RUNTIME`, which the shim sets) is not there, a report is kept all the same, and Mindal is told
+(`app.takeReports`): while a new version starts, the shim still names the program of the one before. Every step has a time limit: 2 seconds to find
 that out, 5 to keep the report
 (half a second for a hook's stdin, 2 for
 the status line's). A hook whose JSON does not come is kept without it, unless it is of a background session:

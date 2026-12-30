@@ -23,7 +23,8 @@ export function defaultExecutable(): string {
   return join(release, 'linux-unpacked', 'mindal');
 }
 
-const BUILD_TOOLS = ['cargo', 'rustc', 'rustup', 'zig'];
+/** What builds `mindal-host`. A session's PATH is the login shell's: macOS runners have a `rustup` there, alone. */
+const BUILD_TOOLS = ['cargo', 'rustc', 'zig'];
 
 /** The variables of a machine on which nobody builds Mindal: no Rust and no Zig on PATH, nor named elsewhere. */
 export function withoutBuildTools(): Record<string, string> {

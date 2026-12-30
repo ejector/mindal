@@ -740,9 +740,10 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
 - Reports while Mindal is closed: the shims run `mindal-host keep` before the CLI for `status set` and `bar
   report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). It takes 2–3 ms while Mindal is open.
   When Mindal goes between that and the CLI's request, the CLI runs `keep` itself (`CliIo.keep`, the
-  program in `MINDAL_KEEP`, which the shim sets) with the stdin that it has read. On Windows the installer ends
-  the CLI together with the app (both are `Mindal.exe`), so both shims run `keep` once more there after a report whose
-  CLI failed. A shim that cannot be replaced because Git Bash has it open stays until the next start, together with
+  program in `MINDAL_KEEP`, which the shim sets) with the stdin that it has read. The Windows installer ends
+  the CLI together with the app (both are `Mindal.exe`), and the mounted image of an AppImage goes with the app, so the
+  shims run `keep` once more after a report whose CLI failed. Until a new version has written its shims, those of the
+  one before may name a program that is gone; `keep` sees that (`MINDAL_RUNTIME`), keeps the report and tells the open Mindal. A shim that cannot be replaced because Git Bash has it open stays until the next start, together with
   the copy that it names. `mindal.cmd` may be replaced while it runs, and cmd.exe goes on reading at its old place in the new
   file: everything from the first program on is one block, which is read before it runs, and what differs between
   versions stands behind it.
