@@ -8,7 +8,8 @@
 // resizing keep the place; a file renamed over, deleted and written again; the last line in view
 // past a sideways scrollbar and past the note; a file that is empty when it is opened at a line.
 // Logs: opened at their end and followed, paused by a scroll up and resumed, cut, replaced, hidden and
-// shown; any other file followed from its end; a 300 MB log: its last part, the part around a line,
+// shown; any other file followed from its end, also after a scroll of a few pixels; scrolls while the
+// end of a large file is read; a 300 MB log: its last part, the part around a line,
 // the first part of the same file under a name that is no log's, the frame's memory while it grows
 // (screenshots of a following, a paused and a large one). A click on a path is
 // `terminal-links.spec.ts`'s.
@@ -571,6 +572,79 @@ test('opens a log at its end and follows it; a scroll up pauses, End, the button
   await expect.poll(() => bottom(window, id)).toBe('Following');
   appendFileSync(notes, logLines(511, 600));
   await expect.poll(() => lastLine(window, id)).toBe(600);
+});
+
+test('a text file goes on following after a scroll of a few pixels up and back to its end', async () => {
+  const { window, dataDir, id, dir } = await start({ 'notes.txt': logLines(1, 500) });
+  const file = join(dir, 'notes.txt');
+  await viewOpen(dataDir, id, file);
+  await expect.poll(() => topLine(window, id)).toBe(1);
+  await wheel(window, id, 0, 100_000);
+  await expect.poll(() => bottom(window, id)).toBe('Following');
+  const frame = await textFrame(window, id);
+  const end = await frame.evaluate(() => scrollY);
+  await wheel(window, id, 0, -5);
+  await expect.poll(() => bottom(window, id)).toBeNull();
+  expect(await frame.evaluate(() => scrollY)).toBe(end - 5);
+  await wheel(window, id, 0, 5);
+  await expect.poll(() => bottom(window, id)).toBe('Following');
+  appendFileSync(file, logLines(501, 510));
+  await expect.poll(() => lastLine(window, id)).toBe(510);
+});
+
+test('while the end of a large file is read, a scroll down changes nothing and a scroll up stays at the held text', async () => {
+  // Over the limit of lines, not of bytes.
+  const text = Array.from({ length: 600_000 }, (_, i) => `line ${i + 1}\n`).join('');
+  const { window, dataDir, id, dir } = await start({ 'down.txt': text, 'up.txt': text });
+  const first = 'First part of a 7 MB file [Go to end]';
+  /** Opens a file, scrolls down a little and presses End; the end's bytes wait for `answer()`. */
+  const goingToEnd = async (name: string): Promise<{ frame: Frame; answer(): Promise<void> }> => {
+    await viewOpen(dataDir, id, join(dir, name));
+    await expect(viewerFrame(window, id).locator('.row').first()).toBeAttached();
+    await expect.poll(async () => (await viewerState(window, id))?.src).toContain(name);
+    await expect.poll(() => bottom(window, id)).toBe(first);
+    await wheel(window, id, 0, 900);
+    await expect.poll(() => topLine(window, id)).toBeGreaterThan(30);
+    const frame = await textFrame(window, id);
+    await frame.evaluate(() => {
+      const asked = globalThis.fetch;
+      const state = Object.assign(globalThis, { waiting: 0, infos: 0, answer: () => {} });
+      const gate = new Promise<void>((resolve) => (state.answer = resolve));
+      globalThis.fetch = async (...request: Parameters<typeof fetch>) => {
+        if (String(request[0]) === '?info') state.infos++;
+        else {
+          state.waiting++;
+          await gate;
+        }
+        return asked(...request);
+      };
+    });
+    await window.keyboard.press('End');
+    await expect.poll(() => frame.evaluate(() => (globalThis as unknown as { waiting: number }).waiting)).toBe(1);
+    expect(await bottom(window, id)).toBe('Reading the end…');
+    return { frame, answer: () => frame.evaluate(() => (globalThis as unknown as { answer(): void }).answer()) };
+  };
+
+  const down = await goingToEnd('down.txt');
+  let top = (await topLine(window, id))!;
+  await wheel(window, id, 0, 300);
+  await expect.poll(() => topLine(window, id)).toBeGreaterThan(top + 5);
+  expect(await bottom(window, id)).toBe('Reading the end…');
+  await down.answer();
+  await expect.poll(() => lastLine(window, id)).toBe(600_000);
+  expect(await bottom(window, id)).toBe('Following · Last part of a 7 MB file');
+
+  const up = await goingToEnd('up.txt');
+  await wheel(window, id, 0, -300);
+  await expect.poll(() => bottom(window, id)).toBe(first);
+  top = (await topLine(window, id))!;
+  const infos = (): Promise<number> => up.frame.evaluate(() => (globalThis as unknown as { infos: number }).infos);
+  const asked = await infos();
+  await up.answer();
+  // Polls go on only once the read is over.
+  await expect.poll(infos).toBeGreaterThan(asked + 2);
+  expect(await bottom(window, id)).toBe(first);
+  expect(await topLine(window, id)).toBe(top);
 });
 
 test('a log is at its end when its session is shown, first and again; a paused one keeps its place; a resize pauses nothing', async () => {

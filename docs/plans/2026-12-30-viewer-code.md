@@ -129,7 +129,7 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - [ ] `find-bar.ts` and its keys, also from the viewer's strip; marks; the count, also for a part and a growing file; a step pauses following; the first match by the place of the view (the last one at the end); a match brought into view sideways
 - [ ] Wrap: the button, `w` (not while a field has the keyboard), a change of the pane's width, the place kept
 - [ ] E2E: the search criteria (the app's shortcuts and Close Session's key while the field has the keyboard, nothing typed reaches the terminal, a Cyrillic layout's key event, a rewrite with the search open), wrapping in a split
-- [ ] README (Keyboard shortcuts, where search works and where not, wrapping, "Not verified yet"), `skill.md`, `ARCHITECTURE.md`, `AGENTS.md`; the README's note on running `mindal setup claude` again after an upgrade covers code and logs
+- [ ] README (Keyboard shortcuts, where search works and where not, wrapping, "Not verified yet"), `skill.md`, `ARCHITECTURE.md`, `AGENTS.md`; the README's note on running `mindal setup claude` again after an upgrade covers code and logs; the help of `view open` says that a log opens at its end and follows, and which names are logs
 
 ## Decisions
 
@@ -175,9 +175,11 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - A scroll position is taken as the user's when the page's height is the one it was last drawn at and the page itself did not set the position. Why: a new size, new rows or a new font move the position too, and must not pause or resume.
 - The bottom line shows only when it has something to say: always for a log; for other text while it is followed, when lines came, or when a part is shown. Why: "Paused" under source code that was read to its end says nothing.
 - The bottom line is one row, cut at its end when it does not fit (the whole text is its tooltip). Why: its height must not change while the text is read.
+- The bottom line's height is left free at the text's end also while the line is hidden. Why: a small scroll up hides it, and the text must move by that scroll alone and still have its end to scroll back to.
 - The part's note names the part and the file's size, not the part's own size. Why: the line numbers show what is held; a part may end at the limit of lines as well as of bytes.
 - Cmd+Down on macOS does what End does. Why: it is the End of keyboards without that key.
 - While a page goes to the end of a large file, its text stays until the last part is read. Why: a jump to the end of the held part first would show a place nobody asked for.
+- Only a scroll up stops a page on its way to the end of a large file, and the held text then stays. Why: a scroll down, or the rest of its movement when End is pressed, is no wish to stay.
 - Not done: a paused page at the end part of a large file that is rewritten keeps its place by its distance from the part's start, not by its line number, which is not known yet. Why: a large log is appended or rotated, hardly ever rewritten.
 - Not done: search in rendered markdown, HTML and web pages. Why: Mindal runs no script in them; the README says so.
 - Not done: rendered markdown is not scrolled to a clicked line. Why: beyond the task.
@@ -190,3 +192,4 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Not done: Linux and Windows are not tried (see Architecture, Unverified). Why: only macOS is at hand.
 - Not done: `mindal view open src/a.ts#L42` (also `:42-50`, `(42,7)`) answers "File not found" without naming `--line`, though a click opens these forms. Why: beyond the task; the form agents print most, `path:42`, gets the hint.
 - Not done: `--line` with a markdown file over 8 MB, which opens as text, is refused as for any markdown. Why: beyond the task; the option is checked by the name, before connecting.
+- Not done: nothing on a large log's page leads to the file's start; `--line 1` does. Why: beyond the task.

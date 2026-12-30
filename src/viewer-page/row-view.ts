@@ -44,12 +44,15 @@ export interface RowViewOptions {
   numberOf(line: number): number | null;
   /** The colours of a piece of a line that starts at `column`; the runs' starts are columns of the line. */
   runs(line: number, column: number, text: string): HighlightRun[];
-  /** The height that the page's bottom line covers now: the last rows scroll up to above it. */
+  /**
+   * The height that the page's bottom line covers when it shows: the last rows scroll up to above it.
+   * It is the same while the line is hidden, so that a scroll which hides it moves no text.
+   */
   covered(): number;
   /** Whether the view stays at the text's end, whatever its size and its text become. */
   staysAtEnd(): boolean;
-  /** The user scrolled up or down, to the text's end or to another place. */
-  userScrolled(toEnd: boolean): void;
+  /** The user scrolled: to the text's end, or up or down to another place. */
+  userScrolled(to: 'end' | 'up' | 'down'): void;
 }
 
 function before(a: TextPlace, b: TextPlace): boolean {
@@ -174,7 +177,7 @@ export class RowView {
     this.goBack(this.whereNow(dropped));
   }
 
-  /** Draws the rows again where their numbers or colours changed, above the page's bottom line as it is now. */
+  /** Draws the rows again where their numbers or colours changed. */
   refresh(): void {
     if (!this.updating) this.redraw(true);
   }
@@ -220,8 +223,9 @@ export class RowView {
     if (!this.hasSize || this.goal || this.page.clientHeight !== this.known.height) return;
     const scroll = this.page.scrollTop;
     if (Math.abs(scroll - this.known.scroll) < 1) return;
+    const to = this.isAtEnd ? 'end' : scroll < this.known.scroll ? 'up' : 'down';
     this.known.scroll = scroll;
-    this.options.userScrolled(this.isAtEnd);
+    this.options.userScrolled(to);
   }
 
   /** A scroll whose event is still to come counts before the text changes under it. */
@@ -252,7 +256,7 @@ export class RowView {
 
   /**
    * Whether the view still has the height it was measured with. The page gets no event when the
-   * rows' width brings or takes a scrollbar along, or when its bottom line changes.
+   * rows' width brings or takes a scrollbar along.
    */
   private get isMeasured(): boolean {
     return this.page.clientHeight - this.options.covered() === this.geometry.viewHeight;

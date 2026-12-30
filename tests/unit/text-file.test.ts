@@ -501,6 +501,46 @@ describe('following', () => {
     expect([shown(), file.following]).toEqual([numbered(1, 9), false]);
   });
 
+  it('keeps the held text when the user goes up while the end is read', async () => {
+    for (const request of ['info', 'bytes'] as const) {
+      const fake = new FakeFile(lines(1, 99));
+      const { file, shown, changes } = await open(fake, { maxLines: 9 });
+      const { info, bytes } = fake.requests;
+      fake.requests.info = () => (request === 'info' && file.pause(), info());
+      fake.requests.bytes = (from, to) => (request === 'bytes' && file.pause(), bytes(from, to));
+      changes.length = 0;
+      await file.goToEnd();
+      expect([shown(), file.following]).toEqual([numbered(1, 9), false]);
+      Object.assign(fake.requests, { info, bytes });
+      await file.poll();
+      expect(changes).not.toContainEqual({ kind: 'replaced' });
+      // The part held is still the first one, also of another file under the name.
+      fake.ino = '2';
+      fake.write(lines(1, 50));
+      await file.poll();
+      expect(changes).toContainEqual({ kind: 'replaced' });
+      expect(shown()).toEqual(numbered(1, 9));
+      await file.goToEnd();
+      expect(shown()).toEqual(numbered(42, 50));
+    }
+  });
+
+  it('stays paused at the limit when the user goes up again while the end is read', async () => {
+    const fake = new FakeFile(lines(1, 9));
+    const { file, shown } = await open(fake, { ...LOG, maxLines: 9 });
+    file.pause();
+    fake.append(lines(10, 20));
+    await file.poll();
+    const { bytes } = fake.requests;
+    fake.requests.bytes = (from, to) => (file.pause(), bytes(from, to));
+    await file.goToEnd();
+    fake.requests.bytes = bytes;
+    await file.poll();
+    expect([shown(), file.following, file.pausedAtLimit]).toEqual([numbered(1, 9), false, true]);
+    await file.reachedEnd();
+    expect([shown(), file.following]).toEqual([numbered(12, 20), true]);
+  });
+
   describe('ends at the end of the file', () => {
     /** Three more lines, a poll after each: a page that follows shows them all. */
     async function expectFollowing(fake: FakeFile, { file, shown }: Pick<Opened, 'file' | 'shown'>, next: number): Promise<void> {

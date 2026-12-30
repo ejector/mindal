@@ -92,7 +92,8 @@ footer { position: fixed; inset: auto 0 0; display: flex; align-items: center; g
 footer .says { overflow: hidden; text-overflow: ellipsis; }
 footer button { flex: none; padding: 0 1ch; border: 1px solid var(--border); border-radius: 3px; background: none; color: var(--foreground); font: inherit; }
 footer button:hover { background: color-mix(in srgb, var(--background), var(--foreground) 10%); }
-footer[hidden], footer button[hidden] { display: none; }
+footer[hidden] { visibility: hidden; }
+footer button[hidden] { display: none; }
 ::selection { background: var(--selection); }
 ::highlight(column) { background: var(--foreground); color: var(--background); }
 ${highlights.join('\n')}

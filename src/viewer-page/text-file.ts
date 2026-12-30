@@ -204,7 +204,7 @@ export class TextFile {
   /** The file's size up to which the part is known to be up to date (whole character units). */
   private size = 0;
 
-  /** Which part of a file over the limits is read. */
+  /** Which part of a file over the limits is read while the page does not follow; else it is the end. */
   private hold: 'start' | 'end' | 'around';
   private readonly line: number;
   private follows: boolean;
@@ -307,6 +307,8 @@ export class TextFile {
   pause(): void {
     if (!this.follows) return;
     this.follows = false;
+    // On the way to the end the held part is still another one, and it stays.
+    if (this.holdsEnd) this.hold = 'end';
     this.pausedAt = this.rows.nextLine;
     this.changed({ kind: 'state' });
   }
@@ -322,7 +324,6 @@ export class TextFile {
   /** Follows the file from its real end, reading its last part when that is not held. */
   async goToEnd(): Promise<void> {
     if (this.stopped) return;
-    this.hold = 'end';
     if (!this.follows) {
       this.follows = true;
       this.changed({ kind: 'state' });
@@ -332,7 +333,7 @@ export class TextFile {
     await this.run(async () => {
       if (!this.follows || this.holdsEnd) return;
       const info = await this.look();
-      if (info) await this.load(info);
+      if (info && this.follows) await this.load(info);
     });
   }
 
@@ -397,12 +398,16 @@ export class TextFile {
     this.changed({ kind: 'state' });
   }
 
-  /** Reads the part again, beside the held one, and puts it in its place. */
+  /**
+   * Reads the part again, beside the held one, and puts it in its place; not when the user went up
+   * while the page was on its way to the end: then the held text stays.
+   */
   private async load(info: FileInfo): Promise<void> {
-    this.info = null;
+    const toEnd = this.follows && !this.holdsEnd;
+    if (!toEnd) this.info = null;
     const size = info.size - (info.size % unitOf(info.encoding));
     const part = await this.read(info.encoding, size);
-    if (!part || this.stopped) return;
+    if (!part || this.stopped || (toEnd && !this.follows)) return;
     part.rows.setWrap(this.rows.wrap);
     this.part = part;
     this.info = info;
@@ -415,7 +420,7 @@ export class TextFile {
 
   /** The part to hold of a file; null when it changed under the reading (the next poll reads it). */
   private async read(encoding: TextEncodingName, size: number): Promise<Part | null> {
-    if (this.hold === 'end') return this.readEnd(encoding, size);
+    if (this.follows || this.hold === 'end') return this.readEnd(encoding, size);
     if (this.hold === 'around') {
       // A small file may still have too many lines to be held whole.
       const part = size <= this.limits.bytes ? await this.readStart(encoding, size) : null;

@@ -70,9 +70,10 @@ const view = new RowView(document.body, {
   covered: () => footer.offsetHeight,
   // Until its real end is read, a part's end is not the file's.
   staysAtEnd: () => file.following && file.holdsEnd,
-  userScrolled: (toEnd) => {
-    if (toEnd) void file.reachedEnd();
-    else file.pause();
+  userScrolled: (to) => {
+    if (to === 'end') void file.reachedEnd();
+    // Down is no wish to stay: the page may still be on its way to the end of a large file.
+    else if (to === 'up') file.pause();
   },
 });
 
@@ -92,7 +93,7 @@ document.body.append(footer);
 
 const log = isLogName(start.name);
 
-/** Says at the page's bottom what the file does; the view measures the line with every change it draws. */
+/** Says at the page's bottom what the file does. */
 function showBottomLine(): void {
   const { missing, following, holdsStart, holdsEnd, pausedAtLimit, newLines, fileSize, rows } = file;
   const line = bottomLine({ log, empty: rows.length === 0, missing, following, holdsStart, holdsEnd, pausedAtLimit, newLines, fileSize });
