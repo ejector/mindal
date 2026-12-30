@@ -516,6 +516,8 @@ describe('the saved state', () => {
     model.renameSession({ session: shell, name: 'renamed' });
     await turn();
     expect(saves).toHaveBeenCalledTimes(3);
+    // The histories of the closed ones are written by then.
+    await machine.core.saveSnapshots();
     machine.kill();
     await machine.start();
     expect(machine.core.model.listSessions().map((s) => [s.id, s.workspace === workspace])).toEqual([[shell, false], [made[1], true], [made[0], true]]);

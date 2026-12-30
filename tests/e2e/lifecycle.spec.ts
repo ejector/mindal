@@ -363,29 +363,44 @@ test('a window that gets smaller while a terminal takes its screen shows that sc
   await typeCommand(launched, 'echo before-attach');
   await expectTerminalText(window, shell, /^before-attach$/m);
   await expectTerminalText(window, shell, PROMPT_AT_END);
-  const text = await terminalText(window, shell);
-  const attaches = await window.evaluate((id) => (window as unknown as { mindalDebug: { attaches(session: string): number } }).mindalDebug.attaches(id), shell);
-  // As on a slow computer: the terminal has no time for more than one piece of what it was given
-  // (its parser goes on later after 12 ms), and its place shrinks until it parses the next one.
+  const text = (await terminalText(window, shell)).trimEnd();
+  const { rows } = (await terminalSize(window, shell))!;
+  // As on a slow computer: the terminal has time for one piece of what it was given and goes on in
+  // a timer (its parser stops after 12 ms); the timers wait here until the test runs them.
   await window.evaluate(() => {
-    const real = globalThis.setTimeout;
-    let now = performance.now();
+    const page = globalThis as unknown as { runTimers(): void; endSlowness(): void };
+    const { setTimeout: realTimeout, performance } = globalThis;
+    const realNow = performance.now.bind(performance);
+    let now = realNow();
+    const held: Array<() => void> = [];
+    page.runTimers = () => held.splice(0).forEach((run) => run());
+    page.endSlowness = () => {
+      globalThis.setTimeout = realTimeout;
+      performance.now = realNow;
+      page.runTimers();
+    };
     performance.now = () => (now += 20);
-    globalThis.setTimeout = ((handler: () => void, ms = 0) => real(handler, ms + 300)) as typeof globalThis.setTimeout;
+    globalThis.setTimeout = ((run: () => void) => held.push(run)) as unknown as typeof globalThis.setTimeout;
   });
-  const rows = (await terminalSize(window, shell))!.rows;
-  // A new theme makes the terminal take the screen again.
+  // A new theme makes the terminal take the screen again. It is empty before it parses the screen.
   expect((await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).code).toBe(0);
   await expect
-    .poll(() => window.evaluate((id) => (window as unknown as { mindalDebug: { attaches(session: string): number } }).mindalDebug.attaches(id), shell), { intervals: [10] })
-    .toBe(attaches + 1);
-  for (let step = 1; step <= 20; step++) {
-    await app.evaluate(({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0]!.setSize(1200, height), 800 - step * 15);
-    await window.waitForTimeout(50);
-  }
-  await expect.poll(async () => (await terminalSize(window, shell))!.rows).toBeLessThan(rows - 10);
+    .poll(async () => {
+      await window.evaluate(() => (globalThis as unknown as { runTimers(): void }).runTimers());
+      return terminalText(window, shell);
+    }, { intervals: [20], timeout: 10_000 })
+    .toBe('');
+  const height = await window.evaluate(() => innerHeight);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1200, 500));
+  await expect.poll(() => window.evaluate(() => innerHeight)).toBeLessThan(height - 100);
+  // The terminals fit in the frame after the one that sees the new size.
+  await window.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+  expect(await terminalText(window, shell)).toBe('');
+  await window.evaluate(() => (globalThis as unknown as { endSlowness(): void }).endSlowness());
+  await expect.poll(async () => (await terminalSize(window, shell))!.rows).toBeLessThan(rows - 5);
+  // Whatever the shell draws for the new size is there too.
   await window.waitForTimeout(1000);
-  expect((await terminalText(window, shell)).trimEnd()).toBe(text.trimEnd());
+  expect((await terminalText(window, shell)).trimEnd()).toBe(text);
 });
 
 test('a corrupted state file is kept aside; the app starts with the default workspace and says so', async () => {
