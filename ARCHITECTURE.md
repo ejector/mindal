@@ -845,7 +845,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
 - `programsToLose(timeoutMs = 3000)` → `Map<SessionId, string | null>` (not in `dispatch` either): what
   a quit would end, of all sessions in the order of `session list`: an exec session's program, a shell's
   `programToLose()`. Null: nobody can tell, also when the answer takes longer than `timeoutMs`. Sessions
-  made during the check are checked too, those that ended meanwhile are left out. Never rejects.
+  made during the check are checked too, those that ended meanwhile are left out. On Windows a name that is
+  unknown is taken from the command line of the marks (`Start-Sleep`). Never rejects.
 - `shutdown(programs = 'stop')`: with `stop` first tells every process that it is to end (the note
   `closing`, `HostedSession.announceEnd()`), so that the next start ends it should Mindal be killed
   before it does; a Claude line of a reopened session that still waits to be typed becomes the

@@ -104,7 +104,8 @@ describe('core.programsToLose', () => {
     expect([...(await core.runningPrograms([shell.id, behind.id]))]).toEqual([]);
     // A loop that only the shell works on.
     await shellProgram.run('while :; do :; done', '/w');
-    expect((await core.programsToLose()).get(shell.id)).toBe('');
+    // Windows tells no foreground, so there the line gives the name (a cmdlet has no process either).
+    expect((await core.programsToLose()).get(shell.id)).toBe(process.platform === 'win32' ? 'while' : '');
     await shellProgram.endLine();
     expect((await core.programsToLose()).has(shell.id)).toBe(false);
   });
