@@ -65,7 +65,8 @@ export function loadsAgain(viewer: Viewer, failed: boolean): boolean {
 
 /**
  * The opened file's URL loaded again after a change while the frame shows another page (after a
- * link): `?r=<revision>` makes it a new URL (the scheme's handler ignores the query).
+ * link): `?r=<revision>` makes it a new URL. The scheme's handler ignores `r`; a text viewer, whose
+ * page asks main by queries of its own (`textAnswer`), is never loaded by this URL.
  */
 export function revisionUrl(url: string, revision: number): string {
   const parsed = new URL(url);
