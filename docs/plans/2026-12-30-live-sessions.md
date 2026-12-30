@@ -142,12 +142,12 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] `tests/fake-backend.ts`
 
 ### Task 6: Sessions run in mindal-host
-- [ ] `session-host.ts` over `session-backend.ts`, with the mirror and async reads; `core.ts`, `bridge.ts`, `run-core.ts` follow; ordering rules kept (command text before command start, command end before line end, all before exit; events before a later answer)
-- [ ] A session without a host (binary missing, folder not writable) shows its saved history and the reason; `session write` right after `session new` works in a session that is not shown
-- [ ] The kill path over the program's pid; Windows through HANGUP; closing and "Stop" leave no process
-- [ ] `node-pty`, `NodePtyBackend`, the core's headless terminal and everything that mentions them are removed; unit tests use the shared fake, integration tests the real host
-- [ ] The packaged app gets `mindal-host` (`extraResources`), node-pty leaves `electron-builder.yml`, `release.yml` gets Rust and Zig; `test:packaged` green on the three systems
-- [ ] Test helpers stop the hosts they started and fail on leftovers; unit, integration and E2E green on the three systems; `npm run perf` compared with main
+- [x] `session-host.ts` over `session-backend.ts`, with the mirror and async reads; `core.ts`, `bridge.ts`, `run-core.ts` follow; ordering rules kept (command text before command start, command end before line end, all before exit; events before a later answer)
+- [x] A session without a host (binary missing, folder not writable) shows its saved history and the reason; `session write` right after `session new` works in a session that is not shown
+- [x] The kill path over the program's pid; Windows through HANGUP; closing and "Stop" leave no process
+- [x] `node-pty`, `NodePtyBackend`, the core's headless terminal and everything that mentions them are removed; unit tests use the shared fake, integration tests the real host
+- [x] The packaged app gets `mindal-host` (`extraResources`), node-pty leaves `electron-builder.yml`, `release.yml` gets Rust and Zig; `test:packaged` green on the three systems
+- [x] Test helpers stop the hosts they started and fail on leftovers; unit, integration and E2E green on the three systems; `npm run perf` compared with main
 
 ### Task 7: Sessions go on after Mindal is gone (user-facing)
 - [ ] Adoption at start: screen, title, folder, running command, exit code, and from the note the shown and the reported status, message, bar, lock, restore line and Claude id; the exit line printed once; no separator, no retyped lines, no pruning; hosts without a session; splits, bar and statuses of adopted sessions kept
@@ -263,3 +263,4 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - `MINDAL_APP_PID` is the PID of the session's host. Why: it starts the program, and a hook that looks for an agent above it stops there; Mindal is no longer among the program's ancestors.
 - Every test run has a temp folder of its own and fails when a process that names it is left at the end. Why: a host outlives the test that started it, and nothing else would notice.
 - `npm run perf` counts the CPU time and memory of the hosts too. Why: the work moved there, and Electron's own numbers do not show it.
+- Not done: ten sessions that print line by line without a pause use more processor time together than before (measured on macOS: 1.3 cores instead of 0.7, with Mindal itself at 0.2). Why: each host reads what its program writes at once, in small pieces, where one busy process got it in larger ones; waiting for more would slow the programs down. A program that writes in large pieces costs a quarter of what it did.
