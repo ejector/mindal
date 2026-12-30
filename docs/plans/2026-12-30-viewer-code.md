@@ -214,3 +214,5 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Not done: `mindal view open src/a.ts#L42` (also `:42-50`, `(42,7)`) answers "File not found" without naming `--line`, though a click opens these forms. Why: beyond the task; the form agents print most, `path:42`, gets the hint.
 - Not done: `--line` with a markdown file over 8 MB, which opens as text, is refused as for any markdown. Why: beyond the task; the option is checked by the name, before connecting.
 - Not done: nothing on a large log's page leads to the file's start; `--line 1` does. Why: beyond the task.
+- Not done: a log may stay paused when Resume is clicked while the smooth scroll of a Page Up is still running; a second click follows it. Why: seen in tests only, a fraction of a second after the key.
+- Not done: a permanent test of the search field and the bottom line in panes narrower than half of a split. Why: looked at once at 250, 200 and 160 px, where every button is in reach.

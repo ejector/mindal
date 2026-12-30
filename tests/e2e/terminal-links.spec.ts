@@ -198,7 +198,7 @@ test('a path with its position opens the file over that session, readable in a d
   const source = Array.from({ length: 60 }, (_, i) => `export const value${i + 1} = ${i + 1}; // line ${i + 1}`).join('\n');
   const { window, dataDir, id, dir } = await start({ 'src/main.ts': source, 'docs/plan.md': '# The plan\n\nSteps.\n' });
   const target = join(dir, 'src', 'main.ts');
-  await print(window, id, 'src/main.ts:42:7 - error', 'docs/plan.md');
+  await print(window, id, 'src/main.ts:42:7 - error', 'docs/plan.md:5');
   await openLink(window, id, 'src/main.ts:42:7 - error', 'src/main.ts:42:7');
 
   await expect.poll(() => viewerState(window, id)).toMatchObject({ shown: true, label: 'main.ts:42', focused: true });
@@ -240,9 +240,10 @@ test('a path with its position opens the file over that session, readable in a d
   expect((await mindal(dataDir, ['view', 'close', id])).code).toBe(0);
   await expect.poll(() => viewerState(window, id)).toBeNull();
 
-  await openLink(window, id, 'docs/plan.md');
+  // A markdown file is rendered with a position too.
+  await openLink(window, id, 'docs/plan.md:5');
   await expect(viewerFrame(window, id).locator('h1')).toHaveText('The plan');
-  expect((await sessionOf(dataDir, id)).viewer).toMatchObject({ kind: 'markdown', target: join(dir, 'docs', 'plan.md'), line: null });
+  expect((await sessionOf(dataDir, id)).viewer).toMatchObject({ kind: 'markdown', target: join(dir, 'docs', 'plan.md'), line: 5 });
   expect(await shellCalls()).toEqual([]);
 });
 
