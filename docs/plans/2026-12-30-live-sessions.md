@@ -168,11 +168,11 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] Tests with the real hook commands of Claude Code and Codex, background Claude sessions included
 
 ### Task 10: Installers and updates
-- [ ] The packaged smoke test runs a session without Rust and Zig on PATH, closes the app, starts it again and finds the session, on the three systems; the copy in the data folder carries no quarantine attribute
-- [ ] Ubuntu: the built `.AppImage` itself: a counter, Leave Running, a status through the shim, a new start, both are there
-- [ ] Windows: the real installer runs over the installed app while hosts run and a session calls `mindal status set` in a loop; the installation succeeds, the programs go on, the last status shows after the start
-- [ ] Unused copies of old hosts are removed
-- [ ] The installers carry the licence notices of libghostty-vt (MIT) and of the Rust crates built into `mindal-host`
+- [x] The packaged smoke test runs a session without Rust and Zig on PATH, closes the app, starts it again and finds the session, on the three systems; the copy in the data folder carries no quarantine attribute
+- [x] Ubuntu: the built `.AppImage` itself: a counter, Leave Running, a status through the shim, a new start, both are there
+- [x] Windows: the real installer runs over the installed app while hosts run and a session calls `mindal status set` in a loop; the installation succeeds, the programs go on, the last status shows after the start
+- [x] Unused copies of old hosts are removed
+- [x] The installers carry the licence notices of libghostty-vt (MIT) and of the Rust crates built into `mindal-host`
 
 ### Task 11: Documents and the last check
 - [ ] README (quitting, restarting, updating with Leave Running, building from source), the design document's line about the reversed decision, ARCHITECTURE.md, AGENTS.md (layout, isolation rules, host teardown, commands), the skill text: exit code 4 or a broken-off wait means that Mindal is closed and helpers may still run; start no replacements, try again later with the same IDs, tell the user if it stays closed; how a session that went on differs from a restored one (the `── restarted` line)
