@@ -164,6 +164,8 @@ src/
                         agent input, the marks of the shell, kill and end
     session-note.ts     what a session's process keeps for the next Mindal: parseNote (of any version),
                         encodeNote, shortNote
+    kept-reports.ts     KeptReports: applies the status and bar reports that `mindal-host keep` kept while
+                        Mindal was closed (through `src/cli/reports.ts`)
     command-marks.ts    a shell's command lines from its marks (OSC 133, OSC 633 E): followMark as they
                         come, catchUp for what is new in the ones a process kept (no I/O)
     plain-text.ts       plainText(): a text with escape sequences as plain lines (a session without
@@ -208,7 +210,8 @@ src/
                         parsers and a 1 s cached reader with one shared read (`session.route`);
                         hook-guard reuses the `ps` arguments and parser
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
-    cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin`
+    cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin` (a report goes through
+                        `mindal-host keep` first)
     persistence.ts      state.json, history snapshots
     atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
                         folder fsync (state, shims, setup claude; history snapshots async)
@@ -297,6 +300,8 @@ src/
                         sandboxed frame), keyboard-hold.ts (keeps the keyboard in a viewer's
                         frame while its page loads, no DOM), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
+                        reports.ts (what `status set` and `bar report` do with a report; the core runs it
+                        too, for kept ones),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
                         `<codex home>/hooks.json`), hook-guard.ts
@@ -322,6 +327,7 @@ host/                   `mindal-host` (Rust): one process per session with its p
                         unix.rs, windows.rs with ConPTY, programs.rs: which processes are a
                         session's), socket/ (Unix socket, named pipe),
                         files.rs (atomic writes, private folders), win.rs,
+                        keep.rs (`mindal-host keep`: keeps a report while Mindal is closed),
                         screen.rs (a session's screen and history over
                         libghostty-vt: what the window, the history file and `session read` get),
                         parser.rs (splits output into text and sequences by xterm.js's rules),
@@ -371,6 +377,7 @@ tests/
                         `HostClient`: a client that keeps every frame and sends anything
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
                         session's program does (`FakeProcess`)
+  machine.ts            `Machine`: a data folder with a `FakeBackend`, on which one core after the other runs
   screen-check.ts       `HostScreen` (the host's screen in a `screen-check` process), `XtermScreen`
                         (an xterm.js as the window has it) and `differences()` between two;
                         xterm-colors.ts: the colour replies of such an xterm.js
@@ -619,6 +626,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `tests/e2e/live-sessions.spec.ts` the app (`killApp()`; `app.process()` is cmd.exe on Windows), and starts it again on the same data
   folder. `launchApp().close()` ends the programs of an app that was killed; a test that sets
   `launched = null` after a kill calls `endHosts(dataDir)` itself.
+- Reports while Mindal is closed: `tests/unit/core-kept-reports.test.ts` writes the files as `mindal-host keep` does and
+  looks at what the start makes of them; `tests/integration/kept-reports.test.ts` goes the whole way with
+  the installed hook commands under fake `claude` / `codex` programs, on Windows through `mindal.cmd` and, where Git Bash is, the sh
+  shim; the E2E test's programs call `mindal` from their session's PATH. A test that ends the programs of a closed
+  Mindal may leave `hosts/*.reports` folders: `checkHostsEnded()` does not count them.
 - Reopen E2E (`tests/e2e/reopen.spec.ts`): closes by the window's shortcut (`MINDAL_TEST_AUTO_CONFIRM=1`
   answers the helpers question with Close All), reopens by ⌘⇧T / Ctrl+Alt+Shift+T (the page's own
   key handler) or the page menu's File item (`MINDAL_TEST_PAGE_MENU=1`); an agent's close is

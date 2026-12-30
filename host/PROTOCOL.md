@@ -127,6 +127,39 @@ it writes `history/<session id>.snap` every 30 seconds; when that fails, it trie
 a client is connected only the client writes that file.
 SIGTERM and SIGINT write it once more, if no client is there, and end the host; SIGHUP does nothing.
 
+## `mindal-host keep`
+
+`mindal-host keep <data folder> <arguments of the CLI>` holds no session: the `mindal` shims run it
+before the CLI for `status set` and `bar report` inside a session, so that a report made while Mindal
+is closed waits for its next start. It prints nothing, and ends with
+
+| Code | |
+| --- | --- |
+| 0 | the report is kept |
+| 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end |
+| any other | Mindal is open, or this is no report of the session itself (`MINDAL_SESSION_ID`): the CLI is to run. Stdin is unread, unless it held no JSON |
+
+Mindal is open when something listens at `MINDAL_SOCKET` or at the address in `<data folder>/socket-path`;
+an error that does not say the opposite counts as open. Every step has a time limit: 2 seconds to find
+that out, 5 to keep the report
+(half a second for a hook's stdin, 2 for
+the status line's). A hook whose JSON does not come is kept without it.
+
+A report is one file, `<data folder>/hosts/<session id>.reports/<number>-<status|bar>-<pid>.json` (0600, the
+folder 0700), written beside its place and renamed. The numbers give the order. A hook or bar report
+with `CLAUDE_JOB_DIR` belongs to a background Claude session, whichever session its environment names, and goes to
+`background.reports`. The file holds `{kind, session, at, state, msg, hook, input, env, cwd, parents}`:
+
+- `at` in ms since 1970; `input`: of the JSON on stdin only the fields that a report uses (`HOOK_FIELDS`, `BAR_FIELDS` in `src/keep.rs`).
+- `env`: only the variables named there. Of `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` it says `set` when they are, never the value.
+- `parents`: `{start, processes: [{pid, ppid, command, args}]}`, the processes above the shim up to the child of `MINDAL_APP_PID`, as `ps`
+  shows them, without their arguments except the script of a JavaScript runtime that is an agent's. Null on Windows, for a plain
+  `status set`, and when `ps` failed.
+
+A status like the one before it takes its place, a bar those of the same Claude session. At most 200
+statuses and 20 bars are kept in a folder; the oldest go. When Mindal was opened while the report was being written, it is told
+(`app.takeReports {name}` on its API socket, for at most a second).
+
 ## Changes
 
 New frame types and fields need no new number, as long as the other side may ignore them. A change

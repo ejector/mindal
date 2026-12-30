@@ -111,7 +111,8 @@ session" and the skill's "Showing a page to the user".
 | Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim, `setup claude` and `setup codex`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the sessions that go on without Mindal (`adopt`, `noteOf`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
-| CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
+| CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app); a status or bar report goes through `mindal-host keep` first (see "Reports while Mindal is closed") | **implemented** |
+| Kept reports | `host/src/keep.rs`, `src/core/kept-reports.ts` | the reports of agents while Mindal is closed: `mindal-host keep` writes them, `KeptReports` applies them at the next start (see "Reports while Mindal is closed") | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/settings-window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts`, `src/main/viewer-scroll.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), a file viewer's scroll position kept over its reload (`viewer-scroll.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the settings window (one at a time, closing destroys it), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item (Settings…, ⌘, / Ctrl+,, in the macOS app menu and in File elsewhere, opens the settings window from main; the window's page runs the key as `app.openSettings`); its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the shortcut table and its key matcher (`commandFor`) shared by main and the window | **implemented** |
@@ -595,8 +596,8 @@ session" and the skill's "Showing a page to the user".
 
 `startCore({dataDir, shellOverride?, socketPath?, api?, beforeStart?, home?, shellEnv?, loginEnv?, onSelect?, snapshotIntervalMs?, …})`
 (`src/core/core.ts`) first takes the API socket when `api` is set (so a second core on the same
-data folder fails before it reads or writes the state), runs `beforeStart` (run-core writes its
-shim there), installs the shell-integration scripts
+data folder fails before it reads or writes the state), waits for `beforeStart` (the app and run-core
+write their shim there, with the path of the copied `mindal-host`), installs the shell-integration scripts
 into `<dataDir>/shell-integration`, writes `<dataDir>/settings.yaml` with the defaults and comments
 when there is none (`ensureSettingsFile`; a failure is logged), creates the Model (default
 settings), the Persistence and the SessionHost
@@ -735,6 +736,25 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
   kind from the note, owned by the user); one that cannot be used is logged and left alone. When
   `find` rejects, every saved session is looked for, and the window says so (`core.leftoversError`).
+- Reports while Mindal is closed: the shims run `mindal-host keep` before the CLI for `status set` and `bar
+  report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). It takes 2–3 ms while Mindal is open.
+  When Mindal goes between that and the CLI's request, the CLI runs `keep` itself (`CliIo.keep`, the
+  program in `MINDAL_KEEP`, which the shim sets) with the stdin that it has read.
+  `KeptReports` (`src/core/kept-reports.ts`) applies the files with the CLI's own functions (`reportStatus`,
+  `reportBar` in `src/cli/reports.ts`), given the environment, the time and the parent processes of then, and
+  with the same operations (`createReportHandlers`, without the dispatch's wait):
+  - `replay(id)`, a part of taking a session on: until it is done, live reports of that session wait like everything else
+    (`SessionHost.whenFound`). Of the background reports it applies those that `session.route` gives to this session now.
+    `Model.setStatus(params, at)` sends `session.updated` before `session.status`, so nothing notifies; the
+    badge counts the result.
+  - `replayAllLate()`, once every session is found and the API accepts calls, and `replayLate(name)` when `keep` says that it wrote one
+    (`app.takeReports {name}`, internal): a hook that found Mindal closed may write after the first reading. A kept report is always older than
+    what this Mindal was told itself: it changes no status, and no bar, that was set live in this run
+    (`ReportHandlers.isReported`).
+  - A file is removed when the session's host has the note with the result (`HostedSession.keepNote`). Killed before that, the next start applies
+    the rest again, with the same result.
+  - The folder of a session that was closed, ended or restored without its process is removed; that of one whose process cannot
+    be used stays for a later start.
 - The note (`src/core/session-note.ts`) is JSON that a session's host keeps for the next Mindal (NOTE
   in `host/PROTOCOL.md`, at most 256 KiB; when the whole is longer, `shortNote` without messages,
   lines and names). A host may hold it for weeks, so a later version must read every earlier one: a
@@ -823,6 +843,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   Other hook and status line reports skip `session.route` and pass `MINDAL_RUN_ID` as the internal `runId` of `session.setStatus`,
   `session.getBar` and `session.setBar`, which answer `{skipped: true}` (no error) when it is not the
   run id of the named session's program, and for a session that is gone.
+  `app.takeReports {name}` → `{}` (internal: only `mindal-host keep` calls it): reads the kept reports of a session, or
+  `background`, once more.
 - Viewers: `view.open {session, workspace?, target, js?}` → the session with its viewer, after
   the session is resolved and the target checked again (`viewerKind`; a file an absolute path of
   a regular file, normalized with `resolve`; a URL kept as its `href`, refused when its origin is
@@ -875,7 +897,7 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
 out/core/run-core.js --data-dir <dir> [--shell "<command line>"]` (or `MINDAL_DATA_DIR`,
 `MINDAL_TEST_SHELL`); the data folder is required (exit 2 without it) and must exist (the socket is bound before
 anything is written). It starts the core with
-the API and writes the `mindal` shim (plain `node` running `out/cli/mindal.js`) once the socket
+the API and writes the `mindal` shim (plain `node` running `out/cli/mindal.js`, after `mindal-host keep` for a report) once the socket
 is taken (`beforeStart`), so a core already serving the folder keeps its shim. It prints one
 JSON line `{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` and on
 SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits 0.
@@ -2014,7 +2036,8 @@ a running Mindal) uses `CLAUDE_CONFIG_DIR` or `~/.claude`:
   for at most 500 ms (then it uses what came in by then); `reason: "clear"` (`/clear`) keeps the
   bar, anything else (also empty, cut or invalid input) clears it, so a hand-run
   `status set idle --hook` never hangs.
-- Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
+- What a report does is in `src/cli/reports.ts` (`reportStatus`, `reportBar`), which the core runs too, for the
+  reports that were kept while Mindal was closed. Where `status set --hook` and `bar report` go (`src/cli/report-target.ts`): the hook's JSON
   (read for every `--hook` state, same 500 ms bound, parsed once; Claude Code and Codex close
   stdin after it, so the read waits for nothing; its `hook_event_name` tells UserPromptSubmit's
   new turn) or the status line JSON gives `session_id`. A hook JSON with
@@ -2124,10 +2147,11 @@ Electron's `userData` (the CLI computes the same default without Electron: `<app
 with `appData` = `~/Library/Application Support` on macOS, `%APPDATA%` on Windows,
 `$XDG_CONFIG_HOME` or `~/.config` on Linux). Contents: `state.json`, `history/<sessionId>.snap`,
 `bin/mindal` + `bin/mindal.cmd` (the shims: they set `MINDAL_DATA_DIR` to this folder and run
-`out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ),
+`out/cli/mindal.js` with `node` or Electron as Node, a report after `mindal-host keep`; rewritten at start when they differ),
 `shell-integration/` (the scripts, rewritten at startup when
 they differ), `host/<hash>/mindal-host` (the copy that runs the sessions) and `hosts/<sessionId>.json`
-(one per running process of a session), `mindal.sock` (in `/tmp` when the path is over 100 bytes; a named pipe on
+(one per running process of a session), `hosts/<sessionId>.reports/` and `hosts/background.reports/` (reports made
+while Mindal was closed, until its next start), `mindal.sock` (in `/tmp` when the path is over 100 bytes; a named pipe on
 Windows), `socket-path`, `settings.yaml` (the app settings: written with the defaults and comments
 at the first start, then only by the user and `mindal settings set`), `themes/<name>.json` (the
 user's terminal theme files, read when `terminal.theme` names one; never written by Mindal),
