@@ -9,6 +9,7 @@ import {
   execPlan,
   namesItsProgram,
   findExecutable,
+  isMissingOnWindows,
   gitBashPath,
   parseShellOverride,
   pathKey,
@@ -308,6 +309,33 @@ describe('splitShellWords', () => {
 
   it('keeps backslashes on Windows', () => {
     expect(splitShellWords('C:\\tools\\pwsh.exe "a b"', 'win32')).toEqual(['C:\\tools\\pwsh.exe', 'a b']);
+  });
+});
+
+describe('isMissingOnWindows', () => {
+  const missing = (command: string): boolean => isMissingOnWindows(command, 'C:\\work', { Path: 'C:\\nowhere;C:\\tools' });
+
+  it('is true for a line that names one program which is neither in the folder nor on the PATH', () => {
+    for (const command of ['nosuch', 'nosuch.exe --flag', '"no such" x', 'sub\\nosuch', 'C:\\nowhere\\nosuch.exe', 'directory', 'dir-size']) {
+      expect([command, missing(command)]).toEqual([command, true]);
+    }
+  });
+
+  it('is false where the line does not simply name a program', () => {
+    for (const command of ['exit 3', 'EXIT/b 3', 'dir nosuch', 'cd..', 'echo.', 'start x', 'nosuch && x', 'if 1==1 nosuch', '%nosuch%', 'nosuch>out', '@nosuch', '']) {
+      expect([command, missing(command)]).toEqual([command, false]);
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('finds a program in the folder, on the PATH and by its path, with the extensions of PATHEXT', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mindal-missing-'));
+    writeFileSync(join(dir, 'tool.cmd'), '');
+    const empty = { Path: 'C:\\nowhere' };
+    expect(isMissingOnWindows('tool', dir, empty)).toBe(false);
+    expect(isMissingOnWindows('.\\tool x', dir, empty)).toBe(false);
+    expect(isMissingOnWindows(`"${join(dir, 'tool')}"`, 'C:\\', empty)).toBe(false);
+    expect(isMissingOnWindows('tool', 'C:\\', { Path: `C:\\nowhere;${dir}` })).toBe(false);
+    expect(isMissingOnWindows('tool', 'C:\\', empty)).toBe(true);
   });
 });
 

@@ -503,6 +503,7 @@ describe('formatting', () => {
       split: null,
       splitPlace: null,
       viewer: null,
+      overlay: null,
     };
     const text = formatSessions([session], new Map([['ws_a', 'demo']]));
     expect(text?.split('\n')[1]).toBe('s_a  demo       worker  exited 1  blocked: needs input  a title');

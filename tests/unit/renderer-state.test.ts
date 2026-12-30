@@ -28,6 +28,7 @@ const session = (id: string, workspace: string, extra: Partial<Session> = {}): S
   split: null,
   splitPlace: null,
   viewer: null,
+  overlay: null,
   ...extra,
 });
 

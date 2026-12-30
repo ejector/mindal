@@ -21,6 +21,7 @@ import {
   type EventData,
   type EventMessage,
   type EventName,
+  type Overlay,
   type Session,
   type SessionId,
   type SessionStatus,
@@ -58,7 +59,7 @@ export interface ReopenLine {
  * the wire shape: the kept command line running in it and the Claude Code session id it last
  * reported (or its `claude` line named).
  */
-export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace' | 'viewer'> & {
+export type SavedSession = Omit<Session, 'status' | 'bar' | 'split' | 'splitPlace' | 'viewer' | 'overlay'> & {
   restoreLine?: RestoreLine;
   claudeSession?: string;
 };
@@ -251,7 +252,7 @@ function barMemo(value: unknown): unknown {
   return JSON.parse(text);
 }
 
-function optionalString(params: Params, key: string): string | undefined {
+export function optionalString(params: Params, key: string): string | undefined {
   const value = params?.[key];
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') throw new MindalError('invalid_params', `${key} must be a string`);
@@ -272,7 +273,7 @@ function sessionShell(params: Params, exec: string | null, splitOf: Session | un
   return exec === null ? (splitOf?.shell ?? null) : null;
 }
 
-function requiredString(params: Params, key: string, what = key): string {
+export function requiredString(params: Params, key: string, what = key): string {
   const value = optionalString(params, key);
   if (value === undefined || value.trim() === '') throw new MindalError('invalid_params', `${what} is required`);
   return value;
@@ -312,7 +313,7 @@ function requiredName(params: Params): string {
   return name;
 }
 
-function optionalCwd(params: Params): string | undefined {
+export function optionalCwd(params: Params): string | undefined {
   const cwd = optionalString(params, 'cwd');
   if (cwd === undefined || cwd === '') return undefined;
   if (!isAbsolute(cwd)) throw new MindalError('invalid_params', `cwd must be an absolute path: ${cwd}`);
@@ -524,7 +525,7 @@ export class Model {
     for (const { restoreLine, claudeSession, ...saved } of state.sessions) {
       // A state saved before sessions had their own shell: every session follows the setting.
       const shell = saved.shell ?? null;
-      this.sessions.set(saved.id, { ...clone(saved), shell, status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null, viewer: null });
+      this.sessions.set(saved.id, { ...clone(saved), shell, status: { state: 'idle', msg: null, at }, bar: [], split: null, splitPlace: null, viewer: null, overlay: null });
       this.reported.set(saved.id, null);
       if (restoreLine) this.restoreLines.set(saved.id, { ...restoreLine });
       if (claudeSession) this.claudeSessions.set(saved.id, claudeSession);
@@ -558,7 +559,7 @@ export class Model {
 
   /** A copy of a session (`s`, not shared) as it is saved, with its restore line and Claude id. */
   private savedSession(s: Session): SavedSession {
-    const { status: _status, bar: _bar, split: _split, splitPlace: _place, viewer: _viewer, ...rest } = s;
+    const { status: _status, bar: _bar, split: _split, splitPlace: _place, viewer: _viewer, overlay: _overlay, ...rest } = s;
     const saved: SavedSession = rest;
     const restoreLine = this.restoreLines.get(saved.id);
     const claudeSession = this.claudeSessions.get(saved.id);
@@ -813,6 +814,7 @@ export class Model {
       split: null,
       splitPlace: null,
       viewer: null,
+      overlay: null,
     };
     this.sessions.set(id, session);
     this.reported.set(id, null);
@@ -1240,6 +1242,7 @@ export class Model {
         split: null,
         splitPlace: null,
         viewer: null,
+        overlay: null,
       };
     });
     for (const s of reopened) {
@@ -1310,8 +1313,9 @@ export class Model {
 
   /** Drops a closed session from the Model's maps and its workspace's list; its ID is retired. */
   private forgetSession(s: Session, ws: Workspace | undefined): void {
-    // Its viewer goes with it (`session.closed` carries none; the core stops its watcher there).
+    // Its viewer and overlay go with it (`session.closed` carries none; the core ends them there).
     s.viewer = null;
+    s.overlay = null;
     this.sessions.delete(s.id);
     this.reported.delete(s.id);
     this.keptMsg.delete(s.id);
@@ -1653,6 +1657,17 @@ export class Model {
     return found;
   }
 
+  // -------------------------------------------------------------------------------------------
+  // Overlays (a program over a session's terminal; live only, never saved). `Overlays` runs them.
+
+  /** What runs over a session's terminal now (`session.overlay`). Nothing happens when the session is gone. */
+  setOverlay(id: SessionId, overlay: Overlay | null): void {
+    const s = this.sessions.get(id);
+    if (!s || (s.overlay === null && overlay === null)) return;
+    s.overlay = clone(overlay);
+    this.emitEvent('session.overlay', s);
+  }
+
   /** The app settings in use and the problems of their file. */
   getSettings(): SettingsState {
     return clone(this.settings);
@@ -1805,6 +1820,7 @@ export class Model {
       split: null,
       splitPlace: null,
       viewer: null,
+      overlay: null,
     };
     this.sessions.set(session.id, session);
     this.reported.set(session.id, null);

@@ -26,6 +26,7 @@ const session = (id: string, workspace: string, name: string): Session => ({
   split: null,
   splitPlace: null,
   viewer: null,
+  overlay: null,
 });
 
 function loaded(): AppState {

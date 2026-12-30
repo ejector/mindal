@@ -49,6 +49,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Split Session button (the title bar's icon button) plan and decisions: [`docs/plans/2026-12-18-split-button.md`](docs/plans/2026-12-18-split-button.md)
 - Settings window (Settings…, Cmd/Ctrl+,) plan and decisions: [`docs/plans/2026-12-18-settings-window.md`](docs/plans/2026-12-18-settings-window.md)
 - Live sessions (programs that outlive Mindal: one `mindal-host` process per session; in progress) plan and decisions: [`docs/plans/2026-12-30-live-sessions.md`](docs/plans/2026-12-30-live-sessions.md)
+- Command overlays (a program over a session's terminal, `mindal overlay open|close`, the user's `commands` in `settings.yaml`; in progress) plan and decisions: [`docs/plans/2026-12-31-command-overlays.md`](docs/plans/2026-12-31-command-overlays.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -163,6 +164,8 @@ src/
                         when a host counts as gone
     session-host.ts     what Mindal knows of each session and does with its process: readiness,
                         agent input, the marks of the shell, kill and end
+    overlays.ts         Overlays: the programs that run over a session's terminal (`overlay.open`,
+                        `overlay.close`), each a process of its own with an `ov_…` ID, no session
     session-note.ts     what a session's process keeps for the next Mindal: parseNote (of any version),
                         encodeNote, shortNote
     kept-reports.ts     KeptReports: applies the status and bar reports that `mindal-host keep` kept while
@@ -567,6 +570,10 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   replace the message box waits for ever. What stays or goes is checked by PID; `endHosts()` ends
   what a test left running. What counts as running, with real shells on every OS:
   `tests/integration/quit.test.ts`.
+- Overlay tests: `tests/unit/overlays.test.ts` over a `Machine` (the overlay's program is
+  `backend.processOf(<ov_… ID>)`), `tests/integration/overlays.test.ts` with real programs on every OS (Node
+  scripts, so a command line is the same for sh and cmd.exe). An overlay is no session: read its
+  terminal with `core.host.get(<ov_… ID>)!.readText()`, not with `session.read`.
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): after `forcefullyCrashRenderer()` Playwright's page stays
   "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
   `sendInputEvent`, `capturePage`).

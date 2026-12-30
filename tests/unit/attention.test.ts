@@ -35,6 +35,7 @@ const session = (id: string, state: StatusState = 'idle', extra: Partial<Session
   split: null,
   splitPlace: null,
   viewer: null,
+  overlay: null,
   ...extra,
 });
 

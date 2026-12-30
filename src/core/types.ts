@@ -9,6 +9,7 @@ import type { TerminalTheme } from './terminal-theme';
 export type WorkspaceId = string;
 export type SessionId = string;
 export type SplitId = string;
+export type OverlayId = string;
 
 /** A recent Claude Code session of a folder, as the context menu lists it. */
 export interface ClaudeSessionRow {
@@ -95,6 +96,32 @@ export interface Session {
    * when the session closes, not brought back by a reopen.
    */
   viewer: Viewer | null;
+  /**
+   * The program that runs over its terminal for now (`overlay.open`), or null. Live only, as
+   * `viewer`; its terminal is addressed by the overlay's own ID.
+   */
+  overlay: Overlay | null;
+}
+
+/** A program over a session's terminal: it has a process and a terminal of its own. */
+export interface Overlay {
+  id: OverlayId;
+  /** The command line as given. */
+  command: string;
+  /** What the user calls it; null when it was opened without a name. */
+  name: string | null;
+  /** Whether it stays when its program ends, until a key is pressed. */
+  wait: boolean;
+  /** `exited`: its program has ended, and it waits for a key. */
+  state: 'running' | 'exited';
+  /** Of an ended program; null as well when nobody can tell how it ended. */
+  exitCode: number | null;
+}
+
+/** What `overlay.open` with `block` answers. `closed`: the overlay was closed before its program ended (`exitCode` is null). */
+export interface OverlayEnd {
+  exitCode: number | null;
+  closed: boolean;
 }
 
 /** What a viewer shows: a markdown file (rendered), an HTML file, or an http(s) URL. */
@@ -250,6 +277,7 @@ export const EVENTS = [
   'session.status',
   'session.bar',
   'session.viewer',
+  'session.overlay',
   'settings.changed',
 ] as const;
 export type EventName = (typeof EVENTS)[number];
@@ -276,7 +304,7 @@ export const SHUTTING_DOWN = 'Mindal is shutting down';
 // ---------------------------------------------------------------------------------------------
 // Errors
 
-export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'no_window', 'internal'] as const;
+export const ERROR_CODES = ['invalid_params', 'not_found', 'ambiguous', 'timeout', 'exited', 'busy', 'no_window', 'internal'] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export interface ErrorPayload {

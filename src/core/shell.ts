@@ -450,6 +450,28 @@ export function namesItsProgram(command: string, platform: NodeJS.Platform = pro
   return program !== null && !BUILTINS.has(program.toLowerCase());
 }
 
+/** What cmd.exe runs itself. */
+const CMD_COMMANDS = new Set([
+  'assoc', 'break', 'call', 'cd', 'chdir', 'cls', 'color', 'copy', 'date', 'del', 'dir', 'echo', 'endlocal', 'erase', 'exit', 'for', 'ftype', 'goto', 'if',
+  'md', 'mkdir', 'mklink', 'move', 'path', 'pause', 'popd', 'prompt', 'pushd', 'rd', 'rem', 'ren', 'rename', 'rmdir', 'set', 'setlocal', 'shift', 'start',
+  'time', 'title', 'type', 'ver', 'verify', 'vol',
+]);
+
+/**
+ * Whether the one program that a command line of cmd.exe names is certainly not there: neither in
+ * the folder nor on the PATH of `env`, with none of the PATHEXT extensions. False when the line does
+ * not simply name a program: a command of cmd.exe itself (also `exit/b`), a variable, a redirection.
+ */
+export function isMissingOnWindows(command: string, cwd: string, env: Env): boolean {
+  const { program } = execPlan(command, 'win32');
+  if (program === null || !namesItsProgram(command, 'win32') || /[%^<>@]/.test(program)) return false;
+  if (CMD_COMMANDS.has(/^[a-z]+(?![\w-])/i.exec(program)?.[0].toLowerCase() ?? '')) return false;
+  const path = /[\\/:]/.test(program) ? win32.resolve(cwd, program) : null;
+  const folders = path === null ? `${cwd};${getEnv(env, 'PATH', 'win32') ?? ''}` : win32.dirname(path);
+  const name = path === null ? program : win32.basename(path);
+  return findExecutable(name, { ...env, [pathKey(env, 'win32')]: folders }, 'win32') === null;
+}
+
 /** Quotes a string for POSIX sh. */
 export function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;

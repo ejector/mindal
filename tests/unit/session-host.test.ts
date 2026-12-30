@@ -369,6 +369,19 @@ describe('SessionHost (fake backend)', () => {
     expect(text.indexOf('[Session exited (code 127)]')).toBeGreaterThan(notice);
   });
 
+  it('reports a missing program as 127 on Windows when cmd.exe ended with another code, and no other failure', async () => {
+    const { backend, host } = makeHost({ platform: 'win32', loginEnv: { Path: 'C:\\nowhere' } });
+    const codeOf = async (exec: string): Promise<number | null> => {
+      const s = host.start({ id: `s_${backend.started.length}`, workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec });
+      await s.whenSpawned();
+      await backend.last().exit(1);
+      return s.exitCode;
+    };
+    expect(await codeOf('nosuchprog --flag')).toBe(127);
+    expect(await codeOf('exit 1')).toBe(1);
+    expect(await codeOf('cd . && nosuchprog')).toBe(1);
+  });
+
   it('isolates errors thrown by the event callbacks', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const boom = () => {

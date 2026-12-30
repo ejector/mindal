@@ -113,13 +113,13 @@ Unit: Model, `Overlays` over the fake backend (with `tests/machine.ts` for quit,
 ## Tasks
 
 ### Task 1: Overlays in the core
-- [ ] `ov` IDs, `Overlay`, `Session.overlay` and `session.overlay` in the types and the Model, never saved
-- [ ] `SessionHost` starts an overlay: the covered session in `MINDAL_SESSION_ID`, a run ID of its own, its own exit line, first columns and rows, and whether the program ran at all
-- [ ] `overlays.ts`: open, refuse, replace, wait, never-ran, close with everything it started, end with the session; no effect on the covered session's marks, notes, history, title, folder, status, bar or Claude session
-- [ ] API `overlay.open` (with `block`) and `overlay.close`; a client that leaves drops only the wait
-- [ ] Every way to quit ends overlays; the next start after a kill ends what is left and adds no session
-- [ ] Unit tests over the fake backend (also a shell that ends with 127 after typing) and integration tests with real programs that run on Windows too (codes, a missing program, folder, environment, `--block` results, quit, kill, a hook report from inside)
-- [ ] ARCHITECTURE.md and AGENTS.md about this task's changes
+- [x] `ov` IDs, `Overlay`, `Session.overlay` and `session.overlay` in the types and the Model, never saved
+- [x] `SessionHost` starts an overlay: the covered session in `MINDAL_SESSION_ID`, a run ID of its own, its own exit line, first columns and rows, and whether the program ran at all
+- [x] `overlays.ts`: open, refuse, replace, wait, never-ran, close with everything it started, end with the session; no effect on the covered session's marks, notes, history, title, folder, status, bar or Claude session
+- [x] API `overlay.open` (with `block`) and `overlay.close`; a client that leaves drops only the wait
+- [x] Every way to quit ends overlays; the next start after a kill ends what is left and adds no session
+- [x] Unit tests over the fake backend (also a shell that ends with 127 after typing) and integration tests with real programs that run on Windows too (codes, a missing program, folder, environment, `--block` results, quit, kill, a hook report from inside)
+- [x] ARCHITECTURE.md and AGENTS.md about this task's changes
 
 After this task the branch is pushed and a draft pull request into `live-sessions` is opened, so that CI runs the tests on the three systems from here on.
 
@@ -172,3 +172,8 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - A command without a selected session does nothing. Why: as the other commands of the menu.
 - Not done: a `--timeout` for `--block`, and a sidebar mark of an overlay on a session that is not shown. Why: beyond the task.
 - Not done: a pull request into `main`. Why: `live-sessions` has to be merged first.
+- A second overlay over a running one is an error with a code of its own, `busy`. Why: the CLI ends with 1 for it, and 2 is for wrong arguments, which `invalid_params` means.
+- The events of an overlay come with its `SessionSpec` (`covers.events`), and `Overlays` prints the line at its end. Why: nothing of the core's handlers for sessions can see an overlay then, and only `Overlays` knows whether it stays.
+- On Windows a missing program counts as 127 for exec sessions too, not only for overlays. Why: both run a command line the same way, and 127 is what an exec session already promises.
+- An overlay whose process cannot be used any more closes, and with `wait` shows the reason and waits for a key without an exit code; `--block` counts it as closed. Why: nobody can tell how its program ended, and its program must not go on unseen.
+- The start after a kill does not wait until the overlays that were left have ended. Why: no session depends on them.
