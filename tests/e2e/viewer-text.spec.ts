@@ -5,8 +5,9 @@
 // the end, a column beyond the right edge; the page reads its own file alone and its text never
 // becomes markup; a selection over more than a screen and Select All copy the text without the
 // numbers; a page opened over a hidden session is at its line once it is shown, and hiding and
-// resizing keep the place; a file renamed over, deleted and written again. A click on a path is
-// `terminal-links.spec.ts`'s.
+// resizing keep the place; a file renamed over, deleted and written again; the last line in view
+// past a sideways scrollbar and past the note; a file that is empty when it is opened at a line. A
+// click on a path is `terminal-links.spec.ts`'s.
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
@@ -353,4 +354,110 @@ test('keeps the text of a deleted file with a note, and shows the file once it i
   await typeCommand(launched!, 'echo seen');
   await expectTerminalText(window, id, /^seen$/m);
   await expect(expectTerminalText(window, id, new RegExp(literal('unseen')), 300)).rejects.toThrow();
+});
+
+/** Turns the wheel down until the page's end, and gives the last row, what is left to scroll and what the note covers. */
+async function atEnd(window: Page, session: string): Promise<{ last: number | undefined; left: number; covered: boolean }> {
+  await wheel(window, session, 0, 100_000);
+  const { lines } = await view(window, session);
+  const rest = await (await textFrame(window, session)).evaluate(() => {
+    const { scrollHeight, clientHeight, scrollTop } = document.documentElement;
+    const rows = [...document.querySelectorAll('.row')];
+    const note = document.querySelector('footer')!;
+    return {
+      left: Math.round(scrollHeight - clientHeight - scrollTop),
+      covered: !note.hidden && rows.at(-1)!.getBoundingClientRect().bottom > note.getBoundingClientRect().top,
+    };
+  });
+  return { last: lines.at(-1), ...rest };
+}
+
+test('has the last line wholly in view when a long line brings a scrollbar that takes room', async () => {
+  const text = source(400).trimEnd().split('\n');
+  text[389] = `// ${'long '.repeat(400)}`;
+  const { window, dataDir, id, dir } = await start({ 'main.ts': text.join('\n'), 'short.ts': `const a = 1;\n${text[389]}\n` });
+  // Such scrollbars on every OS, from the page's start.
+  await window.context().addInitScript(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('::-webkit-scrollbar { width: 15px; height: 15px; }');
+    document.adoptedStyleSheets = [sheet];
+  });
+  const scrollbar = async (): Promise<number> => (await textFrame(window, id)).evaluate(() => innerHeight - document.documentElement.clientHeight);
+  const target = join(dir, 'main.ts');
+  await viewOpen(dataDir, id, target);
+  await expect.poll(() => topLine(window, id)).toBe(1);
+  expect(await scrollbar()).toBe(0);
+  // The long line is drawn for the first time.
+  await expect.poll(() => atEnd(window, id)).toEqual({ last: 400, left: 0, covered: false });
+  expect(await scrollbar()).toBe(15);
+
+  await viewOpen(dataDir, id, target, '--line', '9999');
+  await expect.poll(async () => (await view(window, id)).lines.at(-1)).toBe(400);
+  expect(await scrollbar()).toBe(15);
+
+  // A file that fits has nothing to scroll down to.
+  await viewOpen(dataDir, id, join(dir, 'short.ts'));
+  await expect(line(window, id, 1)).toHaveText('const a = 1;');
+  await expect.poll(scrollbar).toBe(15);
+  expect(await (await textFrame(window, id)).evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
+});
+
+test('goes to its line once a file that was empty has its text, and never again', async () => {
+  const { window, dataDir, id, dir } = await start({ 'main.ts': '' });
+  const file = join(dir, 'main.ts');
+  await viewOpen(dataDir, id, file, '--line', '142');
+  const page = viewerFrame(window, id);
+  await expect(page.locator('.rows')).toBeAttached();
+  // The empty file is read before its text comes: the page has asked about it more than once.
+  const frame = (await (await window.locator('.viewer-frame').elementHandle())!.contentFrame())!;
+  await frame.evaluate(() => {
+    const asked = globalThis.fetch;
+    const counted = Object.assign(globalThis, { asks: 0 });
+    globalThis.fetch = (...request: Parameters<typeof fetch>) => {
+      counted.asks++;
+      return asked(...request);
+    };
+  });
+  await expect.poll(() => frame.evaluate(() => (globalThis as unknown as { asks: number }).asks)).toBeGreaterThan(1);
+  await expect(page.locator('.row')).toHaveCount(0);
+  writeFileSync(file, source(400));
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([142]);
+  await wheel(window, id, 0, 1800);
+  await expect.poll(() => topLine(window, id)).toBeGreaterThan(200);
+  const top = await topLine(window, id);
+  writeFileSync(file, source(400, 'renamed'));
+  await expect(page.locator('.code', { hasText: 'renamed' }).first()).toBeVisible();
+  expect(await topLine(window, id)).toBe(top);
+});
+
+test('scrolls the last line to above the note, also when the note came while hidden or grows with a narrower pane', async () => {
+  const { app, window, dataDir, id, dir } = await start({ 'main.ts': source(100).trimEnd() });
+  const [first] = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  // A large font, so that the note takes two lines in a narrower window.
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.font-size', '28'])).code).toBe(0);
+  const file = join(dir, 'main.ts');
+  await viewOpen(dataDir, id, file);
+  await expect.poll(() => topLine(window, id)).toBe(1);
+  const frame = await textFrame(window, id);
+  await expect.poll(() => frame.evaluate(() => getComputedStyle(document.body).fontSize)).toBe('28px');
+
+  expect((await mindal(dataDir, ['session', 'new', '--name', 'other', '--workspace', first!.workspace])).code).toBe(0);
+  await sessionRow(window, 'other').click();
+  await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
+  rmSync(file);
+  await expect.poll(() => frame.evaluate(() => document.querySelector('footer')!.hidden)).toBe(false);
+  await sessionRow(window, first!.name).click();
+  await expect(viewerFrame(window, id).locator('footer')).toBeVisible();
+  await expect.poll(() => atEnd(window, id)).toEqual({ last: 100, left: 0, covered: false });
+
+  const height = (): Promise<number> => frame.evaluate(() => document.querySelector('footer')!.offsetHeight);
+  const before = await height();
+  await app.evaluate(({ BrowserWindow }) => {
+    const [win] = BrowserWindow.getAllWindows();
+    const [, tall] = win!.getSize();
+    win!.setSize(700, tall!);
+  });
+  await expect.poll(height).toBeGreaterThan(before + 10);
+  await expect.poll(() => atEnd(window, id)).toEqual({ last: 100, left: 0, covered: false });
+  await screenshot(window, 'viewer-text-note-narrow');
 });

@@ -12,7 +12,7 @@
 import type { SessionId, Viewer } from '../core/types';
 import { viewerFrameName } from '../preload/messages';
 import { KeyboardHold } from './keyboard-hold';
-import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from './viewer';
+import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from './viewer';
 
 /** What the strip's buttons ask of the window. */
 export interface ViewerActions {
@@ -226,7 +226,7 @@ export class ViewerView {
     const label = viewerLabel(this.viewer);
     this.element.dataset.kind = this.viewer.kind;
     this.name.textContent = label;
-    this.name.title = this.viewer.kind === 'url' ? label : `${this.viewer.target}\nShow this file again`;
+    this.name.title = viewerTooltip(this.viewer);
     this.browserButton.hidden = !this.canOpenInBrowser || !opensInBrowser(this.viewer);
     this.frame.title = label;
   }

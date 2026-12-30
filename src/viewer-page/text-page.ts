@@ -65,6 +65,7 @@ const view = new RowView(document.body, {
     const at = line - highlighted.firstLine;
     return highlighted.text.has(at, column, text) ? highlighted.text.runs(at, column, column + text.length) : [];
   },
+  covered: () => note.offsetHeight,
 });
 
 const note = document.createElement('footer');
@@ -82,20 +83,21 @@ const file: TextFile = new TextFile({
   log: false,
   line: start.line,
   changed: (change) => {
+    // The view measures it with every change it draws.
+    note.hidden = !file.missing;
+    if (file.missing) note.textContent = file.rows.length === 0 ? 'File not found' : 'File not found: this is the text last read';
     if (change.kind === 'replaced') {
       const first = file.numberOf(0) ?? firstNumber;
       view.replace(file.rows, firstNumber - first);
       firstNumber = first;
-      if (!arrived && file.rows.length > 0) goToStart();
       // Highlighted files are small and held from their start.
       colours.request();
     } else if (change.kind === 'grown') {
       view.grown(change.dropped);
       colours.request();
     } else view.refresh();
-    note.hidden = !file.missing;
-    if (file.missing) note.textContent = file.rows.length === 0 ? 'File not found' : 'File not found: this is the text last read';
-    view.setCovered(note.offsetHeight);
+    // Text that came into an empty file is appended; `state` follows once all of it is in.
+    if (!arrived && change.kind !== 'grown' && file.rows.length > 0) goToStart();
   },
 });
 

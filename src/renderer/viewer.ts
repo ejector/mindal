@@ -14,6 +14,13 @@ export function viewerLabel(viewer: Viewer): string {
   return viewer.line === null ? name : `${name}:${viewer.line}`;
 }
 
+/** The tooltip of the strip's name: the whole target, and what a click on it does (`loadsAgain`). */
+export function viewerTooltip(viewer: Viewer): string {
+  if (viewer.kind === 'url') return viewer.target;
+  if (viewer.kind !== 'text') return `${viewer.target}\nShow this file again`;
+  return viewer.line === null ? viewer.target : `${viewer.target}\nGo to line ${viewer.line} again`;
+}
+
 /** Whether the strip offers Open in Browser: HTML files and URLs (a browser shows markdown as text). */
 export function opensInBrowser(viewer: Viewer): boolean {
   return viewer.kind === 'html' || viewer.kind === 'url';

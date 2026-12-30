@@ -76,9 +76,9 @@ function pageCss(look: TextLook): string {
   const highlights = HIGHLIGHT_CLASSES.map(([color, classes]) => `${classes.map((name) => `.hljs-${name}`).join(', ')} { color: var(--${color}); }`);
   return `
 :root { color-scheme: ${look.scheme}; ${colors.join(' ')} }
-html { background: var(--background); color: var(--foreground); overflow-anchor: none; }
-body { margin: 0; font-family: monospace; font-variant-ligatures: none; tab-size: 8; }
-.text { position: relative; min-height: 100vh; }
+html { height: 100%; background: var(--background); color: var(--foreground); overflow-anchor: none; }
+body { display: flex; flex-direction: column; min-height: 100%; margin: 0; font-family: monospace; font-variant-ligatures: none; tab-size: 8; }
+.text { flex: 1 0 auto; position: relative; }
 .rows { position: relative; width: max-content; min-width: 100%; }
 .row { display: flex; box-sizing: border-box; height: 1lh; min-width: 100%; background: var(--row); --row: var(--background); }
 .row.far { position: absolute; left: 0; }

@@ -310,9 +310,14 @@ const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'lua', 'r', 'scala', 'vue', 'svelte', 'rst', 'adoc', 'tex',
 ]);
 
+/** Whether bytes start with UTF-16's byte order mark. */
+function hasUtf16Bom(bytes: Uint8Array): boolean {
+  return (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
+}
+
 /** Whether bytes start with a byte order mark (UTF-8, UTF-16), which decides their encoding. */
 function hasBom(bytes: Uint8Array): boolean {
-  return (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) || (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
+  return (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) || hasUtf16Bom(bytes);
 }
 
 /** Whether a file names its own encoding: a BOM, an HTML `<meta … charset…>`, a CSS `@charset`. */
@@ -472,11 +477,6 @@ function megabytes(bytes: number): string {
 const MEDIA_TYPE = /^(?:image|audio|video)\//;
 /** Content types of text. */
 const TEXT_TYPE = /^(?:text\/|application\/json\b)/;
-
-/** Whether bytes start with UTF-16's byte order mark. */
-function hasUtf16Bom(bytes: Uint8Array): boolean {
-  return (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
-}
 
 /**
  * What the viewer opens a file as, for a click on its path and for `view.open`: `markdown` (up to

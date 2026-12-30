@@ -2,7 +2,7 @@
 // frame's sandbox per kind and what a change of the session's viewer does to its frame.
 import { describe, expect, it } from 'vitest';
 import type { Viewer } from '../../src/core/types';
-import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
+import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from '../../src/renderer/viewer';
 
 const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, line: null, column: null, ...extra });
 
@@ -21,6 +21,16 @@ describe('viewerLabel', () => {
 
   it('names a URL viewer by its URL', () => {
     expect(viewerLabel(viewer({ kind: 'url', target: 'http://127.0.0.1:3000/' }))).toBe('http://127.0.0.1:3000/');
+  });
+});
+
+describe('viewerTooltip', () => {
+  it('gives the whole target and what a click does, where it does something', () => {
+    expect(viewerTooltip(viewer())).toBe('/home/me/work/plan.md\nShow this file again');
+    const text = viewer({ kind: 'text', target: '/r/src/main.ts' });
+    expect(viewerTooltip(text)).toBe('/r/src/main.ts');
+    expect(viewerTooltip({ ...text, line: 42, column: 7 })).toBe('/r/src/main.ts\nGo to line 42 again');
+    expect(viewerTooltip(viewer({ kind: 'url', target: 'http://127.0.0.1:3000/' }))).toBe('http://127.0.0.1:3000/');
   });
 });
 

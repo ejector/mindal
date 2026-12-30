@@ -654,7 +654,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   a line that should be there (`.row.marked .code`, `.number[data-number="200"]`; the number is an
   attribute, not text). Keys and the mouse go to the frame through Playwright; a copy is read from the
   clipboard in main: `clipboard.readText()` answers a promise, so await it, and put the person's own
-  text back in a `finally`.
+  text back in a `finally`. macOS's scrollbars take no room: a check of those that do styles
+  `::-webkit-scrollbar` through `document.adoptedStyleSheets` in an init script of the context.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into

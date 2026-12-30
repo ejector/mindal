@@ -1,7 +1,7 @@
 // Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
 // URL, the scheme's answers through the core, the file watcher and a theme change. Over a core with
 // a fake PTY backend.
-import { promises as fsp, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { promises as fsp, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';

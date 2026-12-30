@@ -44,6 +44,8 @@ export interface RowViewOptions {
   numberOf(line: number): number | null;
   /** The colours of a piece of a line that starts at `column`; the runs' starts are columns of the line. */
   runs(line: number, column: number, text: string): HighlightRun[];
+  /** The height that the page's bottom line covers now: the last rows scroll up to above it. */
+  covered(): number;
 }
 
 function before(a: TextPlace, b: TextPlace): boolean {
@@ -73,8 +75,6 @@ export class RowView {
   private readonly elements = new WeakMap<Element, RowElement>();
   private rowHeight = 18;
   private geometry = new RowGeometry(this.rowHeight, 0, 0);
-  /** The height covered by the page's bottom line. */
-  private covered = 0;
   /** The widest rows drawn so far: the page keeps their width, so scrolling sideways stays put. */
   private width = 0;
 
@@ -100,7 +100,7 @@ export class RowView {
       window.addEventListener(end, () => {
         if (!this.pressed) return;
         this.pressed = false;
-        this.draw(true);
+        this.redraw(true);
       });
     }
     document.addEventListener('selectstart', (event) => {
@@ -111,7 +111,7 @@ export class RowView {
       this.selectAll();
     });
     // The rows of the selection's ends stay, those of its earlier ends go.
-    document.addEventListener('selectionchange', () => this.draw(false));
+    document.addEventListener('selectionchange', () => this.redraw(false));
     document.addEventListener('copy', (event) => {
       const text = this.selectedText();
       if (text === '' || !event.clipboardData) return;
@@ -136,16 +136,6 @@ export class RowView {
     this.goBack({ ...from, offset: Math.min(from.offset, this.rowHeight - 1) });
   }
 
-  /** Takes the height that the page's bottom line covers: the last rows scroll up to above it. */
-  setCovered(height: number): void {
-    if (height === this.covered) return;
-    const from = this.whereNow(0);
-    this.covered = height;
-    this.canvas.style.marginBottom = `${height}px`;
-    this.page.style.scrollPaddingBottom = `${height}px`;
-    this.goBack(from);
-  }
-
   /**
    * Shows another text in place of the held one. The view stays at its line, the selection too when
    * its text is still the same. `shift` is what a line's index grew by for the same number.
@@ -158,6 +148,7 @@ export class RowView {
     if (shift !== 0) this.dropRows(() => true);
     this.rows = rows;
     if (this.mark) this.mark = { ...this.mark, line: this.mark.line + shift };
+    if (this.goal) this.goal = { ...this.goal, line: this.goal.line + shift };
     if (from.left === 0) this.forgetWidth();
     const kept = selected && { anchor: moved(selected.anchor), focus: moved(selected.focus) };
     const stays = kept !== null && this.textOf(kept) === text;
@@ -170,9 +161,9 @@ export class RowView {
     this.goBack(this.whereNow(dropped));
   }
 
-  /** Draws the rows again where their numbers or colours changed. */
+  /** Draws the rows again where their numbers or colours changed, above the page's bottom line as it is now. */
   refresh(): void {
-    this.draw(true);
+    this.redraw(true);
   }
 
   /** Scrolls to a place, at once or once the page has a size, and marks it. */
@@ -184,7 +175,7 @@ export class RowView {
 
   private selectAll(): void {
     if (this.rows.length === 0) return;
-    this.draw(false, { anchor: { line: this.rows.firstLine, column: 0 }, focus: this.endOfRow(this.rows.length - 1) });
+    this.redraw(false, { anchor: { line: this.rows.firstLine, column: 0 }, focus: this.endOfRow(this.rows.length - 1) });
   }
 
   // -------------------------------------------------------------------------------------------
@@ -203,18 +194,47 @@ export class RowView {
   private goBack(at: ViewPlace, selected?: Selected | null): void {
     this.at = at;
     if (!this.hasSize) return;
-    this.measure();
     const last = Math.max(0, this.rows.length - 1);
     const row = Math.min(last, this.rows.rowOf(at.place.line, at.place.column).row);
-    this.scrollTo(this.geometry.rowTop(row) + at.offset);
-    this.draw(true, selected);
+    this.drawAt(() => this.geometry.rowTop(row) + at.offset, selected);
     if (this.page.scrollLeft !== at.left) this.page.scrollLeft = at.left;
     this.at = this.whereNow(0);
   }
 
   private measure(): void {
-    this.geometry = new RowGeometry(this.rowHeight, this.rows.length, this.page.clientHeight - this.covered);
+    const covered = this.options.covered();
+    this.canvas.style.marginBottom = `${covered}px`;
+    this.page.style.scrollPaddingBottom = `${covered}px`;
+    this.geometry = new RowGeometry(this.rowHeight, this.rows.length, this.page.clientHeight - covered);
     this.canvas.style.height = `${this.geometry.canvasHeight}px`;
+  }
+
+  /**
+   * Whether the view still has the height it was measured with. The page gets no event when the
+   * rows' width brings or takes a scrollbar along, or when its bottom line changes.
+   */
+  private get isMeasured(): boolean {
+    return this.page.clientHeight - this.options.covered() === this.geometry.viewHeight;
+  }
+
+  /** Measures the page anew and draws it at a top, again when the drawn rows changed the view's height. */
+  private drawAt(top: () => number, selected?: Selected | null): void {
+    // At most: a scrollbar goes with the old rows, and a row that the higher view shows brings one back.
+    for (let tries = 0; tries < 3; tries++) {
+      this.measure();
+      this.scrollTo(top());
+      this.draw(true, selected);
+      if (this.isMeasured) return;
+    }
+  }
+
+  /** Draws where the view is; when its height changed, the page's end stays its end, any other row its place. */
+  private redraw(all: boolean, selected?: Selected): void {
+    this.draw(all, selected);
+    if (!this.hasSize || this.isMeasured) return;
+    const { maxTop } = this.geometry;
+    if (maxTop > 0 && !this.goal && this.geometry.topAt(this.page.scrollTop) >= maxTop) this.drawAt(() => this.geometry.maxTop);
+    else this.goBack(this.whereNow(0));
   }
 
   private scrollTo(top: number): void {
@@ -225,28 +245,24 @@ export class RowView {
 
   private scrolled(): void {
     if (!this.hasSize) return;
-    this.draw(false);
+    this.redraw(false);
     this.at = this.whereNow(0);
   }
 
   /** The page has another size: its first one, or its pane was hidden, shown or resized. */
   private resized(): void {
     if (!this.hasSize) return;
-    if (this.goal) {
-      this.measure();
-      this.reachGoal();
-    } else this.goBack(this.at);
+    if (this.goal) this.reachGoal();
+    else this.goBack(this.at);
   }
 
   private reachGoal(): void {
     const goal = this.goal;
     if (!goal || this.rows.length === 0) return;
     this.goal = null;
-    this.measure();
     const { row, offset } = this.rows.rowOf(goal.line, goal.column ?? 0);
-    this.scrollTo(this.geometry.centred(row));
     this.page.scrollLeft = 0;
-    this.draw(true);
+    this.drawAt(() => this.geometry.centred(row));
     if (goal.column !== null) this.showSideways(row, offset);
     this.at = this.whereNow(0);
   }

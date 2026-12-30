@@ -179,3 +179,5 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Not done: the zoom keys do not change the viewer's text, only the terminals'. Why: as with rendered markdown today.
 - Not done: legacy text encodings show replacement characters. Why: beyond the task.
 - Not done: Linux and Windows are not tried (see Architecture, Unverified). Why: only macOS is at hand.
+- Not done: `mindal view open src/a.ts#L42` (also `:42-50`, `(42,7)`) answers "File not found" without naming `--line`, though a click opens these forms. Why: beyond the task; the form agents print most, `path:42`, gets the hint.
+- Not done: `--line` with a markdown file over 8 MB, which opens as text, is refused as for any markdown. Why: beyond the task; the option is checked by the name, before connecting.
