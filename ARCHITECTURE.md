@@ -2002,7 +2002,8 @@ with `appData` = `~/Library/Application Support` on macOS, `%APPDATA%` on Window
 `bin/mindal` + `bin/mindal.cmd` (the shims: they set `MINDAL_DATA_DIR` to this folder and run
 `out/cli/mindal.js` with `node` or Electron as Node; rewritten at start when they differ),
 `shell-integration/` (the scripts, rewritten at startup when
-they differ), `mindal.sock` (in `/tmp` when the path is over 100 bytes; a named pipe on
+they differ), `host/<hash>/mindal-host` (the copy that runs the sessions) and `hosts/<sessionId>.json`
+(one per running process of a session), `mindal.sock` (in `/tmp` when the path is over 100 bytes; a named pipe on
 Windows), `socket-path`, `settings.yaml` (the app settings: written with the defaults and comments
 at the first start, then only by the user and `mindal settings set`), `themes/<name>.json` (the
 user's terminal theme files, read when `terminal.theme` names one; never written by Mindal),

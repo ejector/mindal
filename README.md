@@ -597,7 +597,8 @@ The data folder is `MINDAL_DATA_DIR` if set, otherwise:
 - Windows: `%APPDATA%\mindal`
 
 It holds `state.json` (workspaces and sessions), `history/` (each session's saved output),
-`bin/` (the `mindal` shims), `shell-integration/`, the socket `mindal.sock` and `socket-path`,
+`bin/` (the `mindal` shims), `shell-integration/`, `host/` (a copy of `mindal-host`, the program that
+runs each session) and `hosts/` (one file per running one), the socket `mindal.sock` and `socket-path`,
 `settings.yaml` (the app settings), `themes/` (your terminal theme files), and `bar.txt` (the
 session bar's template) after `mindal bar customize`.
 Only one Mindal runs per data folder. A corrupted `state.json` is kept as

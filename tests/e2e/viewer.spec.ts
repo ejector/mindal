@@ -443,7 +443,8 @@ test('covers only its pane in a split: the other pane takes typed text', async (
   await window.locator(`.pane[data-session="${second.id}"] .terminal-view`).click();
   await expect.poll(() => selectedSession(window)).toBe(second.id);
   await typeCommand(launched, 'echo typed-beside-the-viewer');
-  await expectTerminalText(window, second.id, /typed-beside-the-viewer *\n[^\n]*typed-beside-the-viewer/);
+  // The output: the typed command itself may be wrapped in the narrow pane.
+  await expectTerminalText(window, second.id, /^typed-beside-the-viewer *$/m);
   expect(await viewerState(window, first)).toMatchObject({ shown: true, label: 'notes.md' });
   await screenshot(window, 'viewer-split');
 });
@@ -672,7 +673,7 @@ test('a page’s own navigation or popup opens nothing, even right after a click
   // several more times right after the keys.
   await typeCommand(launched, 'echo typed-beside-a-restless-page');
   const typed = await navigations(app);
-  await expectTerminalText(window, second.id, /typed-beside-a-restless-page *\n[^\n]*typed-beside-a-restless-page/);
+  await expectTerminalText(window, second.id, /^typed-beside-a-restless-page *$/m);
   await expect.poll(() => navigations(app)).toBeGreaterThanOrEqual(typed + 3);
   expect(await externalOpens(app)).toEqual([]);
   await expect(viewerFrame(window, first).locator('h1')).toHaveText('Restless');
