@@ -298,6 +298,59 @@ describe('the screen of a host', () => {
   });
 });
 
+describe('output that keeps coming', () => {
+  /** A host that collects output for an hour, while its program goes on printing. */
+  async function counting(): Promise<{ file: HostFile; client: HostClient; hello: Record<string, any> }> {
+    const env = { MINDAL_TEST_HOST_PAUSE_MS: '3600000' };
+    const file = await start({ program: process.execPath, args: [PROGRAM], cwd: dir, env: sanitizedEnv() }, env);
+    const { client, hello } = await connect(file);
+    const printed = (pattern: RegExp): Promise<unknown> =>
+      until(`${pattern} was printed`, async () => (await client.ask(TO.SYNC)) && pattern.test(client.output()));
+    await printed(/ready/);
+    type(client, 'count');
+    // By then the time in which output may be the answer to the input is over.
+    await printed(/tick 12\b/);
+    return { file, client, hello };
+  }
+
+  it('is collected, and goes out in its place before an answer, after an input and before the end', async () => {
+    const { client } = await counting();
+    let from = client.frames.length;
+    await wait(300);
+    expect(client.frames.length).toBe(from);
+    await client.ask(TO.SYNC);
+    expect(client.frames.slice(from).map((frame) => frame.type)).toEqual([FROM.OUTPUT, FROM.SYNC]);
+    expect(client.output(from)).toMatch(/tick \d+\s+tick \d+/);
+
+    from = client.frames.length;
+    await until('an input brings what waits', () => {
+      client.input('\r');
+      return /tick/.test(client.output(from));
+    });
+    client.input('\x03');
+    type(client, 'leave 3 300');
+    expect(json(await client.next(FROM.EXIT))).toEqual({ code: 3, signal: null });
+    expect(client.output(from)).toMatch(/interrupted.*the last line/s);
+    const ticks = [...client.output().matchAll(/tick (\d+)/g)].map((match) => Number(match[1]));
+    expect(ticks).toEqual(ticks.map((_, n) => n + 1));
+  });
+
+  it('holds up neither a new client nor the end', async () => {
+    const { file, client, hello } = await counting();
+    client.close();
+    const { client: second } = await connect(file);
+    expect(await second.text()).toMatch(/tick 12\b/);
+    second.send(TO.WATCH, { on: true });
+    await second.next(FROM.OUTPUT);
+    const from = second.frames.length;
+    await wait(100);
+    expect(second.frames.length).toBe(from);
+    if (windows) second.send(TO.END);
+    else process.kill(file.pid, 'SIGTERM');
+    await expectGone(file, hello.programPid);
+  });
+});
+
 describe('a host whose client went', () => {
   it('goes on, and a later client gets everything that happened', async () => {
     const note = { status: 'working', message: 'тест', nested: [1, null, { a: 'b' }] };

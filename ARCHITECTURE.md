@@ -1274,7 +1274,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   (in an empty write's callback, so batches of an earlier attach still queued are parsed first),
   and fits the window's size once the snapshot is parsed. A snapshot still being taken when its
   session closes or the window reloads fails with `not_found`.
-- **Batching and flow control:** chunks are collected per attached session and flushed at most
+- **Batching and flow control:** a host already collects output that keeps coming (16 ms, see
+  `mindal-host` under Build). In main chunks are collected per attached session and flushed at most
   every 16 ms as one batch; output that comes after a quiet period (no flush for 16 ms) is
   flushed after 2 ms, so an echo or a TUI's redraw (Claude Code's fullscreen mode scrolled with
   the wheel) is not held back by a random part of the period. Sending goes on only while the window's unacknowledged output is under 1 MiB; the
@@ -2189,16 +2190,22 @@ its own files there too.
   the starter's files, blocks SIGTERM/SIGINT/SIGHUP and waits for them); `session.rs` holds the one
   `State` (screen, program, client, note) under a lock that every thread takes only for short work,
   and no panic in it ends the process; `client.rs` the frames that wait for a client (4 MiB of
-  OUTPUT, then RESYNC). Clients are served one after the other, as they connected: one that goes,
+  OUTPUT, then RESYNC). `send_frames` sends them; `Outgoing::wait` says how long the next one waits:
+  output that keeps coming is collected for 16 ms (`PAUSE`), unless a full piece or another frame is
+  behind it or an INPUT came in the last 100 ms. It is a wait on the condition `to_send`, without the
+  lock, and output that joins a waiting piece wakes nobody. Clients are served one after the other, as they connected: one that goes,
   stops reading or is replaced is let go (`Stream::finish`: nothing more is written, and what has
   arrived is still read), so a last NOTE or END is never lost. `protocol.rs` holds the frames;
   `files.rs` atomic writes and private folders.
-  `pty/` runs the program: `unix.rs` over `openpty` with the usual terminal settings, `windows.rs`
+  `pty/` runs the program: `unix.rs` over `openpty` with the usual terminal settings (while small
+  pieces come close together the reading thread rests for 50 µs after each, so that a program that
+  prints line by line does not wake it for every line; `Rests`), `windows.rs`
   over ConPTY, with the quoting of command lines (Ctrl+C turned back on before the start; at a
   hangup the processes of the console, asked for by a second `mindal-host --console-processes`,
   get 2 seconds). `socket/` listens: a Unix socket or a named pipe that only the user can open.
   Tests shorten the host's times with `MINDAL_TEST_HOST_HELLO_MS`, `MINDAL_TEST_HOST_FIRST_CLIENT_MS` and
-  `MINDAL_TEST_HOST_SAVE_MS`.
+  `MINDAL_TEST_HOST_SAVE_MS`, and stretch the one between two pieces of output with
+  `MINDAL_TEST_HOST_PAUSE_MS`.
 - Mindal's side of `mindal-host` (`src/core/session-backend.ts`; `SessionHost` is its only user):
   - `HostBackend.start` copies the program into the data folder once per run of Mindal
     (`copyHostProgram`: `<dataDir>/host/<hash of the content>/`, written beside its place and

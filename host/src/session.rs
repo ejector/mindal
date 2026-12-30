@@ -3,7 +3,7 @@
 //! Every thread works on the one `State` under its lock and holds it only for as long as that
 //! takes; what may block (the program's input, the connection, the disk) is done without it.
 //! Nothing here may end the process by a panic: the program would end with it.
-use crate::client::Outgoing;
+use crate::client::{Outgoing, PAUSE};
 use crate::files::{private_folder, Replacement};
 use crate::osc::Osc;
 use crate::protocol::{self, from_host, to_host, AnswerError, Exit, Failed, Hello, HostFile, Modes, OscFrame, Request};
@@ -144,6 +144,7 @@ pub struct Session {
     hello_time: Duration,
     first_client_time: Duration,
     save_interval: Duration,
+    output_pause: Duration,
     run_id: Option<String>,
     nonce: Option<String>,
 }
@@ -191,6 +192,7 @@ impl Session {
             hello_time: test_time("MINDAL_TEST_HOST_HELLO_MS", HELLO),
             first_client_time: test_time("MINDAL_TEST_HOST_FIRST_CLIENT_MS", FIRST_CLIENT),
             save_interval: test_time("MINDAL_TEST_HOST_SAVE_MS", SAVE_INTERVAL),
+            output_pause: test_time("MINDAL_TEST_HOST_PAUSE_MS", PAUSE),
             run_id: request.run_id,
             nonce: request.nonce,
         });
@@ -349,7 +351,7 @@ impl Session {
             // Nobody came yet: the first client gets how things are by then.
             state.client.take_if(|client| client.stream.is_none());
         }
-        if state.client.as_ref().is_some_and(|client| !client.outgoing.is_empty()) {
+        if state.client.as_mut().is_some_and(|client| client.outgoing.take_news()) {
             self.to_send.notify_all();
         }
     }
@@ -448,7 +450,13 @@ impl Session {
         let mut to = &**stream;
         let mut state = self.lock();
         while let Some(client) = state.client_of(stream) {
-            let Some(frame) = client.outgoing.next() else {
+            let now = Instant::now();
+            let wait = client.outgoing.wait(self.output_pause, now);
+            if !wait.is_zero() {
+                state = self.to_send.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
+                continue;
+            }
+            let Some(frame) = client.outgoing.next(now) else {
                 state = self.to_send.wait(state).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
@@ -492,7 +500,12 @@ impl Session {
 
     fn apply(&self, state: &mut State, kind: u8, payload: &[u8]) -> serde_json::Result<()> {
         match kind {
-            to_host::INPUT => state.pty.iter().for_each(|pty| pty.write(payload)),
+            to_host::INPUT => {
+                if let Some(client) = &mut state.client {
+                    client.outgoing.input(Instant::now());
+                }
+                state.pty.iter().for_each(|pty| pty.write(payload));
+            }
             to_host::RESIZE => {
                 let size: protocol::Resize = serde_json::from_slice(payload)?;
                 let [cols, rows] = [size.cols, size.rows].map(|side| side.clamp(1, MAX_SIDE) as u16);

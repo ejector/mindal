@@ -444,7 +444,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   an answer, `await send()` until a frame is written; wait a fixed time only for something that must
   not happen. `MINDAL_TEST_HOST_SAVE_MS` shortens the 30 seconds between two writes of the history
   without a client, `MINDAL_TEST_HOST_HELLO_MS` the 5 for a HELLO and
-  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client. A change of the
+  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client; an hour in
+  `MINDAL_TEST_HOST_PAUSE_MS` makes output that keeps coming wait until something sends it, so its
+  order is tested without exact times. A change of the
   protocol goes into `host/PROTOCOL.md` in the same commit.
 - Mindal's side of it: `tests/integration/session-backend.test.ts` runs `HostBackend` with real hosts,
   and one list of tests (`BACKENDS`) against the real backend and `FakeBackend`: a rule of

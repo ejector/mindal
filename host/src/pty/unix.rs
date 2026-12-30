@@ -209,14 +209,50 @@ fn again(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
 }
 
+/// When the thread that reads the terminal rests. A program that prints line by line would wake it
+/// for every line, which costs far more than what is done with the line; after a short rest there
+/// are many. One that prints so much that it had to wait for the end of a rest gets none for a while.
+#[derive(Default)]
+struct Rests {
+    /// When the last piece came.
+    last: Option<Instant>,
+    rested: bool,
+    /// So many pieces are read without a rest.
+    without: u32,
+}
+
+impl Rests {
+    const TIME: Duration = Duration::from_micros(50);
+    /// Pieces that come further apart than this do not get more by a rest.
+    const APART: Duration = Duration::from_micros(500);
+    /// A piece of this size is a large one: on macOS no more fits into the terminal's buffer.
+    const LARGE: usize = 1024;
+    const PAUSED: u32 = 256;
+
+    /// Whether to rest after a piece of this length that came now.
+    fn after(&mut self, length: usize, now: Instant) -> bool {
+        if self.rested && length >= Self::LARGE {
+            self.without = Self::PAUSED;
+        }
+        let close = self.last.replace(now).is_some_and(|last| now.saturating_duration_since(last) < Self::APART);
+        self.rested = close && length < Self::LARGE && self.without == 0;
+        self.without = self.without.saturating_sub(1);
+        self.rested
+    }
+}
+
 /// Reads the terminal until nobody has it open on the other side, `stop` is closed, or the program
 /// ended (`stop` has a byte) and its last output is there.
 fn read(terminal: &File, mut stop: &File, mut output: impl FnMut(&[u8])) {
     let mut buffer = vec![0; 64 << 10];
     let mut from = terminal;
+    let mut rests = Rests::default();
     let mut read_on = || match from.read(&mut buffer) {
         Ok(length) => {
             output(&buffer[..length]);
+            if length > 0 && rests.after(length, Instant::now()) {
+                std::thread::sleep(Rests::TIME);
+            }
             length > 0
         }
         // At the end Linux says EIO, macOS that there is nothing.
@@ -253,4 +289,26 @@ fn write(mut terminal: &File, stop: &File, mut input: &[u8]) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_rests_after_small_pieces_that_come_close_together() {
+        let start = Instant::now();
+        let rested = |rests: &mut Rests, pieces: &[(u64, usize)]| -> Vec<bool> {
+            pieces.iter().map(|(at, length)| rests.after(*length, start + Duration::from_micros(*at))).collect()
+        };
+        let large = Rests::LARGE;
+        let mut rests = Rests::default();
+        // The first one says nothing yet, nor does one that comes late.
+        assert_eq!(rested(&mut rests, &[(0, 6), (10, 6), (90, 700), (590, 6), (600, 6)]), [false, true, true, false, true]);
+        // After a rest the buffer was full: the program had to wait.
+        assert_eq!(rested(&mut rests, &[(700, large)]), [false]);
+        assert_eq!(rested(&mut rests, &[(710, 6); Rests::PAUSED as usize]), [vec![false; Rests::PAUSED as usize - 1], vec![true]].concat());
+        // Without a rest before it, a large piece says nothing.
+        assert_eq!(rested(&mut Rests::default(), &[(0, large), (1, large), (2, 6)]), [false, false, true]);
+    }
 }
