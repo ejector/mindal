@@ -99,7 +99,7 @@ describe('the held part', () => {
     const { file, shown, changes } = await open(new FakeFile(text), { maxBytes: text.length, maxLines: 9 });
     expect(shown()).toEqual(numbered(1, 9));
     expect([file.holdsStart, file.holdsEnd, file.following]).toEqual([true, true, false]);
-    expect(changes).toEqual([{ kind: 'replaced' }]);
+    expect(changes).toEqual([{ kind: 'replaced', shift: 0 }]);
   });
 
   it('is empty for an empty file, which may grow', async () => {
@@ -132,7 +132,7 @@ describe('the held part', () => {
     expect(shown()).toEqual(numbered(7, 9));
     expect([file.holdsStart, file.holdsEnd, file.following]).toEqual([false, true, true]);
     expect(fake.asked).toContain(`lineAt ${9 * 7 - 24}`);
-    expect(changes).toEqual([{ kind: 'replaced' }, { kind: 'state' }]);
+    expect(changes).toEqual([{ kind: 'replaced', shift: null }, { kind: 'state' }]);
     const byLines = await open(new FakeFile(lines(1, 9)), { ...LOG, maxLines: 4 });
     expect(byLines.shown()).toEqual(numbered(6, 9));
     expect(byLines.file.holdsStart).toBe(false);
@@ -218,7 +218,7 @@ describe('a change of the file', () => {
       changes.length = 0;
       fake.write(`${first}\n${text}`);
       await file.poll();
-      expect(changes).toEqual([{ kind: 'replaced' }]);
+      expect(changes).toEqual([{ kind: 'replaced', shift: 0 }]);
       expect(file.rows.slice({ line: 1, column: 0 }, { line: 9, column: 0 })).toBe(text);
     }
     fake.write('');
@@ -241,7 +241,7 @@ describe('a change of the file', () => {
     fake.ino = '2';
     fake.write('abc\nd\n');
     await file.poll();
-    expect(changes.at(-1)).toEqual({ kind: 'replaced' });
+    expect(changes.at(-1)).toEqual({ kind: 'replaced', shift: 0 });
     expect(file.rows.all()).toBe('abc\nd\n');
   });
 
@@ -363,7 +363,7 @@ describe('following', () => {
     await file.poll();
     await settled();
     expect(shown()).toEqual(numbered(97, 99));
-    expect([changes.at(-2), file.following]).toEqual([{ kind: 'replaced' }, true]);
+    expect([changes.at(-2), file.following]).toEqual([{ kind: 'replaced', shift: null }, true]);
   });
 
   it('pauses, counts the new lines and follows again from the end', async () => {
@@ -437,7 +437,7 @@ describe('following', () => {
     changes.length = 0;
     fake.write(`${first.slice(0, -2)}!\n${'y'.repeat(6000)}`);
     await file.poll();
-    expect(changes).toContainEqual({ kind: 'replaced' });
+    expect(changes).toContainEqual({ kind: 'replaced', shift: null });
   });
 
   it('reads no more once paused at the limit, and the end again when the end is reached', async () => {
@@ -478,6 +478,26 @@ describe('following', () => {
     }
   });
 
+  it('tells how far a line moved in another part, when its number or the same first byte tells', async () => {
+    const fake = new FakeFile(lines(1, 99));
+    const { file, changes } = await open(fake, { line: 50, maxBytes: 90 });
+    const replaced = (): TextChange | undefined => changes.filter((change) => change.kind === 'replaced').at(-1);
+    // The last part's numbers are only counted afterwards.
+    await file.goToEnd();
+    expect(replaced()).toEqual({ kind: 'replaced', shift: null });
+    // Of the same size, written anew: the part begins at the same byte.
+    file.pause();
+    fake.write(lines(1, 99).replace('line 98', 'LINE 98'));
+    await file.poll();
+    expect(replaced()).toEqual({ kind: 'replaced', shift: 0 });
+    await settled();
+    const first = file.numberOf(0)!;
+    expect(first).toBeGreaterThan(80);
+    fake.write(lines(1, 3));
+    await file.poll();
+    expect(replaced()).toEqual({ kind: 'replaced', shift: first - 1 });
+  });
+
   it('follows any file from its end once the user is there', async () => {
     const fake = new FakeFile(lines(1, 9));
     const { file, shown } = await open(fake, { maxLines: 9 });
@@ -513,12 +533,12 @@ describe('following', () => {
       expect([shown(), file.following]).toEqual([numbered(1, 9), false]);
       Object.assign(fake.requests, { info, bytes });
       await file.poll();
-      expect(changes).not.toContainEqual({ kind: 'replaced' });
+      expect(changes.map((change) => change.kind)).not.toContain('replaced');
       // The part held is still the first one, also of another file under the name.
       fake.ino = '2';
       fake.write(lines(1, 50));
       await file.poll();
-      expect(changes).toContainEqual({ kind: 'replaced' });
+      expect(changes).toContainEqual({ kind: 'replaced', shift: 0 });
       expect(shown()).toEqual(numbered(1, 9));
       await file.goToEnd();
       expect(shown()).toEqual(numbered(42, 50));

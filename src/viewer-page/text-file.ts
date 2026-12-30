@@ -41,8 +41,11 @@ export interface TextRequests {
 }
 
 export type TextChange =
-  /** `rows` is a new object with other text. */
-  | { kind: 'replaced' }
+  /**
+   * `rows` is a new object with other text. `shift` is what a line's index grew by for the same line
+   * of the file; null when that is not known: another part of the file is held.
+   */
+  | { kind: 'replaced'; shift: number | null }
   /**
    * Text was appended: `line` is the first line that is new or goes on; `dropped` rows left the top.
    * At a limit `line` may be gone instead: a last line that no longer fits as a whole.
@@ -182,6 +185,12 @@ class Part {
     const now = await requests.bytes(to - kept.length, to);
     return now !== null && now.length === kept.length && now.every((byte, i) => byte === kept[i]);
   }
+}
+
+/** What a line's index grew by from one part to another, told by their numbers or the same first byte. */
+function shiftBetween(was: Part, now: Part): number | null {
+  if (was.firstNumber !== null && now.firstNumber !== null) return was.firstNumber - now.firstNumber;
+  return was.from === now.from ? 0 : null;
 }
 
 interface Limits {
@@ -409,12 +418,13 @@ export class TextFile {
     const part = await this.read(info.encoding, size);
     if (!part || this.stopped || (toEnd && !this.follows)) return;
     part.rows.setWrap(this.rows.wrap);
+    const shift = shiftBetween(this.part, part);
     this.part = part;
     this.info = info;
     this.size = size;
     this.full = false;
     this.pausedAt = part.rows.nextLine;
-    this.changed({ kind: 'replaced' });
+    this.changed({ kind: 'replaced', shift });
     this.countLines();
   }
 

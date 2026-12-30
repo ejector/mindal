@@ -72,41 +72,36 @@ export class FindBar {
 
   /**
    * Gives the field the keyboard. It starts from the text selected on one line, else from the last
-   * search, whose matches are marked without moving the view.
+   * search, whose matches are marked without moving the view; a step then goes to one.
    */
-  open(): void {
-    const { finder } = this.options;
-    const selected = this.options.selection();
+  open(to?: 'next' | 'previous'): void {
+    let selected = this.options.selection();
+    if (selected && (selected.text === '' || selected.text.length > MAX_QUERY || selected.text.includes('\n'))) selected = null;
     const wasOpen = this.isOpen;
     this.bar.hidden = false;
     if (!wasOpen) this.options.toggled();
-    if (selected && selected.text !== '' && selected.text.length <= MAX_QUERY && !selected.text.includes('\n')) {
-      this.field.value = selected.text;
-      finder.type(selected.text, selected.from);
-    } else if (!wasOpen) finder.mark(this.field.value);
+    if (selected || !wasOpen) this.field.value = this.options.finder.open(this.field.value, selected, to);
     this.field.focus();
     this.field.select();
   }
 
-  /** Says the count again. */
+  /** Says the count again; the tooltip has all of it where a narrow pane cuts it. */
   update(): void {
     const status = this.options.finder.status(this.options.inPart());
-    if (this.count.textContent !== status) this.count.textContent = status;
+    if (this.count.textContent !== status) this.count.textContent = this.count.title = status;
   }
 
   private close(): void {
-    const { finder } = this.options;
-    const match = finder.current;
     this.field.blur();
     this.bar.hidden = true;
-    finder.clear();
+    const match = this.options.finder.close();
     this.options.toggled();
     if (match) this.options.left(match);
   }
 
   private step(to: 'next' | 'previous'): void {
     if (this.isOpen) this.options.finder.step(to);
-    else this.open();
+    else this.open(to);
   }
 
   private key(event: KeyboardEvent): void {

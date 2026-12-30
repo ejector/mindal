@@ -13,7 +13,8 @@
 // the first part of the same file under a name that is no log's, the frame's memory while it grows
 // (screenshots of a following, a paused and a large one). The search: its field and keys (from the
 // strip and on a Cyrillic layout too), the count, steps, a match beyond the right edge, a selection,
-// a growing and a rewritten file, a part of a large one, the app's shortcuts from the field.
+// a growing and a rewritten file, a file's first line, a part of a large one and another part in its
+// place, opened again over a followed log, the app's shortcuts from the field.
 // Wrapping: in a split whose divider moves, and a 50 MB log higher than an element may be
 // (screenshots of both). A click on a path is `terminal-links.spec.ts`'s.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -994,6 +995,21 @@ test('finds text in a log: the last match first, steps round the ends, a growing
   await window.keyboard.press('End');
   await expect.poll(() => bottom(window, id)).toBe('Following');
   await expect.poll(() => lastLine(window, id)).toBe(600);
+  // Opened again it marks the matches and stays there, though the match of before is still selected.
+  await pressFind(window);
+  await expect.poll(() => search(window, id)).toMatchObject({ query: 'error', count: '60 matches', current: '' });
+  expect(await bottom(window, id)).toBe('Following');
+  expect(await lastLine(window, id)).toBe(600);
+  // With the field closed the keys for the next and the previous match open it and step.
+  await window.keyboard.press('Escape');
+  await expect.poll(async () => (await search(window, id)).query).toBeNull();
+  await pressShortcut(window, 'Meta+Shift+G', 'Shift+F3');
+  await expect.poll(() => search(window, id)).toMatchObject({ query: 'error', count: '60 of 60', inView: true });
+  await window.keyboard.press('Escape');
+  await expect.poll(async () => (await search(window, id)).query).toBeNull();
+  await pressShortcut(window, 'Meta+Shift+G', 'Shift+F3');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '59 of 60', inView: true });
+  await window.keyboard.press('Escape');
   await window.locator('.viewer-close').click();
   await expect.poll(() => viewerState(window, id)).toBeNull();
   await typeCommand(launched!, 'echo seen');
@@ -1077,9 +1093,21 @@ test('the search takes the selected text, shows a match beyond the right edge, o
   expect(await mindalJson<Session[]>(dataDir, ['session', 'list'])).toHaveLength(2);
 });
 
-test('the search of a file shown in part says so', async () => {
+test('a search opened at a file’s top begins at its first line', async () => {
+  const { window, dataDir, id, dir } = await start({ 'main.ts': `import a from 'a';\nimport b from 'b';\nimport c from 'c';\n${source(400)}` });
+  await viewOpen(dataDir, id, join(dir, 'main.ts'));
+  await expect.poll(() => topLine(window, id)).toBe(1);
+  await pressFind(window);
+  await window.keyboard.type('import');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 3', current: 'import', inView: true });
+  expect(await matchLine(window, id)).toBe(1);
+});
+
+test('the search of a file shown in part says so, and forgets its match when another part comes', async () => {
   // Over the limit of lines, not of bytes.
-  const { window, dataDir, id, dir } = await start({ 'lines.log': Array.from({ length: 600_000 }, (_, i) => `line ${i + 1}\n`).join('') });
+  const { window, dataDir, id, dir } = await start({});
+  const text = Array.from({ length: 600_000 }, (_, i) => `line ${i + 1}\n`).join('');
+  for (const name of ['lines.log', 'lines.txt']) writeFileSync(join(dir, name), text);
   await viewOpen(dataDir, id, join(dir, 'lines.log'));
   await expect.poll(() => lastLine(window, id)).toBe(600_000);
   await pressFind(window);
@@ -1090,6 +1118,20 @@ test('the search of a file shown in part says so', async () => {
   await expect.poll(() => matchLine(window, id)).toBe(100_001);
   await window.keyboard.type(' 7777');
   await expect.poll(() => search(window, id)).toMatchObject({ count: 'No matches in this part' });
+
+  // From the first part to the last one with the search open: the next step starts at the end.
+  await viewOpen(dataDir, id, join(dir, 'lines.txt'));
+  await expect.poll(() => topLine(window, id)).toBe(1);
+  await pressFind(window);
+  await window.keyboard.type('line');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 500,000 in this part' });
+  await viewerFrame(window, id).getByRole('button', { name: 'Go to end' }).click();
+  await expect.poll(() => lastLine(window, id)).toBe(600_000);
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '500,000 matches in this part', current: '' });
+  expect(await bottom(window, id)).toMatch(/^Following/);
+  await pressShortcut(window, 'Meta+Shift+G', 'Shift+F3');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '500,000 of 500,000 in this part', inView: true });
+  expect(await matchLine(window, id)).toBe(600_000);
 });
 
 /** The rows in view: each one's number ('' for a line's further rows) and text, and whether all fit the page's width. */
@@ -1176,6 +1218,20 @@ test('wraps long lines at the pane’s width in a split, also while its divider 
   await expect.poll(async () => (await wrappedRows(window, id)).fit).toBe(false);
   expect(Math.abs((await topLine(window, id))! - Number(top))).toBeLessThanOrEqual(1);
   await expect(page.getByRole('button', { name: 'Wrap' })).toHaveAttribute('aria-pressed', 'false');
+
+  // A tab at a wrapped row's end has no width, also in rows drawn before the wrapping, and has it back after.
+  const tabs = join(dir, 'tabs.txt');
+  writeFileSync(tabs, Array.from({ length: 16 }, (_, i) => `${'x'.repeat(20 + i)}\t\n`).join(''));
+  await viewOpen(dataDir, id, tabs);
+  await expect(line(window, id, 16)).toHaveText(`${'x'.repeat(35)}\t`);
+  const narrowTabs = async (): Promise<number[]> =>
+    (await textFrame(window, id)).evaluate(() => [...document.querySelectorAll('.code .tab')].map((tab) => tab.getBoundingClientRect().width));
+  expect(await narrowTabs()).toEqual([]);
+  await clickText(window, id);
+  await window.keyboard.press('w');
+  await expect.poll(narrowTabs).toEqual(Array.from({ length: 16 }, () => 0));
+  await window.keyboard.press('w');
+  await expect.poll(narrowTabs).toEqual([]);
 });
 
 test('a wrapped 50 MB log, higher than an element may be, shows both its ends and skips no line by Page Down', async () => {

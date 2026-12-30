@@ -176,6 +176,7 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - A scroll position is taken as the user's when the page's height is the one it was last drawn at and the page itself did not set the position. Why: a new size, new rows or a new font move the position too, and must not pause or resume.
 - The bottom line always shows, with the Wrap and Find buttons at its right. What it says about the file stands at its left only when there is something to say: always for a log; for other text while it is followed, when lines came, or when a part is shown. Why: the buttons must be found on every page; "Paused" under source code that was read to its end says nothing.
 - The bottom line is one row, cut at its end when it does not fit (the whole text is its tooltip). Why: its height must not change while the text is read.
+- In a narrow pane the count of matches is cut (the whole text is its tooltip), and the bottom line's space and then its buttons get smaller. Why: every button stays in reach with four sessions side by side.
 - The part's note names the part and the file's size, not the part's own size. Why: the line numbers show what is held; a part may end at the limit of lines as well as of bytes.
 - Cmd+Down on macOS does what End does. Why: it is the End of keyboards without that key.
 - While a page goes to the end of a large file, its text stays until the last part is read. Why: a jump to the end of the held part first would show a place nobody asked for.
@@ -185,6 +186,10 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - More letters look from where the search began, not from the match found meanwhile; a step or a scroll sets a new start. Why: "er" typed at a log's end must still find the last one, which may stand before the last "e".
 - Opening the field marks the last search's matches and moves nothing. Why: a glance at the field must not pause a followed log; the first step or letter goes to a match.
 - Esc selects the current match in the text. Why: the place stays visible once the marks are gone, and can be copied; browsers do the same.
+- The field opened again after Esc takes up the match it was closed at as the current one, without moving the view; once the reader went elsewhere, the matches are only marked. Why: the selection that Esc made is not one made by hand, and must not lead back to an old match or pause a log that is followed again.
+- The keys for the next and the previous match also work while the field is closed: they open it and step, from the match it was closed at, a selection or the view. Why: a first press that only opens the field looks like a key that did not work.
+- A search starts at the first row that shows, also one whose corner lies under the field. Why: the reader sees that row; at a file's top it is line 1.
+- When another part of a large file takes the held one's place, no match is the current one, and the next step starts from the view. Why: the same index is an unrelated line there; the part's line numbers may still be being counted.
 - The field covers the page's top right corner, and its height is left free above the text. Why: the first lines can be scrolled out from under it, and nothing moves when it opens.
 - After a rewrite the current match is the one at the same place, or the next one, without moving the view. Why: the text must stay where it is read.
 - Of a row with more than 400 characters only the matches near the page's width are marked. Why: a one-line JSON has rows of 4,096 characters, and 112,000 marks stopped the page for 2.6 s at each scroll; with this at most 0.07 s.

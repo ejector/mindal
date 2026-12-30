@@ -52,6 +52,8 @@ interface RowElement {
   /** What `code` shows, and its colours; null while it is new. */
   text: string | null;
   colours: string;
+  /** Whether a tab at the text's end is drawn without a width. */
+  lastTab: boolean;
 }
 
 export interface RowViewOptions {
@@ -193,21 +195,22 @@ export class RowView {
 
   /**
    * Shows another text in place of the held one. The view stays at its line, the selection too when
-   * its text is still the same. `shift` is what a line's index grew by for the same number; the
-   * mark is the caller's to place (`setMark`).
+   * its text is still the same. `shift` is what a line's index grew by for the same line; null when
+   * that is not known: the view stays at its index then, and nothing is selected. The mark is the
+   * caller's to place (`setMark`).
    */
-  replace(rows: TextRows, shift: number): void {
+  replace(rows: TextRows, shift: number | null): void {
     this.noticeBeforeUpdate();
     const from = this.whereNow(0);
     const selected = this.selected();
     const text = selected && this.textOf(selected);
-    const moved = (place: TextPlace): TextPlace => ({ line: Math.max(0, place.line + shift), column: place.column });
+    const moved = (place: TextPlace): TextPlace => ({ line: Math.max(0, place.line + (shift ?? 0)), column: place.column });
     if (shift !== 0) this.dropRows(() => true);
     this.rows = rows;
-    if (this.goal) this.goal = { ...this.goal, line: this.goal.line + shift };
+    if (this.goal) this.goal = { ...this.goal, line: this.goal.line + (shift ?? 0) };
     if (from.left === 0) this.forgetWidth();
-    const kept = selected && { anchor: moved(selected.anchor), focus: moved(selected.focus) };
-    const stays = kept !== null && this.textOf(kept) === text;
+    const kept = shift !== null && selected && { anchor: moved(selected.anchor), focus: moved(selected.focus) };
+    const stays = kept && this.textOf(kept) === text;
     this.goBack({ ...from, place: moved(from.place) }, stays ? kept : null);
     if (selected && !stays) document.getSelection()?.removeAllRanges();
   }
@@ -291,12 +294,12 @@ export class RowView {
   // -------------------------------------------------------------------------------------------
   // The view's place
 
-  /** The place at the view's top, below what covers it. */
+  /** The place of the first row that shows, also of one that the search field covers a corner of. */
   get top(): TextPlace {
     if (!this.hasSize || this.rows.length === 0) return this.at.place;
     const { geometry } = this;
     // A row of which the larger part shows counts.
-    const row = geometry.rowAt(geometry.topAt(this.page.scrollTop) + geometry.covered + this.rowHeight / 2);
+    const row = geometry.rowAt(geometry.topAt(this.page.scrollTop) + this.rowHeight / 2);
     return this.startOfRow(Math.min(row, this.rows.length - 1));
   }
 
@@ -552,7 +555,7 @@ export class RowView {
     const code = document.createElement('span');
     code.className = 'code';
     element.append(number, code);
-    const drawn: RowElement = { line: this.rows.lineOf(row), column: this.rows.columnOf(row), element, number, code, text: null, colours: '' };
+    const drawn: RowElement = { line: this.rows.lineOf(row), column: this.rows.columnOf(row), element, number, code, text: null, colours: '', lastTab: false };
     this.drawn.set(`${drawn.line}:${drawn.column}`, drawn);
     this.elements.set(element, drawn);
     return drawn;
@@ -568,9 +571,12 @@ export class RowView {
     const text = this.rows.text(row);
     const runs = this.options.runs(line, column, text);
     const colours = runs.map((run) => `${run.start} ${run.length} ${run.className}`).join();
-    if (drawn.text === text && (drawn.colours === colours || this.pressed)) return;
+    // A tab at a wrapped row's end may reach past the page's edge: it is given no width.
+    const lastTab = this.rows.wrap !== null && text.endsWith('\t');
+    if (drawn.text === text && drawn.lastTab === lastTab && (drawn.colours === colours || this.pressed)) return;
     drawn.text = text;
     drawn.colours = colours;
+    drawn.lastTab = lastTab;
     const nodes: Node[] = [];
     const addSpan = (className: string, content: string): void => {
       const span = document.createElement('span');
@@ -578,8 +584,6 @@ export class RowView {
       span.textContent = content;
       nodes.push(span);
     };
-    // A tab at a wrapped row's end may reach past the page's edge: it is given no width.
-    const lastTab = this.rows.wrap !== null && text.endsWith('\t');
     const end = lastTab ? text.length - 1 : text.length;
     let at = 0;
     for (const run of runs) {

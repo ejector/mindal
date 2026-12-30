@@ -276,10 +276,11 @@ file's path in the terminal opens it here too (see
 - Search in text: ⌘F on macOS, Ctrl+F on Windows and Linux, or the Find button at the bottom. Upper
   and lower case are the same. Every match is marked, and the count says which one you are at.
   Typing goes to the first match from the top of the view on, in a log at its end to the last one;
-  Enter and Shift+Enter (also ⌘G and ⌘⇧G, F3 and Shift+F3) go to the next and the previous one.
-  Going to a match pauses a followed log. Esc closes the field. Of a large file shown in part, that
-  part is searched, and the count says so. Rendered markdown, HTML pages and web pages have no
-  search: Mindal runs nothing in them, and ⌘F / Ctrl+F there is the page's own key.
+  Enter and Shift+Enter (also ⌘G and ⌘⇧G, F3 and Shift+F3, which open the field too) go to the
+  next and the previous one. Going to a match pauses a followed log. Esc closes the field. Of a
+  large file shown in part, that part is searched, and the count says so. Rendered markdown, HTML
+  pages and web pages have no search: Mindal runs nothing in them, and ⌘F / Ctrl+F there is the
+  page's own key.
 - A log opens at its end and follows the file: new lines show within about a second. A log is told
   by its name: `.log`, `.out`, `.output` or `.err`, also with a rotation's ending (`app.log.1`,
   `app.log.2026-12-29`), and `syslog`, `*_log`, `*-log`. Scrolling up pauses: the text stays still,

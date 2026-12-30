@@ -160,8 +160,6 @@ function showBottomLine(): void {
 let arrived = start.line === null;
 /** The number and the column of the marked place; null when nothing is marked. */
 let marked: { number: number; column: number | null } | null = null;
-/** The number of the rows' line 0, from 1: the last one known. */
-let firstNumber = 1;
 
 const file: TextFile = new TextFile({
   requests,
@@ -169,11 +167,10 @@ const file: TextFile = new TextFile({
   line: start.line,
   changed: (change) => {
     showBottomLine();
-    const first = file.numberOf(0) ?? firstNumber;
     placeMark();
     if (change.kind === 'replaced') {
-      view.replace(file.rows, firstNumber - first);
-      finder.replaced(firstNumber - first);
+      view.replace(file.rows, change.shift);
+      finder.replaced(change.shift);
       // Highlighted files are small and held from their start.
       colours.request();
     } else if (change.kind === 'grown') {
@@ -182,7 +179,6 @@ const file: TextFile = new TextFile({
       colours.request();
     } else view.refresh();
     findBar.update();
-    firstNumber = first;
     // Text that came into an empty file is appended; `state` follows once all of it is in.
     if (!arrived && change.kind !== 'grown' && file.rows.length > 0) goToStart();
   },

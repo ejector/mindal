@@ -24,7 +24,8 @@ interface Wanted {
   from: SearchOrigin;
   /** The first match at or after `from`, or the last one before it; both go round the text's ends. */
   to: 'next' | 'previous';
-  why: 'typed' | 'step' | 'changed file';
+  /** `kept` is the match that was the current one before: the view does not go to it. */
+  why: 'typed' | 'step' | 'kept';
 }
 
 function samePlace(a: TextPlace, b: TextPlace): boolean {
@@ -38,6 +39,8 @@ export class TextFinder {
   private from: SearchOrigin | null = null;
   private match: TextMatch | null = null;
   private wanted: Wanted | null = null;
+  /** The match the search was closed at, and whether the reader went elsewhere since; null while it is open. */
+  private left: { match: TextMatch; away: boolean } | null = null;
 
   constructor(private readonly options: TextFinderOptions) {
     const { rows, pause, maxMatches } = options;
@@ -65,29 +68,54 @@ export class TextFinder {
     this.begin(query, { from: this.from, to: 'next', why: 'typed' });
   }
 
-  /** Marks and counts the matches of a query and stays where the view is. */
-  mark(query: string): void {
-    this.from = null;
-    this.begin(query, null);
+  /** Marks and counts the matches of a query and stays where the view is; the match at `at` is the current one. */
+  mark(query: string, at: TextPlace | null = null): void {
+    this.from = at;
+    this.begin(query, at && { from: at, to: 'next', why: 'kept' });
   }
 
-  /** Ends the search: nothing is marked. */
-  clear(): void {
+  /**
+   * Begins the search as its field opens, with a step when `to` says so; returns the query. The
+   * text selected by hand is searched from its place. Else the last query, `query`, is marked and
+   * the view stays; the match that the search was closed at, still selected, is the current one
+   * again unless the reader went elsewhere.
+   */
+  open(query: string, selected: { text: string; from: TextPlace } | null, to?: 'next' | 'previous'): string {
+    const { left } = this;
+    const isLeft = left !== null && selected !== null && samePlace(selected.from, left.match) && selected.text.length === left.match.length;
+    if (selected && !isLeft) {
+      query = selected.text;
+      if (to) this.mark(query, selected.from);
+      else this.type(query, selected.from);
+    } else this.mark(query, isLeft && !left.away ? left.match : null);
+    if (to) this.step(to);
+    return query;
+  }
+
+  /** Ends the search: nothing is marked. Returns the match it was at. */
+  close(): TextMatch | null {
+    const { match } = this;
     this.mark('');
+    this.left = match && { match, away: false };
+    return match;
   }
 
   private begin(query: string, wanted: Wanted | null): void {
     this.text = query;
     this.match = null;
+    this.left = null;
     this.wanted = query === '' ? null : wanted;
     void this.search.start(query);
   }
 
   /** Goes to the match after or before the current one, else after or before where the view is. */
   step(to: 'next' | 'previous'): void {
-    if (this.text === '' || this.wanted) return;
-    let from = this.match ?? this.from ?? this.options.origin();
-    if (this.match && to === 'next') from = { line: this.match.line, column: this.match.column + 1 };
+    const { wanted } = this;
+    if (this.text === '' || (wanted && wanted.why !== 'kept')) return;
+    // A kept match that is still to be found is stepped from all the same.
+    const current = this.match ?? wanted?.from ?? null;
+    let from = current ?? this.from ?? this.options.origin();
+    if (current && current !== 'end' && to === 'next') from = { line: current.line, column: current.column + 1 };
     this.wanted = { from, to, why: 'step' };
     this.found();
   }
@@ -95,6 +123,7 @@ export class TextFinder {
   /** The reader went to another place: what is typed next is looked for from there. */
   moved(): void {
     this.from = null;
+    if (this.left) this.left.away = true;
   }
 
   /** Text was appended or dropped. */
@@ -102,13 +131,26 @@ export class TextFinder {
     void this.search.grown();
   }
 
-  /** Other text is held, in which a line's index grew by `shift`: the query stays, and its match near the same place. */
-  replaced(shift: number): void {
-    const shifted = (place: TextPlace): TextPlace => ({ line: Math.max(0, place.line + shift), column: place.column });
+  /**
+   * Other text is held, in which a line's index grew by `shift`: the query stays, and its match near
+   * the same place. Places in lines that the new text does not reach back to are forgotten, all of
+   * them when `shift` is null: it is another part of the file.
+   */
+  replaced(shift: number | null): void {
+    const { firstLine } = this.options.rows();
+    const shifted = (place: TextPlace): TextPlace | null => {
+      const line = place.line + (shift ?? 0);
+      return shift === null || line < firstLine ? null : { line, column: place.column };
+    };
+    const { match, wanted, left } = this;
     if (this.from && this.from !== 'end') this.from = shifted(this.from);
-    if (this.wanted && this.wanted.from !== 'end') this.wanted.from = shifted(this.wanted.from);
-    if (this.match) this.wanted = { from: shifted(this.match), to: 'next', why: 'changed file' };
+    if (match || (wanted && wanted.from !== 'end')) {
+      const from = shifted(match ?? (wanted!.from as TextPlace));
+      this.wanted = from && (match ? { from, to: 'next', why: 'kept' } : { ...wanted!, from });
+    }
     this.match = null;
+    const place = left && shifted(left.match);
+    this.left = place && { match: { ...left!.match, ...place }, away: left!.away };
     void this.search.restart();
   }
 
@@ -153,7 +195,7 @@ export class TextFinder {
       if (index !== null) {
         this.match = search.match(index!);
         if (wanted.why === 'step') this.from = this.match;
-        if (wanted.why !== 'changed file') this.options.show(this.match);
+        if (wanted.why !== 'kept') this.options.show(this.match);
       }
     }
     this.options.changed();
