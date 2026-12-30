@@ -38,9 +38,15 @@ const sessions = async (): Promise<Session[]> => JSON.parse(await cli('session',
 const get = async (id: string): Promise<Session> => (await sessions()).find((s) => s.id === id)!;
 const read = (id: string): Promise<string> => cli('session', 'read', id);
 
+/** Runs a line in a shell session. Enter is a press: in a pasted text a newline runs nothing. */
+async function runLine(id: string, line: string): Promise<void> {
+  await cli('session', 'write', id, line);
+  await cli('session', 'press', id, 'enter');
+}
+
 /** A value that a shell session's environment holds. */
 async function valueOf(id: string, name: string): Promise<string> {
-  await cli('session', 'write', id, `echo "${name}=[$${name}]"\n`);
+  await runLine(id, `echo "${name}=[$${name}]"`);
   return until(`${name} is shown`, async () => new RegExp(`^${name}=\\[(.*)\\]$`, 'm').exec(await read(id))?.[1]);
 }
 
@@ -93,7 +99,8 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     const other = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
     // The process that holds the session, and its shell.
     const pid = Number(await valueOf(other.id, 'MINDAL_APP_PID'));
-    const shellPid = Number(/^P=(\d+)$/m.exec((await cli('session', 'write', other.id, 'echo P=$$\n'), await until('its pid is shown', async () => { const text = await read(other.id); return /^P=\d+$/m.test(text) && text; })))![1]);
+    await runLine(other.id, 'echo P=$$');
+    const shellPid = Number(await until('its PID is shown', async () => /^P=(\d+)$/m.exec(await read(other.id))?.[1]));
     await until('it is saved', async () => (await runProcess('/usr/bin/grep', ['-c', other.id, join(core!.dataDir, 'state.json')], core!.env)).code === 0);
     await core.leave('SIGKILL');
     process.kill(pid, 'SIGKILL');
@@ -142,7 +149,8 @@ describe('two cores that take the same sessions', () => {
       expect(loser!.model.getSession(id)).toMatchObject({ state: 'exited', exitCode: null });
       await loser!.shutdown();
       const hosted = winner!.host.get(id)!;
-      await hosted.write('echo it-lives\r');
+      await hosted.write('echo it-lives');
+      await hosted.press('enter');
       await until('it answers', async () => (await hosted.readText()).match(/^it-lives/m));
     } finally {
       await first.shutdown();

@@ -111,7 +111,7 @@ describe('a session whose process went on without Mindal', () => {
     const first = machine.first();
     const helper = await machine.open({ owner: first.id, parent: first.id, name: 'helper' });
     await machine.open({ splitOf: first.id, name: 'pane' });
-    await helper.program.run('claude --model opus "task"', machine.home);
+    await helper.program.run('claude --model opus "task"', '/w');
     await helper.program.output('\x1b]0;the title\x07some output\r\n');
     const report = { session: helper.id, runId: machine.core.host.get(helper.id)!.runId };
     await machine.call('session.setStatus', { ...report, state: 'done', msg: 'tests pass' });
@@ -122,7 +122,7 @@ describe('a session whose process went on without Mindal', () => {
 
     const core = await machine.restart();
     expect([first.id, helper.id].map((id) => shown(machine, id))).toEqual(before);
-    expect(before[1]).toMatchObject({ title: 'the title', cwd: machine.home, userInput: 'locked', status: { state: 'done', msg: 'tests pass' } });
+    expect(before[1]).toMatchObject({ title: 'the title', cwd: '/w', userInput: 'locked', status: { state: 'done', msg: 'tests pass' } });
     expect(before[0]!.split).not.toBeNull();
     expect(await machine.read(helper.id)).toBe(text);
     // Nothing was started or typed, and no line of Mindal's was added.
@@ -151,7 +151,7 @@ describe('a session whose process went on without Mindal', () => {
     await machine.start();
     const { id, program } = machine.first();
     const other = await machine.open();
-    await other.program.run('claude', machine.home);
+    await other.program.run('claude', '/w');
     await machine.restart();
     expect(machine.core.model.restoreLineOf(other.id)?.line).toBe('claude');
     machine.kill();
@@ -208,7 +208,7 @@ describe('a session whose process went on without Mindal', () => {
     };
     await start();
     const { id, program } = machine.first();
-    await program.run(`claude attach ${job}`, machine.home);
+    await program.run(`claude attach ${job}`, '/w');
     program.foreground = 'claude';
     expect(await machine.call('session.route', { background: true, jobId: job })).toEqual({ sessions: [id] });
     await machine.call('session.setStatus', { session: id, background: true, jobId: job, state: 'working' });
@@ -485,7 +485,7 @@ describe('restore.enabled: false', () => {
     const machine = new Machine(RESTORE_ON);
     await machine.start();
     const { id, program } = machine.first();
-    await program.run('TOKEN=x claude', machine.home);
+    await program.run('TOKEN=x claude', '/w');
     await vi.waitFor(() => expect(readFileSync(join(machine.dataDir, 'state.json'), 'utf8')).toContain('TOKEN'));
     machine.kill();
     writeFileSync(join(machine.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
