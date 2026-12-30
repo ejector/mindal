@@ -85,6 +85,9 @@ describe('overlay.open', () => {
     await expect(open({ command: ' ' })).rejects.toMatchObject({ code: 'invalid_params', message: 'command is required' });
     await expect(open({ cwd: 'sub' })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(open({ wait: 'yes' })).rejects.toMatchObject({ code: 'invalid_params', message: 'wait must be true or false' });
+    for (const block of ['true', 1]) {
+      await expect(open({ block })).rejects.toMatchObject({ code: 'invalid_params', message: 'block must be true or false' });
+    }
     await expect(open({ wait: true, block: true })).rejects.toMatchObject({ code: 'invalid_params', message: 'Give either wait or block, not both' });
     await expect(open({ session: 's_zzzz' })).rejects.toMatchObject({ code: 'not_found' });
     await expect(open({ session: 's_zzzz', block: true })).rejects.toMatchObject({ code: 'not_found' });
@@ -192,6 +195,23 @@ describe('the end of its program', () => {
     await second.program.loseConnection();
     await vi.waitFor(() => expect(machine.get(session).overlay).toBeNull());
     await vi.waitFor(() => expect(second.program.ended).toBe(true));
+  });
+
+  it('is not known when its process dies: with `wait` it says so, else the overlay closes, and `block` counts it as closed', async () => {
+    const machine = await started();
+    const { session, overlay, program } = await cover(machine, { wait: true });
+    await program.die();
+    await vi.waitFor(() => expect(machine.get(session).overlay).toMatchObject({ state: 'exited', exitCode: null }));
+    expect(await textOf(machine, overlay.id)).toMatch(/its process ended unexpectedly\n\n?\[Program lost\. Press any key to close\]$/);
+    await machine.call('overlay.close', { session });
+
+    await (await cover(machine)).program.die();
+    await vi.waitFor(() => expect(machine.get(session).overlay).toBeNull());
+
+    const blocked = await block(machine);
+    await blocked.program.die();
+    expect(await blocked.end).toEqual({ exitCode: null, closed: true });
+    expect(machine.get(session)).toMatchObject({ overlay: null, state: 'running' });
   });
 });
 

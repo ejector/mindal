@@ -4,10 +4,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { MindalClient } from '../../src/cli/client';
 import { startCore, type Core } from '../../src/core/core';
 import { hostedSessions } from '../../src/core/host-files';
+import { Overlays } from '../../src/core/overlays';
 import type { OverlayEnd, Session } from '../../src/core/protocol';
 import { hostBackend, isAlive, until } from '../host-process';
 import { endHosts } from '../leftovers';
@@ -23,6 +24,7 @@ const folders: string[] = [];
 const clients: MindalClient[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const client of clients.splice(0)) client.close();
   for (const core of cores.splice(0)) await core.shutdown();
   await runCore?.stop();
@@ -47,6 +49,18 @@ process.on('SIGHUP', () => {});
 if (!isChild) require('child_process').spawn(process.execPath, [__filename, name + '-child', 'yes'], { stdio: 'ignore' });
 require('fs').writeFileSync(name + '.pid', String(process.pid));
 setInterval(() => {}, 1000);`,
+);
+/** Says that it runs, goes on until the file that it is given is there, and ends with 127. */
+const GO_ON = script(
+  'go-on.cjs',
+  `const { existsSync } = require('fs');
+console.log('running');
+const timer = setInterval(() => {
+  if (!existsSync(process.argv[2])) return;
+  clearInterval(timer);
+  console.log('went on');
+  process.exitCode = 127;
+}, 50);`,
 );
 /** Reports as Claude Code's hook and status line do, then ends with the first code that is not 0. */
 const REPORT = script(
@@ -158,13 +172,20 @@ describe('an overlay with a real program', () => {
   it('goes on when who waits for it with `block` leaves', async () => {
     const core = await start();
     const client = await connect(core.socketPath);
-    const { command, pids } = staying();
-    const lost = expect(client.call('overlay.open', { session: first(core).id, command, block: true })).rejects.toThrow('connection');
-    const running = await pids();
+    const go = join(root, `go${++counter}`);
+    const waits = vi.spyOn(Overlays.prototype, 'openAndWait');
+    const lost = expect(client.call('overlay.open', { session: first(core).id, command: node(GO_ON, go), block: true })).rejects.toThrow('connection');
+    const id = await until('it is open', () => first(core).overlay?.id);
+    await until('it runs', async () => (await read(core, id)).includes('running'), 60_000);
     client.close();
     await lost;
-    expect(first(core).overlay).toMatchObject({ state: 'running' });
-    expect(running.map(isAlive)).toEqual([true, true]);
+    // The server finds out later that the client has gone.
+    await until('the server has let go of the wait', () => waits.mock.calls[0]![1]!.aborted);
+    expect(first(core).overlay).toMatchObject({ id, state: 'running' });
+    writeFileSync(go, '');
+    // With 127 it stays only when nobody waits for it.
+    expect(await textAtEnd(core)).toMatch(/running\nwent on\n[^]*\[Program exited \(code 127\)/);
+    expect(first(core).overlay!.id).toBe(id);
   }, 90_000);
 
   it('changes nothing of its session with the reports of an agent that runs in it', async () => {

@@ -85,6 +85,20 @@ function getEnv(env: Record<string, string | undefined>, key: string, platform: 
   return found === undefined ? undefined : env[found];
 }
 
+/** The files that a program's name may stand for, in the order in which `findExecutable` tries them. */
+function* executableCandidates(name: string, env: Record<string, string | undefined>, platform: NodeJS.Platform, absoluteOnly = false): Generator<string> {
+  const pathValue = getEnv(env, 'PATH', platform) ?? '';
+  const sep = platform === 'win32' ? ';' : delimiter;
+  const joinPath = platform === 'win32' ? win32.join : join;
+  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
+  const exts =
+    platform === 'win32' ? ['', ...(getEnv(env, 'PATHEXT', platform) ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+  for (const dir of pathValue.split(sep)) {
+    if (!dir || (absoluteOnly && !isAbsolute(dir))) continue;
+    for (const ext of exts) yield joinPath(dir, name + ext);
+  }
+}
+
 /**
  * Finds an executable on the PATH of `env` (Windows: also tries PATHEXT extensions). With
  * `absoluteOnly`, PATH entries that are not absolute (`.`, `bin`) are skipped, so the result is
@@ -96,23 +110,13 @@ export function findExecutable(
   platform: NodeJS.Platform = process.platform,
   absoluteOnly = false,
 ): string | null {
-  const pathValue = getEnv(env, 'PATH', platform) ?? '';
-  const sep = platform === 'win32' ? ';' : delimiter;
-  const joinPath = platform === 'win32' ? win32.join : join;
-  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
-  const exts =
-    platform === 'win32' ? ['', ...(getEnv(env, 'PATHEXT', platform) ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
-  for (const dir of pathValue.split(sep)) {
-    if (!dir || (absoluteOnly && !isAbsolute(dir))) continue;
-    for (const ext of exts) {
-      const candidate = joinPath(dir, name + ext);
-      try {
-        if (!statSync(candidate).isFile()) continue;
-        if (platform !== 'win32') accessSync(candidate, constants.X_OK);
-        return candidate;
-      } catch {
-        // Not here.
-      }
+  for (const candidate of executableCandidates(name, env, platform, absoluteOnly)) {
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      if (platform !== 'win32') accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Not here.
     }
   }
   return null;
@@ -460,16 +464,26 @@ const CMD_COMMANDS = new Set([
 /**
  * Whether the one program that a command line of cmd.exe names is certainly not there: neither in
  * the folder nor on the PATH of `env`, with none of the PATHEXT extensions. False when the line does
- * not simply name a program: a command of cmd.exe itself (also `exit/b`), a variable, a redirection.
+ * not simply name a program: a command of cmd.exe itself, a variable, a redirection, a `/` (cmd.exe
+ * ends an unquoted name there: `ipconfig/all`). `stat` is for tests.
  */
-export function isMissingOnWindows(command: string, cwd: string, env: Env): boolean {
+export function isMissingOnWindows(command: string, cwd: string, env: Env, stat: (path: string) => { isFile(): boolean } = statSync): boolean {
   const { program } = execPlan(command, 'win32');
-  if (program === null || !namesItsProgram(command, 'win32') || /[%^<>@]/.test(program)) return false;
+  if (program === null || !namesItsProgram(command, 'win32') || /[%^<>@/]/.test(program)) return false;
   if (CMD_COMMANDS.has(/^[a-z]+(?![\w-])/i.exec(program)?.[0].toLowerCase() ?? '')) return false;
-  const path = /[\\/:]/.test(program) ? win32.resolve(cwd, program) : null;
+  const path = /[\\:]/.test(program) ? win32.resolve(cwd, program) : null;
   const folders = path === null ? `${cwd};${getEnv(env, 'PATH', 'win32') ?? ''}` : win32.dirname(path);
   const name = path === null ? program : win32.basename(path);
-  return findExecutable(name, { ...env, [pathKey(env, 'win32')]: folders }, 'win32') === null;
+  for (const candidate of executableCandidates(name, { ...env, [pathKey(env, 'win32')]: folders }, 'win32')) {
+    try {
+      if (stat(candidate).isFile()) return false;
+    } catch (error) {
+      // Any other error is of a file that may be there: cmd.exe runs the aliases of the Microsoft Store, which fail with EACCES here.
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
+    }
+  }
+  return true;
 }
 
 /** Quotes a string for POSIX sh. */

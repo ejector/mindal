@@ -322,9 +322,19 @@ describe('isMissingOnWindows', () => {
   });
 
   it('is false where the line does not simply name a program', () => {
-    for (const command of ['exit 3', 'EXIT/b 3', 'dir nosuch', 'cd..', 'echo.', 'start x', 'nosuch && x', 'if 1==1 nosuch', '%nosuch%', 'nosuch>out', '@nosuch', '']) {
+    for (const command of ['exit 3', 'EXIT/b 3', 'dir nosuch', 'cd..', 'echo.', 'start x', 'nosuch && x', 'if 1==1 nosuch', '%nosuch%', 'nosuch>out', '@nosuch', '',
+      'ipconfig/all', 'findstr/c:foo x.txt', 'cmd/c exit 3']) {
       expect([command, missing(command)]).toEqual([command, false]);
     }
+  });
+
+  it('is false for a file that may be there, though it cannot be looked at (an alias of the Microsoft Store)', () => {
+    const failing = (code: string) => (path: string): never => {
+      throw Object.assign(new Error(code), { code: path === 'C:\\tools\\python.EXE' ? code : 'ENOENT' });
+    };
+    const missingWith = (code: string): boolean => isMissingOnWindows('python test.py', 'C:\\work', { Path: 'C:\\nowhere;C:\\tools' }, failing(code));
+    expect(missingWith('EACCES')).toBe(false);
+    expect(missingWith('ENOTDIR')).toBe(true);
   });
 
   it.runIf(process.platform === 'win32')('finds a program in the folder, on the PATH and by its path, with the extensions of PATHEXT', () => {

@@ -299,6 +299,8 @@ export class HostedSession {
   private readonly covers: OverlaySpec | undefined;
   /** Its program was started (or a shell for it, which may not find it: see `hasRun`). */
   private isStarted = false;
+  /** See `isLost`. */
+  private _isLost = false;
   /** The user typed something into it. */
   private isTypedInto = false;
   /**
@@ -387,6 +389,11 @@ export class HostedSession {
    */
   get hasRun(): boolean {
     return this.isStarted && (this.isTypedInto || (this._exitCode !== 126 && this._exitCode !== 127));
+  }
+
+  /** Its process ended unexpectedly while the program ran: nobody knows how that ended, and `exitCode` only says that it failed. */
+  get isLost(): boolean {
+    return this._isLost;
   }
 
   get nonce(): string {
@@ -655,7 +662,10 @@ export class HostedSession {
     else {
       this.notice(`${reason}\r\n`);
       if (unreachable) this.markRestoredExited(null);
-      else this.finish(1);
+      else {
+        this._isLost = this._state === 'running';
+        this.finish(1);
+      }
     }
     for (const resolve of this.processWaiters.splice(0)) resolve(null);
   }

@@ -398,8 +398,8 @@ session" and the skill's "Showing a page to the user".
   `mindal: command not found: <program>` and exit 127), then `exec <command>` for a simple
   command (plain `<command>` for compound commands or leading `VAR=value`). Windows:
   `cmd.exe /d /s /c "<command>"`, exit 9009 reported as 127 with the same message, and so is any
-  code but 0 of a line that names one program which is not there (`isMissingOnWindows`: `/c` may
-  report it with 1).
+  code but 0 of a line that names one program which is certainly not there (`isMissingOnWindows`: `/c`
+  may report it with 1; a file that cannot be looked at, and a name with a `/`, count as there).
 - **Environment:** shell sessions start from the process environment, exec sessions from the
   login environment captured once (`<shell> -l -i -c 'env -0'` between random markers, accepted
   as soon as the closing marker arrives, 10 s timeout, any failure → the process environment). Both are sanitized (no `CLAUDECODE`,
@@ -602,7 +602,8 @@ session" and the skill's "Showing a page to the user".
   `MINDAL_SESSION_ID`, the first size and the `events` that `Overlays` gives (the host's own events
   get nothing of it), and without the line `[Session exited …]`. `HostedSession.hasRun` tells whether its
   program ever ran: not when it could not be started, or ended with 126 or 127 before the user typed
-  anything (`input` with `typed`).
+  anything (`input` with `typed`). `HostedSession.isLost`: its process ended unexpectedly while the
+  program ran, so the exit code 1 that is reported is not the program's.
 
 ## Core
 
@@ -899,7 +900,7 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   whenever the program never ran (`hasRun`), it stays in the state `exited` with the line `[Program exited (code N). Press any
   key to close]` until `overlay.close {session, workspace?, overlay?}` (with an ID only that one; none there: the session
   unchanged). A close ends the program with everything it started, as that of a session does, and so do
-  `session.closed` and the shutdown. One whose process cannot be used any more counts as lost: closed,
+  `session.closed` and the shutdown. One whose process is gone (`isLost`) or cannot be used any more counts as lost: closed,
   with `wait` shown first with the reason and `exitCode: null`.
   With `block: true` (not with `wait`) the answer comes at the end: `{exitCode, closed: false}`, or `{exitCode: null, closed: true}`
   when it was closed before; it never waits for a key then. The API server gives the connection's signal

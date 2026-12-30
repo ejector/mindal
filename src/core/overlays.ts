@@ -34,7 +34,7 @@ export class Overlays {
   private readonly usedIds = new Set<OverlayId>();
   private readonly events: SessionHostEvents = {
     onExit: (id, exitCode) => this.exited(id, exitCode),
-    onLetAlone: (id) => this.letAlone(id),
+    onLetAlone: (id) => this.lost(id),
   };
 
   constructor(
@@ -49,6 +49,8 @@ export class Overlays {
    * a key is replaced.
    */
   open(params: Params): Session {
+    // Only `true` gets to `openAndWait`: anything else that is no flag is refused here.
+    optionalFlag(params, 'block');
     this.start(params, null);
     return this.model.resolveSession(params);
   }
@@ -143,13 +145,18 @@ export class Overlays {
   private exited(id: OverlayId, exitCode: number): void {
     const opened = this.find(id);
     if (!opened) return;
-    const stays = opened.overlay.wait || this.host.get(id)?.hasRun === false;
+    const program = this.host.get(id);
+    if (program?.isLost) return this.lost(id);
+    const stays = opened.overlay.wait || program?.hasRun === false;
     if (stays && !opened.waiter) this.waitForKey(opened, exitCode);
     else this.remove(opened, { exitCode, closed: false });
   }
 
-  /** Its process cannot be used any more, and says so in the terminal; its program is ended once the overlay is closed. */
-  private letAlone(id: OverlayId): void {
+  /**
+   * Its process is gone, or cannot be used any more, and the terminal says so. Nobody knows how its
+   * program ended; one that may still run is ended once the overlay is closed.
+   */
+  private lost(id: OverlayId): void {
     const opened = this.find(id);
     if (!opened) return;
     if (opened.overlay.wait) this.waitForKey(opened, null);
