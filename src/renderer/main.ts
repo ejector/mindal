@@ -600,6 +600,8 @@ window.addEventListener(
 Object.defineProperty(window, 'mindalDebug', {
   value: {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
+    /** The columns in which a session's terminal has a character, row by row. */
+    columns: (session: SessionId, character: string): number[] | null => terminals.view(session)?.columns(character) ?? null,
     selected: (): SessionId | null => state.selected,
     attaches: (session: SessionId): number | null => terminals.view(session)?.attaches ?? null,
     terminalSize: (session: SessionId): { cols: number; rows: number } | null => terminals.view(session)?.size ?? null,

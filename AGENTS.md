@@ -160,6 +160,10 @@ src/
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal, colours from the active theme; the window's xterm.js
                         swallows them (no Node APIs: the renderer imports it)
+    char-width.ts       useCharWidths(): the columns of characters in an xterm.js, and which share
+                        a cell (flags, keycaps, skin tones, families), as in libghostty-vt's
+                        grapheme mode; char-width-table.ts (written by
+                        scripts/make-char-width.mjs) (no Node APIs: the renderer imports it)
     terminal-theme.ts   the terminal themes: `dark`, `light`, theme files' JSON
                         (`parseThemeFile`); `settings.ts` reads `<dataDir>/themes/<name>.json`
                         (no Node APIs: the renderer imports it)
@@ -283,7 +287,8 @@ src/
                         default; `bar customize` copies the default there)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), build-host.mjs (libghostty-vt by checksum, cargo),
-                        postinstall.mjs, make-icons.mjs
+                        postinstall.mjs, make-icons.mjs, make-char-width.mjs (the character
+                        table, from libghostty-vt)
 host/                   `mindal-host` (Rust; in progress, Mindal does not use it yet)
   build.rs              links the static libghostty-vt of vendor/ghostty-vt (git-ignored)
   .cargo/config.toml    linker and C runtime for Windows
@@ -293,7 +298,8 @@ host/                   `mindal-host` (Rust; in progress, Mindal does not use it
                         window.rs (the window's modes, the replies to queries), colors.rs (the
                         theme and the colours a program set), osc.rs (the reported OSC and the
                         kept facts), ffi.rs (the library's C functions),
-                        bin/screen_check.rs (`screen-check`: drives a screen for the tests)
+                        bin/screen_check.rs (`screen-check`: drives a screen for the tests,
+                        measures characters)
   tests/                `cargo test`
   check/                recordings/ (small synthetic recordings of programs' output) and
                         record.mjs, which makes them
@@ -335,7 +341,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - No `"type": "module"` in `package.json`: electron-vite emits CommonJS for main and preload,
   and Playwright loads E2E files as CommonJS (use `__dirname` there). Vitest tests run as ESM
   (use `import.meta.dirname`).
-- xterm packages are pinned to exact matching versions; upgrade them together.
+- xterm packages are pinned to exact matching versions; upgrade them together. `terminal-view.ts`
+  and `char-width.ts` use internals of xterm.js; the tests of widths fail when those change.
+- Character widths: after a change of libghostty-vt's version run
+  `node scripts/make-char-width.mjs`; `tests/integration/char-width.test.ts` compares
+  `char-width.ts` with the library over all characters and over emoji sequences at every column (a
+  new kind of sequence goes into its `SEQUENCES`). Every xterm.js that stands for a session's screen
+  calls `useCharWidths()`, in tests too.
 - node-pty 1.x is N-API: the same binary loads in Node (vitest, `run-core`) and in Electron.
 - `@xterm/headless` and `@xterm/addon-serialize` are CommonJS bundles: under vitest (Node ESM)
   only their `default` export exists, so `session-host.ts` imports them as namespaces and picks
@@ -440,6 +452,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   set`, a theme file written into `<dataDir>/themes/`, the zoom keys pressed with Playwright
   (`Meta`/`Control` + `Equal`, `Minus`, `Digit0`); the OSC 11 reply is read by bash's `read`
   (skipped on Windows).
+- Emoji E2E (`tests/e2e/emoji.spec.ts`): a file of emoji with a bar after each, printed by the
+  shell; `mindalDebug.columns(session, character)` gives the columns in which the window's terminal
+  has a character, row by row. What it looks like: `test-results/screenshots/emoji-widths.png`.
 - Settings window E2E (`tests/e2e/settings-window.spec.ts`): the window is found by its page's URL
   (`/settings.html`) and in main by its title `Settings`; `app.openSettings` is invoked from the
   main page, or Cmd+, / Ctrl+, pressed in it (the pages catch the key themselves: Playwright's keys

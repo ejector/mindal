@@ -1,11 +1,14 @@
-//! Drives a `Screen` for `tests/integration/host-screen.test.ts`.
+//! Drives a `Screen` for the tests that use `tests/screen-check.ts`, and measures characters for
+//! `scripts/make-char-width.mjs`.
 //!
 //! `screen-check <cols> <rows> <history>` reads frames from stdin: a type byte, a little-endian
 //! u32 length, the payload. `W` is output of the program, `Z` a resize (two u16), `C` the theme's
 //! colours (foreground, background, cursor and 16 ANSI colours, 3 bytes each). `S` asks for what
 //! the window shows, `H` for the history, `T` for the text, `R` for the replies so far; they
-//! answer on stdout with a u32 length and the bytes.
-use mindal_host::screen::{Event, Screen, Theme};
+//! answer on stdout with a u32 length and the bytes. `U` holds sequences of characters (u32 each,
+//! a sequence ends with 0xFFFFFFFF); its answer has two bytes for each: how many of its characters
+//! share the first one's cell, and the columns that they take.
+use mindal_host::screen::{measure, Event, Screen, Theme};
 use std::io::{self, Read, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -48,6 +51,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             b'H' => screen.history()?,
             b'T' => screen.text(None)?.into_bytes(),
             b'R' => std::mem::take(&mut replies),
+            b'U' => {
+                let characters: Vec<u32> = data.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                let sequences = characters.split(|c| *c == u32::MAX).filter(|sequence| !sequence.is_empty());
+                sequences.map(measure).flat_map(|(count, width)| [count as u8, width]).collect()
+            }
             other => return Err(format!("unknown frame {other}").into()),
         };
         output.write_all(&(answer.len() as u32).to_le_bytes())?;

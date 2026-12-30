@@ -2,17 +2,15 @@
 // two. `tests/integration/global-setup.ts` builds the program.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { join } from 'node:path';
-import * as unicode11Module from '@xterm/addon-unicode11';
 import * as headlessModule from '@xterm/headless';
 import type { IBuffer, IBufferCell, Terminal as HeadlessTerminal } from '@xterm/headless';
+import { useCharWidths } from '../src/core/char-width';
 import { answerColorQueries } from '../src/core/terminal-queries';
 import { ANSI_COLOR_KEYS, ansiColor, type TerminalTheme } from '../src/core/terminal-theme';
 import { sanitizedEnv } from './test-env';
 
 type HeadlessExports = typeof import('@xterm/headless');
-type UnicodeExports = typeof import('@xterm/addon-unicode11');
 const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;
-const { Unicode11Addon } = ((unicode11Module as { default?: UnicodeExports }).default ?? unicode11Module) as UnicodeExports;
 
 export const HISTORY = 10_000;
 export const SCREEN_CHECK = join(import.meta.dirname, '..', 'host', 'target', process.platform === 'win32' ? 'screen-check.exe' : 'screen-check');
@@ -52,11 +50,11 @@ export class HostScreen {
     this.child.stdin.write(Buffer.concat([head, payload]));
   }
 
-  private ask(type: string): Promise<Buffer> {
+  private ask(type: string, payload?: Uint8Array): Promise<Buffer> {
     if (this.failure) return Promise.reject(this.failure);
     return new Promise((resolve, reject) => {
       this.waiting.push({ resolve, reject });
-      this.send(type);
+      this.send(type, payload);
     });
   }
 
@@ -94,6 +92,11 @@ export class HostScreen {
     return (await this.ask('R')).toString();
   }
 
+  /** For each sequence (each ends with 0xFFFFFFFF) how many of its characters share the first one's cell, and its width. */
+  measure(sequences: Uint32Array): Promise<Buffer> {
+    return this.ask('U', new Uint8Array(sequences.buffer));
+  }
+
   end(): void {
     this.child.stdin.end();
   }
@@ -106,8 +109,7 @@ export class XtermScreen {
 
   constructor(cols: number, rows: number, theme?: () => TerminalTheme) {
     this.terminal = new Terminal({ cols, rows, scrollback: HISTORY, allowProposedApi: true });
-    this.terminal.loadAddon(new Unicode11Addon());
-    this.terminal.unicode.activeVersion = '11';
+    useCharWidths(this.terminal);
     this.terminal.onData((data) => (this.answered += data));
     answerColorQueries(this.terminal.parser, (data) => (this.answered += data), theme);
   }

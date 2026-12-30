@@ -12,6 +12,7 @@ import * as headlessModule from '@xterm/headless';
 import * as serializeModule from '@xterm/addon-serialize';
 import type { ISerializeOptions } from '@xterm/addon-serialize';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
+import { useCharWidths } from './char-width';
 import { keySequence } from './keys';
 import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
@@ -268,6 +269,7 @@ export class HostedSession {
     this.id = spec.id;
     this.isExec = spec.mode === 'exec' && spec.exec !== null;
     this.terminal = new Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
+    useCharWidths(this.terminal);
     this.serializer = new SerializeAddon();
     this.terminal.loadAddon(this.serializer);
     // Replies to the program's queries (cursor position, device attributes, colours) come from here,

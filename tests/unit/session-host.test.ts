@@ -994,6 +994,32 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
 });
 
 describe('SessionHost restore', () => {
+  it('keeps the rows of a history with emoji over a restart', async () => {
+    const { backend, host } = makeHost();
+    const session = host.start(shellSpec('s_old1'));
+    const emoji = '😀🇺🇦1️⃣👍🏽👨‍👩‍👧❤️';
+    // 12 columns each: whole rows of 120, rows that wrap at every column of the last ones, a blue background.
+    backend.last().output(Array.from({ length: 40 }, (_, i) => `${i} ${'.'.repeat(i % 5)}${emoji.repeat(8 + (i % 4))}\x1b[44m${emoji}|\x1b[0m\r\n`).join(''));
+    backend.last().output(`${emoji.repeat(10)}\r\n${emoji.repeat(10)}wrapped\r\n${emoji} $ \x1b[3A`);
+    await session.flush();
+    const history = await session.snapshotNow();
+    const again = host.start(shellSpec('s_new1'), { prelude: history });
+    await again.flush();
+    expect(again.readText()).toEqual(session.readText());
+    expect(again.readText().at(-1)).toBe(`${emoji} $`);
+    expect(again.snapshot().replace(/(\x1b\[\d+[A-D])+$/, '')).toBe(history.replace(/(\x1b\[\d+[A-D])+$/, ''));
+  });
+
+  it('keeps all text of a history saved when an emoji took one column', async () => {
+    const { host } = makeHost();
+    const row = `${'😀'.repeat(100)}${'x'.repeat(20)}`;
+    // As it was serialized then: a full row that wraps, one that does not, the cursor in the last row.
+    const history = `first\r\n${row}wrapped\r\n${row}\r\n🚀 last\x1b[4D`;
+    const session = host.start(shellSpec('s_old2'), { prelude: `${history}\x1b[0m\r\n── restarted ──\r\n` });
+    await session.flush();
+    expect(session.readText()).toEqual(['first', `${row}wrapped`, row, '🚀 last', '── restarted ──']);
+  });
+
   it('writes the prelude before the program output', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec('s_pre1'), { prelude: 'old output\r\n── restarted ──\r\n' });

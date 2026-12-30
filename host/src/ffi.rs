@@ -131,5 +131,8 @@ extern "C" {
     pub fn ghostty_snapshot_decoder_decode(decoder: Decoder, out: *mut Terminal) -> c_int;
     pub fn ghostty_snapshot_decoder_free(decoder: Decoder);
 
+    pub fn ghostty_unicode_codepoint_width(character: u32) -> u8;
+    pub fn ghostty_unicode_grapheme_width(characters: *const u32, len: usize, width: *mut u8) -> usize;
+
     pub fn ghostty_free(allocator: *const c_void, data: *mut u8, len: usize);
 }

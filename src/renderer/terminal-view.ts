@@ -18,6 +18,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
+import { useCharWidths } from '../core/char-width';
 import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
 import { swallowQueries } from '../core/terminal-queries';
 import { DARK_THEME } from '../core/terminal-theme';
@@ -153,6 +154,7 @@ export class TerminalView {
         },
       },
     });
+    useCharWidths(this.terminal);
     // Main's terminal answers the program's queries, shown or not, locked or not: this one answers none.
     swallowQueries(this.terminal.parser);
     this.terminal.loadAddon(this.fitAddon);
@@ -375,6 +377,17 @@ export class TerminalView {
     for (let y = 0; y < buffer.length; y++) lines.push(buffer.getLine(y)?.translateToString(true) ?? '');
     while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
     return lines;
+  }
+
+  /** The columns, from 0, in which a character is on the screen or above it, row by row (E2E tests). */
+  columns(character: string): number[] {
+    const buffer = this.terminal.buffer.active;
+    const columns: number[] = [];
+    for (let y = 0; y < buffer.length; y++) {
+      const line = buffer.getLine(y)!;
+      for (let x = 0; x < line.length; x++) if (line.getCell(x)!.getChars() === character) columns.push(x);
+    }
+    return columns;
   }
 
   dispose(): void {

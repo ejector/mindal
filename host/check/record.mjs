@@ -22,9 +22,8 @@ export function add${i}(value: number): number {
 \treturn value + ${i}; // "жц" and 語
 }
 `).join('\n');
-// Characters that take more than one code point, such as flags, are compared in a test of their own.
-const unicode = `emoji: 😀 🚀 🐈 end\ncjk: 日本語 한국어 中文 end\ncombining: e\u0301 n\u0303 и\u0306 end
-box: ┌──┬──┐ │░▒▓█│ ● ◐ ✳ ⎿ ❯ end\narabic, hebrew: سلام שלום end\n${'日本語'.repeat(40)}\n${'😀'.repeat(70)}\n`;
+const unicode = `emoji: 😀 🚀 🐈 end\nflags: 🇺🇦 🇯🇵🇫🇷 🏳️‍🌈 keycaps: 1️⃣ #️⃣ skin: 👍🏽 ☝🏿 family: 👨‍👩‍👧‍👦 👩🏽‍💻 heart: ❤️ end\ncjk: 日本語 한국어 中文 end\ncombining: e\u0301 n\u0303 и\u0306 end
+box: ┌──┬──┐ │░▒▓█│ ● ◐ ✳ ⎿ ❯ end\narabic, hebrew: سلام שלום end\n${'日本語'.repeat(40)}\n${'😀'.repeat(70)}\n${'🇺🇦1️⃣👨‍👩‍👧.'.repeat(30)}\n`;
 const styles = String.raw`for i in 0 1 2 3 4 5 7 8 9 21 53; do printf "\033[${'$'}{i}mstyle ${'$'}i\033[0m "; done; echo
 for i in $(seq 0 15) 16 88 200 231 232 255; do printf "\033[38;5;${'$'}{i}mfg\033[48;5;${'$'}{i}mbg\033[0m "; done; echo
 printf "\033[1;31mbold red \033[91mbright\033[0m \033[38;2;10;200;90mtrue\033[48;2;60;0;90mcolor\033[0m\n"

@@ -31,6 +31,19 @@ pub fn library_version() -> String {
     unsafe { std::ffi::CStr::from_ptr(ghostty_version()) }.to_string_lossy().into_owned()
 }
 
+/// How many of the characters share one cell with the first one, and how many columns it takes.
+/// At least one character must be given.
+pub fn measure(characters: &[u32]) -> (usize, u8) {
+    if let [character] = characters {
+        // SAFETY: the function takes any number.
+        return (1, unsafe { ghostty_unicode_codepoint_width(*character) });
+    }
+    let mut width = 0;
+    // SAFETY: the characters are only read during the call, and `width` is written.
+    let count = unsafe { ghostty_unicode_grapheme_width(characters.as_ptr(), characters.len(), &mut width) };
+    (count, width)
+}
+
 /// Bytes allocated by the library, copied out and freed.
 fn take(what: &'static str, call: impl FnOnce(*mut *mut u8, *mut usize) -> c_int) -> Result<Vec<u8>, Error> {
     let (mut data, mut len) = (null_mut(), 0usize);
