@@ -55,7 +55,8 @@ describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
     const job = Buffer.from(`${START_HIDDEN}; Start-Sleep 600`, 'utf16le').toString('base64');
     stdin!.write(`start /b powershell.exe -NoProfile -NonInteractive -EncodedCommand ${job}\r\n`);
     const { first, second } = await until('both are found', async () => {
-      const found = await programs(pid!);
+      // Until the new shell is in its console, nobody can tell, and the host says so.
+      const found = await programs(pid!).catch(() => []);
       const first = found.find((one) => one.name === 'powershell.exe');
       const second = found.find((one) => one.name === 'ping.exe');
       return first && second ? { first, second } : null;
