@@ -608,7 +608,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   on the same `FakeBackend` (`killMindal()`: what the dead core still does reaches no process; wait
   a moment before it, notes are written after the current turn), `slow` and `silent` hold a
   process's answer back. `tests/integration/live-sessions.test.ts` kills a run-core, and
-  `tests/e2e/live-sessions.spec.ts` the app (`killApp()`), and starts it again on the same data
+  `tests/e2e/live-sessions.spec.ts` the app (`killApp()`; `app.process()` is cmd.exe on Windows), and starts it again on the same data
   folder. `launchApp().close()` ends the programs of an app that was killed; a test that sets
   `launched = null` after a kill calls `endHosts(dataDir)` itself.
 - Reopen E2E (`tests/e2e/reopen.spec.ts`): closes by the window's shortcut (`MINDAL_TEST_AUTO_CONFIRM=1`

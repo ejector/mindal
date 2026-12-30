@@ -159,8 +159,10 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
  * test launches it again on the same data folder, or ends them with `endHosts`.
  */
 export async function killApp({ app }: LaunchedApp, signal: NodeJS.Signals = 'SIGKILL'): Promise<void> {
+  // Not `app.process()`: on Windows Playwright starts the app through cmd.exe, and that is the shell.
+  const pid = await app.evaluate(() => process.pid);
   const exited = app.waitForEvent('close');
-  app.process().kill(signal);
+  process.kill(pid, signal);
   await exited;
 }
 
