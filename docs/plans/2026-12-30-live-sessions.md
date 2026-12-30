@@ -163,9 +163,9 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] Leave and Stop end to end on the three systems; Stop leaves no process; restored sessions after Stop as today
 
 ### Task 9: Statuses reported while Mindal is closed (user-facing)
-- [ ] `mindal-host keep` and the shims (sh, cmd) for `status` and `bar`; bounded; exit codes; the time it adds to a report while Mindal runs is measured
-- [ ] The start replays them without notifications, always before a live report of the same session; a test fires hooks during the start
-- [ ] Tests with the real hook commands of Claude Code and Codex, background Claude sessions included
+- [x] `mindal-host keep` and the shims (sh, cmd) for `status` and `bar`; bounded; exit codes; the time it adds to a report while Mindal runs is measured
+- [x] The start replays them without notifications, always before a live report of the same session; a test fires hooks during the start
+- [x] Tests with the real hook commands of Claude Code and Codex, background Claude sessions included
 
 ### Task 10: Installers and updates
 - [ ] The packaged smoke test runs a session without Rust and Zig on PATH, closes the app, starts it again and finds the session, on the three systems; the copy in the data folder carries no quarantine attribute
