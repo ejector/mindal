@@ -126,9 +126,9 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] `host/check/` becomes a repeatable test over small committed recordings without personal data; the listed differences (resize, wrap marks) are the only ones
 
 ### Task 3: Emoji widths in the window (user-facing)
-- [ ] `src/core/char-width.ts` follows libghostty-vt's grapheme mode; registered in the window's terminals and, until Task 6, in the core's headless terminal
-- [ ] A test compares it with the library over all single code points and the emoji sequences (flags, keycaps, skin tones, families)
-- [ ] E2E: a line with emoji and a bar at its end shows the bar in the right column
+- [x] `src/core/char-width.ts` follows libghostty-vt's grapheme mode; registered in the window's terminals and, until Task 6, in the core's headless terminal
+- [x] A test compares it with the library over all single code points and the emoji sequences (flags, keycaps, skin tones, families)
+- [x] E2E: a line with emoji and a bar at its end shows the bar in the right column
 
 ### Task 4: The mindal-host process
 - [ ] `host/PROTOCOL.md` and the frames; server with token, one client, bounded queue, RESYNC
