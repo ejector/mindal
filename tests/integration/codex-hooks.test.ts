@@ -141,7 +141,7 @@ describe.runIf(posix)('Codex hook commands', () => {
 
   it('are silent and exit 0 when Mindal is not running', async () => {
     const dataDir = join(root, 'stopped');
-    const shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
+    const shim = await writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
     const env = { MINDAL_SESSION_ID: 's_abcd', MINDAL_SOCKET: join(dataDir, 'gone.sock') };
     for (const state of ['working', 'blocked', 'done', 'idle'] as const) {
       expect(await runHook(hookCommand(shim, state), env, hookJson('Stop'))).toEqual(SILENT);

@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   // socket is taken: a core already serving this data folder (the app) keeps its own shim.
   const writeShim = async (): Promise<void> => {
     const host = await programForShim(backend);
-    writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js'), host });
+    await writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js'), host });
   };
   const core = await startCore({ backend, dataDir: args.dataDir, shellOverride: args.shell, api: true, beforeStart: writeShim });
   let stopping = false;

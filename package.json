@@ -24,6 +24,7 @@
     "test:e2e": "npm run build && playwright test",
     "perf": "npm run build && playwright test -c tests/perf/playwright.config.ts",
     "dist": "npm run build && electron-builder --publish never",
+    "dist:next": "node scripts/dist-next.mjs",
     "test:packaged": "playwright test -c tests/packaged/playwright.config.ts"
   },
   "engines": {

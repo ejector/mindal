@@ -543,7 +543,7 @@ describe.runIf(posix)('the run-core shim', () => {
     const dataDir = newDataDir();
     const script = join(root, 'print-args.js');
     writeFileSync(script, 'console.log(JSON.stringify({ args: process.argv.slice(2), dataDir: process.env.MINDAL_DATA_DIR, asNode: process.env.ELECTRON_RUN_AS_NODE ?? null }))');
-    const shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script });
+    const shim = await writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script });
     const result = spawnSync(shim, ['session', 'write', "it's \"quoted\""], { env: { ...sanitizedEnv(), MINDAL_DATA_DIR: '/elsewhere' }, encoding: 'utf8' });
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ args: ['session', 'write', "it's \"quoted\""], dataDir, asNode: null });
@@ -570,7 +570,8 @@ describe.runIf(posix)('run-core (bundled) with the API', () => {
       expect(ready.socket).toBe(join(dataDir, 'mindal.sock'));
       expect(readFileSync(join(dataDir, SOCKET_PATH_FILE), 'utf8').trim()).toBe(ready.socket);
       const shim = readFileSync(join(dataDir, 'bin', 'mindal'), 'utf8');
-      expect(shim).toContain(`exec '${process.execPath}' '${join(repoRoot, 'out', 'cli', 'mindal.js')}' "$@"`);
+      expect(shim).toContain(`MINDAL_RUNTIME='${process.execPath}'`);
+      expect(shim).toContain(`exec "$MINDAL_RUNTIME" '${join(repoRoot, 'out', 'cli', 'mindal.js')}' "$@"`);
       expect(shim).not.toContain('ELECTRON_RUN_AS_NODE');
       const client = await Client.connect(ready.socket);
       expect(await client.call('app.ping')).toEqual({ pong: true });

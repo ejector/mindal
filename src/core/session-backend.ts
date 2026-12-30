@@ -7,6 +7,7 @@ import {
   exists,
   hostedSessions,
   hostFileTime,
+  hostProgramsOfShims,
   isHostGone,
   isHostProcess,
   processExists,
@@ -365,6 +366,11 @@ export interface HostBackendOptions {
 /** Runs each session in a `mindal-host`. */
 export class HostBackend implements SessionBackend {
   private copy: Promise<string> | null = null;
+  /**
+   * The copies that the shims named before this Mindal wrote its own. They stay until the next
+   * start: a shim that is just running may still call one.
+   */
+  private named: Promise<ReadonlySet<string>> | null = null;
   /** The connections that are there, by session. */
   readonly connections = new Map<string, HostProcess>();
   /** The sessions whose process is being started. */
@@ -375,6 +381,9 @@ export class HostBackend implements SessionBackend {
   /** The copy of `mindal-host` that runs. It is made once: the original may be replaced meanwhile. */
   async program(): Promise<string> {
     const { program, dataDir } = this.options;
+    this.named ??= hostProgramsOfShims(dataDir).then((names) => new Set(names));
+    // It is awaited where copies are removed.
+    await this.named.catch(() => {});
     if (this.copy && !(await this.copy.then(exists, () => false))) this.copy = null;
     return (this.copy ??= copyHostProgram(program, dataDir));
   }
@@ -438,7 +447,7 @@ export class HostBackend implements SessionBackend {
     });
     try {
       await removeUnfinishedHostFiles(dataDir);
-      await removeUnusedHostPrograms(dataDir, await this.program());
+      await removeUnusedHostPrograms(dataDir, await this.program(), await this.named!);
     } catch (error) {
       // The hosts that are there do not need the program.
       console.error('HostBackend: preparing mindal-host failed:', error);

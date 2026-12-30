@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { access, lstat, mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteAsync } from './atomic-write';
+import { SHIM_NAMES } from './cli-shim';
 import { parseHostFile, type HostFile } from './host-protocol';
 import { createProcessTableReader } from './process-table';
 
@@ -53,14 +54,23 @@ export async function copyHostProgram(program: string, dataDir: string): Promise
   return copy;
 }
 
+/** The folders in `host/` whose copy the `mindal` shims name (`cli-shim.ts`); rejects when a shim cannot be read. */
+export async function hostProgramsOfShims(dataDir: string): Promise<string[]> {
+  const texts = await Promise.all(SHIM_NAMES.map((name) => readIfThere(join(dataDir, 'bin', name))));
+  return texts.flatMap((text) => [...(text?.toString() ?? '').matchAll(/[\\/]host[\\/](\w+)[\\/]mindal-host/g)].map((match) => match[1]!));
+}
+
 /**
- * Removes the copies of other versions, and what an interrupted copy left, unless a process runs
- * from them. On Windows the system refuses to remove a running program; elsewhere the process
- * table tells, and without it everything stays.
+ * Removes the copies of other versions, and what an interrupted copy left, except for those in the
+ * folders `named` and those that a process runs from. On Windows the system refuses to remove a
+ * running program; elsewhere the process table tells, and without it everything stays.
  */
-export async function removeUnusedHostPrograms(dataDir: string, copy: string): Promise<void> {
+export async function removeUnusedHostPrograms(dataDir: string, copy: string, named: ReadonlySet<string> = new Set()): Promise<void> {
   const folder = programsFolder(dataDir);
-  const others = (await namesIn(folder)).map((name) => join(folder, name)).filter((path) => join(path, HOST_PROGRAM_NAME) !== copy);
+  const others = (await namesIn(folder))
+    .filter((name) => !named.has(name))
+    .map((name) => join(folder, name))
+    .filter((path) => join(path, HOST_PROGRAM_NAME) !== copy);
   if (others.length > 0) {
     const table = windows ? [] : await createProcessTableReader().read();
     if (table === null) return;

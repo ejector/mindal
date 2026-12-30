@@ -118,14 +118,16 @@ export function removeTempDir(path: string): void {
   rmSync(path, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }
 
-export async function launchApp(options: { dataDir?: string; env?: Record<string, string> } = {}): Promise<LaunchedApp> {
+/** Launches the app from `out/`, or a packaged one: its `executable`. */
+export async function launchApp(options: { dataDir?: string; env?: Record<string, string>; executable?: string } = {}): Promise<LaunchedApp> {
   const dataDir = options.dataDir ?? tempDir('mindal-e2e-');
   const removeDataDir = () => {
     if (!options.dataDir) removeTempDir(dataDir);
   };
   let app: ElectronApplication;
   try {
-    app = await electron.launch({ args: [repoRoot], env: isolatedEnv(dataDir, options.env) });
+    const { executable: executablePath } = options;
+    app = await electron.launch({ ...(executablePath ? { executablePath, args: [] } : { args: [repoRoot] }), env: isolatedEnv(dataDir, options.env) });
   } catch (error) {
     removeDataDir();
     throw error;

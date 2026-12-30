@@ -24,13 +24,31 @@ export function isStrippedVariable(key: string): boolean {
   );
 }
 
-/** A copy of `env` without undefined values and stripped variables. */
+/**
+ * Takes out what the start of an AppImage adds: its own variables, and its mounted folder in PATH,
+ * LD_LIBRARY_PATH and the like. The folder is gone when Mindal is closed, and a program that goes on
+ * must not have loaded a library from it.
+ */
+function dropAppImage(env: Env): void {
+  const { APPDIR: mounted } = env;
+  if (!mounted || !env.APPIMAGE) return;
+  for (const key of ['APPDIR', 'APPIMAGE', 'ARGV0', 'OWD']) delete env[key];
+  for (const [key, value] of Object.entries(env)) {
+    if (!value.includes(mounted)) continue;
+    const rest = value.split(':').filter((path) => path !== mounted && !path.startsWith(`${mounted}/`));
+    if (rest.some((path) => path !== '')) env[key] = rest.join(':');
+    else delete env[key];
+  }
+}
+
+/** A copy of `env` without undefined values, stripped variables and what an AppImage adds. */
 export function sanitizeEnv(env: Record<string, string | undefined>): Env {
   const out: Env = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined || isStrippedVariable(key)) continue;
     out[key] = value;
   }
+  dropAppImage(out);
   return out;
 }
 

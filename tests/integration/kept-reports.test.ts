@@ -2,12 +2,13 @@
 // and the next start of Mindal, with real processes. On POSIX the hook commands are those that
 // `mindal setup claude` and `mindal setup codex` install, run as the agents run them.
 import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
 import { setupCodex } from '../../src/cli/setup-codex';
+import { atomicWriteAsync } from '../../src/core/atomic-write';
 import { barText } from '../../src/core/bar';
 import { writeCliShim } from '../../src/core/cli-shim';
 import { startCore, type Core } from '../../src/core/core';
@@ -103,7 +104,7 @@ describe.each(shims)('a report through %s', (_name, shell) => {
       backend, dataDir, home: at, api: true, shellOverride: windows ? 'cmd.exe' : '/bin/bash --noprofile --norc',
       shellEnv: sanitizedEnv(), loginEnv: sanitizedEnv(), host: { killGraceMs: 300 },
       beforeStart: async () => {
-        shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI, host: await programForShim(backend) });
+        shim = await writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI, host: await programForShim(backend) });
       },
     }));
   };
@@ -192,7 +193,7 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     const host = await programForShim(hostBackend(dataDir));
     await leave();
     // The CLI would keep what `mindal-host keep` did not understand: here it is none.
-    const alone = writeCliShim({ binDir: join(dataDir, 'alone'), dataDir, runtime: process.execPath, script: join(at, 'none.js'), host });
+    const alone = await writeCliShim({ binDir: join(dataDir, 'alone'), dataDir, runtime: process.execPath, script: join(at, 'none.js'), host });
     for (const message of messages) {
       expect(await send(message, 'working', alone), message).toMatchObject(SILENT);
       expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
@@ -226,6 +227,61 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     for (const [i, name] of names.entries()) expect(await call(name, `status set ${id} working --msg ${i}`), name).toMatchObject(SILENT);
     expect(keptMessages(id)).toEqual(names.map((_name, i) => `${i}`));
   }, 120_000);
+});
+
+describe.each(shims)('%s', (_name, shell) => {
+  let at = '';
+  let shim = '';
+  /** A shim whose `mindal-host` waits for the file `go` and ends with `keepCode`, and whose CLI ends with 3. */
+  const prepare = async (keepCode: number, runtime = process.execPath): Promise<void> => {
+    at = newRoot();
+    const host = join(at, 'host', 'fake', windows ? 'mindal-host.exe' : 'mindal-host');
+    mkdirSync(join(host, '..'), { recursive: true });
+    // It is called as `mindal-host keep …`: Node runs keep.js of the current folder then.
+    if (windows) copyFileSync(process.execPath, host);
+    else writeFileSync(host, `#!/bin/sh\nexec ${shQuote(process.execPath)} "$@"\n`, { mode: 0o755 });
+    writeFileSync(
+      join(at, 'keep.js'),
+      `const fs = require('fs');\nfs.appendFileSync('kept', process.argv.slice(3).join(' ') + '\\n');\nconst timer = setInterval(() => fs.existsSync('go') && (clearInterval(timer), process.exitCode = ${keepCode}), 20);\n`,
+    );
+    writeFileSync(join(at, 'cli.js'), "console.log(`cli ${process.argv.slice(2).join(' ')}`);\nprocess.exitCode = 3;\n");
+    shim = await writeCliShim({ binDir: join(at, 'bin'), dataDir: at, runtime, script: join(at, 'cli.js'), host });
+  };
+  const call = (line: string): Promise<ProcessResult> => shell.run(`"${shim}${shell.extension}" ${line}`, claudeEnv(join(at, 'c'), { MINDAL_SESSION_ID: 's_1' }), '', at);
+
+  it.each([
+    [0, { code: 0, stdout: '', stderr: '' }],
+    [4, { code: 4, stdout: '', stderr: expect.stringMatching(/^mindal: Mindal is not running\s*$/) }],
+    [1, { code: 3, stdout: expect.stringMatching(/^cli status set s_1 working --msg a \(b\) c\s*$/), stderr: '' }],
+  ])('goes on as it began when another version replaces it while it runs (%i)', async (keepCode, expected) => {
+    await prepare(keepCode);
+    const result = call('status set s_1 working --msg "a (b) c"');
+    await until('mindal-host runs', () => existsSync(join(at, 'kept')));
+    // Whatever is read of these ends with 99.
+    await atomicWriteAsync(shim, 'exit 99\n'.repeat(500), 0o755);
+    await atomicWriteAsync(`${shim}.cmd`, '@echo junk& exit /b 99\r\n'.repeat(500));
+    writeFileSync(join(at, 'go'), '');
+    expect(await result).toMatchObject(expected);
+  });
+
+  it('says that Mindal is closed when its program is gone, and still keeps a report', async () => {
+    await prepare(1, join(root, 'gone', 'Mindal'));
+    writeFileSync(join(at, 'go'), '');
+    for (const line of ['session list', 'status set s_1 working']) {
+      expect(await call(line)).toMatchObject({ ...CLOSED, stderr: expect.stringMatching(/Mindal is not running, or its program has moved: .*gone.* is not there/) });
+    }
+    await prepare(0, join(root, 'gone', 'Mindal'));
+    writeFileSync(join(at, 'go'), '');
+    expect(await call('status set s_1 working')).toMatchObject(SILENT);
+  });
+
+  // Elsewhere the shell is gone by then, and no installer ends the CLI.
+  it.runIf(shell === cmdExe)('keeps a report whose CLI was ended together with Mindal', async () => {
+    await prepare(1);
+    writeFileSync(join(at, 'go'), '');
+    writeFileSync(join(at, 'cli.js'), "require('fs').writeFileSync('keep.js', 'process.exitCode = 0');\nprocess.kill(process.pid);\n");
+    expect(await call('status set s_1 working')).toMatchObject(SILENT);
+  });
 });
 
 describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {

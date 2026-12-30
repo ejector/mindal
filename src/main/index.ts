@@ -435,7 +435,7 @@ async function start(): Promise<void> {
       refusedViewerOrigins: page.kind === 'url' ? [page.url] : undefined,
       // Only once the socket is ours: a Mindal already serving this folder keeps its shim.
       beforeStart: async () => {
-        writeElectronCliShim(join(dataDir, 'bin'), dataDir, await programForShim(backend));
+        await writeElectronCliShim(join(dataDir, 'bin'), dataDir, await programForShim(backend));
       },
     });
     handleViewerScheme(core);

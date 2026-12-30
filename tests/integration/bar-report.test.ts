@@ -297,7 +297,7 @@ describe.runIf(posix)('the status line command (bar report)', () => {
 
   it('is silent and exits 0 when Mindal is not running, for input that is not JSON and for a closed session', async () => {
     const dataDir = join(root, 'stopped');
-    const stopped = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
+    const stopped = await writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
     const outside = env(null, MAX_5X, { MINDAL_SESSION_ID: 's_abcd' });
     const json = JSON.stringify(withLimits());
     expect(await runProcess('/bin/sh', ['-c', statusLineCommand(stopped)], outside, root, json)).toEqual(SILENT);

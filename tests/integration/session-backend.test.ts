@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeCliShim } from '../../src/core/cli-shim';
 import { copyHostProgram, removeUnusedHostPrograms } from '../../src/core/host-files';
 import type { HostFile } from '../../src/core/host-protocol';
 import { HostBackend, type HostBackendOptions, type SessionBackend, type SessionProcess, type SessionProcessEvents, type SessionStart } from '../../src/core/session-backend';
@@ -840,6 +841,30 @@ describe('the copy of mindal-host', () => {
     await expectGone(session.facts.pid);
     await until('the old copy is removed', async () => (await next.find(), copies().length === 1));
     expect(copies()).not.toContain(first);
+  });
+
+  it('that the shims name when Mindal starts stays until the start after', async () => {
+    const shims = async (made: HostBackend): Promise<unknown> =>
+      writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: 'mindal.js', host: await made.program() });
+    await shims(backend({ program: otherVersion('old') }));
+    const [first] = copies();
+    // As a start does it: the shims first. A call of the old one may still run.
+    for (const count of [2, 1]) {
+      const next = backend({ program: otherVersion('next') });
+      await shims(next);
+      await next.find();
+      expect(copies()).toHaveLength(count);
+    }
+    expect(copies()).not.toContain(first);
+  });
+
+  it('is there for each of two versions that start at once', async () => {
+    const both = ['one', 'two'].map((name) => backend({ program: otherVersion(name) }));
+    await Promise.all(both.map((made) => made.find()));
+    for (const made of both) {
+      const { session } = await run(made);
+      await session.end();
+    }
   });
 
   // On Windows the system refuses it.

@@ -1,4 +1,4 @@
-// Builds `mindal-host` (host/, Rust) into `out/host/`; with `--test`, runs its tests instead; with
+// Builds `mindal-host` (host/, Rust) into `out/host/`, with the licence notices of what is in it; with `--test`, runs its tests instead; with
 // `--check`, builds `screen-check` as well, which only tests use, into `host/target/`.
 // The first run puts libghostty-vt into host/vendor/ghostty-vt: the prebuilt library on macOS and
 // Windows; on Linux, where none is published, one built from source with Zig.
@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { hostNotices, NOTICES_FILE } from './host-notices.mjs';
 
 const VERSION = '1.1.0'; // of libghostty-vt
 const BASE_URL = `https://release.files.ghostty.org/libghostty-vt/${VERSION}`;
@@ -177,8 +178,9 @@ async function main() {
   const cargo = findCargo();
   await prepareLibrary(platform);
 
-  // cargo runs in host/: it reads host/.cargo/config.toml from its working folder.
-  const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  // cargo runs in host/: it reads host/.cargo/config.toml from its working folder. `MINDAL_VERSION`:
+  // scripts/dist-next.mjs builds a later version.
+  const version = process.env.MINDAL_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
   const env = { ...process.env, PATH: `${dirname(cargo)}${delimiter}${process.env.PATH ?? ''}`, MINDAL_VERSION: version };
   const target = platform.target ? ['--target', platform.target] : [];
   if (process.argv.includes('--test')) {
@@ -190,6 +192,14 @@ async function main() {
   run(cargo, ['build', '--release', '--locked', ...Object.keys(programs).flatMap((name) => ['--bin', name]), ...target], { cwd: host, env });
   const built = join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), platform.target ?? '', 'release');
   for (const [name, folder] of Object.entries(programs)) install(join(built, windows ? `${name}.exe` : name), folder);
+  const builtFor = platform.target ?? `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin`;
+  let notices;
+  try {
+    notices = hostNotices({ host, cargo, env, target: builtFor, library: VERSION, version });
+  } catch (error) {
+    throw new BuildError(error.message);
+  }
+  writeFileSync(join(root, 'out', 'host', NOTICES_FILE), notices);
 }
 
 /** Copies a program as a new file: macOS kills one whose signed file was written over in place. */

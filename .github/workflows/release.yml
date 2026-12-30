@@ -1,6 +1,7 @@
 # Release builds: macOS arm64 (.dmg, ad-hoc signed), Windows x64 (NSIS .exe, unsigned),
-# Linux x64 (.AppImage, .deb). Each OS packages the app (electron-builder.yml) and runs the
-# packaged smoke test (tests/packaged/smoke.spec.ts). On a tag `vX.Y.Z` the files then go to a
+# Linux x64 (.AppImage, .deb). Each OS packages the app (electron-builder.yml) and runs the tests of
+# the packaged app (tests/packaged/): the smoke test, and an update with the installers themselves to
+# a second version that is made only for that. On a tag `vX.Y.Z` the files then go to a
 # draft GitHub Release of that tag; the owner publishes it by hand. On a pull request that touches
 # the packaging, or a manual run, nothing is published: the files are kept as run artifacts.
 # Tests are not rerun here: ci.yml covers them.
@@ -18,6 +19,8 @@ on:
       - package.json
       - package-lock.json
       - tests/packaged/**
+      - host/**
+      - scripts/**
   workflow_dispatch:
 
 permissions:
@@ -49,11 +52,11 @@ jobs:
             exit 1
           fi
 
-      - name: Linux packages (Xvfb and a window manager for the smoke test)
+      - name: Linux packages (Xvfb and a window manager for the tests, FUSE for the AppImage)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb openbox
+          sudo apt-get install -y xvfb openbox libfuse2t64
           # Ubuntu 24.04 restricts unprivileged user namespaces, which Electron's sandbox needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -63,17 +66,22 @@ jobs:
 
       - run: npm run build
 
+      - name: Package a next version (only the update tests use it)
+        run: npm run dist:next
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
       - name: Package
         run: npx electron-builder --publish never
         env:
           # No signing certificate: macOS gets an ad-hoc signature (electron-builder.yml).
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
-      - name: Smoke test of the packaged app (Linux, under Xvfb with openbox)
+      - name: Tests of the packaged app (Linux, under Xvfb with openbox)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum -- sh -c 'openbox & sleep 1; npm run test:packaged'
 
-      - name: Smoke test of the packaged app
+      - name: Tests of the packaged app
         if: runner.os != 'Linux'
         run: npm run test:packaged
 

@@ -6,9 +6,9 @@
 // (inside a session `MINDAL_SOCKET` is set and wins anyway).
 // A status or bar report goes through `mindal-host keep` first, which keeps it when Mindal is closed
 // (`host/src/keep.rs`, `kept-reports.ts`). Whatever goes wrong with that, the CLI runs as without it.
-import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
+import { chmod, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWrite } from './atomic-write';
+import { atomicWriteAsync } from './atomic-write';
 import { shQuote } from './shell';
 
 export interface CliShimOptions {
@@ -29,17 +29,21 @@ export interface CliShimOptions {
 /** The exit code of `mindal-host keep` when Mindal is closed and the report cannot be kept: the CLI's own for that. */
 const NOT_RUNNING = 4;
 
-/** A value for a double-quoted cmd.exe argument (`%` doubled; paths cannot contain `"`). */
-function cmdQuote(value: string): string {
-  return `"${value.replace(/%/g, '%%')}"`;
-}
+/** The reports that `mindal-host keep` may take. */
+const REPORTS = ['status set', 'bar report'];
+
+/** Why the app's program may not be where it was: an update, or the closed disk image of an AppImage. */
+const MISSING = 'Mindal is not running, or its program has moved: PATH is not there';
+
+/** A path in a batch file (`%` doubled; paths cannot contain `"`). */
+const cmdText = (path: string): string => path.replace(/%/g, '%%');
 
 /** `MINDAL_KEEP` is for the CLI, when Mindal goes just before it connects. */
 const shKeep = (host: string): string[] => [
   `MINDAL_KEEP=${shQuote(host)}`,
   'export MINDAL_KEEP',
   'case "$1 $2" in',
-  "  'status set' | 'bar report')",
+  `  ${REPORTS.map(shQuote).join(' | ')})`,
   '    if [ -n "$MINDAL_SESSION_ID" ]; then',
   // The braces: the shell itself says it when a program was killed.
   '      { "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@" >/dev/null; } 2>/dev/null',
@@ -52,23 +56,6 @@ const shKeep = (host: string): string[] => [
   'esac',
 ];
 
-/**
- * The same for cmd.exe. The call and its exit codes are one line: cmd.exe reads the file again after a
- * program has ended, and it may be another one by then. An odd quote in the arguments (`5\" left`) would
- * take what stands after `%*` for a part of them, and a `)` would end a block, so they come from a
- * variable: with the delayed expansion its value is no longer read as a command. It is set before that
- * is on, which would take the `!` out of the arguments.
- */
-const cmdKeep = (): string[] => [
-  'set MINDAL_ARGS=',
-  ...['status set', 'bar report'].map((words) => `if defined MINDAL_SESSION_ID if "%~1 %~2"=="${words}" set MINDAL_ARGS=%*`),
-  'setlocal EnableDelayedExpansion',
-  'if defined MINDAL_ARGS "!MINDAL_KEEP!" keep "!MINDAL_DATA_DIR!" !MINDAL_ARGS! >nul 2>&1 && exit /b 0 || ' +
-    `if errorlevel ${NOT_RUNNING} if not errorlevel ${NOT_RUNNING + 1} (echo mindal: Mindal is not running>&2& exit /b ${NOT_RUNNING})`,
-  'endlocal',
-  'set MINDAL_ARGS=',
-];
-
 export function shShim(options: CliShimOptions): string {
   const electron = options.electronAsNode ? 'ELECTRON_RUN_AS_NODE=1 ' : '';
   return [
@@ -77,53 +64,83 @@ export function shShim(options: CliShimOptions): string {
     `MINDAL_DATA_DIR=${shQuote(options.dataDir)}`,
     'export MINDAL_DATA_DIR',
     ...(options.host === undefined ? [] : shKeep(options.host)),
-    `${electron}exec ${shQuote(options.runtime)} ${shQuote(options.script)} "$@"`,
+    `MINDAL_RUNTIME=${shQuote(options.runtime)}`,
+    `[ -e "$MINDAL_RUNTIME" ] || { echo "mindal: ${MISSING.replace('PATH', '$MINDAL_RUNTIME')}" >&2; exit ${NOT_RUNNING}; }`,
+    `${electron}exec "$MINDAL_RUNTIME" ${shQuote(options.script)} "$@"`,
     '',
   ].join('\n');
 }
 
 /**
+ * The shim for cmd.exe, which reads a batch file anew for each command, from the place that it had
+ * reached: a Mindal that starts meanwhile may have put another file there, whose text continues with
+ * something else. So everything from the first program on is one block, which is read before it runs.
+ * What differs between versions stands after it, on one line.
+ *
+ * The arguments come from a variable: a `)` in them would end the block, and an odd quote (`5\" left`)
+ * would take what stands behind them for a part of them. With the delayed expansion its value is no
+ * longer read as a command; it is set before that is on, which would take the `!` out of the arguments.
+ *
  * The data folder is given by the shim's own path: cmd.exe reads the file in the console's code page,
  * which spoils a written path with other characters, and a session that outlived its Mindal finds the
  * next one's pipe only through that folder. That path is asked for in a subroutine: outside one,
  * `%~dp0` is the current folder when the shim was found through PATH and its name was in quotes.
  */
 export function cmdShim({ host, runtime, script, electronAsNode }: CliShimOptions): string {
+  const keep = 'if defined MINDAL_REPORT "!MINDAL_KEEP!" keep "!MINDAL_DATA_DIR!" !MINDAL_ARGS! >nul 2>&1 && exit /b 0';
+  const paths = [
+    'set "MINDAL_DATA_DIR=%~dp0.."',
+    ...(host === undefined ? [] : [`set "MINDAL_KEEP=%~dp0..\\${host.split(/[\\/]/).slice(-3).join('\\')}"`]),
+    `set "MINDAL_RUNTIME=${cmdText(runtime)}"`,
+    `set "MINDAL_SCRIPT=${cmdText(script)}"`,
+  ];
   return [
     '@echo off',
     'rem Generated by Mindal at every start: runs the mindal CLI of this data folder.',
-    'setlocal',
+    'setlocal DisableDelayedExpansion',
+    'set MINDAL_ARGS=%*',
+    'set MINDAL_REPORT=',
+    ...(host === undefined ? [] : REPORTS.map((words) => `if defined MINDAL_SESSION_ID if "%~1 %~2"=="${words}" set MINDAL_REPORT=1`)),
     'call :paths',
-    ...(host === undefined ? [] : cmdKeep()),
-    ...(electronAsNode ? ['set "ELECTRON_RUN_AS_NODE=1"'] : []),
-    `${cmdQuote(runtime)} ${cmdQuote(script)} %*`,
-    'exit /b %ERRORLEVEL%',
+    'setlocal EnableDelayedExpansion',
+    '(',
+    ...(host === undefined ? [] : [`${keep} || if errorlevel ${NOT_RUNNING} if not errorlevel ${NOT_RUNNING + 1} (echo mindal: Mindal is not running>&2& exit /b ${NOT_RUNNING})`]),
+    'set MINDAL_CODE=',
+    ...(electronAsNode ? ['set ELECTRON_RUN_AS_NODE=1'] : []),
+    'if exist "!MINDAL_RUNTIME!" (',
+    '"!MINDAL_RUNTIME!" "!MINDAL_SCRIPT!" !MINDAL_ARGS!',
+    'set MINDAL_CODE=!ERRORLEVEL!',
+    ')',
+    // An installer ends the CLI together with Mindal.
+    ...(host === undefined ? [] : [`if not "!MINDAL_CODE!"=="0" ${keep}`]),
+    `if not defined MINDAL_CODE (echo mindal: ${MISSING.replace('PATH', '"!MINDAL_RUNTIME!"')}>&2& exit /b ${NOT_RUNNING})`,
+    'exit /b !MINDAL_CODE!',
+    ')',
     ':paths',
-    'set "MINDAL_DATA_DIR=%~dp0.."',
-    ...(host === undefined ? [] : [`set "MINDAL_KEEP=%~dp0..\\${host.split(/[\\/]/).slice(-3).join('\\')}"`]),
-    'exit /b',
+    [...paths, 'exit /b'].join('& '),
     '',
   ].join('\r\n');
 }
 
 /** Writes `path` atomically with `mode`, unless it already has exactly this content. */
-function writeIfChanged(path: string, content: string, mode: number): void {
+async function writeIfChanged(path: string, content: string, mode: number): Promise<void> {
   try {
-    if (readFileSync(path, 'utf8') === content) {
-      chmodSync(path, mode);
-      return;
-    }
+    if ((await readFile(path, 'utf8')) === content) return await chmod(path, mode);
   } catch {
     // Missing: written below.
   }
-  atomicWrite(path, content, mode);
+  // On Windows it waits for a cmd.exe that is just reading the old one.
+  await atomicWriteAsync(path, content, mode);
 }
 
+/** The shims' names, for a POSIX shell and for cmd.exe. */
+export const SHIM_NAMES = ['mindal', 'mindal.cmd'] as const;
+
 /** Writes `<binDir>/mindal` (mode 0755) and `<binDir>/mindal.cmd`; returns the POSIX shim's path. */
-export function writeCliShim(options: CliShimOptions): string {
-  mkdirSync(options.binDir, { recursive: true, mode: 0o700 });
-  const sh = join(options.binDir, 'mindal');
-  writeIfChanged(sh, shShim(options), 0o755);
-  writeIfChanged(join(options.binDir, 'mindal.cmd'), cmdShim(options), 0o644);
+export async function writeCliShim(options: CliShimOptions): Promise<string> {
+  await mkdir(options.binDir, { recursive: true, mode: 0o700 });
+  const [sh, cmd] = SHIM_NAMES.map((name) => join(options.binDir, name)) as [string, string];
+  await writeIfChanged(sh, shShim(options), 0o755);
+  await writeIfChanged(cmd, cmdShim(options), 0o644);
   return sh;
 }

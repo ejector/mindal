@@ -18,13 +18,15 @@ files:
   - package.json
 
 # The program that holds each session: a real file beside app.asar, as a program inside it could not
-# be started. On macOS it is signed with the app.
+# be started. On macOS it is signed with the app. Beside it the licence notices of what is in it
+# (scripts/host-notices.mjs).
 extraResources:
   - from: out/host
     to: .
     filter:
       - mindal-host
       - mindal-host.exe
+      - mindal-host-licenses.txt
 
 # No dependency has native code.
 npmRebuild: false

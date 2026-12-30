@@ -67,7 +67,7 @@ describe.runIf(posix)('Claude Code hook commands', () => {
 
   it('are silent and exit 0 when Mindal is not running', async () => {
     const dataDir = join(root, 'stopped');
-    const shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
+    const shim = await writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI });
     const result = await runHook(shim, 'done', { MINDAL_SESSION_ID: 's_abcd' });
     expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
     // The same CLI call without the hook's wrapping fails with 4: the wrapping is what hides it.

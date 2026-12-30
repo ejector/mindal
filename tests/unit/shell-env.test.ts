@@ -18,6 +18,25 @@ describe('sanitizeEnv', () => {
     expect(env).toEqual({ HOME: '/home/u', CLAUDE_CONFIG_DIR: '/keep' });
   });
 
+  it('takes out what the start of an AppImage adds, and leaves the rest', () => {
+    const mounted = '/tmp/.mount_MindalAbC123';
+    const user = { PATH: '/usr/bin:/home/u/bin', LD_LIBRARY_PATH: '/opt/cuda', HOME: '/home/u', XDG_DATA_DIRS: '/usr/share' };
+    const env = sanitizeEnv({
+      ...user,
+      APPDIR: mounted,
+      APPIMAGE: '/home/u/Mindal.AppImage',
+      ARGV0: './Mindal.AppImage',
+      OWD: '/home/u',
+      PATH: `${mounted}:${mounted}/usr/sbin:${user.PATH}`,
+      LD_LIBRARY_PATH: `${mounted}/usr/lib:/opt/cuda`,
+      XDG_DATA_DIRS: `${mounted}/usr/share/:/usr/share`,
+      GSETTINGS_SCHEMA_DIR: `${mounted}/usr/share/glib-2.0/schemas`,
+      OTHER: `${mounted}Other:x`,
+    });
+    expect(env).toEqual({ ...user, OTHER: `${mounted}Other:x` });
+    expect(sanitizeEnv({ APPDIR: '/work/dir', PATH: '/work/dir/bin' })).toEqual({ APPDIR: '/work/dir', PATH: '/work/dir/bin' });
+  });
+
   it('isStrippedVariable', () => {
     expect(isStrippedVariable('CLAUDECODE')).toBe(true);
     expect(isStrippedVariable('CLAUDE_CODE_X')).toBe(true);
