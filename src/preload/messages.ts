@@ -48,6 +48,14 @@ export const UNLOCK_KEY = '\r';
  */
 export const FOCUS_REPORTS: readonly string[] = ['\x1b[I', '\x1b[O'];
 
+/** Mouse reports: X10/normal (`ESC [ M` + 3 bytes) or SGR (`ESC [ <` b;x;y `M`/`m`). */
+const MOUSE_REPORTS = /^(\x1b\[(M[\s\S]{3}|<\d+;\d+;\d+[Mm]))+$/;
+
+/** Whether input is what the terminal reports by itself (the focus, the mouse), not what the user types. */
+export function isReport(data: string): boolean {
+  return FOCUS_REPORTS.includes(data) || MOUSE_REPORTS.test(data);
+}
+
 /** A reply to `invoke`: errors travel as data, so their code survives IPC. */
 export type InvokeReply = { result: unknown } | { error: ErrorPayload };
 

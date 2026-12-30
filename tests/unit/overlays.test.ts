@@ -48,10 +48,13 @@ async function block(machine: Machine, command = 'make'): Promise<{ overlay: Ove
 describe('overlay.open', () => {
   it('runs a command line over a session: in its folder, at its size, with its session ID and a run ID of its own', async () => {
     const machine = await started();
-    const { id, program } = machine.first();
     const folder = join(machine.home, 'work');
     mkdirSync(folder);
-    await program.run('ls', folder);
+    // Its present folder, which the shell reports. The machine is a POSIX one, which takes no
+    // Windows folder from a report: there the session starts in it.
+    const { id, program } = process.platform === 'win32' ? await machine.open({ cwd: folder }) : machine.first();
+    if (process.platform !== 'win32') await program.run('ls', folder);
+    const sessions = machine.core.model.listSessions().map((s) => s.id);
     machine.core.host.get(id)!.resize(91, 17);
     const events: EventMessage[] = [];
     machine.core.model.subscribe((event) => events.push(event));
@@ -67,7 +70,7 @@ describe('overlay.open', () => {
     expect(start.env).toMatchObject({ MINDAL_SESSION_ID: id, MINDAL_WORKSPACE_ID: session.workspace });
     expect(start.env!.MINDAL_RUN_ID).not.toBe(program.start.env!.MINDAL_RUN_ID);
     // It is no session, and the terminal under it keeps its size.
-    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([id]);
+    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual(sessions);
     expect(program.sizes).toEqual([[91, 17]]);
   });
 

@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { ClaudeSessionOffer, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, OverlayId, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -18,6 +18,7 @@ import { settingsMessage, settingsProperties, TerminalZoom } from './app-setting
 import { drawBadge } from './badge-image';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
+import { closeTarget, type OverlayDebug } from './overlay';
 import { commandFor } from './shortcuts';
 import { menuJoin, stepPane } from './split-layout';
 import { Sidebar, type ContextMenu } from './sidebar';
@@ -56,6 +57,8 @@ const terminals = new TerminalArea(terminalElement, {
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
   splitShown,
   viewerOf: (session) => state.session(session)?.viewer ?? null,
+  overlayOf: (session) => state.session(session)?.overlay ?? null,
+  closeOverlay: (session, overlay) => void closeOverlay(session, overlay),
   closeViewer: (session) => void closeViewer(session),
   openViewerInBrowser: (session) => void run('app.openViewer', { session }),
   windowFocused: () => hasFocus(),
@@ -70,6 +73,15 @@ const terminals = new TerminalArea(terminalElement, {
  */
 async function closeViewer(session: SessionId): Promise<void> {
   await run('view.close', { session });
+  if (state.selected === session && !sidebar.hasFocus()) terminals.focus();
+}
+
+/**
+ * Closes what runs over a session with its program (Close Session on its pane, a key once it has
+ * ended); the session or its viewer takes the keyboard focus as after `closeViewer`.
+ */
+async function closeOverlay(session: SessionId, overlay: OverlayId): Promise<void> {
+  await run('overlay.close', { session, overlay });
   if (state.selected === session && !sidebar.hasFocus()) terminals.focus();
 }
 
@@ -412,8 +424,12 @@ state.onChange(() => {
   if (document.title !== title) document.title = title;
   const ids = state.sessionIds();
   terminals.retain(ids);
-  // Each opened pane's viewer (`session.viewer`, or `app.state` after a reload) over its terminal.
-  for (const id of ids) terminals.setViewer(id, state.session(id)?.viewer ?? null);
+  // Each opened pane's viewer (`session.viewer`, or `app.state` after a reload) over its terminal,
+  // and what runs over the session (`session.overlay`) over both.
+  for (const id of ids) {
+    terminals.setViewer(id, state.session(id)?.viewer ?? null);
+    terminals.setOverlay(id, state.session(id)?.overlay ?? null);
+  }
   // The selected session's split side by side (or the session alone), the selected session's
   // pane focused. A newly focused pane takes the keyboard, unless the user is working in the
   // sidebar.
@@ -464,9 +480,10 @@ function runCommand(command: AppCommand): void {
       void actions.newSession();
       break;
     case 'session.close': {
-      // The focused pane's viewer goes first, as agterm's ⌘W closes an overlay.
-      const viewer = terminals.focusedViewer();
-      if (viewer !== null) void closeViewer(viewer);
+      // What covers the focused pane's terminal goes first, as agterm's ⌘W closes an overlay.
+      const target = closeTarget(terminals.focusedContent());
+      if (target.kind === 'overlay') void closeOverlay(target.session, target.overlay);
+      else if (target.kind === 'viewer') void closeViewer(target.session);
       else actions.closeSession();
       break;
     }
@@ -596,7 +613,7 @@ window.addEventListener(
   true,
 );
 
-/** Diagnostics (and E2E tests): what a session's terminal in this window shows. */
+/** Diagnostics (and E2E tests): what a session's terminal in this window shows (an overlay's too, by its ID). */
 Object.defineProperty(window, 'mindalDebug', {
   value: {
     terminalText: (session: SessionId): string[] | null => terminals.view(session)?.text() ?? null,
@@ -617,6 +634,8 @@ Object.defineProperty(window, 'mindalDebug', {
     viewer: (session: SessionId): ViewerDebug | null => terminals.viewerDebug(session),
     /** A session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
     knownViewer: (session: SessionId): Viewer | null => state.session(session)?.viewer ?? null,
+    /** What runs over a session as the window shows it, by default the selected one; null without one. */
+    overlay: (session: SessionId | null = state.selected): OverlayDebug | null => (session === null ? null : terminals.overlayDebug(session)),
   },
 });
 

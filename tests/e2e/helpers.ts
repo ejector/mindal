@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
+import type { OverlayDebug } from '../../src/renderer/overlay';
 import { checkHostsEnded, endHosts } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
 
@@ -22,6 +23,27 @@ export const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
 /** Presses an app shortcut: `macKeys` on macOS, `otherKeys` on Windows and Linux. */
 export async function pressShortcut(window: Page, macKeys: string, otherKeys: string): Promise<void> {
   await window.keyboard.press(mac ? macKeys : otherKeys);
+}
+
+/** A key sent from main (`webContents.sendInputEvent`), as the OS's would come: it reaches the focused frame. */
+export function sendKey(app: ElectronApplication, key: { keyCode: string; modifiers: string[] }): Promise<void> {
+  return app.evaluate(({ BrowserWindow }, { keyCode, mods }) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+    const modifiers = mods as Electron.KeyboardInputEvent['modifiers'];
+    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  }, { keyCode: key.keyCode, mods: key.modifiers });
+}
+
+/** Close Session as `sendKey` takes it on this OS. */
+export const CLOSE_SESSION = mac ? { keyCode: 'W', modifiers: ['meta'] } : { keyCode: 'W', modifiers: ['control', 'shift'] };
+
+/** Whether main sees a viewer frame (a frame but the app page's own) with the keyboard focus. */
+export function frameFocused(app: ElectronApplication): Promise<boolean> {
+  return app.evaluate(({ BrowserWindow }) => {
+    const frame = BrowserWindow.getAllWindows()[0]!.webContents.focusedFrame;
+    return frame !== null && frame.parent !== null;
+  });
 }
 
 /** PowerShell 7's `pwsh.exe` on PATH (Windows). */
@@ -269,6 +291,8 @@ interface MindalDebug {
   viewer(session: string): ViewerDebug | null;
   /** The session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
   knownViewer(session: string): Viewer | null;
+  /** What runs over the session as the window shows it, by default over the selected one; null without one. */
+  overlay(session?: string): OverlayDebug | null;
 }
 
 /** A viewer in the window (`mindal view open`): on screen or not, the strip's name, the frame's `src` and `sandbox`, its error panel and focus. */
@@ -291,6 +315,14 @@ export function viewerState(window: Page, session: string): Promise<ViewerDebug 
 /** The session's viewer as the window's state knows it, shown or not (null without one). */
 export function knownViewer(window: Page, session: string): Promise<Viewer | null> {
   return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.knownViewer(id), session);
+}
+
+/**
+ * What runs over the session as the window shows it (null without one, or when the window has not
+ * opened the session). Its `id` in place of a session's reads its terminal (`terminalText`, `terminalSize`).
+ */
+export function overlayState(window: Page, session: string): Promise<OverlayDebug | null> {
+  return window.evaluate((id) => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.overlay(id), session);
 }
 
 /** The frame of a session's viewer, for locators inside the page. */

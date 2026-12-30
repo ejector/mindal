@@ -124,11 +124,11 @@ Unit: Model, `Overlays` over the fake backend (with `tests/machine.ts` for quit,
 After this task the branch is pushed and a draft pull request into `live-sessions` is opened, so that CI runs the tests on the three systems from here on.
 
 ### Task 2: The window shows overlays
-- [ ] Bridge: snapshot, output, resize and input of an overlay's ID, without the lock; detached when it ends
-- [ ] `Pane`/`TerminalArea`: the overlay's view over the terminal and the viewer, in every place that handles a pane's view; focus rules; a waiting overlay closes on a key; file drops
-- [ ] Close Session closes the overlay first, then the viewer, then the session; `mindalDebug.overlay`
-- [ ] Unit tests for the bridge and the modules without DOM
-- [ ] ARCHITECTURE.md and AGENTS.md about this task's changes
+- [x] Bridge: snapshot, output, resize and input of an overlay's ID, without the lock; detached when it ends
+- [x] `Pane`/`TerminalArea`: the overlay's view over the terminal and the viewer, in every place that handles a pane's view; focus rules; a waiting overlay closes on a key; file drops
+- [x] Close Session closes the overlay first, then the viewer, then the session; `mindalDebug.overlay`
+- [x] Unit tests for the bridge and the modules without DOM
+- [x] ARCHITECTURE.md and AGENTS.md about this task's changes
 
 ### Task 3: `mindal overlay open` and `close` (user-facing)
 - [ ] The CLI commands with their options, help, exit codes and `--json` results; integration tests, on Windows too, also of a quit and a killed Mindal during `--block`
@@ -177,3 +177,6 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - On Windows a missing program counts as 127 for exec sessions too, not only for overlays. Why: both run a command line the same way, and 127 is what an exec session already promises.
 - An overlay whose process cannot be used any more closes, and with `wait` shows the reason and waits for a key without an exit code; `--block` counts it as closed. Why: nobody can tell how its program ended, and its program must not go on unseen.
 - The start after a kill does not wait until the overlays that were left have ended. Why: no session depends on them.
+- An overlay over a session that is not shown gets its terminal in the window when the session is shown. Why: xterm.js measures its cells when it opens, and the program goes on without a window as that of a session does.
+- An overlay that waits for a key takes no dropped files. Why: nothing reads them any more.
+- Shift+Enter and the text of an input method close an overlay that waits for a key too. Why: they type something, though xterm.js reports no key for them.

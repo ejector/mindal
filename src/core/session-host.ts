@@ -296,7 +296,7 @@ export class HostedSession {
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /** Set for an overlay: its end gets no line here, since only `Overlays` knows whether it stays to show one. */
-  private readonly covers: OverlaySpec | undefined;
+  readonly covers: OverlaySpec | undefined;
   /** Its program was started (or a shell for it, which may not find it: see `hasRun`). */
   private isStarted = false;
   /** See `isLost`. */

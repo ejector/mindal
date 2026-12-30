@@ -6,7 +6,7 @@
 // (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
 // (Shift+Enter), and which input flashes the lock line.
 import { appAccelerators, matchesAccelerator, type KeyLike } from '../preload/commands';
-import { FOCUS_REPORTS, UNLOCK_KEY } from '../preload/messages';
+import { isReport, UNLOCK_KEY } from '../preload/messages';
 
 // The key matcher lives in `commands.ts` (main matches a viewer frame's keys with it too).
 export { commandFor, matchesAccelerator, parseAccelerator, type KeyLike } from '../preload/commands';
@@ -56,14 +56,11 @@ export function keyInput(event: KeyInputEvent): string | null {
   return SHIFT_ENTER_INPUT;
 }
 
-/** A mouse report: X10/normal (`ESC [ M` + 3 bytes) or SGR (`ESC [ <` b;x;y `M`/`m`). */
-const MOUSE_REPORT = /^(\x1b\[(M[\s\S]{3}|<\d+;\d+;\d+[Mm]))+$/;
-
 /**
  * Whether input the terminal produced in a locked session flashes the lock line: not Enter
  * (it unlocks instead), focus reports or mouse reports (a program's mouse tracking would make
  * it flicker on every move).
  */
 export function flashesLockLine(data: string): boolean {
-  return data !== UNLOCK_KEY && !FOCUS_REPORTS.includes(data) && !MOUSE_REPORT.test(data);
+  return data !== UNLOCK_KEY && !isReport(data);
 }

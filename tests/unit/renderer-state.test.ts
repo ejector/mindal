@@ -108,6 +108,16 @@ describe('AppState', () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
+  it('applies session.overlay: what runs over the session is set and cleared, the selection stays', () => {
+    const state = loaded();
+    const overlay = { id: 'ov_a1b2', command: 'lazygit', name: null, wait: false, state: 'running' as const, exitCode: null };
+    state.apply({ event: 'session.overlay', data: session('s_2', 'ws_a', { overlay }) });
+    expect(state.session('s_2')?.overlay).toEqual(overlay);
+    expect(state.selected).toBe('s_1');
+    state.apply({ event: 'session.overlay', data: session('s_2', 'ws_a') });
+    expect(state.session('s_2')?.overlay).toBeNull();
+  });
+
   it('passes the selection to the session that takes the closed one’s place', () => {
     const state = loaded();
     state.select('s_2');

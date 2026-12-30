@@ -1,19 +1,21 @@
 // One xterm.js per opened session (created when the session is first shown, hidden while it is
 // not). The terminal area shows the selected session's split side by side (or the session alone):
 // each pane holds its session's terminal, lock line and session bar, with a divider between
-// neighbour panes that changes their widths (`split.resize` once released). A view attaches with
-// a snapshot of the session's screen and then applies the live output in order
-// (`OutputGate`); `resync` fetches a new snapshot. A session an agent locked shows the lock line
-// below the terminal, which gives up that height (fewer rows) while it is shown; the app's
-// shortcuts pass through to the menu, and Shift+Enter sends ESC CR (a new line in Claude Code's
-// prompt). Files dropped on a pane type their quoted paths into its session, like typed input; a
-// file dropped elsewhere in the window does nothing (the window never opens it). Cmd+click
-// (Ctrl+click elsewhere) on a terminal hyperlink (OSC 8) opens it through main. The wheel over a
-// program that tracks the mouse sends one wheel report per two rows scrolled (`WheelRows`). While
-// the sidebar or a divider is dragged, column changes are paced (`ColumnPacer`): at most one per
-// 100 ms, the final size at once when the drag ends. Every view takes the terminal's look (font,
-// size, theme) from the settings at once (`TerminalArea.setLook`): a shown one refits then, a
-// hidden one when it is shown; a new theme brings a new snapshot, so the colours the program set
+// neighbour panes that changes their widths (`split.resize` once released). A view attaches with a
+// snapshot of the session's screen and then applies the live output in order (`OutputGate`);
+// `resync` fetches a new snapshot. A session an agent locked shows the lock line below the
+// terminal, which gives up that height (fewer rows) while it is shown; the app's shortcuts pass
+// through to the menu, and Shift+Enter sends ESC CR (a new line in Claude Code's prompt). Files
+// dropped on a pane type their quoted paths into its session, like typed input; a file dropped
+// elsewhere in the window does nothing (the window never opens it). Cmd+click (Ctrl+click
+// elsewhere) on a terminal hyperlink (OSC 8) opens it through main. The wheel over a program that
+// tracks the mouse sends one wheel report per two rows scrolled (`WheelRows`). While the sidebar
+// or a divider is dragged, column changes are paced (`ColumnPacer`): at most one per 100 ms, the
+// final size at once when the drag ends. An overlay (a program that runs over the session for now)
+// is a second view in the session's pane, under the overlay's own ID: it covers the terminal and a
+// viewer, which keep their size and are `inert` under it. Every view takes the terminal's look
+// (font, size, theme) from the settings at once (`TerminalArea.setLook`): a shown one refits then,
+// a hidden one when it is shown; a new theme brings a new snapshot, so the colours the program set
 // stay on top of it.
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -22,13 +24,14 @@ import { useCharWidths } from '../core/char-width';
 import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
 import { swallowQueries } from '../core/terminal-queries';
 import { DARK_THEME } from '../core/terminal-theme';
-import type { BarItem, SessionId, Split, SplitId, Viewer } from '../core/types';
+import type { BarItem, Overlay, OverlayId, SessionId, Split, SplitId, Viewer } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
 import type { TerminalLook } from './app-settings';
 import { ColumnPacer } from './column-pacer';
 import { droppedPathsText } from './drop';
 import { LockLine } from './lock-line';
 import { OutputGate, type OutputBatch } from './output-gate';
+import { closesOnKey, dropTarget, overlayChange, type OverlayDebug, type PaneContent } from './overlay';
 import { SessionBar } from './session-bar';
 import { dragSizes, type PaneLayout } from './split-layout';
 import { SplitSash } from './split-sash';
@@ -40,8 +43,8 @@ import { WHEEL_SCALE, WheelRows } from './wheel';
 export const DEFAULT_LOOK: TerminalLook = { fontFamily: DEFAULT_TERMINAL_FONT_FAMILY, fontSize: TERMINAL_FONT_SIZE.default, theme: DARK_THEME };
 
 export interface TerminalOptions {
-  /** Whether an agent has locked the session (main drops the user's input then). */
-  isLocked(session: SessionId): boolean;
+  /** Whether an agent has locked the session (main drops the user's input then); never an overlay. */
+  isLocked(session: SessionId | OverlayId): boolean;
   /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
   splitShown(): boolean;
 }
@@ -51,6 +54,10 @@ export interface AreaOptions extends TerminalOptions, ViewerActions {
   barOf(session: SessionId): readonly BarItem[];
   /** The session's viewer, drawn over its terminal (a new pane takes it). */
   viewerOf(session: SessionId): Viewer | null;
+  /** The program that runs over the session, drawn over its terminal and its viewer. */
+  overlayOf(session: SessionId): Overlay | null;
+  /** The user pressed a key in an overlay that waits for one (`overlay.close`). */
+  closeOverlay(session: SessionId, overlay: OverlayId): void;
   /** A click or the keyboard focus went into the session's pane. */
   activate(session: SessionId): void;
   /** The split a session is a pane of (a drag needs every pane of it shown). */
@@ -121,9 +128,12 @@ export class TerminalView {
   private snapshotFit: 'paced' | 'at once' | null = null;
   /** A theme change dropped the colours the program set while hidden: a new snapshot brings them back when shown. */
   private colorsDropped = false;
+  /** A key was pressed that types something: no shortcut, bare modifier or scrolling, and no paste or report. */
+  onTypingKey: (() => void) | null = null;
 
   constructor(
-    readonly session: SessionId,
+    /** The session that it shows, or the overlay: main tells them apart by the ID. */
+    readonly session: SessionId | OverlayId,
     container: HTMLElement,
     private readonly options: TerminalOptions,
     /** Whether the columns may change now (false while a sidebar drag holds them back). */
@@ -177,10 +187,14 @@ export class TerminalView {
       if (event.type === 'keydown') {
         event.preventDefault();
         this.terminal.input(data, true);
+        this.onTypingKey?.();
       }
       return false;
     });
     this.terminal.attachCustomWheelEventHandler((event) => this.wheel(event));
+    this.terminal.onKey(() => this.onTypingKey?.());
+    // An input method's text comes without a key of its own.
+    this.terminal.textarea?.addEventListener('compositionend', (event) => event.data !== '' && this.onTypingKey?.());
     this.terminal.onData((data) => this.input(data));
     // X10 mouse reports (bytes over 127 that are not UTF-8): main writes them byte for byte.
     this.terminal.onBinary((data) => this.input(data, true));
@@ -414,11 +428,30 @@ export class TerminalView {
   }
 }
 
+/** An overlay in its pane: its state, and its terminal in an element over the pane's terminal and viewer. */
+interface OverlayView {
+  overlay: Overlay;
+  readonly element: HTMLDivElement;
+  readonly view: TerminalView;
+}
+
+/** What a pane needs of the terminal area. */
+interface PaneOptions {
+  readonly area: AreaOptions;
+  /** Whether the columns may change now (`ColumnPacer`). */
+  mayChangeColumns(): boolean;
+  /** The look of the terminals now. */
+  look(): TerminalLook;
+  /** Its bar was shown or hidden. */
+  barShownChanged(): void;
+  /** Refits the terminals when a terminal's element changes its size. */
+  readonly resizes: ResizeObserver;
+}
 
 /**
  * One session's pane: its terminal view, the lock line inside it and its session bar under it,
- * and the session's viewer (`mindal view open`) laid over the terminal when it has one. Created
- * when the session is first shown; hidden (alive) while it is not.
+ * the session's viewer (`mindal view open`) laid over the terminal when it has one, and over both
+ * the terminal of an overlay. Created when the session is first shown; hidden (alive) while it is not.
  */
 class Pane {
   readonly element: HTMLDivElement;
@@ -426,29 +459,119 @@ class Pane {
   readonly bar: SessionBar;
   /** The viewer over the terminal, or null. The terminal keeps its size under it. */
   viewer: ViewerView | null = null;
+  /** What runs over the session. Its terminal is made once the pane is shown: xterm.js measures its cells then. */
+  private overlay: OverlayView | null = null;
 
   constructor(
-    session: SessionId,
+    readonly session: SessionId,
     container: HTMLElement,
-    options: TerminalOptions,
-    mayChangeColumns: () => boolean,
-    look: TerminalLook,
-    onBarShownChange: () => void,
+    private readonly options: PaneOptions,
   ) {
     this.element = document.createElement('div');
     this.element.className = 'pane';
     this.element.dataset.session = session;
     container.appendChild(this.element);
     // Shown at once (it is made to be shown): xterm.js measures its cells when it opens.
-    this.view = new TerminalView(session, this.element, options, mayChangeColumns, look);
+    this.view = this.newView(session, this.element);
     const bar = document.createElement('footer');
     bar.className = 'session-bar';
     this.element.appendChild(bar);
-    this.bar = new SessionBar(bar, onBarShownChange);
+    this.bar = new SessionBar(bar, () => options.barShownChanged());
+    options.resizes.observe(this.view.element);
+  }
+
+  private newView(id: SessionId | OverlayId, container: HTMLElement): TerminalView {
+    const { area, mayChangeColumns, look } = this.options;
+    return new TerminalView(id, container, area, mayChangeColumns, look());
+  }
+
+  /** Its terminals: the session's, and the overlay's over it. */
+  get views(): TerminalView[] {
+    return this.overlay ? [this.view, this.overlay.view] : [this.view];
+  }
+
+  get content(): PaneContent {
+    return { session: this.session, overlay: this.overlay?.overlay ?? null, viewer: this.viewer !== null };
   }
 
   get shown(): boolean {
     return !this.element.hidden;
+  }
+
+  /** Shows the pane's terminals and fits them to its size; a pane that was hidden gets the overlay that came meanwhile. */
+  show(): void {
+    for (const view of this.views) if (!view.visible) view.show();
+    this.setOverlay(this.options.area.overlayOf(this.session));
+  }
+
+  hide(): void {
+    this.element.hidden = true;
+    this.element.classList.remove('focused');
+    for (const view of this.views) view.hide();
+    this.bar.show([]);
+  }
+
+  /** What is covered never gets the keyboard: Tab out of what covers it does not land there. */
+  private updateCovered(): void {
+    this.view.element.inert = this.viewer !== null || this.overlay !== null;
+    if (this.viewer) this.viewer.element.inert = this.overlay !== null;
+  }
+
+  /**
+   * Shows, updates or removes the terminal of what runs over the session. It covers the terminal and
+   * the viewer, which are never hidden or resized for it. The keyboard focus follows as with a viewer:
+   * it goes into an overlay that appears while the pane's terminal or viewer has it, and back when
+   * the overlay goes.
+   */
+  setOverlay(overlay: Overlay | null): void {
+    const change = overlayChange(this.overlay?.overlay.id ?? null, overlay);
+    if (change === 'keep') {
+      if (this.overlay && overlay) this.overlay.overlay = overlay;
+      return;
+    }
+    if (change === 'open' && !this.shown) return; // `show` makes it
+    const covered = this.overlay?.element ?? this.viewer?.element ?? this.view.element;
+    const hadFocus = covered.contains(document.activeElement);
+    this.disposeOverlay();
+    if (overlay && this.shown) this.openOverlay(overlay);
+    this.updateCovered();
+    if (hadFocus) this.focus();
+  }
+
+  private openOverlay(overlay: Overlay): void {
+    const element = document.createElement('div');
+    element.className = 'overlay';
+    // After what it covers in the DOM (the Tab order), laid over it by the pane's grid.
+    this.element.append(element);
+    const view = this.newView(overlay.id, element);
+    const opened: OverlayView = { overlay, element, view };
+    this.overlay = opened;
+    view.onTypingKey = () => {
+      if (closesOnKey(opened.overlay)) this.options.area.closeOverlay(this.session, opened.overlay.id);
+    };
+    this.options.resizes.observe(view.element);
+    view.show(); // sized before the snapshot, so the program already has the pane's size
+    void view.attach();
+  }
+
+  private disposeOverlay(): void {
+    if (!this.overlay) return;
+    this.options.resizes.unobserve(this.overlay.view.element);
+    this.overlay.view.dispose();
+    this.overlay.element.remove();
+    this.overlay = null;
+  }
+
+  /** The overlay as the window shows it, null without one (diagnostics and E2E tests). */
+  overlayDebug(): OverlayDebug | null {
+    if (!this.overlay) return null;
+    const { overlay, element } = this.overlay;
+    return { id: overlay.id, state: overlay.state, shown: this.shown, focused: element.contains(document.activeElement) };
+  }
+
+  /** Whether an element of the pane belongs to one of its terminals, which take the focus themselves. */
+  hasTerminalAt(target: Node): boolean {
+    return this.views.some((view) => view.element.contains(target));
   }
 
   /**
@@ -458,35 +581,38 @@ class Pane {
    * takes it, and a viewer that goes while it has the focus (its Close button, Close Session, `view
    * close`) gives it back to the terminal.
    */
-  setViewer(viewer: Viewer | null, actions: ViewerActions): void {
+  setViewer(viewer: Viewer | null): void {
     if (viewer === null) {
       if (this.viewer === null) return;
       const hadFocus = this.viewer.hasFocus();
       this.viewer.dispose();
       this.viewer = null;
-      this.view.element.inert = false;
+      this.updateCovered();
       if (hadFocus) this.view.focus();
     } else if (this.viewer === null) {
       const terminalHadFocus = this.view.element.contains(document.activeElement);
-      this.viewer = new ViewerView(this.view.session, viewer, actions);
+      this.viewer = new ViewerView(this.session, viewer, this.options.area);
       // After the terminal in the DOM (the Tab order), laid over it by the pane's grid.
       this.view.element.after(this.viewer.element);
-      this.view.element.inert = true;
+      this.updateCovered();
       if (terminalHadFocus) this.viewer.focus();
     } else {
       this.viewer.update(viewer);
     }
   }
 
-  /** Puts the keyboard focus into the pane: its viewer's page when it has one, else its terminal. */
+  /** Puts the keyboard focus into the pane: its overlay, else its viewer's page, else its terminal. */
   focus(): void {
-    if (this.viewer) this.viewer.focus();
+    if (this.overlay) this.overlay.view.focus();
+    else if (this.viewer) this.viewer.focus();
     else this.view.focus();
   }
 
   dispose(): void {
+    this.disposeOverlay();
     this.viewer?.dispose();
     this.bar.dispose();
+    this.options.resizes.unobserve(this.view.element);
     this.view.dispose();
     this.element.remove();
   }
@@ -567,7 +693,7 @@ export class TerminalArea {
   /** Fits every shown terminal in one pass: while paced, their columns change together. */
   private fitShown(): void {
     this.columns.pass(() => {
-      for (const pane of this.shownPanes()) pane.view.fit();
+      for (const pane of this.shownPanes()) for (const view of pane.views) view.fit();
     });
   }
 
@@ -578,13 +704,14 @@ export class TerminalArea {
   }
 
   /**
-   * The shown pane whose terminal takes files dropped on an event's target: none while the pane
-   * shows a viewer (its strip, or its bar below it), so paths never go unseen into the covered
-   * terminal.
+   * The shown pane and its terminal that takes files dropped on an event's target (`dropTarget`):
+   * paths never go unseen into a covered terminal.
    */
-  private dropPaneAt(target: EventTarget | null): Pane | undefined {
+  private dropAt(target: EventTarget | null): { pane: Pane; view: TerminalView } | null {
     const pane = this.paneAt(target);
-    return pane?.viewer ? undefined : pane;
+    const id = pane ? dropTarget(pane.content) : null;
+    const view = pane?.views.find((candidate) => candidate.session === id);
+    return pane && view ? { pane, view } : null;
   }
 
   /**
@@ -601,7 +728,7 @@ export class TerminalArea {
       (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
-        event.dataTransfer!.dropEffect = this.dropPaneAt(event.target) ? 'copy' : 'none';
+        event.dataTransfer!.dropEffect = this.dropAt(event.target) ? 'copy' : 'none';
       },
       capture,
     );
@@ -610,34 +737,39 @@ export class TerminalArea {
       (event) => {
         if (!hasFiles(event)) return;
         event.preventDefault();
-        const pane = this.dropPaneAt(event.target);
-        if (!pane) return;
+        const drop = this.dropAt(event.target);
+        if (!drop) return;
         const paths = [...(event.dataTransfer?.files ?? [])].map((file) => window.mindal.pathForFile(file));
         const text = droppedPathsText(paths, window.mindal.platform);
         if (text === '') return;
         // Selected directly: a drop from another app comes while the window is inactive, when
         // the focus (and so focusin) may not move until the window is activated.
-        this.options.activate(pane.view.session);
-        pane.view.input(text);
-        pane.focus();
+        this.options.activate(drop.pane.session);
+        drop.view.input(text);
+        drop.pane.focus();
       },
       capture,
     );
   }
 
   private createPane(session: SessionId): Pane {
-    const pane = new Pane(session, this.container, this.options, () => this.columns.mayChangeColumns(), this.look, () => this.updateBarClass());
+    const pane = new Pane(session, this.container, {
+      area: this.options,
+      mayChangeColumns: () => this.columns.mayChangeColumns(),
+      look: () => this.look,
+      barShownChanged: () => this.updateBarClass(),
+      resizes: this.resizes,
+    });
     // A click or the focus in a pane (its terminal, its bar) makes it the focused pane.
     // A press outside the terminal (its bar, which keeps the DOM focus where it is) gives the
     // pane's terminal the keyboard too: a press in the terminal focuses it already.
     pane.element.addEventListener('mousedown', (event) => {
       this.options.activate(session);
-      if (event.target instanceof Node && !pane.view.element.contains(event.target)) pane.focus();
+      if (event.target instanceof Node && !pane.hasTerminalAt(event.target)) pane.focus();
     });
     pane.element.addEventListener('focusin', () => this.options.activate(session));
-    this.resizes.observe(pane.view.element);
     this.panes.set(session, pane);
-    pane.setViewer(this.options.viewerOf(session), this.options);
+    pane.setViewer(this.options.viewerOf(session));
     return pane;
   }
 
@@ -651,11 +783,8 @@ export class TerminalArea {
     const ids = layout.panes.map((pane) => pane.session);
     this.empty.hidden = ids.length > 0;
     for (const pane of this.shownPanes()) {
-      if (ids.includes(pane.view.session)) continue;
-      pane.element.hidden = true;
-      pane.element.classList.remove('focused');
-      pane.view.hide();
-      pane.bar.show([]);
+      if (ids.includes(pane.session)) continue;
+      pane.hide();
     }
     this.layout = layout;
     // In a shown split the focused pane is outlined (`styles.css`); a session alone has no outline.
@@ -678,9 +807,11 @@ export class TerminalArea {
     this.updateSashes();
     for (const pane of this.shownPanes()) pane.element.hidden = false;
     for (const pane of this.shownPanes()) {
-      if (pane.view.visible && !created.has(pane.view.session)) continue;
-      pane.view.show(); // sized before the snapshot, so the session already has the pane's size
-      if (created.has(pane.view.session)) void pane.view.attach();
+      if (created.has(pane.session)) {
+        pane.view.show(); // sized before the snapshot, so the session already has the pane's size
+        void pane.view.attach();
+      }
+      pane.show();
     }
     this.updateBarClass();
     const changed = focused !== this.focused;
@@ -783,7 +914,7 @@ export class TerminalArea {
   /** Gives every terminal this font, text size and theme (new ones too). */
   setLook(look: TerminalLook): void {
     this.look = look;
-    for (const pane of this.panes.values()) pane.view.setLook(look);
+    for (const pane of this.panes.values()) for (const view of pane.views) view.setLook(look);
   }
 
   /** Lays the shown bars' spacers out again (the app settings changed the text size). */
@@ -796,7 +927,17 @@ export class TerminalArea {
    * when its pane is made (`viewerOf`).
    */
   setViewer(session: SessionId, viewer: Viewer | null): void {
-    this.panes.get(session)?.setViewer(viewer, this.options);
+    this.panes.get(session)?.setViewer(viewer);
+  }
+
+  /** Shows, updates or removes what runs over a session; a pane that is not shown takes it when it is (`overlayOf`). */
+  setOverlay(session: SessionId, overlay: Overlay | null): void {
+    this.panes.get(session)?.setOverlay(overlay);
+  }
+
+  /** What runs over a session as the window shows it, null without one (diagnostics and E2E tests). */
+  overlayDebug(session: SessionId): OverlayDebug | null {
+    return this.panes.get(session)?.overlayDebug() ?? null;
   }
 
   /** A session's viewer as the window shows it, null without one (diagnostics and E2E tests). */
@@ -805,7 +946,7 @@ export class TerminalArea {
     return pane?.viewer?.debug(pane.shown) ?? null;
   }
 
-  /** Puts the keyboard focus into the focused pane: its viewer's page when it has one, else its terminal. */
+  /** Puts the keyboard focus into the focused pane: its overlay, else its viewer's page, else its terminal. */
   focus(): void {
     if (this.focused !== null) this.panes.get(this.focused)?.focus();
   }
@@ -815,10 +956,10 @@ export class TerminalArea {
     for (const pane of this.shownPanes()) pane.viewer?.holdKeyboard();
   }
 
-  /** Whether the focused pane shows a viewer (Close Session closes it then, not the session). */
-  focusedViewer(): SessionId | null {
+  /** What the focused pane shows: Close Session closes what lies on top (`closeTarget`). */
+  focusedContent(): PaneContent | null {
     const pane = this.focused === null ? undefined : this.panes.get(this.focused);
-    return pane?.viewer ? pane.view.session : null;
+    return pane?.content ?? null;
   }
 
   /**
@@ -832,7 +973,7 @@ export class TerminalArea {
       setTimeout(() => {
         const active = document.activeElement;
         for (const pane of this.shownPanes()) {
-          if (pane.viewer?.isFrame(active)) this.options.activate(pane.view.session);
+          if (pane.viewer?.isFrame(active)) this.options.activate(pane.session);
         }
       }, 0);
     });
@@ -845,7 +986,7 @@ export class TerminalArea {
    * terminal selects it.
    */
   viewerFocused(session: SessionId): void {
-    const pane = this.shownPanes().find((shown) => shown.view.session === session);
+    const pane = this.shownPanes().find((shown) => shown.session === session);
     if (pane?.viewer) this.options.activate(session);
   }
 
@@ -866,7 +1007,6 @@ export class TerminalArea {
         pane.view.setLocked(this.options.isLocked(id));
         continue;
       }
-      this.resizes.unobserve(pane.view.element);
       pane.dispose();
       this.panes.delete(id);
       if (this.focused === id) this.focused = null;
@@ -874,16 +1014,23 @@ export class TerminalArea {
   }
 
   receive(message: OutputMessage): void {
-    this.panes.get(message.session)?.view.receive(message);
+    this.view(message.session)?.receive(message);
   }
 
-  view(session: SessionId): TerminalView | undefined {
-    return this.panes.get(session)?.view;
+  /** The terminal of a session, or of an overlay by its ID. */
+  view(id: SessionId | OverlayId): TerminalView | undefined {
+    const pane = this.panes.get(id);
+    if (pane) return pane.view;
+    for (const { views } of this.panes.values()) {
+      const found = views.find((view) => view.session === id);
+      if (found) return found;
+    }
+    return undefined;
   }
 
   /** The shown panes' sessions, left to right (diagnostics and E2E tests). */
   shownSessions(): SessionId[] {
-    return this.shownPanes().map((pane) => pane.view.session);
+    return this.shownPanes().map((pane) => pane.session);
   }
 
   /** The shown panes' widths in CSS px, left to right (diagnostics and E2E tests). */

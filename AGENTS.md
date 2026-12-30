@@ -309,6 +309,8 @@ src/
                         title bar, its Split Session button and the page menu's DOM), sidebar.ts,
                         terminal-view.ts, lock-line.ts, session-bar.ts (a pane's session bar under its
                         terminal), split-sash.ts (the divider between two panes),
+                        overlay.ts (what a change of a session's overlay does to its terminal, when a key
+                        closes it, what Close Session closes, which terminal takes dropped files; no DOM),
                         viewer.ts (a viewer's strip name, Open in Browser, the frame's
                         sandbox, what a viewer change does to the frame; no DOM),
                         viewer-view.ts (a viewer over a pane's terminal: the strip and the
@@ -492,7 +494,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `FakeBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `overlay.ts`, `viewer.ts`, `keyboard-hold.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -573,7 +575,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Overlay tests: `tests/unit/overlays.test.ts` over a `Machine` (the overlay's program is
   `backend.processOf(<ov_… ID>)`), `tests/integration/overlays.test.ts` with real programs on every OS (Node
   scripts, so a command line is the same for sh and cmd.exe). An overlay is no session: read its
-  terminal with `core.host.get(<ov_… ID>)!.readText()`, not with `session.read`.
+  terminal with `core.host.get(<ov_… ID>)!.readText()`, not with `session.read`. The bridge's side is in
+  `tests/unit/bridge.test.ts` ("an overlay"), the window's rules in `tests/unit/renderer-overlay.test.ts`.
+- Overlay E2E (`tests/e2e/overlay.spec.ts`): overlays are opened through the agent API (`MindalClient` on the
+  path in `<dataDir>/socket-path`) with Node scripts that say their size and each line that they get.
+  `overlayState(window, session)` reads `mindalDebug.overlay` (its `id`, state, whether it is shown and has
+  the focus); with that `id`, `terminalText()` and `terminalSize()` read the overlay's terminal. While a viewer's
+  frame has the keyboard, Playwright's keys do not reach the window: `sendKey(app, CLOSE_SESSION)` does,
+  once `frameFocused(app)`.
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): after `forcefullyCrashRenderer()` Playwright's page stays
   "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
   `sendInputEvent`, `capturePage`).

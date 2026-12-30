@@ -942,6 +942,20 @@ body.pane-resizing * {
   background: #fff;
 }
 
+/* What runs over a session (an overlay): a terminal of its own over the session's terminal and
+   viewer, under the focused pane's outline. */
+.overlay {
+  grid-row: 1;
+  grid-column: 1;
+  z-index: 15;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--terminal-bg);
+}
+
 /* A pane's session bar: its session's items in one line under its terminal, left-aligned and
    drawn back to back, on the sidebar's background; no height when the session has none. The
    line fills the height under the border, so the text sits in the middle. */
