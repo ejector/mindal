@@ -387,7 +387,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   runs.
 - The screen of `mindal-host` must show what xterm.js shows and answer what it answers:
   `tests/integration/host-screen.test.ts` compares the two over a list of queries (a new query goes
-  into `ANSWERED` or `NOT_ANSWERED`) and over `host/check/recordings/`, cut at many places. A
+  into `ANSWERED` or `NOT_ANSWERED`), over `host/check/recordings/`, cut at many places, and over a
+  list of single outputs (a sequence that `Screen::pass` rewrites goes there). A
   recording is made by `node host/check/record.mjs <name>` from files made up there, never from
   real folders or programs that show user names, machine names or conversations: the repository is
   public.

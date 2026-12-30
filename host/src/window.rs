@@ -4,7 +4,7 @@
 //! The modes are followed here and not read from libghostty-vt, which knows more of them and
 //! resets others; so `restore` brings a new xterm.js to the modes the window has.
 use crate::colors::Colors;
-use crate::parser::{id, Params, Sequence};
+use crate::parser::{id, Params, Sequence, DECRST, DECSET, DECSTR};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Buffer {
@@ -101,6 +101,15 @@ impl Window {
         self.modes.origin
     }
 
+    pub fn protected(&self) -> bool {
+        self.protected
+    }
+
+    /// Whether a line feed also goes to the first column.
+    pub fn newline(&self) -> bool {
+        self.newline
+    }
+
     /// First and last row of the scrolling region.
     pub fn region(&self) -> (u16, u16) {
         self.region_of(self.alternate.is_some())
@@ -165,10 +174,7 @@ impl Window {
         const DEC_DECRQM: u32 = id(b"?$p");
         const SM: u32 = id(b"h");
         const RM: u32 = id(b"l");
-        const DECSET: u32 = id(b"?h");
-        const DECRST: u32 = id(b"?l");
         const SGR: u32 = id(b"m");
-        const DECSTR: u32 = id(b"!p");
         const DECSCUSR: u32 = id(b" q");
         const DECSCA: u32 = id(b"\"q");
         const DECSTBM: u32 = id(b"r");
@@ -353,7 +359,7 @@ fn resets_pen(params: &Params) -> bool {
 }
 
 /// How many parameters after the one at `start` belong to its colour, as xterm.js counts them.
-fn color_length(params: &Params, start: usize) -> usize {
+pub fn color_length(params: &Params, start: usize) -> usize {
     let (mut length, mut kind, mut shift) = (0, 0, 0);
     while let Some(value) = params.get(start + length).filter(|_| length + shift < 6) {
         if length == 1 {

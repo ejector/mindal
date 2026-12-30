@@ -155,30 +155,48 @@ function look(cell: IBufferCell): string {
   return `"${text}"${cell.getWidth()} ${color(cell, 'Fg')} on ${background} ${style}${lines}`;
 }
 
-function compareBuffers(name: string, expected: IBuffer, actual: IBuffer, cols: number, differences: string[]): void {
-  if (expected.length !== actual.length) differences.push(`${name}: ${actual.length} rows instead of ${expected.length}`);
-  for (let y = 0; y < Math.min(expected.length, actual.length); y++) {
-    const [a, b] = [expected.getLine(y)!, actual.getLine(y)!];
-    const at = `${name} row ${y}`;
-    if (a.isWrapped !== b.isWrapped) differences.push(`${at}: wrapped is ${b.isWrapped} "${a.translateToString(true).slice(0, 30)}"`);
-    for (let x = 0; x < cols; x++) {
-      const [wanted, got] = [look(a.getCell(x)!), look(b.getCell(x)!)];
-      if (wanted === got) continue;
-      differences.push(`${at} column ${x}: ${got} instead of ${wanted}`);
-      break;
-    }
+type Row = { wrapped: boolean; text: string; looks: string[] };
+
+/** The rows of a buffer, and the place of the cursor's row in them. */
+function rowsOf(buffer: IBuffer, cols: number, withoutColored: boolean): { rows: Row[]; cursor: number } {
+  const rows: Row[] = [];
+  let cursor = 0;
+  for (let y = 0; y < buffer.length; y++) {
+    if (y === buffer.baseY + buffer.cursorY) cursor = rows.length;
+    const line = buffer.getLine(y)!;
+    const looks = Array.from({ length: cols }, (_, x) => look(line.getCell(x)!));
+    if (withoutColored && looks.every((cell) => cell.startsWith('" "1 on ')) && looks.some((cell) => !cell.endsWith('default'))) continue;
+    rows.push({ wrapped: line.isWrapped, text: line.translateToString(true), looks });
   }
+  return { rows, cursor };
 }
 
-/** What differs between two terminals: cells, wrapped rows, the cursor, modes and the screen shown. */
-export function differences(expected: XtermScreen, actual: XtermScreen): string[] {
+function compareBuffers(shown: string, a: IBuffer, b: IBuffer, cols: number, withoutColored: boolean, differences: string[]): void {
+  const name = a.type;
+  const [expected, actual] = [rowsOf(a, cols, withoutColored), rowsOf(b, cols, withoutColored)];
+  if (expected.rows.length !== actual.rows.length) differences.push(`${name}: ${actual.rows.length} rows instead of ${expected.rows.length}`);
+  for (const [y, wanted] of expected.rows.slice(0, actual.rows.length).entries()) {
+    const got = actual.rows[y]!;
+    const at = `${name} row ${y}`;
+    if (wanted.wrapped !== got.wrapped) differences.push(`${at}: wrapped is ${got.wrapped} "${wanted.text.slice(0, 30)}"`);
+    const x = wanted.looks.findIndex((cell, x) => cell !== got.looks[x]);
+    if (x >= 0) differences.push(`${at} column ${x}: ${got.looks[x]} instead of ${wanted.looks[x]}`);
+  }
+  const cursors = [`${b.cursorX},${actual.cursor}`, `${a.cursorX},${expected.cursor}`];
+  if (a.type === shown && cursors[0] !== cursors[1]) differences.push(`${name}: cursor ${cursors.join(' instead of ')}`);
+}
+
+/**
+ * What differs between two terminals: cells, wrapped rows, the cursor, modes and the screen shown.
+ * `withoutColored` leaves out the rows that are empty but for a background.
+ */
+export function differences(expected: XtermScreen, actual: XtermScreen, withoutColored = false): string[] {
   const found: string[] = [];
   const [a, b] = [expected.terminal, actual.terminal];
-  compareBuffers('normal', a.buffer.normal, b.buffer.normal, a.cols, found);
   if (a.buffer.active.type !== b.buffer.active.type) found.push(`the ${b.buffer.active.type} screen is shown`);
-  else if (a.buffer.active.type === 'alternate') compareBuffers('alternate', a.buffer.alternate, b.buffer.alternate, a.cols, found);
-  const cursor = ({ cursorX, cursorY }: IBuffer): string => `cursor ${cursorX},${cursorY}`;
-  if (cursor(a.buffer.active) !== cursor(b.buffer.active)) found.push(`${cursor(b.buffer.active)} instead of ${cursor(a.buffer.active)}`);
+  for (const type of a.buffer.active.type === 'alternate' ? (['normal', 'alternate'] as const) : (['normal'] as const)) {
+    compareBuffers(a.buffer.active.type, a.buffer[type], b.buffer[type], a.cols, withoutColored, found);
+  }
   for (const [mode, value] of Object.entries(a.modes)) {
     const got = b.modes[mode as keyof typeof b.modes];
     if (got !== value) found.push(`${mode} is ${got}`);

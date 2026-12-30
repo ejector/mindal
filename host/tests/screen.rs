@@ -1,6 +1,6 @@
 //! What a restored screen gives back, written into a second screen as Mindal's window does.
 use mindal_host::osc::Osc;
-use mindal_host::parser::MAX_STRING;
+use mindal_host::parser::{MAX_SEQUENCE, MAX_STRING};
 use mindal_host::screen::{Event, Screen};
 use mindal_host::window::InputModes;
 
@@ -179,7 +179,7 @@ fn reported_osc_are_found_in_any_pieces() {
 #[test]
 fn a_cancelled_or_too_long_osc_is_ignored() {
     let long = "x".repeat(MAX_STRING);
-    let mut screen = screen(format!("\x1b]0;a\x18\x1b]0;b\x1a\x1b]0;{long}\x07").as_bytes());
+    let mut screen = screen(format!("\x1b]0;a\x18\x1b]0;b\x1a\x1b]0;c\u{9b}m\x1b]0;d\u{90}\x1b\\\x1b]0;{long}\x07").as_bytes());
     assert_eq!(screen.facts().title, None);
     assert_eq!(screen.text(None).unwrap(), "");
     // It is still ignored when the screen is given back in the middle of it.
@@ -189,6 +189,46 @@ fn a_cancelled_or_too_long_osc_is_ignored() {
     let mut copy = restored(&screen);
     copy.write(b"rest\x07text");
     assert_eq!((copy.text(None).unwrap().as_str(), &copy.facts().title), ("text", &None));
+}
+
+#[test]
+fn a_sequence_without_end_does_not_fill_the_memory() {
+    for (start, part, end) in [("\x1b[", "1;", "m"), ("\x1b", "(", "0"), ("\x1bP", "1;", "q\x1b\\")] {
+        let mut screen = screen(b"a");
+        screen.write(start.as_bytes());
+        screen.write(part.repeat(1 << 20).as_bytes());
+        let given = screen.window().unwrap();
+        assert!(given.len() < 2 * MAX_SEQUENCE, "{} bytes for {start:?}", given.len());
+        for mut screen in [restored(&screen), screen] {
+            screen.write(format!("{part}{end}bqx").as_bytes());
+            assert_eq!(screen.text(None).unwrap(), "abqx", "after {start:?}");
+            assert!(!text(&screen).contains("\x1b[1m"), "{start:?} is ignored");
+        }
+    }
+}
+
+#[test]
+fn a_resize_in_the_middle_of_a_character_or_a_sequence_keeps_it() {
+    let output = "ab\x1b[1mжц\x1b[0m語😀end".as_bytes();
+    let mut whole = screen(output);
+    whole.resize(30, 4).unwrap();
+    for cut in 0..=output.len() {
+        let mut screen = screen(&output[..cut]);
+        screen.resize(30, 4).unwrap();
+        screen.write(&output[cut..]);
+        assert_eq!(text(&screen), text(&whole), "cut after byte {cut}");
+    }
+}
+
+#[test]
+fn a_size_of_nothing_is_refused_and_changes_nothing() {
+    let mut screen = screen(b"\x1b[2;4r\x1b[?6hone\r\ntwo");
+    let before = text(&screen);
+    for (cols, rows) in [(COLS, 0), (0, ROWS)] {
+        assert!(screen.resize(cols, rows).is_err());
+        assert_eq!(text(&screen), before);
+        assert_eq!(replies(&mut screen, "\x1bP$qr\x1b\\"), "\x1bP1$r2;4r\x1b\\");
+    }
 }
 
 #[test]

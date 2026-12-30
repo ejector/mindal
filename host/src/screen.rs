@@ -5,8 +5,8 @@
 //! screens would differ. For the same reason it answers no queries; `window` does.
 use crate::ffi::*;
 use crate::osc::{Facts, Osc};
-use crate::parser::{id, Parser, Sequence};
-use crate::window::{InputModes, Window};
+use crate::parser::{id, Params, Parser, Sequence, DECRST, DECSET, DECSTR};
+use crate::window::{color_length, InputModes, Window};
 use std::os::raw::{c_int, c_void};
 use std::ptr::{null, null_mut};
 
@@ -42,6 +42,14 @@ fn take(what: &'static str, call: impl FnOnce(*mut *mut u8, *mut usize) -> c_int
     let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     unsafe { ghostty_free(null(), data, len) };
     Ok(bytes)
+}
+
+/// The last character in a row.
+struct Last {
+    column: u16,
+    protected: bool,
+    /// Output that writes it, with its look, and goes back to the pen.
+    output: Vec<u8>,
 }
 
 /// Owns a terminal handle.
@@ -99,15 +107,7 @@ impl Handle {
     /// and a terminal does not wrap at that: what follows would land in the row above. The same
     /// happens when only one of the two rows still belongs to the line.
     fn breaks(&self, row: usize) -> Result<bool, Error> {
-        let flag = |row: usize, data: c_int| {
-            let (cell, mut value, mut flag) = (self.cell(0, row)?, 0u64, false);
-            // SAFETY: the cell was just found and the terminal has not changed; each value is
-            // read as the type that its data documents.
-            check("reading a row", unsafe { ghostty_grid_ref_row(&cell, &mut value) })?;
-            check("reading a row", unsafe { ghostty_row_get(value, data, (&mut flag as *mut bool).cast()) })?;
-            Ok(flag)
-        };
-        let (wraps, continues) = (flag(row - 1, ROW_DATA_WRAP)?, flag(row, ROW_DATA_WRAP_CONTINUATION)?);
+        let (wraps, continues) = (self.row_flag(row - 1, ROW_DATA_WRAP)?, self.row_flag(row, ROW_DATA_WRAP_CONTINUATION)?);
         if !wraps || !continues {
             return Ok(wraps != continues);
         }
@@ -116,21 +116,39 @@ impl Handle {
         Ok(first_is_empty || last_is_empty)
     }
 
+    fn row_flag(&self, row: usize, data: c_int) -> Result<bool, Error> {
+        let (cell, mut value, mut flag) = (self.cell(0, row)?, 0u64, false);
+        // SAFETY: the cell was just found and the terminal has not changed; each value is read as
+        // the type that its data documents.
+        check("reading a row", unsafe { ghostty_grid_ref_row(&cell, &mut value) })?;
+        check("reading a row", unsafe { ghostty_row_get(value, data, (&mut flag as *mut bool).cast()) })?;
+        Ok(flag)
+    }
+
+    /// Whether the line in a row of the active screen goes on in the next one.
+    fn wraps(&self, row: u16) -> Result<bool, Error> {
+        self.row_flag(self.history()? + usize::from(row), ROW_DATA_WRAP)
+    }
+
     /// Whether a cell is empty (a half of a wide character is not), and what part it is
     /// (`CELL_WIDE_…`).
     fn look(&self, cell: &GridRef) -> Result<(bool, c_int), Error> {
-        let (mut value, mut has_text, mut wide) = (0u64, false, 0 as c_int);
-        // SAFETY: as in `breaks`.
-        check("reading a cell", unsafe { ghostty_grid_ref_cell(cell, &mut value) })?;
-        check("reading a cell", unsafe { ghostty_cell_get(value, CELL_DATA_HAS_TEXT, (&mut has_text as *mut bool).cast()) })?;
-        check("reading a cell", unsafe { ghostty_cell_get(value, CELL_DATA_WIDE, (&mut wide as *mut c_int).cast()) })?;
+        let (has_text, wide): (bool, c_int) = (self.cell_data(cell, CELL_DATA_HAS_TEXT)?, self.cell_data(cell, CELL_DATA_WIDE)?);
         Ok((!has_text && wide != CELL_WIDE_SPACER_TAIL, wide))
+    }
+
+    fn cell_data<T: Default>(&self, cell: &GridRef, data: c_int) -> Result<T, Error> {
+        let (mut value, mut out) = (0u64, T::default());
+        // SAFETY: as in `row_flag`.
+        check("reading a cell", unsafe { ghostty_grid_ref_cell(cell, &mut value) })?;
+        check("reading a cell", unsafe { ghostty_cell_get(value, data, (&mut out as *mut T).cast()) })?;
+        Ok(out)
     }
 
     /// The last cell of a row, or the one before it when the next character was too wide for the
     /// last: a selection that ends there would go on to that character, in the next row.
     fn last_cell(&self, row: usize) -> Result<GridRef, Error> {
-        let last = self.get::<u16>(TERMINAL_DATA_COLS)? - 1;
+        let last = self.cols() - 1;
         let cell = self.cell(last, row)?;
         if self.look(&cell)?.1 == CELL_WIDE_SPACER_HEAD { self.cell(last.saturating_sub(1), row) } else { Ok(cell) }
     }
@@ -145,11 +163,11 @@ impl Handle {
 
     /// The rows from `start` up to `end`.
     fn format_rows(&self, start: usize, end: usize, format: c_int, trim: bool, extras: u32) -> Result<Vec<u8>, Error> {
-        let selection = Selection {
-            start: self.cell(0, start)?,
-            end: self.last_cell(end - 1)?,
-            rectangle: false,
-        };
+        self.format_cells(self.cell(0, start)?, self.last_cell(end - 1)?, format, trim, extras)
+    }
+
+    fn format_cells(&self, start: GridRef, end: GridRef, format: c_int, trim: bool, extras: u32) -> Result<Vec<u8>, Error> {
+        let selection = Selection { start, end, rectangle: false };
         let mut formatter = null_mut();
         check("creating a formatter", unsafe { ghostty_formatter_terminal_new(null(), &mut formatter, self.0) })?;
         let set = |option: c_int, value: *const c_void| unsafe { ghostty_formatter_set(formatter, option, value) };
@@ -172,6 +190,47 @@ impl Handle {
         });
         unsafe { ghostty_formatter_free(formatter) };
         result
+    }
+
+    /// The first bytes of a character whose rest has not come yet; CAN makes the library forget it.
+    fn unfinished(&self) -> Result<Vec<u8>, Error> {
+        take("reading an unfinished character", |data, len| unsafe {
+            ghostty_terminal_continuation_alloc(self.0, null(), data, len)
+        })
+    }
+
+    fn cols(&self) -> u16 {
+        self.get(TERMINAL_DATA_COLS).unwrap_or(1)
+    }
+
+    /// How many rows are above the active screen.
+    fn history(&self) -> Result<usize, Error> {
+        Ok(self.get::<usize>(TERMINAL_DATA_TOTAL_ROWS)? - usize::from(self.get::<u16>(TERMINAL_DATA_ROWS)?))
+    }
+
+    /// Output that sets the look of new text.
+    fn pen(&self) -> Result<Vec<u8>, Error> {
+        let format = |extras| self.format_cells(self.cell(0, 0)?, self.cell(0, 0)?, FORMATTER_FORMAT_VT, false, extras);
+        // The formatter gives it only after a cell.
+        Ok(format(FORMATTER_EXTRA_STYLE)?.split_off(format(0)?.len()))
+    }
+
+    /// The last character in a row of the active screen.
+    fn last(&self, row: u16) -> Result<Last, Error> {
+        const PEN: u32 = FORMATTER_EXTRA_STYLE | FORMATTER_EXTRA_HYPERLINK | FORMATTER_EXTRA_CHARSETS;
+        let (row, mut column) = (self.history()? + usize::from(row), self.cols() - 1);
+        let end = self.cell(column, row)?;
+        let (empty, part) = self.look(&end)?;
+        column -= u16::from(part == CELL_WIDE_SPACER_TAIL);
+        let protected = self.cell_data(&end, CELL_DATA_PROTECTED)?;
+        let mut output = self.format_cells(self.cell(column, row)?, end, FORMATTER_FORMAT_VT, false, PEN)?;
+        if empty {
+            // The formatter steps over an empty cell, or leaves it out when it has no background.
+            let step = b"\x1b[1X\x1b[1C";
+            let place = output.windows(step.len()).position(|bytes| bytes == step);
+            output.splice(place.map_or(0..0, |at| at..at + step.len()), *b" ");
+        }
+        Ok(Last { column, protected, output })
     }
 
     /// The active screen as output for an empty one: untrimmed, so the output fills the rows the
@@ -213,6 +272,16 @@ impl Drop for Handle {
 /// fewer were seen at 10 000): ask for more, `format` gives no more than wanted.
 const HISTORY_MARGIN: usize = 1_000;
 
+/// What `pass` needs to know from before a sequence.
+struct Before {
+    /// The alternate screen was shown.
+    alternate: bool,
+    region: (u16, u16),
+    protected: bool,
+    /// A character came right before the sequence.
+    printed: bool,
+}
+
 /// What the output of a program calls for, besides being shown.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -226,6 +295,8 @@ pub struct Screen {
     terminal: Handle,
     history_lines: usize,
     parser: Parser,
+    /// The last byte of text since the last sequence, 0 for none.
+    last: u8,
     window: Window,
     facts: Facts,
 }
@@ -241,7 +312,7 @@ impl Screen {
         terminal.set("tracking unfinished characters", TERMINAL_OPT_CONTINUATION_MAX_BYTES, &64usize)?;
         let grapheme = ModeConfig { mode: MODE_GRAPHEME_CLUSTER, value: true };
         terminal.set("setting the grapheme mode", TERMINAL_OPT_MODE_DEFAULT, &grapheme)?;
-        Ok(Self { terminal, history_lines, parser: Parser::default(), window: Window::new(rows), facts: Facts::default() })
+        Ok(Self { terminal, history_lines, parser: Parser::default(), last: 0, window: Window::new(rows), facts: Facts::default() })
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
@@ -261,15 +332,19 @@ impl Screen {
     pub fn write(&mut self, output: &[u8]) -> Vec<(usize, Event)> {
         let (mut events, mut text, mut at) = (Vec::new(), Vec::with_capacity(output.len()), 0);
         while at < output.len() {
-            let plain = self.parser.plain(&output[at..]);
+            let (plain, start) = (self.parser.plain(&output[at..]), text.len());
             text.extend_from_slice(&output[at..at + plain]);
-            at += plain;
-            let Some(byte) = output.get(at) else { break };
-            at += 1;
-            let Some(sequence) = self.parser.next(*byte, &mut text) else { continue };
-
-            let (modes, alternate) = (self.window.input_modes(), self.window.alternate().is_some());
-            let region = self.window.region();
+            at += plain + 1;
+            let sequence = output.get(at - 1).and_then(|byte| self.parser.next(*byte, &mut text));
+            self.last = text[start..].last().copied().unwrap_or(self.last);
+            let Some(sequence) = sequence else { continue };
+            let before = Before {
+                alternate: self.window.alternate().is_some(),
+                region: self.window.region(),
+                protected: self.window.protected(),
+                printed: std::mem::take(&mut self.last) >= b' ',
+            };
+            let modes = self.window.input_modes();
             let terminal = &self.terminal;
             let reply = self.window.sequence(&sequence, || {
                 terminal.write(&std::mem::take(&mut text));
@@ -283,7 +358,11 @@ impl Screen {
                 self.facts.add(osc.clone());
                 events.push((at, Event::Osc(osc)));
             }
-            self.pass(&sequence, alternate, region, &mut text);
+            self.pass(&sequence, &before, &mut text);
+            if self.window.protected() != before.protected {
+                // In xterm.js more than DECSCA changes this, SGR 0 for one.
+                text.extend(protection(self.window.protected()));
+            }
         }
         self.terminal.write(&text);
         events
@@ -291,85 +370,201 @@ impl Screen {
 
     /// Adds a sequence to the library's input if xterm.js knows it, in the form that makes the
     /// library do what xterm.js does.
-    ///
-    /// `alternate` and `region` are the screen shown before the sequence and its scrolling region.
-    fn pass(&self, sequence: &Sequence, alternate: bool, region: (u16, u16), text: &mut Vec<u8>) {
+    fn pass(&self, sequence: &Sequence, before: &Before, text: &mut Vec<u8>) {
+        let Before { alternate, region, printed, .. } = *before;
         let raw = self.parser.raw();
         match sequence {
             Sequence::Csi { id: DECSET | DECRST, params } => {
                 let changed = self.window.alternate().is_some() != alternate;
                 if changed && region != self.window.region() {
                     // Each screen of xterm.js has its own scrolling region, the library has one.
-                    self.terminal.write(&std::mem::take(text));
+                    self.flush(text);
                     text.extend(self.region(self.window.region()));
                 }
                 let on = matches!(sequence, Sequence::Csi { id: DECSET, .. });
                 for mode in params.values().iter().filter(|mode| DEC_MODES.contains(mode)) {
-                    // On the alternate screen the library would clear it once more.
                     let mode = match mode {
+                        // On the alternate screen the library would clear it once more.
                         1049 if on && alternate => &1048,
                         47 | 1047 if on && alternate => continue,
+                        // This would clear the screen it leaves, and forget a pending wrap with it.
+                        1047 if !on => &47,
                         _ => mode,
                     };
                     text.extend(format!("\x1b[?{mode}{}", char::from(raw[raw.len() - 1])).as_bytes());
+                    if !on && matches!(mode, 1048 | 1049) {
+                        self.restored(text);
+                    }
                 }
                 if changed && !alternate {
                     // The alternate screen always begins empty, in the background of the pen.
-                    text.extend(b"\x1b[2J");
+                    self.flush(text);
+                    let cursor = self.terminal.cursor().unwrap_or_default();
+                    self.terminal.write(b"\x1b[2J");
+                    text.extend(self.place(cursor, self.window.region().0));
                 }
             }
             Sequence::Csi { id: DECSTR, .. } => text.extend(b"\x1b[!p\x1b]8;;\x1b\\"),
-            Sequence::Csi { id: ED | EL, params } => {
-                // With a wrap pending, the cursor of xterm.js is beyond the last column and stays
-                // there. The library would erase that column and forget the wrap. Coming back to it
-                // takes the place where a program saves its cursor, in this rare case.
-                self.terminal.write(&std::mem::take(text));
-                let wraps = self.terminal.get(TERMINAL_DATA_CURSOR_PENDING_WRAP).unwrap_or(false);
-                let below = self.terminal.cursor().unwrap_or_default().1 + 2;
-                match (sequence, params.first()) {
-                    _ if !wraps => text.extend(raw),
-                    (Sequence::Csi { id: ED, .. }, 0) if below <= self.window.rows() => {
-                        text.extend(format!("\x1b7\x1b[{below}H\x1b[J\x1b8").as_bytes());
-                    }
-                    (_, 0) => {}
-                    _ => text.extend([b"\x1b7", raw, b"\x1b8"].concat()),
+            Sequence::Csi { id: ED | DECSED, params } if params.first() > 3 => {}
+            Sequence::Csi { id: ED | EL | DECSED | DECSEL, params } => {
+                self.flush(text);
+                let cursor = self.terminal.cursor().unwrap_or_default();
+                if cursor.0 < self.terminal.cols() {
+                    return text.extend(raw);
                 }
+                // With a wrap pending, the cursor of xterm.js is beyond the last column and stays
+                // there. The library would erase that column and forget the wrap.
+                let whole = self.place(cursor, region.0);
+                self.terminal.write(raw);
+                text.extend(if params.first() == 0 { whole } else { self.place(cursor, region.0) });
             }
             Sequence::Csi { id: SU, params } => {
                 // xterm.js drops the rows, the library would move them to the history.
-                self.terminal.write(&std::mem::take(text));
-                let (x, y) = self.terminal.cursor().unwrap_or_default();
-                let above = if self.window.origin() { region.0 } else { 0 };
-                let (top, y) = (region.0 - above, y.saturating_sub(above));
-                text.extend(format!("\x1b[{}H\x1b[{}M\x1b[{};{}H", top + 1, params.first().max(1), y + 1, x + 1).as_bytes());
+                self.flush(text);
+                let cursor = self.terminal.cursor().unwrap_or_default();
+                let top = if self.window.origin() { 0 } else { region.0 };
+                self.terminal.write(format!("\x1b[{}H\x1b[{}M", top + 1, params.first().max(1)).as_bytes());
+                text.extend(self.place(cursor, region.0));
+            }
+            // xterm.js repeats only what was printed right before.
+            Sequence::Csi { id: REP, .. } if !printed => {}
+            Sequence::Csi { id: REP, params } => text.extend(format!("\x1b[{}b", params.first().max(1)).as_bytes()),
+            Sequence::Csi { id: SGR, params } => text.extend(sgr(raw, params)),
+            Sequence::Csi { id: SCOSC, .. } => text.extend(b"\x1b7"),
+            Sequence::Csi { id: SCORC, .. } | Sequence::Esc { id: DECRC } => {
+                text.extend(b"\x1b8");
+                self.restored(text);
             }
             Sequence::Csi { id, params } if COUNTED_CSI.contains(id) && params.first() == 0 => {
                 text.extend(b"\x1b[1");
                 text.extend(raw[2..].iter().filter(|byte| !(b'0'..=b';').contains(*byte)));
             }
             Sequence::Csi { id, .. } if CSI.contains(id) || COUNTED_CSI.contains(id) => text.extend(raw),
-            Sequence::Esc { id } if ESC.contains(id) || (*id > 0xFF && b"()*+-.".contains(&((*id >> 8) as u8))) => text.extend(raw),
+            Sequence::Esc { id: RIS } => {
+                text.extend(raw);
+                if self.window.newline() {
+                    // This mode outlives the reset in xterm.js.
+                    text.extend(b"\x1b[20h");
+                }
+            }
+            // For xterm.js these choose the character set of all text, for the library only of
+            // text in 8 bits.
+            Sequence::Esc { id: LS1R } => text.push(0x0E),
+            Sequence::Esc { id: LS2R } => text.extend(b"\x1bn"),
+            Sequence::Esc { id: LS3R } => text.extend(b"\x1bo"),
+            Sequence::Esc { id: RI } => {
+                // The library would keep a pending wrap.
+                self.flush(text);
+                let (x, y) = self.terminal.cursor().unwrap_or_default();
+                text.extend(self.place((x.min(self.terminal.cols() - 1), y), region.0));
+                text.extend(raw);
+            }
+            Sequence::Esc { id } if ESC.contains(id) => text.extend(raw),
+            Sequence::Esc { id: 0x100..=0xFFFF } if b"()*+-.".contains(&raw[1]) => text.extend(raw),
             Sequence::Osc { ident: 8, data } => text.extend([b"\x1b]8;", &data[..], b"\x1b\\"].concat()),
             _ => {}
         }
     }
 
+    fn flush(&self, text: &mut Vec<u8>) {
+        self.terminal.write(&std::mem::take(text));
+    }
+
+    /// Output that puts the cursor back where `Handle::cursor` found it. `top` is the first row of
+    /// the scrolling region. When the next character wraps there, that comes back by writing the
+    /// last character of the row again, with the look it has now.
+    fn place(&self, (x, y): (u16, u16), top: u16) -> Vec<u8> {
+        let above = if self.window.origin() { top } else { 0 };
+        let to = |column| format!("\x1b[{};{}H", y.saturating_sub(above) + 1, column + 1).into_bytes();
+        if x < self.terminal.cols() {
+            return to(x);
+        }
+        let Ok(Last { column, protected, output }) = self.terminal.last(y) else { return to(x) };
+        let plain = b"\x1b[0m\x1b]8;;\x1b\\\x1b(B\x0f";
+        [&to(column)[..], plain, &protection(protected), &output, &protection(self.window.protected())].concat()
+    }
+
+    /// Completes the restoring of a saved cursor: the library brings a pending wrap and the origin
+    /// mode back with it, xterm.js does not.
+    fn restored(&self, text: &mut Vec<u8>) {
+        self.flush(text);
+        let (x, y) = self.terminal.cursor().unwrap_or_default();
+        text.extend(format!("\x1b[?6{}", if self.window.origin() { 'h' } else { 'l' }).as_bytes());
+        text.extend(self.place((x.min(self.terminal.cols() - 1), y), self.window.region().0));
+    }
+
     /// Output that gives the library a scrolling region and leaves the cursor where it is.
     fn region(&self, (top, bottom): (u16, u16)) -> Vec<u8> {
-        let (x, y) = self.terminal.cursor().unwrap_or_default();
-        let above = if self.window.origin() { top } else { 0 };
-        format!("\x1b[{};{}r\x1b[{};{}H", top + 1, bottom + 1, y.saturating_sub(above) + 1, x + 1).into_bytes()
+        let mut out = format!("\x1b[{};{}r", top + 1, bottom + 1).into_bytes();
+        out.extend(self.place(self.terminal.cursor().unwrap_or_default(), top));
+        out
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
+        if cols == 0 || rows == 0 {
+            return Err(Error("resizing", INVALID_VALUE));
+        }
+        let (terminal, height, (x, y)) = (&self.terminal, self.window.rows(), self.terminal.cursor()?);
+        let resize = |cols, rows| check("resizing", unsafe { ghostty_terminal_resize(terminal.0, cols, rows, 0, 0) });
+        let place = |y: u16| terminal.write(format!("\x1b[{};{}H", y + 1, x.min(cols - 1) + 1).as_bytes());
+        let (unfinished, pen) = (terminal.unfinished()?, terminal.pen()?);
+        terminal.write(b"\x18\x1b[?6l");
+        if rows < height && y + 1 < height {
+            // xterm.js drops the rows below the cursor first. The library does so with empty ones.
+            terminal.write(format!("\x1b[{}H\x1b[0m\x1b[J", rows.max(y + 1) + 1).as_bytes());
+        }
+        if cols != terminal.cols() && self.window.alternate().is_none() {
+            self.cut_line(y, cols)?;
+        }
+        terminal.write(&pen);
+        place(y);
+        // xterm.js changes the rows first.
+        resize(terminal.cols(), rows)?;
         self.window.resize(rows);
-        check("resizing", unsafe { ghostty_terminal_resize(self.terminal.0, cols, rows, 0, 0) })
+        resize(cols, rows)?;
+        let y = terminal.cursor()?.1;
+        if self.window.origin() {
+            terminal.write(b"\x1b[?6h");
+        }
+        place(y);
+        terminal.write(&unfinished);
+        Ok(())
+    }
+
+    /// Makes each row of the line at row `y`, where the cursor is, a line of its own that fits into
+    /// `cols`. When the width changes, xterm.js does not wrap this line again but cuts its rows
+    /// off, and a shell counts on it: it goes up as many rows as the line had and writes it anew.
+    fn cut_line(&self, y: u16, cols: u16) -> Result<(), Error> {
+        let (terminal, width) = (&self.terminal, self.terminal.cols());
+        let (mut first, mut last) = (y, y);
+        while first > 0 && terminal.wraps(first - 1)? {
+            first -= 1;
+        }
+        while last + 1 < self.window.rows() && terminal.wraps(last)? {
+            last += 1;
+        }
+        // Erasing the end of a row also ends its wrap.
+        let erase = |row: u16, column: u16| terminal.write(format!("\x1b[{};{}H\x1b[0m\x1b[K", row + 1, column + 1).as_bytes());
+        if cols < width {
+            let history = terminal.history()?;
+            for row in first..=last {
+                let (_, part) = terminal.look(&terminal.cell(cols, history + usize::from(row))?)?;
+                erase(row, cols - u16::from(part == CELL_WIDE_SPACER_TAIL));
+            }
+            return Ok(());
+        }
+        for row in first..last {
+            let Last { column, output, .. } = terminal.last(row)?;
+            erase(row, column);
+            terminal.write(&output);
+        }
+        Ok(())
     }
 
     /// The normal screen, when the program shows the alternate one.
     fn normal(&self) -> Result<Option<Handle>, Error> {
-        // Only the active screen can be formatted. In a copy, CAN ends an unfinished character and
-        // leaving the alternate screen brings back the normal one with its own cursor.
+        // Only the active screen can be formatted. In a copy, leaving the alternate screen brings
+        // back the normal one with its own cursor.
         self.window
             .alternate()
             .map(|mode| {
@@ -394,15 +589,16 @@ impl Screen {
         }
         out.extend(self.terminal.screen(self.history_lines)?);
         out.extend(self.window.restore().as_bytes());
+        let cursor = self.terminal.cursor()?;
         if self.window.origin() {
             // This mode moves the cursor, and its position counts from the scrolling region then.
-            let (x, y) = self.terminal.cursor()?;
-            out.extend(format!("\x1b[?6h\x1b[{};{}H", y.saturating_sub(self.window.region().0) + 1, x + 1).as_bytes());
+            out.extend(b"\x1b[?6h");
+        }
+        if self.window.origin() || cursor.0 == self.terminal.cols() {
+            out.extend(self.place(cursor, self.window.region().0));
         }
         // The library may wait for the rest of a character, the parser for that of a sequence.
-        out.extend(take("reading an unfinished character", |data, len| unsafe {
-            ghostty_terminal_continuation_alloc(self.terminal.0, null(), data, len)
-        })?);
+        out.extend(self.terminal.unfinished()?);
         out.extend(self.parser.unfinished());
         Ok(out)
     }
@@ -437,31 +633,61 @@ impl Screen {
     }
 }
 
-const DECSET: u32 = id(b"?h");
-const DECRST: u32 = id(b"?l");
-const DECSTR: u32 = id(b"!p");
+/// Output for DECSCA.
+fn protection(on: bool) -> [u8; 5] {
+    [0x1b, b'[', b'0' + u8::from(on), b'"', b'q']
+}
+
+/// The longest SGR, in parameters, that the library is given whole: it drops one of 25.
+const MAX_SGR: usize = 16;
+
+/// An SGR (`ESC [ … m`) for the library: a long one as several.
+fn sgr(raw: &[u8], params: &Params) -> Vec<u8> {
+    if raw.iter().filter(|byte| matches!(byte, b';' | b':')).count() < MAX_SGR {
+        return raw.to_vec();
+    }
+    let all: Vec<&[u8]> = raw[2..raw.len() - 1].split(|byte| *byte == b';').take(params.values().len()).collect();
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < all.len() {
+        // A colour stays whole.
+        let length = if matches!(params.values()[at], 38 | 48 | 58) { color_length(params, at) } else { 0 };
+        let end = (at + length + 1).min(all.len());
+        out.extend([b"\x1b[", &all[at..end].join(&b';')[..], b"m"].concat());
+        at = end;
+    }
+    out
+}
+
 const ED: u32 = id(b"J");
 const EL: u32 = id(b"K");
+const DECSED: u32 = id(b"?J");
+const DECSEL: u32 = id(b"?K");
 const SU: u32 = id(b"S");
+const REP: u32 = id(b"b");
+const SGR: u32 = id(b"m");
+const SCOSC: u32 = id(b"s");
+const SCORC: u32 = id(b"u");
+const DECRC: u32 = id(b"8");
+const RI: u32 = id(b"M");
+const RIS: u32 = id(b"c");
+const LS1R: u32 = id(b"~");
+const LS2R: u32 = id(b"}");
+const LS3R: u32 = id(b"|");
 
 /// The DEC modes of xterm.js that change its screen or how it is written to. Not among them is
 /// 2027: a program must not turn off the grapheme mode, which the window always has.
 const DEC_MODES: [u32; 9] = [1, 6, 7, 25, 45, 47, 1047, 1048, 1049];
 
 /// The CSI sequences of xterm.js, without queries and cursor shapes, that `pass` does not name.
-/// These have a count, which is 1 when it is 0 or left out.
-const COUNTED_CSI: [u32; 24] = [
-    id(b"@"), id(b" @"), id(b"A"), id(b" A"), id(b"B"), id(b"C"), id(b"D"), id(b"E"), id(b"F"), id(b"I"), id(b"L"),
-    id(b"M"), id(b"P"), id(b"T"), id(b"X"), id(b"Z"), id(b"a"), id(b"b"), id(b"e"), id(b"'}"), id(b"'~"), id(b"G"),
-    id(b"`"), id(b"d"),
+/// These have a count, which is 1 when it is 0 or left out. The library does not know SL, SR,
+/// DECIC and DECDC, which move columns.
+const COUNTED_CSI: [u32; 19] = [
+    id(b"@"), id(b"A"), id(b"B"), id(b"C"), id(b"D"), id(b"E"), id(b"F"), id(b"G"), id(b"I"), id(b"L"), id(b"M"),
+    id(b"P"), id(b"T"), id(b"X"), id(b"Z"), id(b"a"), id(b"d"), id(b"e"),
+    id(b"`"),
 ];
-const CSI: [u32; 11] = [
-    id(b"H"), id(b"?J"), id(b"?K"), id(b"f"), id(b"g"), id(b"h"), id(b"l"), id(b"m"), id(b"r"), id(b"s"),
-    id(b"u"),
-];
+const CSI: [u32; 6] = [id(b"H"), id(b"f"), id(b"g"), id(b"h"), id(b"l"), id(b"r")];
 
 /// The ESC sequences of xterm.js besides the character sets (`ESC ( 0`).
-const ESC: [u32; 15] = [
-    id(b"7"), id(b"8"), id(b"D"), id(b"E"), id(b"H"), id(b"M"), id(b"c"), id(b"n"), id(b"o"), id(b"|"), id(b"}"),
-    id(b"~"), id(b"%@"), id(b"%G"), id(b"#8"),
-];
+const ESC: [u32; 9] =
+    [id(b"7"), id(b"D"), id(b"E"), id(b"H"), id(b"n"), id(b"o"), id(b"%@"), id(b"%G"), id(b"#8")];

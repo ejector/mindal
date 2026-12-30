@@ -45,6 +45,12 @@ const RECORDINGS = {
     env: { PS1: String.raw`\[\e]133;A\a\e]7;file://host/work\a\]work $ \[\e]133;B\a\]`, PROMPT_COMMAND: String.raw`printf '\033]133;D;%s\007' $?` },
     keys: ['seq 1 40\r', `echo ${'x'.repeat(180)}`, '\x01', '\x05\r', 'false\r', 'clear\r', 'cat unicode.txt\r', 'echo half a li'],
   },
+  // The window changes while a command longer than a row is being typed.
+  typing: {
+    run: ['/bin/bash', ['--noprofile', '--norc', '-i']],
+    env: { PS1: 'work $ ' },
+    keys: ['seq 1 5\r', `echo ${'word '.repeat(28)}`, [160, 30], 'more', [70, 24], ' and more\r', 'echo next\r'],
+  },
   git: { run: ['git', ['--no-pager', 'log', '--graph', '--color=always', '--stat']] },
   less: { run: ['less', ['-R', 'sample.ts']], before: 'before less\r\n', keys: [' ', ' ', '/add2\r', 'n', 'q'] },
   vim: {

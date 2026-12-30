@@ -44,6 +44,7 @@ pub struct Selection {
 }
 
 pub const SUCCESS: c_int = 0;
+pub const INVALID_VALUE: c_int = -2;
 
 pub const TERMINAL_OPT_SCROLLBACK_MAX_BYTES: c_int = 28;
 pub const TERMINAL_OPT_SCROLLBACK_MAX_LINES: c_int = 29;
@@ -63,6 +64,7 @@ pub const ROW_DATA_WRAP: c_int = 1;
 pub const ROW_DATA_WRAP_CONTINUATION: c_int = 2;
 pub const CELL_DATA_WIDE: c_int = 3;
 pub const CELL_DATA_HAS_TEXT: c_int = 4;
+pub const CELL_DATA_PROTECTED: c_int = 8;
 /// The second half of a wide character.
 pub const CELL_WIDE_SPACER_TAIL: c_int = 2;
 /// The empty last cell of a row when the next character was too wide for it.

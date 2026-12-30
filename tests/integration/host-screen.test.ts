@@ -85,20 +85,11 @@ describe('the screen given back', () => {
 
   /**
    * The two may differ in the marks of wrapped rows, where a program wrote over the place at which
-   * a line wraps. After a resize they may also differ in rows: xterm.js drops those below the
-   * cursor when the window gets lower, libghostty-vt keeps them.
+   * a line wraps. After a resize to fewer columns the host may have more rows without text: a
+   * background that goes to the edge of the window wraps there, and does not in xterm.js.
    */
   function expectSame(expected: XtermScreen, actual: XtermScreen, resized: boolean, when: string): void {
-    const found = differences(expected, actual).filter((difference) => !isWrapMark(difference));
-    if (!resized || found.length === 0) return expect(found, when).toEqual([]);
-    const kept = actual.text().split('\n');
-    let at = 0;
-    const lost = expected.text().split('\n').filter((line) => {
-      const found = kept.indexOf(line, at);
-      if (found >= 0) at = found + 1;
-      return found < 0;
-    });
-    expect(lost, `${when}: lines that are gone (${found[0]})`).toEqual([]);
+    expect(differences(expected, actual, resized).filter((difference) => !isWrapMark(difference)), when).toEqual([]);
   }
 
   it.each(readdirSync(folder))('%s is what xterm.js shows, at once and after the rest', async (file) => {
@@ -115,6 +106,7 @@ describe('the screen given back', () => {
         host.resize(...step);
         for (const { terminal } of [window, ...copies.map(({ copy }) => copy)]) terminal.resize(...step);
         resized = true;
+        expectSame(window, await restored(host, window), resized, `resized to ${step.join('x')}`);
         continue;
       }
       for (let start = 0; start < step.length;) {
@@ -127,18 +119,57 @@ describe('the screen given back', () => {
         const when = `cut after ${written} bytes`;
         const copy = await restored(host, window);
         expectSame(window, copy, resized, when);
-        if (!resized) {
-          // A line that wraps in one of them only is one line there and two in the other.
-          const sameLines = !differences(window, copy).some(isWrapMark);
-          const lines = (text: string): string => (sameLines ? text : text.replace(/\s+/g, ''));
-          expect(lines(await host.text()), `text ${when}`).toBe(lines(window.text()));
-        }
+        // A line that wraps in one of them only is one line there and two in the other.
+        const sameLines = !resized && !differences(window, copy).some(isWrapMark);
+        const lines = (text: string): string => (sameLines ? text : text.replace(/\s+/g, ''));
+        expect(lines(await host.text()), `text ${when}`).toBe(lines(window.text()));
         copies.push({ copy, when, resized });
       }
     }
     expect(await host.replies()).toBe(window.replies());
-    // A copy made after the resize began with the rows that xterm.js drops.
     for (const { copy, when, resized } of copies) expectSame(window, copy, resized, `the end after a ${when}`);
+  });
+
+  const FULL = 'x'.repeat(40);
+  const SAVED = `top\r\nmid\x1b[1;2H\x1b7\x1b[4;1H${FULL}`;
+  it.each([
+    // A C1 control cancels a string and works, only U+009C completes it.
+    ...['\u0084', '\u0085', '\u0088', '\u009b1m', '\u009c'].map((c1) => `one\x1b]0;title${c1}two\x07three`),
+    `one\x1bP$q\u0085m\x1b\\two`,
+    // Erasing with a wrap pending: the wrap stays, and so does the cursor that the program saved.
+    ...['J', '2J', 'K', '1K', '2K', '?J', '?2K'].flatMap((erase) => [`${SAVED}\x1b[${erase}`, `${SAVED}\x1b[${erase}\x1b8`]),
+    `\x1b[44;31;4m${'x'.repeat(38)}語\x1b[0;32m\x1b[J`, `\x1b(0${FULL}\x1b(B\x1b[J`, `\x1b[3;5r\x1b[?6h\x1b[2;1H${FULL}\x1b[2K`,
+    // The cursor comes back with a pending wrap after a scroll, another screen and origin mode.
+    `one\r\n${FULL}\x1b[S`, `\x1b[2;5r\x1b[8;1H${FULL}\x1b[?47h`, `\x1b[2;5r\x1b[8;1H${FULL}\x1b[?47h\x1b[?47l`,
+    `${FULL}\x1b[?1047h\x1b[?1047l`, `\x1b[?6h${FULL}`, `one\r\n${FULL}\x1bM`,
+    // A cursor is restored without a pending wrap and without the origin mode.
+    ...[['\x1b7', '\x1b8'], ['\x1b[s', '\x1b[u'], ['\x1b[1;5s', '\x1b[u'], ['\x1b[?1048h', '\x1b[?1048l'], ['\x1b[?1049h', '\x1b[?1049l']].flatMap(
+      ([save, restore]) => [
+        `${FULL}${save}\x1b[H${restore}`,
+        `${save}\x1b[3;5r\x1b[?6h${restore}\x1b[1;1H`,
+        `\x1b[3;5r\x1b[?6h${save}\x1b[?6l${restore}\x1b[2;2H`,
+      ],
+    ),
+    // Protected characters.
+    '\x1b[1"qabc\x1b[0"qdef\x1b[1G\x1b[?2K', '\x1b[1"qabc\x1b[mdef\x1b[?2J', '\x1b[1"qabc\x1b[0"qdef\x1b[2K',
+    `\x1b[1"q${FULL}\x1b[0"q\x1b[J\x1b[?2J`,
+    // What libghostty-vt does otherwise.
+    `${'line\r\n'.repeat(12)}\x1b[22J`, 'ab\r\x1b[3b', 'ab\x1b[3b', 'ab\x1b[0b\x1b[3b', 'ab\x1b[m\x1b[3b',
+    `\x1b[${'1;'.repeat(26)}31mred`, `\x1b[${'0;'.repeat(20)}38;5;1;48;2;1;2;3;4mcolors`, `\x1b[${'0;'.repeat(40)}31mnot red`,
+    '\x1b)0\x1b~q', '\x1b*0\x1b}q', '\x1b+0\x1b|q', '\x1b[20h\x1bcab\ncd',
+  ])('is what xterm.js shows after %j', async (output) => {
+    const host = hostScreen(40, 10);
+    const window = new XtermScreen(40, 10);
+    host.write(output);
+    await window.write(output);
+    const copy = await restored(host, window);
+    expectSame(window, copy, false, 'at once');
+    const next = 'Z\x1b[6n';
+    host.write(next);
+    await Promise.all([window.write(next), copy.write(next)]);
+    expect(await host.replies()).toBe(window.replies());
+    expectSame(window, copy, false, 'what comes next');
+    expectSame(window, await restored(host, window), false, 'given after it');
   });
 
   it('has the last 10,000 lines of the history', async () => {

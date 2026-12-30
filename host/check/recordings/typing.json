@@ -1,0 +1,17 @@
+{
+ "cols": 100,
+ "rows": 30,
+ "events": [
+  "\u001b[?1034hwork $ seq 1 5\r\n1\r\n2\r\n3\r\n4\r\n5\r\nwork $ echo word word word word word word word word word word word word word word word word word wor \rd word word word word word word word word word word ",
+  [
+   160,
+   30
+  ],
+  "\r\u001b[K\u001b[Awork $ echo word word word word word word word word word word word word word word word word word word word word word word word word word word word word more",
+  [
+   70,
+   24
+  ],
+  "\r\u001b[Kwork $ echo word word word word word word word word word word word word\rd word word word word word word word word word word word word word word\rd word word more and more\r\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word more and more\r\nwork $ echo next\r\nnext\r\nwork $ "
+ ]
+}

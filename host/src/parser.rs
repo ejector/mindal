@@ -4,6 +4,9 @@
 /// Longest OSC or DCS; a longer one is ignored, as if it was not known.
 pub const MAX_STRING: usize = 1 << 20;
 
+/// Longest other sequence; a longer one is ignored too.
+pub const MAX_SEQUENCE: usize = 4 << 10;
+
 /// The biggest parameter and the most of them, as in xterm.js.
 const MAX_PARAM: u32 = 0x7FFF_FFFF;
 const MAX_PARAMS: usize = 32;
@@ -30,6 +33,10 @@ pub const fn id(bytes: &[u8]) -> u32 {
     }
     id
 }
+
+pub const DECSET: u32 = id(b"?h");
+pub const DECRST: u32 = id(b"?l");
+pub const DECSTR: u32 = id(b"!p");
 
 /// The parameters of a CSI: at least one, 0 when left out.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,9 +146,12 @@ impl Parser {
             return if self.held { None } else { self.step(byte, text) };
         }
         match byte {
-            // A C1 control is what ESC and a letter are. ESC completes a string, the letter
-            // another sequence; both at once only when ST ends a string, and `ESC \` does nothing.
+            // A C1 control is what ESC and a letter are, but only ST completes a string: the others
+            // cancel it. So one of the two steps at most gives a sequence that does something.
             0x84 | 0x85 | 0x88 | 0x90 | 0x98 | 0x9B..=0x9F => {
+                if byte != 0x9C {
+                    self.step(CAN, text);
+                }
                 let ended = self.step(ESC, text);
                 let own = self.step(byte - 0x40, text);
                 ended.or(own)
@@ -200,7 +210,11 @@ impl Parser {
                 self.too_long = false;
             }
             _ => {
-                self.raw.push(byte);
+                if self.raw.len() < MAX_SEQUENCE {
+                    self.raw.push(byte);
+                } else if matches!(self.state, CsiEntry | CsiParam | CsiIntermediate) {
+                    self.state = CsiIgnore;
+                }
                 return self.step_sequence(byte);
             }
         }
@@ -284,6 +298,7 @@ impl Parser {
             // no known one or in an APC. A character that is not ASCII ends only the latter.
             DcsEntry | DcsParam | DcsIntermediate | DcsIgnore | DcsPayload => b"\x1bPz".to_vec(),
             Ignored => b"\x1b_".to_vec(),
+            CsiIgnore => b"\x1b[0?".to_vec(),
             _ => self.raw.clone(),
         };
         if self.held {
