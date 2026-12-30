@@ -1,12 +1,13 @@
 use crate::win::{check, own, raw, wide};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    LocalFree, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW};
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
@@ -14,10 +15,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects, INFINITE,
+};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 const BUFFER: u32 = 64 << 10;
@@ -43,10 +46,10 @@ impl Listener {
 
     pub fn accept(&self) -> io::Result<Stream> {
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-        let connected = run(&next, None, |overlapped| unsafe { ConnectNamedPipe(raw(&next), overlapped) });
+        let connected = run(&next, None, None, |overlapped| unsafe { ConnectNamedPipe(raw(&next), overlapped) });
         match connected {
-            Err(error) if error.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) => {
-                // A client that came and left already; the pipe must be made free again.
+            // With ERROR_NO_DATA the client left already: what it wrote is still to be read.
+            Err(error) if ![ERROR_PIPE_CONNECTED, ERROR_NO_DATA].map(|code| Some(code as i32)).contains(&error.raw_os_error()) => {
                 unsafe { DisconnectNamedPipe(raw(&next)) };
                 return Err(error);
             }
@@ -54,7 +57,7 @@ impl Listener {
         }
         // Without another end this one waits for the client that comes after this.
         match create(&self.name, 0) {
-            Ok(another) => Ok(Stream { pipe: std::mem::replace(&mut next, another), timeout: Mutex::new(None) }),
+            Ok(another) => Stream::new(std::mem::replace(&mut next, another)),
             Err(error) => {
                 unsafe { DisconnectNamedPipe(raw(&next)) };
                 Err(error)
@@ -115,62 +118,102 @@ fn user() -> io::Result<String> {
     }
 }
 
-/// Runs an operation of a pipe to its end and returns how many bytes it moved. What it works on
-/// must live until then, so it is cancelled and waited for when the time is over.
-fn run(pipe: &OwnedHandle, timeout: Option<Duration>, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<usize> {
-    // SAFETY: the event has no name; the structure outlives the operation, as is said above.
+/// An event that stays signalled once it is.
+fn event() -> io::Result<OwnedHandle> {
+    // SAFETY: the event has no name; the handle is owned when there is one.
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    check(i32::from(!event.is_null()))?;
+    Ok(own(event))
+}
+
+/// Runs an operation of a pipe to its end and returns how many bytes it moved; None when `stop`
+/// came first. What it works on must live until then, so it is cancelled and waited for when it is
+/// stopped or late.
+fn run(pipe: &OwnedHandle, stop: Option<&OwnedHandle>, deadline: Option<Instant>, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<Option<usize>> {
+    let done = event()?;
+    // SAFETY: the structure outlives the operation, as is said above.
     unsafe {
-        let event = CreateEventW(null(), 1, 0, null());
-        check(i32::from(!event.is_null()))?;
-        let event = own(event);
         let mut overlapped: OVERLAPPED = std::mem::zeroed();
-        overlapped.hEvent = raw(&event);
+        overlapped.hEvent = raw(&done);
         if start(&mut overlapped) == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
                 return Err(error);
             }
         }
-        let timeout = timeout.map_or(INFINITE, |timeout| timeout.as_millis() as u32);
-        let late = WaitForSingleObject(raw(&event), timeout) == WAIT_TIMEOUT;
-        if late {
+        let timeout = deadline.map_or(INFINITE, |deadline| deadline.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+        let events = [raw(&done), stop.map_or(null_mut(), raw)];
+        // The first of those that are signalled counts.
+        let which = WaitForMultipleObjects(1 + u32::from(stop.is_some()), events.as_ptr(), 0, timeout);
+        if which != WAIT_OBJECT_0 {
             CancelIoEx(raw(pipe), &overlapped);
         }
         let mut length = 0;
-        let result = check(GetOverlappedResult(raw(pipe), &overlapped, &mut length, 1));
-        if late && result.is_err() { Err(io::ErrorKind::TimedOut.into()) } else { result.map(|()| length as usize) }
+        // It may have been done before it could be cancelled.
+        match check(GetOverlappedResult(raw(pipe), &overlapped, &mut length, 1)) {
+            Ok(()) => Ok(Some(length as usize)),
+            Err(error) if which == WAIT_OBJECT_0 => Err(error),
+            Err(_) if which == WAIT_TIMEOUT => Err(io::ErrorKind::TimedOut.into()),
+            Err(_) => Ok(None),
+        }
     }
 }
 
-/// One connection; several threads may read, write and close it at once.
+/// One connection. One thread reads it, others may write, finish and close it meanwhile.
 pub struct Stream {
     pipe: OwnedHandle,
-    timeout: Mutex<Option<Duration>>,
+    finished: OwnedHandle,
 }
 
 impl Stream {
-    /// How long a read may wait.
-    pub fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        *self.timeout.lock().unwrap_or_else(PoisonError::into_inner) = timeout;
-        Ok(())
+    fn new(pipe: OwnedHandle) -> io::Result<Self> {
+        Ok(Self { pipe, finished: event()? })
     }
 
-    /// Ends what other threads read and write.
+    /// Waits for the next bytes and reads them; 0 at the end. None when the stream was told to
+    /// finish.
+    pub(super) fn read(&self, buffer: &mut [u8], deadline: Option<Instant>) -> io::Result<Option<usize>> {
+        if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let (at, length) = (buffer.as_mut_ptr(), buffer.len().min(BUFFER as usize) as u32);
+        // SAFETY: `run` returns only when the operation is over.
+        end_as_0(run(&self.pipe, Some(&self.finished), deadline, |overlapped| unsafe { ReadFile(raw(&self.pipe), at, length, null_mut(), overlapped) }))
+    }
+
+    /// How many bytes can be read without waiting.
+    pub(super) fn available(&self) -> io::Result<usize> {
+        let mut length = 0;
+        // SAFETY: the call writes one number and no data.
+        let peeked = check(unsafe { PeekNamedPipe(raw(&self.pipe), null_mut(), 0, null_mut(), &mut length, null_mut()) });
+        end_as_0(peeked.map(|()| Some(length as usize))).map(Option::unwrap_or_default)
+    }
+
+    pub(super) fn read_available(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        let (at, length) = (buffer.as_mut_ptr(), buffer.len().min(BUFFER as usize) as u32);
+        // SAFETY: as in `read`.
+        let read = run(&self.pipe, None, None, |overlapped| unsafe { ReadFile(raw(&self.pipe), at, length, null_mut(), overlapped) });
+        end_as_0(read).map(Option::unwrap_or_default)
+    }
+
+    /// Nothing is written any more, and only what the client has sent until now is read.
+    pub fn finish(&self) {
+        // SAFETY: the handle is open.
+        unsafe { SetEvent(raw(&self.finished)) };
+    }
+
+    /// Ends the connection, also for a thread that writes. What was not read is lost with it.
     pub fn close(&self) {
         // SAFETY: the handle is open.
         unsafe { DisconnectNamedPipe(raw(&self.pipe)) };
     }
 }
 
-impl Read for &Stream {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let timeout = *self.timeout.lock().unwrap_or_else(PoisonError::into_inner);
-        let (at, length) = (buffer.as_mut_ptr(), buffer.len().min(BUFFER as usize) as u32);
-        // SAFETY: `run` returns only when the operation is over.
-        match run(&self.pipe, timeout, |overlapped| unsafe { ReadFile(raw(&self.pipe), at, length, null_mut(), overlapped) }) {
-            Err(error) if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
-            result => result,
-        }
+/// The client is gone and everything was read: that is the end, not an error.
+fn end_as_0(result: io::Result<Option<usize>>) -> io::Result<Option<usize>> {
+    match result {
+        Err(error) if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(Some(0)),
+        result => result,
     }
 }
 
@@ -178,7 +221,8 @@ impl Write for &Stream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let (at, length) = (bytes.as_ptr(), bytes.len().min(BUFFER as usize) as u32);
         // SAFETY: as in `read`.
-        run(&self.pipe, None, |overlapped| unsafe { WriteFile(raw(&self.pipe), at, length, null_mut(), overlapped) })
+        let written = run(&self.pipe, Some(&self.finished), None, |overlapped| unsafe { WriteFile(raw(&self.pipe), at, length, null_mut(), overlapped) })?;
+        written.ok_or_else(|| io::ErrorKind::BrokenPipe.into())
     }
 
     fn flush(&mut self) -> io::Result<()> {

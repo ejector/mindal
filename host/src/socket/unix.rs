@@ -1,10 +1,11 @@
 use crate::files::private_folder;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The longest path used in the data folder: macOS allows 104 bytes, Linux 108.
 const MAX_PATH: usize = 100;
@@ -37,7 +38,7 @@ impl Listener {
     }
 
     pub fn accept(&self) -> io::Result<Stream> {
-        self.socket.accept().map(|(stream, _)| Stream(stream))
+        self.socket.accept().and_then(|(socket, _)| Stream::new(socket))
     }
 
     pub fn remove(&self) {
@@ -45,30 +46,70 @@ impl Listener {
     }
 }
 
-/// One connection; several threads may read, write and close it at once.
-pub struct Stream(UnixStream);
-
-impl Stream {
-    /// How long a read may wait.
-    pub fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.0.set_read_timeout(timeout)
-    }
-
-    /// Ends what other threads read and write.
-    pub fn close(&self) {
-        let _ = self.0.shutdown(Shutdown::Both);
-    }
+/// One connection. One thread reads it, others may write, finish and close it meanwhile.
+pub struct Stream {
+    socket: UnixStream,
+    /// Closing the first makes the second one ready: it wakes the thread that reads.
+    finish: UnixStream,
+    finished: UnixStream,
 }
 
-impl Read for &Stream {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        (&self.0).read(buffer)
+impl Stream {
+    fn new(socket: UnixStream) -> io::Result<Self> {
+        let (finish, finished) = UnixStream::pair()?;
+        Ok(Self { socket, finish, finished })
+    }
+
+    /// Waits for the next bytes and reads them; 0 at the end. None when the stream was told to
+    /// finish.
+    pub(super) fn read(&self, buffer: &mut [u8], deadline: Option<Instant>) -> io::Result<Option<usize>> {
+        loop {
+            let watch = |socket: &UnixStream| libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut sockets = [watch(&self.socket), watch(&self.finished)];
+            let timeout = match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
+                None => -1,
+                Some(Duration::ZERO) => return Err(io::ErrorKind::TimedOut.into()),
+                Some(left) => left.as_millis() as libc::c_int + 1,
+            };
+            // SAFETY: the array lives during the call. A signal that interrupts it shows as
+            // nothing ready.
+            unsafe { libc::poll(sockets.as_mut_ptr(), sockets.len() as _, timeout) };
+            if sockets[1].revents != 0 {
+                return Ok(None);
+            }
+            if sockets[0].revents != 0 {
+                return self.read_available(buffer).map(Some);
+            }
+        }
+    }
+
+    /// How many bytes can be read without waiting.
+    pub(super) fn available(&self) -> io::Result<usize> {
+        let mut length: libc::c_int = 0;
+        // SAFETY: the call writes one number.
+        let result = unsafe { libc::ioctl(self.socket.as_raw_fd(), libc::FIONREAD as _, &mut length) };
+        if result < 0 { Err(io::Error::last_os_error()) } else { Ok(length as usize) }
+    }
+
+    pub(super) fn read_available(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        (&self.socket).read(buffer)
+    }
+
+    /// Nothing is written any more, and only what the client has sent until now is read.
+    pub fn finish(&self) {
+        let _ = self.finish.shutdown(Shutdown::Both);
+        let _ = self.socket.shutdown(Shutdown::Write);
+    }
+
+    /// Ends the connection, also for a thread that writes.
+    pub fn close(&self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
 
 impl Write for &Stream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        (&self.0).write(bytes)
+        (&self.socket).write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {

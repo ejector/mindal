@@ -23,7 +23,7 @@ enum Kind {
     Answer,
 }
 
-/// The frames that a client did not get yet, in order.
+/// The frames that a client did not get yet, in order. An answer is in two pieces.
 #[derive(Default)]
 pub struct Outgoing {
     frames: VecDeque<(Kind, Vec<u8>)>,
@@ -34,11 +34,13 @@ pub struct Outgoing {
     pub watching: bool,
     /// Output was dropped, and the client did not ask for the screen yet.
     lagging: bool,
+    /// Nothing is sent any more.
+    stopped: bool,
 }
 
 impl Outgoing {
     pub fn output(&mut self, output: &[u8]) {
-        if output.is_empty() || !self.watching || self.lagging {
+        if output.is_empty() || !self.watching || self.lagging || self.stopped {
             return;
         }
         if self.output + output.len() > MAX_OUTPUT {
@@ -58,18 +60,35 @@ impl Outgoing {
     }
 
     pub fn event(&mut self, kind: u8, content: &impl Serialize) {
+        if self.stopped {
+            return;
+        }
         let frame = frame(kind, &serde_json::to_vec(content).unwrap_or_default());
         self.events += frame.len() + FRAME_COST;
         self.frames.push_back((Kind::Event, frame));
     }
 
-    pub fn answer(&mut self, kind: u8, content: &[&[u8]]) {
+    /// `about` comes before the content, which may be large: it is not copied.
+    pub fn answer(&mut self, kind: u8, about: &[u8], content: Vec<u8>) {
+        if self.stopped {
+            return;
+        }
         if kind == from_host::SCREEN {
             self.lagging = false;
         }
-        self.frames.push_back((Kind::Answer, frame(kind, &content.concat())));
+        let mut head = frame(kind, about);
+        let length = (about.len() + content.len()) as u32;
+        head[1..HEADER].copy_from_slice(&length.to_le_bytes());
+        self.frames.push_back((Kind::Answer, head));
+        self.frames.push_back((Kind::Answer, content));
     }
 
+    /// Drops everything that waits, and what comes from now on.
+    pub fn stop(&mut self) {
+        *self = Self { stopped: true, ..Self::default() };
+    }
+
+    /// The next piece to send.
     pub fn next(&mut self) -> Option<Vec<u8>> {
         let (kind, frame) = self.frames.pop_front()?;
         match kind {
@@ -94,27 +113,35 @@ mod tests {
     use super::*;
 
     fn kinds(outgoing: &mut Outgoing) -> Vec<(u8, usize)> {
-        std::iter::from_fn(|| outgoing.next()).map(|frame| (frame[0], frame.len() - HEADER)).collect()
+        let all: Vec<u8> = std::iter::from_fn(|| outgoing.next()).flatten().collect();
+        let (mut rest, mut kinds) = (&all[..], Vec::new());
+        while let [kind, a, b, c, d, after @ ..] = rest {
+            let length = u32::from_le_bytes([*a, *b, *c, *d]) as usize;
+            kinds.push((*kind, length));
+            rest = &after[length..];
+        }
+        assert_eq!(rest, b"");
+        kinds
     }
 
     #[test]
     fn only_output_over_the_limit_is_dropped() {
         let mut outgoing = Outgoing { watching: true, ..Outgoing::default() };
-        outgoing.answer(from_host::HISTORY, &[&vec![0; 3 * MAX_OUTPUT]]);
+        outgoing.answer(from_host::HISTORY, b"id", vec![0; 3 * MAX_OUTPUT]);
         for _ in 0..MAX_OUTPUT / MAX_PIECE {
             outgoing.output(&[b'x'; MAX_PIECE]);
         }
         outgoing.event(from_host::DIRTY, &serde_json::json!({}));
         outgoing.output(b"over");
         outgoing.output(b"dropped");
-        let expected = [(from_host::HISTORY, 3 * MAX_OUTPUT), (from_host::DIRTY, 2), (from_host::RESYNC, 2)];
+        let expected = [(from_host::HISTORY, 2 + 3 * MAX_OUTPUT), (from_host::DIRTY, 2), (from_host::RESYNC, 2)];
         assert_eq!(kinds(&mut outgoing), expected);
 
         // It goes on after the next screen.
         outgoing.output(b"dropped");
-        outgoing.answer(from_host::SCREEN, &[b"screen"]);
+        outgoing.answer(from_host::SCREEN, b"id", b"screen".to_vec());
         outgoing.output(b"on");
-        assert_eq!(kinds(&mut outgoing), [(from_host::SCREEN, 6), (from_host::OUTPUT, 2)]);
+        assert_eq!(kinds(&mut outgoing), [(from_host::SCREEN, 8), (from_host::OUTPUT, 2)]);
         assert_eq!((outgoing.output, outgoing.events), (0, 0));
     }
 
@@ -141,11 +168,19 @@ mod tests {
     #[test]
     fn a_client_that_stopped_reading_is_stuck() {
         let mut outgoing = Outgoing::default();
-        outgoing.answer(from_host::HISTORY, &[&vec![0; 2 * MAX_EVENTS]]);
+        outgoing.answer(from_host::HISTORY, b"id", vec![0; 2 * MAX_EVENTS]);
         assert!(!outgoing.is_stuck());
         for _ in 0..=MAX_EVENTS / FRAME_COST {
             outgoing.event(from_host::DIRTY, &serde_json::json!({}));
         }
         assert!(outgoing.is_stuck());
+
+        // It is let go: nothing waits for it any more, and nothing new comes.
+        outgoing.stop();
+        outgoing.watching = true;
+        outgoing.output(b"output");
+        outgoing.event(from_host::DIRTY, &serde_json::json!({}));
+        outgoing.answer(from_host::SCREEN, b"id", b"screen".to_vec());
+        assert!(outgoing.is_empty() && !outgoing.is_stuck());
     }
 }

@@ -416,9 +416,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   real folders or programs that show user names, machine names or conversations: the repository is
   public.
 - `mindal-host` outlives what starts it: a test that starts one notes its PID and its program's and
-  ends both, also when it fails (`tests/integration/host-process.test.ts`). `HostClient.printed()`
-  waits for output, `ask()` for an answer; never wait a fixed time. `MINDAL_TEST_HOST_SAVE_MS`
-  shortens the 30 seconds between two writes of the history without a client. A change of the
+  ends both, also when it fails, and removes the socket that a killed host leaves
+  (`tests/integration/host-process.test.ts`). `HostClient.printed()` waits for output, `ask()` for
+  an answer, `await send()` until a frame is written; wait a fixed time only for something that must
+  not happen. `MINDAL_TEST_HOST_SAVE_MS` shortens the 30 seconds between two writes of the history
+  without a client, `MINDAL_TEST_HOST_HELLO_MS` the 5 for a HELLO and
+  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client. A change of the
   protocol goes into `host/PROTOCOL.md` in the same commit.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).

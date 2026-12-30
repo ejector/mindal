@@ -9,13 +9,13 @@ use crate::osc::Osc;
 use crate::protocol::{self, from_host, to_host, AnswerError, Exit, Failed, Hello, HostFile, Modes, OscFrame, Request};
 use crate::pty::{Program, Pty};
 use crate::screen::{Error, Event, Screen};
-use crate::socket::{Listener, Stream};
+use crate::socket::{Incoming, Listener, Stream};
 use serde_json::value::RawValue;
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 const HISTORY_LINES: usize = 10_000;
@@ -49,11 +49,16 @@ struct State {
     /// The terminal is being closed: the host must not end before that is done.
     hanging_up: bool,
     client: Option<Client>,
-    /// How many clients there were; the number of the present one.
+    /// How many clients came, and how many of them left. They are served one after the other.
     clients: u64,
+    left: u64,
+    /// The connection of the last one that came, which may still wait for its turn.
+    newest: Weak<Stream>,
     note: Option<Box<RawValue>>,
     /// Output came since the history was last saved, by Mindal or here.
     unsaved: bool,
+    /// The history is being written.
+    saving: bool,
     /// The host ends: nothing is written any more.
     ending: bool,
 }
@@ -73,9 +78,29 @@ struct Client {
     got_history: bool,
 }
 
+impl Client {
+    fn new(stream: Option<Arc<Stream>>) -> Self {
+        Self { stream, outgoing: Outgoing::default(), got_history: false }
+    }
+
+    /// Sends nothing more, and lets the thread that reads the connection end it. It does first
+    /// what the client has sent until now.
+    fn let_go(&mut self) {
+        self.outgoing.stop();
+        if let Some(stream) = &self.stream {
+            stream.finish();
+        }
+    }
+}
+
 impl State {
     fn is_connected(&self) -> bool {
         self.client.as_ref().is_some_and(|client| client.stream.is_some())
+    }
+
+    /// The client whose connection this is, for as long as it is served.
+    fn client_of(&mut self, stream: &Arc<Stream>) -> Option<&mut Client> {
+        self.client.as_mut().filter(|client| client.stream.as_ref().is_some_and(|of| Arc::ptr_eq(of, stream)))
     }
 
     fn send(&mut self, kind: u8, content: &impl serde::Serialize) {
@@ -102,6 +127,10 @@ pub struct Session {
     to_send: Condvar,
     /// The history may have to be saved.
     to_save: Condvar,
+    /// The history was written, or could not be.
+    saved: Condvar,
+    /// A client left.
+    client_left: Condvar,
     /// The output that was read is in the screen.
     processed: Condvar,
     /// The terminal was closed.
@@ -112,6 +141,8 @@ pub struct Session {
     token: String,
     host_file: PathBuf,
     history_file: PathBuf,
+    hello_time: Duration,
+    first_client_time: Duration,
     save_interval: Duration,
     run_id: Option<String>,
     nonce: Option<String>,
@@ -137,16 +168,20 @@ impl Session {
             hanging_up: false,
             client: None,
             clients: 0,
+            left: 0,
+            newest: Weak::new(),
             note: request.note,
             unsaved: false,
+            saving: false,
             ending: false,
         };
         state.show(&request.text);
-        let save_interval = std::env::var("MINDAL_TEST_HOST_SAVE_MS").ok().and_then(|ms| ms.parse().ok());
         let session = Arc::new(Self {
             state: Mutex::new(state),
             to_send: Condvar::new(),
             to_save: Condvar::new(),
+            saved: Condvar::new(),
+            client_left: Condvar::new(),
             processed: Condvar::new(),
             hung_up: Condvar::new(),
             processing: AtomicBool::new(false),
@@ -154,7 +189,9 @@ impl Session {
             token,
             host_file: hosts.join(format!("{id}.json")),
             history_file: folder.join("history").join(format!("{id}.snap")),
-            save_interval: save_interval.map_or(SAVE_INTERVAL, Duration::from_millis),
+            hello_time: test_time("MINDAL_TEST_HOST_HELLO_MS", HELLO),
+            first_client_time: test_time("MINDAL_TEST_HOST_FIRST_CLIENT_MS", FIRST_CLIENT),
+            save_interval: test_time("MINDAL_TEST_HOST_SAVE_MS", SAVE_INTERVAL),
             run_id: request.run_id,
             nonce: request.nonce,
         });
@@ -206,7 +243,7 @@ impl Session {
 
     /// Keeps the frames from here on for the first client, as if it was connected already.
     fn expect_first_client(self: &Arc<Self>, state: &mut State) {
-        let mut client = Client { stream: None, outgoing: Outgoing::default(), got_history: false };
+        let mut client = Client::new(None);
         client.outgoing.watching = true;
         client.outgoing.event(from_host::HELLO, &self.hello(state, true));
         if let ProgramState::Failed(reason) = &state.program {
@@ -215,7 +252,7 @@ impl Session {
         state.client = Some(client);
         let session = self.clone();
         let _ = thread("first client", move || {
-            std::thread::sleep(FIRST_CLIENT);
+            std::thread::sleep(session.first_client_time);
             let mut state = session.lock();
             if state.clients == 0 {
                 state.client = None;
@@ -293,18 +330,25 @@ impl Session {
 
     /// Something new is on the screen.
     fn changed(&self, state: &mut State) {
+        self.mark_unsaved(state);
+        self.sent(state);
+    }
+
+    /// The history is not saved as it is now: tells the client, once.
+    fn mark_unsaved(&self, state: &mut State) {
         if !state.unsaved {
             state.unsaved = true;
             state.send(from_host::DIRTY, &serde_json::json!({}));
             self.to_save.notify_all();
         }
-        self.sent(state);
     }
 
     /// Frames were added: wakes the thread that sends them, and lets a client go that takes none.
     fn sent(&self, state: &mut State) {
-        if state.client.as_ref().is_some_and(|client| client.outgoing.is_stuck()) {
-            self.disconnect(state);
+        if let Some(client) = state.client.as_mut().filter(|client| client.outgoing.is_stuck()) {
+            client.let_go();
+            // Nobody came yet: the first client gets how things are by then.
+            state.client.take_if(|client| client.stream.is_none());
         }
         if state.client.as_ref().is_some_and(|client| !client.outgoing.is_empty()) {
             self.to_send.notify_all();
@@ -336,42 +380,41 @@ impl Session {
 
     /// Reads what a client sends, until it goes.
     fn serve(self: Arc<Self>, stream: Arc<Stream>) {
-        let mut from = &*stream;
-        let hello = stream.set_timeout(Some(HELLO)).and_then(|()| protocol::read_frame(&mut from, protocol::MAX_HELLO));
+        let mut from = Incoming::new(&stream, Instant::now() + self.hello_time);
+        let hello = protocol::read_frame(&mut from, protocol::MAX_HELLO);
+        from.deadline = None;
         let known = hello.is_ok_and(|(kind, payload)| {
             let hello = serde_json::from_slice::<protocol::ClientHello>(&payload);
             kind == to_host::HELLO && hello.is_ok_and(|hello| hello.token == self.token)
         });
-        if known && stream.set_timeout(None).is_ok() {
-            if let Ok(number) = self.connect(&stream) {
-                guarded(|| {
-                    while let Ok((kind, payload)) = protocol::read_frame(&mut from, protocol::MAX_PAYLOAD) {
-                        if !self.handle(number, kind, &payload) {
-                            break;
-                        }
+        if known {
+            guarded(|| {
+                self.connect(&stream);
+                while let Ok((kind, payload)) = protocol::read_frame(&mut from, protocol::MAX_PAYLOAD) {
+                    if !self.handle(kind, &payload) {
+                        break;
                     }
-                });
-                let mut state = self.lock();
-                if state.clients == number {
-                    self.disconnect(&mut state);
                 }
-            }
+            });
+            self.disconnect();
         }
         stream.close();
     }
 
-    /// Makes this the client, in place of an earlier one. Returns its number.
-    fn connect(self: &Arc<Self>, stream: &Arc<Stream>) -> io::Result<u64> {
+    /// Makes this the client. An earlier one is let go, and what it sent is done before that: it
+    /// may have written its last frames and gone just now.
+    fn connect(self: &Arc<Self>, stream: &Arc<Stream>) {
         let mut state = self.lock();
-        let number = state.clients + 1;
-        let (session, to) = (self.clone(), stream.clone());
-        thread("frames", move || session.send_frames(number, &to))?;
-        if state.is_connected() {
-            self.disconnect(&mut state);
+        state.clients += 1;
+        let number = state.clients;
+        if let Some(earlier) = std::mem::replace(&mut state.newest, Arc::downgrade(stream)).upgrade() {
+            earlier.finish();
         }
-        state.clients = number;
+        while state.left + 1 < number {
+            state = self.client_left.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
         let mut client = state.client.take().unwrap_or_else(|| {
-            let mut client = Client { stream: None, outgoing: Outgoing::default(), got_history: false };
+            let mut client = Client::new(None);
             client.outgoing.event(from_host::HELLO, &self.hello(&state, false));
             if state.unsaved {
                 client.outgoing.event(from_host::DIRTY, &serde_json::json!({}));
@@ -379,55 +422,54 @@ impl Session {
             client
         });
         client.stream = Some(stream.clone());
+        let (session, to) = (self.clone(), stream.clone());
+        if thread("frames", move || session.send_frames(&to)).is_err() {
+            client.let_go();
+        }
         state.client = Some(client);
-        self.to_send.notify_all();
-        Ok(number)
     }
 
-    fn disconnect(&self, state: &mut State) {
+    /// The client left, or is not listened to any more.
+    fn disconnect(&self) {
+        let mut state = self.lock();
         if let Some(client) = state.client.take() {
-            if let Some(stream) = client.stream {
-                stream.close();
-            }
             state.unsaved |= client.got_history;
         }
+        state.left += 1;
+        drop(state);
+        self.client_left.notify_all();
         self.to_send.notify_all();
         self.to_save.notify_all();
     }
 
-    /// Sends the frames to client `number` for as long as it is the present one.
-    fn send_frames(&self, number: u64, mut to: &Stream) {
+    /// Sends the frames to the client with this connection, until it leaves.
+    fn send_frames(&self, stream: &Arc<Stream>) {
+        let mut to = &**stream;
         let mut state = self.lock();
-        // The thread may be here before the client is.
-        while state.clients < number || (state.clients == number && state.is_connected()) {
-            let frame = if state.clients == number { state.client.as_mut().and_then(|client| client.outgoing.next()) } else { None };
-            state = match frame {
-                Some(frame) => {
-                    drop(state);
-                    let sent = to.write_all(&frame);
-                    let mut state = self.lock();
-                    if sent.is_err() && state.clients == number {
-                        self.disconnect(&mut state);
-                    }
-                    state
-                }
-                None => self.to_send.wait(state).unwrap_or_else(PoisonError::into_inner),
+        while let Some(client) = state.client_of(stream) {
+            let Some(frame) = client.outgoing.next() else {
+                state = self.to_send.wait(state).unwrap_or_else(PoisonError::into_inner);
+                continue;
             };
+            drop(state);
+            let sent = to.write_all(&frame);
+            state = self.lock();
+            if sent.is_err() {
+                // It went. What it wrote before that is still read.
+                state.client_of(stream).into_iter().for_each(Client::let_go);
+                return;
+            }
         }
     }
 
-    /// Does what a frame of client `number` asks for. False when it makes no sense or the client
-    /// was replaced.
-    fn handle(self: &Arc<Self>, number: u64, kind: u8, payload: &[u8]) -> bool {
+    /// Does what a frame of the client asks for. False when it makes no sense.
+    fn handle(self: &Arc<Self>, kind: u8, payload: &[u8]) -> bool {
         let mut guard = self.lock();
         if matches!(kind, to_host::SCREEN | to_host::HISTORY | to_host::TEXT | to_host::SYNC) {
             // What was read before is a part of the answer.
             while self.processing.load(Ordering::SeqCst) {
                 guard = self.processed.wait_timeout(guard, Duration::from_millis(10)).unwrap_or_else(PoisonError::into_inner).0;
             }
-        }
-        if guard.clients != number || !guard.is_connected() {
-            return false;
         }
         if kind == to_host::HANGUP {
             drop(guard);
@@ -490,10 +532,7 @@ impl Session {
     fn answer(&self, state: &mut State, kind: u8, ask: protocol::Ask) {
         let screen = &state.screen;
         let content: Option<Result<Vec<u8>, Error>> = guarded(|| match kind {
-            to_host::SCREEN => {
-                let (cols, rows) = screen.size();
-                Ok([&cols.to_le_bytes()[..], &rows.to_le_bytes(), &screen.window()?].concat())
-            }
+            to_host::SCREEN => screen.window(),
             to_host::HISTORY => screen.history(),
             to_host::TEXT => screen.text(ask.lines).map(String::into_bytes),
             _ => Ok(Vec::new()),
@@ -506,8 +545,13 @@ impl Session {
                 return client.outgoing.event(from_host::ERROR, &AnswerError { id: ask.id, reason: &reason });
             }
         };
+        let mut about = ask.id.to_le_bytes().to_vec();
         let kind = match kind {
-            to_host::SCREEN => from_host::SCREEN,
+            to_host::SCREEN => {
+                let (cols, rows) = screen.size();
+                about.extend([cols.to_le_bytes(), rows.to_le_bytes()].concat());
+                from_host::SCREEN
+            }
             to_host::HISTORY => {
                 (client.got_history, state.unsaved) = (true, false);
                 from_host::HISTORY
@@ -515,7 +559,7 @@ impl Session {
             to_host::TEXT => from_host::TEXT,
             _ => from_host::SYNC,
         };
-        client.outgoing.answer(kind, &[&ask.id.to_le_bytes(), &content]);
+        client.outgoing.answer(kind, &about, content);
     }
 
     /// Saves the history from time to time while no client is there to do it.
@@ -523,7 +567,7 @@ impl Session {
         let mut state = self.lock();
         let mut since = None;
         loop {
-            if !state.unsaved || state.is_connected() {
+            if !state.unsaved || state.is_connected() || state.ending {
                 since = None;
                 state = self.to_save.wait(state).unwrap_or_else(PoisonError::into_inner);
                 continue;
@@ -535,12 +579,27 @@ impl Session {
             }
             since = None;
             let Some(history) = self.history(&mut state) else { continue };
+            state.saving = true;
+            let clients = state.clients;
             drop(state);
-            // A full disk may pass: the next time it is tried again.
             let written = self.write_history(&history);
             state = self.lock();
-            let saved = !state.is_connected() && !state.ending && written.and_then(Replacement::put).is_ok();
-            state.unsaved |= !saved;
+            // A client that came meanwhile may have saved a newer one.
+            let saved = if state.ending || state.clients != clients {
+                // Before `saving` says that it is over: the process may end then.
+                drop(written);
+                false
+            } else {
+                written.and_then(Replacement::put).is_ok()
+            };
+            state.saving = false;
+            self.saved.notify_all();
+            // A full disk may pass: the next time it is tried again. A client that got the
+            // history takes care of it.
+            if !saved && !state.client.as_ref().is_some_and(|client| client.got_history) {
+                self.mark_unsaved(&mut state);
+                self.sent(&mut state);
+            }
         }
     }
 
@@ -564,18 +623,29 @@ impl Session {
     /// no client is there to do it.
     pub fn end(&self, save: bool) -> ! {
         let mut state = self.lock();
-        if save && state.unsaved && !state.is_connected() {
-            if let Some(history) = self.history(&mut state) {
-                let _ = self.write_history(&history).and_then(Replacement::put);
+        if save {
+            state = self.when_saved(state);
+            if state.unsaved && !state.is_connected() {
+                if let Some(history) = self.history(&mut state) {
+                    let _ = self.write_history(&history).and_then(Replacement::put);
+                }
             }
         }
         state.ending = true;
         drop(state);
         self.hang_up();
-        // Nothing else may write a file from here on.
-        let _state = self.lock();
+        // Nothing else may write a file from here on, and nothing is left half written.
+        let _state = self.when_saved(self.lock());
         self.remove_files();
         std::process::exit(0)
+    }
+
+    /// Waits until a history that is being written is in its place or given up.
+    fn when_saved<'a>(&self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        while state.saving {
+            state = self.saved.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state
     }
 
     /// Closes the program's terminal and returns when that is done, also by another thread.
@@ -599,6 +669,12 @@ impl Session {
             let _ = std::fs::remove_file(&self.host_file);
         }
     }
+}
+
+/// A time that tests may change.
+fn test_time(variable: &str, time: Duration) -> Duration {
+    let changed = std::env::var(variable).ok().and_then(|ms| ms.parse().ok());
+    changed.map_or(time, Duration::from_millis)
 }
 
 fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<()> {

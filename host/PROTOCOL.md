@@ -36,9 +36,14 @@ A frame is a type (u8), the length of the payload (u32, little-endian) and the p
 JSON unless the tables say bytes. Both sides ignore types and JSON fields that they do not know. A
 frame of a known type with a payload that makes no sense, or over 64 MiB, ends the connection.
 
-The first frame is HELLO with the token; without it, within 5 seconds, the connection is closed
-without an answer. There is one client: a new one with the token takes the place of the old one,
-whose connection is closed.
+The first frame is HELLO with the token, with a payload of at most 4 KiB, also in later versions.
+When it is not whole within 5 seconds, too long or wrong, the connection is closed without an answer.
+
+There is one client: a new one with the token takes the place of the old one, whose connection is
+closed. A client may write its last frames and go at once, without waiting for anything: the host
+does all that has arrived, up to the last whole frame, also when it cannot write to that client any
+more, when it closes the connection because the client stopped reading, and when a new client comes.
+The new one gets its HELLO after that. Nothing is read after a frame that makes no sense.
 
 ### To the host
 
@@ -66,7 +71,7 @@ whose connection is closed.
 | 65 | OUTPUT | bytes the program printed, or a PRINT; only while watched |
 | 66 | OSC | `{osc, data}`: an OSC 0, 2, 7, 133 or 633, as it is |
 | 67 | MODES | `{bracketedPaste, applicationCursor}`, when one changed |
-| 68 | DIRTY | output came since the last HISTORY answer; sent once until the next one |
+| 68 | DIRTY | the history is not saved as it is now: something was shown since the last HISTORY answer, or since the host wrote the history itself. Sent once until the next HISTORY answer; a new client gets it right after HELLO |
 | 69 | SCREEN | bytes: id (u32), columns (u16), rows (u16), then what brings an empty xterm.js of that size to this screen |
 | 70 | HISTORY | bytes: id (u32), then the normal screen without modes, as `history/<session id>.snap` holds it |
 | 71 | TEXT | bytes: id (u32), then the text of the active screen, wrapped lines whole, without spaces at the ends of lines and empty lines at the end |
@@ -108,7 +113,8 @@ EXIT comes after the last output: when nobody has the terminal open any more, or
 ## Without a client
 
 The host goes on, and stays when its program has ended, until a client sends END. When output came,
-it writes `history/<session id>.snap` every 30 seconds; when that fails, it tries again later.
+it writes `history/<session id>.snap` every 30 seconds; when that fails, it tries again later. While
+a client is connected only the client writes that file.
 SIGTERM and SIGINT write it once more, if no client is there, and end the host; SIGHUP does nothing.
 
 ## Changes

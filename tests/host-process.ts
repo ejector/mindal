@@ -164,16 +164,17 @@ export class HostClient {
     for (const resolve of this.changed.splice(0)) resolve();
   }
 
-  sendBytes(bytes: Uint8Array): void {
-    this.socket.write(bytes);
+  /** Resolves when the bytes are written, or cannot be any more. */
+  sendBytes(bytes: Uint8Array): Promise<void> {
+    return new Promise((resolve) => this.socket.write(bytes, () => resolve()));
   }
 
-  send(type: number, content: unknown = {}): void {
+  send(type: number, content: unknown = {}): Promise<void> {
     const payload = typeof content === 'string' || content instanceof Uint8Array ? Buffer.from(content as string) : Buffer.from(JSON.stringify(content));
     const head = Buffer.alloc(5);
     head[0] = type;
     head.writeUInt32LE(payload.length, 1);
-    this.sendBytes(Buffer.concat([head, payload]));
+    return this.sendBytes(Buffer.concat([head, payload]));
   }
 
   input(text: string): void {

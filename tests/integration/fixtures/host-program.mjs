@@ -27,6 +27,15 @@ const commands = {
     };
     next();
   },
+  /** Prints that many marks of 1,000 characters, then creates a file. */
+  marks(count, file) {
+    let left = Number(count);
+    const next = () => {
+      left -= 100;
+      process.stdout.write(`\x1b]133;B;${'x'.repeat(1000)}\x07`.repeat(100), () => (left > 0 ? next() : writeFileSync(file, '')));
+    };
+    next();
+  },
   osc: (...words) => out(`\x1b]${words.join(' ')}\x07`),
   raw: (text) => out(JSON.parse(text)),
   /** Starts a process that does nothing and says its pid. */

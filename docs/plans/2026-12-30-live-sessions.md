@@ -230,3 +230,8 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - On Windows a second, short-lived `mindal-host` lists the processes of a console before it is closed. Why: only a process inside the console can ask, and closing the console ends that one too; a program that ignores the close would stay otherwise.
 - `END` ends a program that still runs. Why: a program without a host has no terminal and nobody could find it.
 - A line whose first character was put before a wide one that had wrapped is given back as two lines; one that U+FE0E made narrow stays one. Why: the narrow character would land in the row above, while an emoji before U+FE0E is printed wide and wraps again.
+- When a client goes, stops reading or is replaced, the host still does what had arrived from it by then, and only then lets the next client in. Why: Mindal writes its last note or END and goes at once; a failed write to it, or a quick restart, lost them and left a program running that nobody could find.
+- The end of what arrived is what the system holds for reading at that moment, not a waiting time. Why: it is exact for a client that is gone, also on a busy machine, and one that is still there cannot delay the next.
+- `mindal-host` waits for the history that it is writing before it ends. Why: a SIGTERM during the write lost that history, and a temporary file stayed.
+- HELLO to the host stays within 4 KiB in every version. Why: a host reads no more from somebody who has not shown the token, and old hosts cannot be changed.
+- The three times of `mindal-host` (HELLO, the first client, writing the history) can be shortened by `MINDAL_TEST_HOST_*` variables. Why: tests check these rules, which cannot be corrected in hosts that already run.

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FROM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, type HostFile, type HostRequest } from '../host-process';
+import { FROM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, wait, type HostFile, type HostRequest } from '../host-process';
 import { differences, XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -15,11 +15,13 @@ const SESSION = 's_test';
 let dir: string;
 /** The processes that a test started, to end what a failed one leaves. */
 let started: number[];
+let hosts: HostFile[];
 let clients: HostClient[];
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-host-')));
   started = [];
+  hosts = [];
   clients = [];
 });
 
@@ -33,6 +35,8 @@ afterEach(async () => {
     }
   }
   await until('the processes are gone', () => !started.some(isAlive));
+  // A killed host leaves its socket, which may be in a folder that all hosts share.
+  if (!windows) for (const { socket } of hosts) rmSync(socket, { force: true });
   // Windows lets go of the folder of a process a little after its end.
   await until('the folder is removed', () => {
     try {
@@ -47,6 +51,7 @@ afterEach(async () => {
 async function start(request: HostRequest = {}, env: Record<string, string> = {}, dataDir = dir): Promise<HostFile> {
   const file = await startHost(dataDir, SESSION, request, env);
   started.push(file.pid);
+  hosts.push(file);
   return file;
 }
 
@@ -383,6 +388,113 @@ describe('a host whose client went', () => {
   });
 });
 
+describe('a client that goes', () => {
+  it.each(['right after it wrote', 'after it stopped reading', 'without waiting for anything', 'only when the next one comes'])('loses nothing that it wrote: %s', async (how) => {
+    const { file, client: first } = await run();
+    // What the host wants to send when the client is gone must not matter.
+    type(first, 'lines 1000000000');
+    await first.ask(TO.SYNC);
+    first.close();
+    for (let round = 0; round < 40; round++) {
+      let client: HostClient;
+      if (how === 'without waiting for anything') {
+        client = await HostClient.open(file);
+        clients.push(client);
+        client.send(TO.HELLO, { protocol: 1, token: file.token });
+      } else {
+        ({ client } = await connect(file));
+        client.send(TO.WATCH, { on: true });
+        await client.next(FROM.OUTPUT);
+        if (how === 'after it stopped reading') {
+          client.socket.pause();
+          await wait(20);
+        }
+      }
+      await client.send(TO.NOTE, { round });
+      if (how !== 'only when the next one comes') client.close();
+      const next = await connect(file);
+      next.client.close();
+      if (how === 'without waiting for anything') {
+        // The host may not have known it yet when the next one came.
+        await until(`note ${round} is there`, async () => {
+          const later = await connect(file);
+          later.client.close();
+          return later.hello.note?.round === round;
+        });
+      } else {
+        expect(next.hello.note).toEqual({ round });
+      }
+      await client.whenClosed();
+    }
+  });
+
+  it('ends the host with an END that it wrote right before', async () => {
+    for (let round = 0; round < (windows ? 6 : 20); round++) {
+      const { file, client, hello } = await run();
+      type(client, 'lines 1000000000');
+      await client.printed(/line 100\b/);
+      // The host is still busy with these when the client is gone.
+      for (let id = 0; id < 1000; id++) client.send(TO.SYNC, { id });
+      await client.send(TO.END);
+      client.close();
+      await expectGone(file, hello.programPid);
+    }
+  });
+
+  it('is told that the history has to be saved, also when it came while the host wrote it', async () => {
+    const { file, client } = await run({}, { MINDAL_TEST_HOST_SAVE_MS: '1' });
+    type(client, 'count');
+    await client.printed(/tick 3\b/);
+    client.close();
+    for (let round = 0; round < 60; round++) {
+      const { client: next } = await connect(file);
+      await next.next(FROM.DIRTY);
+      next.close();
+      await wait(round % 10);
+    }
+  });
+
+  it.each(windows ? ['END'] : ['END', 'SIGTERM'])('leaves a whole history when %s comes while the host writes it', async (how) => {
+    for (let round = 0; round < (windows ? 6 : 20); round++) {
+      const dataDir = join(dir, String(round));
+      mkdirSync(dataDir);
+      const file = await start({ program: process.execPath, args: [PROGRAM], cwd: dir, env: sanitizedEnv(), text: 'earlier' }, { MINDAL_TEST_HOST_SAVE_MS: '30' }, dataDir);
+      const { client, hello } = await connect(file);
+      type(client, 'count');
+      await client.printed(/tick 1\b/);
+      client.close();
+      await wait(25 + round);
+      if (how === 'SIGTERM') process.kill(file.pid, 'SIGTERM');
+      else {
+        const last = await HostClient.open(file);
+        last.send(TO.HELLO, { protocol: 1, token: file.token });
+        last.send(TO.END);
+      }
+      await until('the host is gone', () => !isAlive(file.pid) && !isAlive(hello.programPid));
+      const history = existsSync(join(dataDir, 'history')) ? readdirSync(join(dataDir, 'history')) : [];
+      if (how === 'SIGTERM' || history.length > 0) {
+        expect(history).toEqual([`${SESSION}.snap`]);
+        expect(readFileSync(join(dataDir, 'history', `${SESSION}.snap`), 'utf8')).toMatch(/^earlier[^]*ready[^]*tick 1\b/);
+      }
+    }
+  });
+
+  it('is let go when it reads nothing and too many events wait for it', async () => {
+    const { file, client, hello } = await run();
+    client.socket.pause();
+    const done = join(dir, 'done');
+    type(client, `marks 40000 ${done}`);
+    await until('the program printed everything', () => existsSync(done), 60_000);
+    client.socket.resume();
+    await client.whenClosed();
+    const { client: next, hello: later } = await connect(file);
+    expect(later).toMatchObject({ programPid: hello.programPid, exit: null });
+    next.send(TO.WATCH, { on: true });
+    type(next, 'say still here');
+    await next.printed(/still here/);
+  }, 90_000);
+});
+
 describe('the connection', () => {
   it('needs the token', async () => {
     const { file, client } = await run();
@@ -398,6 +510,36 @@ describe('the connection', () => {
     expect(eager.frames).toEqual([]);
     // The client that is there stays.
     expect(await client.text()).toContain('ready');
+  });
+
+  it('is closed without a HELLO in time', async () => {
+    const file = await start({ text: 'here' }, { MINDAL_TEST_HOST_HELLO_MS: '400' });
+    const { client } = await connect(file);
+    const silent = await HostClient.open(file);
+    const slow = await HostClient.open(file);
+    clients.push(silent, slow);
+    const from = Date.now();
+    // Each byte comes in time, the frame does not.
+    for (const byte of [TO.HELLO, 100, 0, 0, 0, 123, 125]) {
+      slow.sendBytes(Buffer.from([byte]));
+      await wait(100);
+    }
+    await silent.whenClosed();
+    await slow.whenClosed();
+    expect(Date.now() - from).toBeLessThan(5_000);
+    expect([silent.frames, slow.frames]).toEqual([[], []]);
+    // The time is only for the HELLO.
+    expect(await client.text()).toBe('here');
+  });
+
+  it('gives a first client that comes late how things are, not what happened', async () => {
+    const more = { program: process.execPath, args: [PROGRAM], cwd: dir, env: sanitizedEnv() };
+    const file = await start(more, { MINDAL_TEST_HOST_FIRST_CLIENT_MS: '1' });
+    await wait(1_000);
+    const { client, hello } = await connect(file);
+    expect(hello.watching).toBe(false);
+    await until('the program is ready', async () => (await client.text()).includes('ready'));
+    expect(client.output()).toBe('');
   });
 
   it('is only for the user', async () => {
@@ -486,11 +628,24 @@ describe('a host', () => {
     expect(readdirSync(dir)).toEqual(['hosts']);
   });
 
+  it.skipIf(windows)('goes on after SIGHUP', async () => {
+    const { file, client } = await run();
+    process.kill(file.pid, 'SIGHUP');
+    await wait(300);
+    type(client, 'say still here');
+    await client.printed(/still here/);
+    client.close();
+    process.kill(file.pid, 'SIGHUP');
+    await wait(300);
+    const { client: next } = await connect(file);
+    expect(await next.text()).toContain('still here');
+  });
+
   it('outlives its killed starter', async () => {
     const request = { program: process.execPath, args: [PROGRAM], cwd: dir, env: sanitizedEnv() };
     const { starter, file } = await startHostFrom(process.execPath, dir, SESSION, request);
-    started.push(starter.pid!);
-    started.push(file.pid);
+    started.push(starter.pid!, file.pid);
+    hosts.push(file);
     const { client, hello } = await connect(file);
     await client.printed(/ready/);
     starter.kill('SIGKILL');
