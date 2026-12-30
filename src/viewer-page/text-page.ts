@@ -1,11 +1,11 @@
 // The script of the viewer's text page: it runs in the viewer's sandboxed frame, in an origin and a
-// process of its own, and reads the opened file from the page's own URL. Drawing comes with the
-// feature's third task (docs/plans/2026-12-30-viewer-code.md); nothing opens this page yet.
-import type { TextPageStart } from './page-data';
+// process of its own, and reads the opened file from the page's own URL. It asks every 500 ms
+// whether the file or the terminal's look changed.
+import type { TextLook, TextPageStart } from './page-data';
+import { RowView } from './row-view';
 import { TextFile, type FileInfo, type TextRequests } from './text-file';
 import { highlight, MAX_HIGHLIGHT_BYTES, PacedWork, type HighlightedText } from './text-highlight';
-import { isLogName, languageOf } from './text-names';
-import { TextSearch } from './text-search';
+import { languageOf } from './text-names';
 
 /** How often the page asks whether the file changed. */
 const POLL_MS = 500;
@@ -22,7 +22,10 @@ const requests: TextRequests = {
   // `null` is a missing file; no answer at all is a closed viewer.
   info: async () => {
     const response = await ask('info');
-    return response ? ((await response.json()) as FileInfo | null) : 'closed';
+    if (!response) return 'closed';
+    const info = (await response.json()) as (FileInfo & { look: TextLook }) | null;
+    if (info) applyLook(info.look);
+    return info;
   },
   bytes: async (from, to) => {
     const response = await ask(`from=${from}&to=${to}`);
@@ -33,28 +36,88 @@ const requests: TextRequests = {
 };
 
 const start = JSON.parse(document.getElementById('start')!.textContent!) as TextPageStart;
-let highlighted: HighlightedText | null = null;
 
-const file: TextFile = new TextFile({
-  requests,
-  log: isLogName(start.name),
-  line: start.line,
-  changed: (change) => {
-    if (change.kind === 'state') return;
-    void (change.kind === 'replaced' ? search.restart() : search.grown());
-    colours.request();
+// -------------------------------------------------------------------------------------------
+// The look: the terminal's colours and font
+
+let look = '';
+
+function applyLook(next: TextLook): void {
+  const key = JSON.stringify(next);
+  if (key === look) return;
+  look = key;
+  const { style } = document.documentElement;
+  style.colorScheme = next.scheme;
+  for (const [name, value] of Object.entries(next.colors)) style.setProperty(`--${name}`, value);
+  view.setFont(next.fontFamily, next.fontSize);
+}
+
+// -------------------------------------------------------------------------------------------
+// The file and its rows
+
+/** The highlighted text, its first line's index in the rows it was made from. */
+let highlighted: { text: HighlightedText; firstLine: number } | null = null;
+
+const view = new RowView(document.body, {
+  numberOf: (line) => file.numberOf(line),
+  runs: (line, column, text) => {
+    if (!highlighted) return [];
+    const at = line - highlighted.firstLine;
+    return highlighted.text.has(at, column, text) ? highlighted.text.runs(at, column, column + text.length) : [];
   },
 });
 
-const search = new TextSearch({ rows: () => file.rows, changed: () => undefined });
+const note = document.createElement('footer');
+note.hidden = true;
+document.body.append(note);
+
+/** Whether the page has gone to the line it was opened at. */
+let arrived = start.line === null;
+/** The number of the rows' line 0, from 1. */
+let firstNumber = 1;
+
+const file: TextFile = new TextFile({
+  requests,
+  // A log opens as any other text for now: following it is the feature's next task.
+  log: false,
+  line: start.line,
+  changed: (change) => {
+    if (change.kind === 'replaced') {
+      const first = file.numberOf(0) ?? firstNumber;
+      view.replace(file.rows, firstNumber - first);
+      firstNumber = first;
+      if (!arrived && file.rows.length > 0) goToStart();
+      // Highlighted files are small and held from their start.
+      colours.request();
+    } else if (change.kind === 'grown') {
+      view.grown(change.dropped);
+      colours.request();
+    } else view.refresh();
+    note.hidden = !file.missing;
+    if (file.missing) note.textContent = file.rows.length === 0 ? 'File not found' : 'File not found: this is the text last read';
+    view.setCovered(note.offsetHeight);
+  },
+});
+
+function goToStart(): void {
+  arrived = true;
+  const found = file.findLine(start.line!);
+  // Past the end: the last line, with nothing marked.
+  if (found) view.goTo({ line: found.line, column: found.exact && start.column !== null ? start.column - 1 : null }, found.exact);
+}
 
 const colours = new PacedWork(() => {
   const { rows } = file;
   const language = rows.length === 0 || rows.byteLength > MAX_HIGHLIGHT_BYTES ? null : languageOf(start.name, rows.text(0));
-  highlighted = language === null ? null : highlight(rows.all(), language);
-  document.documentElement.dataset.highlighted = String(highlighted !== null);
+  const text = language === null ? null : highlight(rows.all(), language);
+  if (!text && !highlighted) return;
+  highlighted = text && { text, firstLine: rows.firstLine };
+  view.refresh();
 });
 
+// The page is at its own place at every load.
+history.scrollRestoration = 'manual';
+applyLook(start.look);
 void file.poll();
 const timer = setInterval(() => {
   if (file.closed) clearInterval(timer);

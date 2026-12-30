@@ -5,13 +5,14 @@
 // Another target gets a new frame: main lets a frame onto a web origin only from `about:blank` or
 // from that origin, and a frame's sandbox applies from its next load. A new revision (the file
 // changed, or `view open` again) reloads the frame in main when it shows the opened file
-// (`app.reloadViewer`, which keeps the scroll position), else loads the opened file again. A page
+// (`app.reloadViewer`, which keeps the scroll position), else loads the opened file again; a text
+// page, which follows its file itself, is loaded again only to go to a line (`loadsAgain`). A page
 // that could not be loaded shows Mindal's error panel over the frame until the next load. The
 // viewer takes the keyboard focus wherever the pane's terminal would (`focus()`).
 import type { SessionId, Viewer } from '../core/types';
 import { viewerFrameName } from '../preload/messages';
 import { KeyboardHold } from './keyboard-hold';
-import { failureBelongs, failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from './viewer';
+import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from './viewer';
 
 /** What the strip's buttons ask of the window. */
 export interface ViewerActions {
@@ -78,7 +79,7 @@ export class ViewerView {
     // The name goes back to the opened page (after a link to another one).
     this.name = button('viewer-name', '');
     this.name.addEventListener('click', () => {
-      void this.load();
+      if (loadsAgain(this.viewer, !this.failurePanel.hidden)) void this.load();
       this.focus();
     });
     const spacer = document.createElement('span');
@@ -196,13 +197,15 @@ export class ViewerView {
   }
 
   /**
-   * A new revision: a URL viewer loads its URL again; a file viewer's frame is reloaded by main
+   * A new revision: a URL viewer loads its URL again, a text viewer goes to its line by loading its
+   * page again (or stays as it is, `loadsAgain`); any other file viewer's frame is reloaded by main
    * when it shows the opened file (the scroll position kept), else (after a link, or before its
    * first load) it loads the opened file again.
    */
   private async reload(): Promise<void> {
+    if (!loadsAgain(this.viewer, !this.failurePanel.hidden)) return;
     this.clearFailure();
-    if (this.viewer.kind === 'url') return this.load();
+    if (this.viewer.kind === 'url' || this.viewer.kind === 'text') return this.load();
     const run = ++this.loads;
     const frame = this.frame;
     const revision = this.viewer.revision;

@@ -84,6 +84,16 @@ describe('markupRuns', () => {
   });
 });
 
+describe('HighlightedText.has', () => {
+  it('tells whether a line still has a text at a column', () => {
+    const text = highlight('const a = 1;\nconst b = 2;', 'typescript')!;
+    expect(text.has(1, 0, 'const b = 2;')).toBe(true);
+    expect(text.has(1, 6, 'b = ')).toBe(true);
+    expect(text.has(1, 0, 'const c = 2;')).toBe(false);
+    expect(text.has(2, 0, '')).toBe(false);
+  });
+});
+
 describe('PacedWork', () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());

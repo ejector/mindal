@@ -10,10 +10,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
   byteRange,
-  clickedFileKind,
   looksLikeText,
-  MAX_CLICKED_TEXT_BYTES,
   MAX_MARKDOWN_BYTES,
+  openedFileKind,
   requestedFile,
   sameViewerPage,
   scopedPath,
@@ -70,7 +69,7 @@ describe('viewerKind', () => {
     expect(viewerKind('HTTP://localhost:3000')).toBe('url');
   });
 
-  it('refuses other files and schemes', () => {
+  it('knows no kind for other files, whose content decides, and for other schemes', () => {
     expect(viewerKind('/a/notes.txt')).toBeNull();
     expect(viewerKind('/a/md')).toBeNull();
     expect(viewerKind('/a/.md')).toBeNull();
@@ -81,11 +80,9 @@ describe('viewerKind', () => {
   });
 
   it('names the accepted kinds in its error', () => {
-    const error = viewerKindError('/a/notes.txt');
-    expect(error).toContain('/a/notes.txt');
-    expect(error).toContain('.md');
-    expect(error).toContain('.html');
-    expect(error).toContain('http://');
+    const kinds = 'the viewer shows markdown files, HTML files, text files (code, logs) and http:// or https:// URLs';
+    expect(viewerKindError('ftp://a/x.txt')).toBe(`cannot show ftp://a/x.txt: ${kinds}`);
+    expect(viewerKindError('/a/tool', 'it is not a text file')).toBe(`cannot show /a/tool: it is not a text file; ${kinds}`);
   });
 });
 
@@ -524,10 +521,10 @@ describe('byteRange', () => {
   });
 });
 
-describe('clickedFileKind', () => {
+describe('openedFileKind', () => {
   let dir: string;
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'mindal-clicked-'));
+    dir = mkdtempSync(join(tmpdir(), 'mindal-opened-'));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -537,20 +534,23 @@ describe('clickedFileKind', () => {
     const file = join(dir, name);
     writeFileSync(file, typeof content === 'number' ? '' : content);
     if (typeof content === 'number') truncateSync(file, content);
-    return clickedFileKind(file);
+    return openedFileKind(file);
   };
 
-  it('markdown and HTML as `mindal view open` shows them', async () => {
+  it('markdown and HTML by the name', async () => {
     expect(await kindOf('plan.md')).toBe('markdown');
     expect(await kindOf('PLAN.MARKDOWN')).toBe('markdown');
     expect(await kindOf('report.html')).toBe('html');
     expect(await kindOf('report.HTM')).toBe('html');
   });
 
-  it('text, pictures, sound and video as another file', async () => {
-    for (const name of ['main.ts', 'app.js', 'style.css', 'data.json', 'out.log', 'Makefile', '.gitignore', 'main.zig']) expect(await kindOf(name), name).toBe('file');
-    expect(await kindOf('empty', '')).toBe('file');
-    expect(await kindOf('latin1.txt', Buffer.from([0x63, 0x61, 0x66, 0xe9]))).toBe('file');
+  it('text by the name or the content; pictures, sound and video by the name', async () => {
+    for (const name of ['main.ts', 'app.js', 'style.css', 'data.json', 'out.log', 'Makefile', '.gitignore', 'main.zig']) expect(await kindOf(name), name).toBe('text');
+    expect(await kindOf('empty', '')).toBe('text');
+    expect(await kindOf('latin1.txt', Buffer.from([0x63, 0x61, 0x66, 0xe9]))).toBe('text');
+    // UTF-16 with its byte order mark, as Windows PowerShell writes it.
+    expect(await kindOf('build', Buffer.from('\ufeffok\r\n', 'utf16le'))).toBe('text');
+    expect(await kindOf('build', Buffer.from('ok\r\n', 'utf16le'))).toBeNull();
     for (const name of ['a.png', 'a.svg', 'a.mp3', 'a.mp4']) expect(await kindOf(name, BINARY), name).toBe('file');
   });
 
@@ -558,30 +558,29 @@ describe('clickedFileKind', () => {
     for (const name of ['a.ttf', 'a.woff2', 'a.wasm', 'a.zip', 'a.pdf', 'program']) expect(await kindOf(name, BINARY), name).toBeNull();
   });
 
-  it('null for text and markdown over their limits; HTML, a picture and a video may be larger', async () => {
+  it('markdown too large to render as text, unless it is binary; no other limit', async () => {
     expect(await kindOf('big.md', MAX_MARKDOWN_BYTES)).toBe('markdown');
+    expect(await kindOf('big.md', 'x'.repeat(MAX_MARKDOWN_BYTES + 1))).toBe('text');
     expect(await kindOf('big.md', MAX_MARKDOWN_BYTES + 1)).toBeNull();
-    for (const name of ['big.log', 'big.json', 'big.js']) {
-      expect(await kindOf(name, MAX_CLICKED_TEXT_BYTES), name).not.toBeNull();
-      expect(await kindOf(name, MAX_CLICKED_TEXT_BYTES + 1), name).toBeNull();
-    }
-    expect(await kindOf('big.html', MAX_CLICKED_TEXT_BYTES + 1)).toBe('html');
-    expect(await kindOf('big.mp4', MAX_CLICKED_TEXT_BYTES + 1)).toBe('file');
+    const huge = 1024 * 1024 * 1024;
+    expect(await kindOf('big.log', huge)).toBe('text');
+    expect(await kindOf('big.html', huge)).toBe('html');
+    expect(await kindOf('big.mp4', huge)).toBe('file');
   });
 
   it('null for a folder and a missing file', async () => {
     mkdirSync(join(dir, 'folder.md'));
-    expect(await clickedFileKind(join(dir, 'folder.md'))).toBeNull();
-    expect(await clickedFileKind(join(dir, 'missing.md'))).toBeNull();
+    expect(await openedFileKind(join(dir, 'folder.md'))).toBeNull();
+    expect(await openedFileKind(join(dir, 'missing.md'))).toBeNull();
   });
 
   it.skipIf(windows)('null for a FIFO (never opened) and a file it may not read', async () => {
     execFileSync('mkfifo', [join(dir, 'pipe.log')]);
-    expect(await clickedFileKind(join(dir, 'pipe.log'))).toBeNull();
+    expect(await openedFileKind(join(dir, 'pipe.log'))).toBeNull();
     if (process.getuid?.() !== 0) {
       for (const name of ['secret.txt', 'secret.md']) {
         writeFileSync(join(dir, name), 'x', { mode: 0o000 });
-        expect(await clickedFileKind(join(dir, name)), name).toBeNull();
+        expect(await openedFileKind(join(dir, name)), name).toBeNull();
       }
     }
   });

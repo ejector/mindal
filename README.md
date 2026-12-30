@@ -177,15 +177,15 @@ click does what it always did.
 - An `http://` or `https://` address opens in your default browser.
 - A path opens in a viewer over that session (see
   [Showing pages over a session](#showing-pages-over-a-session)): markdown rendered, an HTML page
-  (without its scripts), text (source code, logs, settings), pictures, sound and video. Any other
-  file, markdown over 8 MB, other text over 10 MB and folders are only shown in Finder (or your
-  system's file manager), never opened or run.
+  (without its scripts), text (source code, logs, settings) with line numbers, pictures, sound and
+  video. Any other file and folders are only shown in Finder (or your system's file manager), never
+  opened or run.
 - Only paths of files and folders that exist are links. Absolute, `~/…` and relative paths and
   bare file names work; a relative one is looked up in the session's current folder, then in the
   root of its git repository, then in the workspace's folder. A folder needs a separator (`src/`).
 - A position after the path is part of the link (`src/main.ts:42:7`, `main.ts(42,7)`,
-  `"main.py", line 42`); the viewer names the line at its top (`main.ts:42`) but does not scroll
-  to it yet.
+  `"main.py", line 42`): a text file opens there, the line marked. Rendered markdown and HTML open
+  at their top.
 - A link wrapped over several rows is one link; a program's own line break ends it.
 - It works in programs that use the mouse too (Claude Code's fullscreen mode, vim): they do not
   get the click that opens a link.
@@ -235,7 +235,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session join <s> --split-of <t>` | show an open session side by side with `<t>`: it goes right after `<t>` in its split (or into a new split of the two) and the widths become equal; a session in another split leaves it. Its sidebar place, parent and lock stay |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
-| `mindal view open <s> <file\|url> [--js]` | show a markdown file, an HTML file or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
+| `mindal view open <s> <file\|url> [--line n[:column]] [--js]` | show a markdown file, an HTML file, any other text file (code, a log) or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--line` scrolls to a line of a text file and marks it; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
 | `mindal view close <s>` | close the session's viewer; succeeds also when it shows none |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
@@ -256,15 +256,22 @@ not found or ambiguous, `4` Mindal is not running.
 ## Showing pages over a session
 
 An agent can show you a page over a session's terminal with `mindal view open <s> <file|url>`: a
-report, a plan or a diff it wrote for you, or the page of a dev server it started. A click on a
+report, a plan or a diff it wrote for you, code or a log at a line (`--line 42`), or the page of a
+dev server it started. A click on a
 file's path in the terminal opens it here too (see
 [Links in the terminal](#links-in-the-terminal)).
 
 - What shows: a markdown file (`.md`, `.markdown`) rendered in the terminal theme's colours
   (tables, code blocks, pictures; raw HTML in the file shows as text, and a fenced `diff` block
-  colours its added and removed lines); an HTML file (`.html`, `.htm`) as it is authored; an
-  `http://` or `https://` URL as a web page. `mindal view open` refuses other files; a path
-  clicked in the terminal also shows text, pictures, sound and video.
+  colours its added and removed lines); an HTML file (`.html`, `.htm`) as it is authored; any other
+  text file (source code, settings, logs, diffs, and markdown over 8 MB) as text; an `http://` or
+  `https://` URL as a web page. A path clicked in the terminal also shows pictures, sound and video;
+  `mindal view open` refuses those, and both refuse other binary files.
+- Text shows read-only in the terminal's font and theme, with line numbers, which are never copied.
+  Files up to 1 MB are highlighted by their name or `#!` line. A line given by `--line 42:7` or a
+  click on `main.ts:42:7` is scrolled to the middle and marked, its column too; the same file
+  opened again goes to the new line, or stays where it is without one. Long lines scroll sideways.
+  Text is read as UTF-8, or as UTF-16 with a byte order mark.
 - The viewer covers the session's terminal; the session bar under it stays. The terminal keeps
   running and keeps its size underneath. In a split it covers only that session's pane: the
   other panes stay usable. A viewer opened on a session you are not looking at shows when you
@@ -286,14 +293,16 @@ file's path in the terminal opens it here too (see
   in your default browser. A file page can load the files in its own folder and below (pictures,
   CSS, fonts) and web resources (a CDN stylesheet or font), never a local file outside that folder
   (when that folder is the root or your home folder, only the file itself).
-- A file viewer follows its file: when the agent rewrites it, the page reloads within about a
-  second, keeping its scroll position. A URL page is not reloaded on its own (a dev server
+- A file viewer follows its file: when the agent rewrites it, the page shows it within about a
+  second, keeping its scroll position. When a text file is deleted, its text stays, with a note,
+  until the file is back. A URL page is not reloaded on its own (a dev server
   reloads its page itself). A URL that cannot be reached, a site that refuses to be shown in a
   frame, or a page that redirects to another site (another host or port, or `http` to `https`)
   shows an error in the viewer; Open in Browser still works.
 - Isolation: the page runs in a sandboxed frame with an origin of its own, with no access to
   Mindal or the app's page. An HTML file's own scripts run only with `--js`; a URL page runs its
-  scripts with its server's origin, as in a browser tab.
+  scripts with its server's origin, as in a browser tab. A text file shows in a page of Mindal's
+  own, which can read that file alone.
 - A viewer lives only while Mindal runs: it shows again after the window reloads, but goes away
   when its session closes and is not kept across a restart or brought back by reopening the
   session.

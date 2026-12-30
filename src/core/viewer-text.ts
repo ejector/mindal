@@ -76,9 +76,22 @@ function pageCss(look: TextLook): string {
   const highlights = HIGHLIGHT_CLASSES.map(([color, classes]) => `${classes.map((name) => `.hljs-${name}`).join(', ')} { color: var(--${color}); }`);
   return `
 :root { color-scheme: ${look.scheme}; ${colors.join(' ')} }
-html { background: var(--background); color: var(--foreground); }
-body { margin: 0; }
+html { background: var(--background); color: var(--foreground); overflow-anchor: none; }
+body { margin: 0; font-family: monospace; font-variant-ligatures: none; tab-size: 8; }
+.text { position: relative; min-height: 100vh; }
+.rows { position: relative; width: max-content; min-width: 100%; }
+.row { display: flex; box-sizing: border-box; height: 1lh; min-width: 100%; background: var(--row); --row: var(--background); }
+.row.far { position: absolute; left: 0; }
+.row.marked { --row: color-mix(in srgb, var(--background), var(--foreground) 10%); }
+.number { flex: none; position: sticky; left: 0; box-sizing: content-box; width: calc(var(--digits, 3) * 1ch); padding: 0 1.5ch 0 2ch; text-align: right; background: var(--row); user-select: none; cursor: default; }
+.number::before { content: attr(data-number); color: color-mix(in srgb, var(--background), var(--muted) 70%); }
+.marked .number { box-shadow: inset 3px 0 var(--yellow); }
+.marked .number::before { color: var(--foreground); }
+.code { flex: 1 0 auto; padding-right: 2ch; white-space: pre; cursor: text; }
+footer { position: fixed; inset: auto 0 0; padding: 0.25em 2ch; border-top: 1px solid var(--border); background: var(--background); color: var(--muted); user-select: none; cursor: default; }
+footer[hidden] { display: none; }
 ::selection { background: var(--selection); }
+::highlight(column) { background: var(--foreground); color: var(--background); }
 ${highlights.join('\n')}
 .hljs-emphasis { font-style: italic; }
 .hljs-strong, .hljs-section { font-weight: bold; }

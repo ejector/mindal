@@ -45,19 +45,20 @@ describe("the skill's viewer section", () => {
       if (parsed.kind !== 'command' || parsed.command.verb !== 'open') continue;
       const target = parsed.args.target ?? '';
       const kind = viewerKind(target);
-      expect(kind, target).not.toBeNull();
+      // A target of no kind is a text file.
+      if (kind !== null) expect(parsed.options.line, command).toBeUndefined();
       if (parsed.options.js === true) expect(kind, command).toBe('html');
     }
     // Each kind is shown once.
     const kinds = quoted.filter((command) => command.startsWith('view open')).map((command) => viewerKind(words(command)[3] ?? ''));
-    expect(kinds).toHaveLength(3);
-    expect(new Set(kinds)).toEqual(new Set(['markdown', 'html', 'url']));
+    expect(kinds).toHaveLength(4);
+    expect(new Set(kinds)).toEqual(new Set(['markdown', 'html', null, 'url']));
   });
 
   it('names the kinds, the refusals and their exit codes', async () => {
     for (const kind of ['`.md`', '`.markdown`', '`.html`', '`.htm`', '`http://`', '`https://`']) expect(flat).toContain(kind);
     // The CLI refuses these before it connects; the core answers an unknown session `not_found`.
-    const refused = [['notes.txt'], ['missing.md'], ['page.md', '--js'], ['ftp://example.com/']];
+    const refused = [['missing.md'], ['page.md', '--js'], ['page.md', '--line', '4'], ['ftp://example.com/']];
     for (const target of refused) {
       const code = await runCli(['view', 'open', ...target], {
         stdout: () => undefined,
@@ -69,6 +70,8 @@ describe("the skill's viewer section", () => {
     }
     expect(flat).toContain(`refused with exit code ${EXIT.usage}`);
     expect(flat).toContain(`an unknown session gives ${exitCodeFor('not_found')}`);
+    expect(flat).toContain('any other text file (source code, config, a log, a `.diff`)');
+    expect(flat).toContain('A picture, sound, video or another binary file');
     expect(flat).toContain('a ```` ```diff ```` block colours its added and removed lines');
   });
 

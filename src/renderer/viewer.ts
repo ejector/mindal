@@ -21,12 +21,14 @@ export function opensInBrowser(viewer: Viewer): boolean {
 
 /**
  * The frame's `sandbox` attribute. A file page gets an opaque origin of its own (no
- * `allow-same-origin`), popups only to hand them to main, and scripts only with `--js`. A URL page
+ * `allow-same-origin`), popups only to hand them to main, and scripts only with `--js`. The text
+ * page (`text`) is Mindal's own: its script runs, and it opens nothing. A URL page
  * keeps its server's origin and runs its scripts, as in a browser tab; that origin is never the
  * app page's (the core refuses it).
  */
 export function frameSandbox(viewer: Viewer): string {
   if (viewer.kind === 'url') return 'allow-scripts allow-same-origin allow-forms allow-popups';
+  if (viewer.kind === 'text') return 'allow-scripts';
   return viewer.js ? 'allow-popups allow-scripts' : 'allow-popups';
 }
 
@@ -43,6 +45,15 @@ export function viewerChange(before: Viewer | null, after: Viewer | null): Viewe
   if (after === null) return 'close';
   if (before.kind !== after.kind || before.target !== after.target || before.js !== after.js) return 'replace';
   return before.revision === after.revision ? 'none' : 'reload';
+}
+
+/**
+ * Whether a viewer's page is loaded again at a new revision, or by a click on the strip's name. A
+ * text page follows its file itself, so it is loaded only to go to the viewer's line; without one
+ * it stays where it is, unless its load failed.
+ */
+export function loadsAgain(viewer: Viewer, failed: boolean): boolean {
+  return viewer.kind !== 'text' || viewer.line !== null || failed;
 }
 
 /**

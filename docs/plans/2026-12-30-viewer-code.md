@@ -111,12 +111,12 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - [x] `ARCHITECTURE.md`
 
 ### Task 3: Open code by a click and from the CLI (user-facing)
-- [ ] `openedFileKind` for the click and `view.open`; the old limits removed; no watcher for `text`; the reasons for refused files
-- [ ] CLI: `--line`, its checks and the hint, the help of `view open`; `src/cli/skill.md` (show code and logs, `--line`, what is refused); the kind `text` where it says `file`; their tests
-- [ ] `row-view.ts` and `text-page.ts`: rows, numbers, the marked line and column, highlighting after the first drawing, selection, copying, Select All, the look and its changes, the poll with rewritten and deleted files, the first size of a hidden pane, the place kept over hiding, showing and resizing
-- [ ] Renderer and bridge: sandbox, loading again on a new revision with a line (without one the frame is left alone unless its load failed), no Open in Browser, `reloadForTheme`
-- [ ] E2E `tests/e2e/viewer-text.spec.ts`: the criteria on opening, clicking, the line again, a rewrite, isolation, selection and copying, the theme; `terminal-links.spec.ts` and `viewer.spec.ts` changed where the behaviour changed on purpose; screenshots in dark and light looked at
-- [ ] README (Showing pages, Links in the terminal, CLI table), `ARCHITECTURE.md`, `AGENTS.md`
+- [x] `openedFileKind` for the click and `view.open`; the old limits removed; no watcher for `text`; the reasons for refused files
+- [x] CLI: `--line`, its checks and the hint, the help of `view open`; `src/cli/skill.md` (show code and logs, `--line`, what is refused); the kind `text` where it says `file`; their tests
+- [x] `row-view.ts` and `text-page.ts`: rows, numbers, the marked line and column, highlighting after the first drawing, selection, copying, Select All, the look and its changes, the poll with rewritten and deleted files, the first size of a hidden pane, the place kept over hiding, showing and resizing
+- [x] Renderer and bridge: sandbox, loading again on a new revision with a line (without one the frame is left alone unless its load failed), no Open in Browser, `reloadForTheme`
+- [x] E2E `tests/e2e/viewer-text.spec.ts`: the criteria on opening, clicking, the line again, a rewrite, isolation, selection and copying, the theme; `terminal-links.spec.ts` and `viewer.spec.ts` changed where the behaviour changed on purpose; screenshots in dark and light looked at
+- [x] README (Showing pages, Links in the terminal, CLI table), `ARCHITECTURE.md`, `AGENTS.md`
 
 ### Task 4: Logs and large files (user-facing)
 - [ ] Logs open at their end and follow; paused and resumed; the bottom line; the part shown of a large file with true line numbers, its note and "Go to end" (also for files that are not logs)
@@ -162,6 +162,14 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - The page is served also while its file is missing. Why: it shows the note and then the file once it is back, also after the window was loaded again.
 - Comments are drawn in the muted text colour of rendered markdown, not in bright black. Why: bright black is hard to read on many dark themes.
 - The font list reaches the page as data, and its script sets it; the colours stand in the style. Why: a font list is free text and could break the style, while colours are checked hex values.
+- A file that cannot be read is refused with "Cannot read", and a picture, sound or video with a reason of its own. Why: "not a text file" would send the reader the wrong way.
+- The marked column is one character, drawn like a block cursor; columns are counted in UTF-16 units. Why: one character shows the exact place without hiding the text; compilers for JavaScript and TypeScript count this way, and for plain ASCII every way is the same.
+- A line past the file's end shows the last line, with nothing marked. Why: the file got shorter since the position was printed; a mark would name the wrong line.
+- All rows have one height, a whole number of pixels (1.4 text sizes), and a tab is 8 cells wide. Why: a row's place is then a product, also in a file of 500,000 lines; the terminal's tabs are 8 wide.
+- The page's height ends at 16,000,000 px; more rows scale the scroll position. Why: Chromium cannot lay out much taller elements, and a large text size reaches that with the 500,000 lines held.
+- A click on the strip's name goes back to the line the page was opened at; without a line it does nothing. Why: a text page has no links to come back from.
+- Colours that arrive while a mouse button is down are drawn after it is released. Why: they replace the text, and setting the selection again ends the drag's selecting in Chromium.
+- A new terminal theme or font does not reach a page while its file is missing. Why: the look comes with the file's info; it is applied once the file is back.
 - Not done: search in rendered markdown, HTML and web pages. Why: Mindal runs no script in them; the README says so.
 - Not done: rendered markdown is not scrolled to a clicked line. Why: beyond the task.
 - Not done: terminal colour codes in logs are shown as characters. Why: beyond the task.

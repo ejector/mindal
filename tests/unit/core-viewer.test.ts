@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
-import { MAX_CLICKED_TEXT_BYTES, viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
+import { viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
 import type { TextPageStart } from '../../src/viewer-page/page-data';
 
 class FakePty implements PtyProcess {
@@ -166,6 +166,14 @@ describe('view.open', () => {
     expect(html.viewer).toEqual({ kind: 'html', target: join(docs, 'report.html'), js: true, revision: 1, line: null, column: null });
   });
 
+  it('opens a text file at a line, and again without one', async () => {
+    const { core, docs, session } = await setup();
+    const target = join(docs, 'notes.txt');
+    const open = async (params: object): Promise<unknown> => ((await core.dispatch('view.open', { session, target, ...params })) as { viewer: unknown }).viewer;
+    expect(await open({ line: 3, column: 7 })).toEqual({ kind: 'text', target, js: false, revision: 1, line: 3, column: 7 });
+    expect(await open({})).toEqual({ kind: 'text', target, js: false, revision: 2, line: null, column: null });
+  });
+
   it('opens a URL viewer with the URL as its href', async () => {
     const { core, session } = await setup();
     const s = (await core.dispatch('view.open', { session, target: 'http://127.0.0.1:5173' })) as { viewer: unknown };
@@ -179,7 +187,19 @@ describe('view.open', () => {
     mkdirSync(join(docs, 'folder.md'));
     await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'folder.md') }), 'invalid_params', `Not a file: ${join(docs, 'folder.md')}`);
     await expectRejects(core.dispatch('view.open', { session, target: 'plan.md' }), 'invalid_params', /absolute path/);
-    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'notes.txt') }), 'invalid_params', /the viewer shows markdown files/);
+    writeFileSync(join(docs, 'tool'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0]));
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'tool') }), 'invalid_params', /^cannot show .*tool: it is not a text file; the viewer shows markdown files/);
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'sub', 'pic.png') }), 'invalid_params', /a picture, sound or video opens only by a click/);
+    for (const target of [join(docs, 'plan.md'), join(docs, 'report.html'), 'http://example.com/']) {
+      await expectRejects(core.dispatch('view.open', { session, target, line: 3 }), 'invalid_params', 'line applies to text files only');
+    }
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'notes.txt'), line: 0 }), 'invalid_params', 'line must be a positive whole number');
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'notes.txt'), column: 2 }), 'invalid_params', 'column needs a line');
+    await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'notes.txt'), js: true }), 'invalid_params', 'js applies to HTML files only');
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      writeFileSync(join(docs, 'secret.txt'), 'x', { mode: 0o000 });
+      await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'secret.txt') }), 'invalid_params', /^Cannot read /);
+    }
     await expectRejects(core.dispatch('view.open', { session, target: 'ftp://example.com/a.md' }), 'invalid_params', /cannot show ftp:/);
     await expectRejects(core.dispatch('view.open', { session, target: join(docs, 'plan.md'), js: true }), 'invalid_params', 'js applies to HTML files only');
     await expectRejects(core.dispatch('view.open', { session, target: 'http://example.com/', js: true }), 'invalid_params', 'js applies to HTML files only');
@@ -393,36 +413,18 @@ describe('following the file', () => {
     expect(revision(core, session)).toBe(1);
   });
 
-  it('leaves out the changes of a clicked text while it is over the limit; a picture has none', async () => {
+  it('does not watch a text file: its page follows it', async () => {
     const { core, docs, session } = await setup();
-    const none = { line: null, column: null };
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
     const log = join(docs, 'run.log');
-    const picture = join(docs, 'sub', 'pic.png');
     writeFileSync(log, 'line 1\n');
-    const workspace = core.model.listWorkspaces()[0]!.id;
-    const [html, pic] = [core.model.createSession({ workspace }).id, core.model.createSession({ workspace }).id];
-    expect(await core.openPath(session, log, none)).toEqual({ shown: 'viewer', path: log });
-    expect(await core.openPath(pic, picture, none)).toEqual({ shown: 'viewer', path: picture });
-    // A viewer of another kind on the same file is always bumped: it shows that the file's poll saw
-    // the change (Node polls one file with one watcher, its listeners called in order).
-    core.model.openViewer({ session: html, kind: 'html', target: log });
+    await core.dispatch('view.open', { session, target: log });
+    // A viewer of another kind on the same file is bumped: it shows that the change was polled.
+    core.model.openViewer({ session: other, kind: 'html', target: log });
     await watchersStarted();
-
-    truncateSync(log, MAX_CLICKED_TEXT_BYTES);
-    await vi.waitFor(() => expect(revision(core, html)).toBe(2), { timeout: 5000 });
-    expect(revision(core, session)).toBe(2);
-    truncateSync(log, MAX_CLICKED_TEXT_BYTES + 1);
-    truncateSync(picture, MAX_CLICKED_TEXT_BYTES + 1);
-    await vi.waitFor(() => expect(revision(core, html)).toBe(3), { timeout: 5000 });
-    truncateSync(log, MAX_CLICKED_TEXT_BYTES + 2);
-    await vi.waitFor(() => expect(revision(core, html)).toBe(4), { timeout: 5000 });
-    expect(core.model.getSession(session)!.viewer).toMatchObject({ kind: 'file', target: log, revision: 2 });
-    await vi.waitFor(() => expect(revision(core, pic)).toBe(2), { timeout: 5000 });
-
-    // Rotated: followed again.
-    writeFileSync(log, 'line 1 of a new log\n');
-    await vi.waitFor(() => expect(revision(core, session)).toBe(3), { timeout: 5000 });
-    expect(await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!))).toBe('line 1 of a new log\n');
+    writeFileSync(log, 'line 1\nline 2\n');
+    await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
+    expect(revision(core, session)).toBe(1);
   });
 
   it('renders markdown in a new terminal theme without bumping any viewer (the window reloads its frames)', async () => {
@@ -476,11 +478,8 @@ describe('paths clicked in a terminal', () => {
     const { core, id, docs, repo } = await inRepo();
     const main = join(repo, 'src', 'main.ts');
     expect(await core.openPath(id, 'src/main.ts', { line: 42, column: 7 })).toEqual({ shown: 'viewer', path: main });
-    expect(core.model.getSession(id)!.viewer).toEqual({ kind: 'file', target: main, js: false, revision: 1, line: 42, column: 7 });
-    // Its frame shows the text.
-    const page = await core.viewerResponse(core.viewerFrameUrl(id)!);
-    expect(page.headers['Content-Type']).toBe('text/plain; charset=utf-8');
-    expect(await bodyText(page)).toBe('export {};\n');
+    expect(core.model.getSession(id)!.viewer).toEqual({ kind: 'text', target: main, js: false, revision: 1, line: 42, column: 7 });
+    expect(await bodyText(await core.viewerResponse(`${core.viewerFrameUrl(id)!}?from=0&to=99`))).toBe('export {};\n');
     // The same file opened at no position; a markdown and an HTML file, its scripts off.
     await core.openPath(id, 'main.ts', { line: null, column: null });
     expect(core.model.getSession(id)!.viewer).toMatchObject({ target: main, revision: 2, line: null, column: null });

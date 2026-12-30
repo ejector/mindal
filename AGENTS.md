@@ -9,7 +9,7 @@ built on Electron + node-pty + xterm.js. A sidebar on the left lists workspaces 
 sessions; the terminal of the selected session is on the right. Agents running in sessions
 (primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
 read them and wait for their statuses, which the sidebar shows, and to show the user a page
-(a markdown or HTML file, a web page) over a session's terminal.
+(a markdown or HTML file, code, a web page) over a session's terminal.
 
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
@@ -61,7 +61,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   Protocol, OSC 7501) plan and decisions:
   [`docs/plans/2026-12-29-accurate-statuses.md`](docs/plans/2026-12-29-accurate-statuses.md)
 - Code and logs in the viewer (a text file as a page of Mindal's own: line numbers, highlighting,
-  following a log, search; in progress, nothing opens the page yet) plan and decisions:
+  following a log, search; in progress: logs and search are not done yet) plan and decisions:
   [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
@@ -197,7 +197,7 @@ src/
     viewer.ts           the viewer's content (`mindal view open`): a file page's scope
                         (`viewerScope`, `scopedPath`), the `mindal-view:` scheme's responses
                         (`viewerResponse`: types, streamed files and ranges, helper pages, CSP),
-                        what a path clicked in a terminal opens as (`clickedFileKind`)
+                        what a file opens as (`openedFileKind`)
     viewer-text.ts      what the scheme serves for a `text` viewer: the text page with its CSP
                         and nonce, the look, the file's info and bytes, counting its lines
                         (`textAnswer`, `stopCounting`)
@@ -322,7 +322,9 @@ src/
                         (`TextRows`: the held UTF-8 bytes and the index of their rows, wrapping,
                         copying), text-file.ts (`TextFile`: which part of a file is held, following
                         it), text-search.ts (`TextSearch`), text-highlight.ts (highlight.js's markup
-                        as runs, `PacedWork`); all but text-page.ts without DOM
+                        as runs, `PacedWork`), row-geometry.ts (rows by scroll position),
+                        row-view.ts (`RowView`: the rows in view, the marked place, selection,
+                        copying); all but text-page.ts and row-view.ts without DOM
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -648,6 +650,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
   with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
   spaces and non-ASCII characters check the viewer URL's encoding.
+- Text page E2E (`tests/e2e/viewer-text.spec.ts`): the page draws only the rows in view, so look for
+  a line that should be there (`.row.marked .code`, `.number[data-number="200"]`; the number is an
+  attribute, not text). Keys and the mouse go to the frame through Playwright; a copy is read from the
+  clipboard in main: `clipboard.readText()` answers a promise, so await it, and put the person's own
+  text back in a `finally`.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into
@@ -658,8 +665,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `mindalDebug.link`: the link under the pointer and whether it is underlined;
   `selection(window, session)` the terminal's selected text. Links come after
   main's answer: poll for one; for "no link", first wait for a link that main answers later.
-  Playwright gives every page the light colour scheme: a check of a text file's colours in a viewer
-  frame turns that off first (`window.emulateMedia({ colorScheme: null })`).
+  A clicked text file is the text page: its colours are read from the frame's `html`.
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must

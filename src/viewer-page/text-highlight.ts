@@ -63,6 +63,12 @@ export class HighlightedText {
     }
   }
 
+  /** Whether a line (from 0) still has this text at a column: else its runs are of an older text. */
+  has(line: number, column: number, text: string): boolean {
+    const lineStart = this.lineStarts[line];
+    return lineStart !== undefined && this.text.startsWith(text, lineStart + column);
+  }
+
   /** The runs of a line (from 0) between two columns, cut at them. */
   runs(line: number, from = 0, to = Infinity): HighlightRun[] {
     const lineStart = this.lineStarts[line];

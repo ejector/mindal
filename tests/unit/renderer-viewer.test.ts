@@ -2,7 +2,7 @@
 // frame's sandbox per kind and what a change of the session's viewer does to its frame.
 import { describe, expect, it } from 'vitest';
 import type { Viewer } from '../../src/core/types';
-import { failureBelongs, failureText, frameSandbox, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
+import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel } from '../../src/renderer/viewer';
 
 const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, line: null, column: null, ...extra });
 
@@ -13,10 +13,10 @@ describe('viewerLabel', () => {
     expect(viewerLabel(viewer({ kind: 'html', target: '\\\\server\\share\\out\\index.htm' }))).toBe('index.htm');
   });
 
-  it('adds the clicked line', () => {
-    expect(viewerLabel(viewer({ kind: 'file', target: '/r/src/main.ts', line: 42, column: 7 }))).toBe('main.ts:42');
+  it('adds the line it was opened at', () => {
+    expect(viewerLabel(viewer({ kind: 'text', target: '/r/src/main.ts', line: 42, column: 7 }))).toBe('main.ts:42');
     expect(viewerLabel(viewer({ line: 3 }))).toBe('plan.md:3');
-    expect(viewerLabel(viewer({ kind: 'file', target: '/r/Makefile' }))).toBe('Makefile');
+    expect(viewerLabel(viewer({ kind: 'text', target: '/r/Makefile' }))).toBe('Makefile');
   });
 
   it('names a URL viewer by its URL', () => {
@@ -27,7 +27,8 @@ describe('viewerLabel', () => {
 describe('opensInBrowser', () => {
   it('offers Open in Browser for HTML files and URLs, not for markdown and other files', () => {
     expect(opensInBrowser(viewer())).toBe(false);
-    expect(opensInBrowser(viewer({ kind: 'file', target: '/run.sh' }))).toBe(false);
+    expect(opensInBrowser(viewer({ kind: 'file', target: '/pic.svg' }))).toBe(false);
+    expect(opensInBrowser(viewer({ kind: 'text', target: '/run.sh' }))).toBe(false);
     expect(opensInBrowser(viewer({ kind: 'html', target: '/r.html' }))).toBe(true);
     expect(opensInBrowser(viewer({ kind: 'url', target: 'https://example.com/' }))).toBe(true);
   });
@@ -39,6 +40,10 @@ describe('frameSandbox', () => {
     expect(frameSandbox(viewer({ kind: 'html', target: '/r.html' }))).toBe('allow-popups');
     expect(frameSandbox(viewer({ kind: 'html', target: '/r.html', js: true }))).toBe('allow-popups allow-scripts');
     for (const kind of ['markdown', 'html'] as const) expect(frameSandbox(viewer({ kind, js: true }))).not.toContain('allow-same-origin');
+  });
+
+  it('lets the text page run its script, in an opaque origin and without popups', () => {
+    expect(frameSandbox(viewer({ kind: 'text', target: '/r/main.ts' }))).toBe('allow-scripts');
   });
 
   it('lets a URL page keep its origin and run its scripts and forms', () => {
@@ -68,6 +73,16 @@ describe('viewerChange', () => {
     const html = viewer({ kind: 'html', target: '/r.html' });
     expect(viewerChange(html, { ...html, js: true })).toBe('replace');
     expect(viewerChange(html, viewer({ kind: 'url', target: 'http://127.0.0.1/', revision: 5 }))).toBe('replace');
+  });
+});
+
+describe('loadsAgain', () => {
+  it('loads a text page only for a line or after a failed load, any other page always', () => {
+    const text = viewer({ kind: 'text', target: '/r/main.ts' });
+    expect(loadsAgain(text, false)).toBe(false);
+    expect(loadsAgain(text, true)).toBe(true);
+    expect(loadsAgain({ ...text, line: 7 }, false)).toBe(true);
+    expect(loadsAgain(viewer(), false)).toBe(true);
   });
 });
 

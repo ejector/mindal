@@ -202,25 +202,24 @@ test('a path with its position opens the file over that session, readable in a d
   await openLink(window, id, 'src/main.ts:42:7 - error', 'src/main.ts:42:7');
 
   await expect.poll(() => viewerState(window, id)).toMatchObject({ shown: true, label: 'main.ts:42', focused: true });
-  await expect(viewerFrame(window, id).locator('body')).toContainText('export const value42 = 42;');
-  expect((await sessionOf(dataDir, id)).viewer).toMatchObject({ kind: 'file', target, js: false, line: 42, column: 7 });
+  await expect(viewerFrame(window, id).locator('.row.marked .code')).toHaveText('export const value42 = 42; // line 42');
+  await expect(viewerFrame(window, id).locator('.row.marked')).toBeInViewport();
+  expect((await sessionOf(dataDir, id)).viewer).toMatchObject({ kind: 'text', target, js: false, line: 42, column: 7 });
   await expect(window.locator('.viewer-browser')).toBeHidden();
 
-  // Chromium draws the text in the frame's colour scheme, the terminal theme's (not in the light
-  // one that Playwright gives every page).
-  await window.emulateMedia({ colorScheme: null });
+  // The page and the frame under it follow the terminal's theme.
   const frame = window.locator('.viewer-frame');
   const look = () => frame.evaluate((element) => [getComputedStyle(element).colorScheme, getComputedStyle(element).backgroundColor]);
-  const textColor = () => viewerFrame(window, id).locator('pre').evaluate((element) => getComputedStyle(element).color);
+  const textColor = () => viewerFrame(window, id).locator('html').evaluate((element) => getComputedStyle(element).color);
   expect(await look()).toEqual(['dark', 'rgb(30, 30, 30)']);
-  await expect.poll(textColor).toBe('rgb(255, 255, 255)');
+  await expect.poll(textColor).toBe('rgb(204, 204, 204)');
   await screenshot(window, 'terminal-link-source-dark');
   expect((await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).code).toBe(0);
   await expect.poll(look).toEqual(['light', 'rgb(255, 255, 255)']);
-  await expect.poll(textColor).toBe('rgb(0, 0, 0)');
+  await expect.poll(textColor).toBe('rgb(51, 51, 51)');
   await screenshot(window, 'terminal-link-source-light');
 
-  // The same file at another line and without one: the name follows.
+  // The same file at another line and without one: the name follows, and the page goes to the line.
   const open = (path: string, line: number | null) =>
     window.evaluate(
       (params) => (window as unknown as { mindal: { invoke(method: string, params: unknown): Promise<unknown> } }).mindal.invoke('app.openPath', params),
@@ -228,6 +227,7 @@ test('a path with its position opens the file over that session, readable in a d
     );
   await open('src/main.ts', 7);
   await expect.poll(async () => (await viewerState(window, id))?.label).toBe('main.ts:7');
+  await expect(viewerFrame(window, id).locator('.row.marked .code')).toHaveText('export const value7 = 7; // line 7');
   await open('src/main.ts', null);
   await expect.poll(async () => (await viewerState(window, id))?.label).toBe('main.ts');
   expect((await sessionOf(dataDir, id)).viewer).toMatchObject({ target, line: null, column: null });

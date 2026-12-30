@@ -528,7 +528,7 @@ export class WindowBridge {
    * Rendered markdown and the viewer's helper pages are drawn in the terminal theme's colours: a new
    * theme reloads every file viewer's frame in place, whatever page of the viewer it shows, its
    * scroll position kept. No revision bump: that would send a frame showing a linked page back to
-   * the opened file.
+   * the opened file. A text page takes the new theme itself.
    */
   private reloadForTheme(theme: TerminalTheme): void {
     const key = JSON.stringify(theme);
@@ -536,7 +536,7 @@ export class WindowBridge {
     this.theme = key;
     const frames = this.options.viewerFrames?.() ?? [];
     for (const viewer of this.core.model.openViewers()) {
-      if (viewer.kind === 'url') continue;
+      if (viewer.kind === 'url' || viewer.kind === 'text') continue;
       for (const frame of this.framesOfViewer(viewer, frames)) void frame.reload().catch(() => false);
     }
   }
@@ -563,14 +563,14 @@ export class WindowBridge {
    * it is a page the viewer opens itself (`browserPage`), a web page by its current address; the
    * opened file or URL when the frame shows nothing yet, a helper page (a file outside the scope, a
    * missing file) or any other file (a linked script, an app bundle, a folder: opening those by
-   * their address would run them). Refused for a `file` viewer (a clicked script or picture) for
+   * their address would run them). Refused for a `text` or `file` viewer (a script, a picture) for
    * the same reason.
    */
   private async openViewer(params: Params): Promise<{ ok: true }> {
     const session = this.core.model.resolveSession(params);
     const viewer = session.viewer;
     if (!viewer) throw new MindalError('invalid_params', `Session ${session.id} shows no viewer`);
-    if (viewer.kind === 'file') throw new MindalError('invalid_params', `${viewer.target} cannot be opened in the browser`);
+    if (viewer.kind === 'file' || viewer.kind === 'text') throw new MindalError('invalid_params', `${viewer.target} cannot be opened in the browser`);
     const current = this.framesOf(session)[0]?.url ?? '';
     let url: string | null = null;
     if (viewerUrlToken(current) !== null) {

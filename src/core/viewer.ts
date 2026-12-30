@@ -260,13 +260,6 @@ export interface ViewerRequestOptions extends ScopeOptions {
 /** The largest markdown file the viewer renders (rendering reads it whole into main's memory). */
 export const MAX_MARKDOWN_BYTES = 8 * 1024 * 1024;
 
-/**
- * The largest text file a clicked path opens in the viewer: the frame lays out the whole text, and
- * loads it again at every change of the file (a log of 50 MB that grows takes 7 GB in the
- * frame's process and never finishes loading: docs/plans/2026-12-29-clickable-paths.md).
- */
-export const MAX_CLICKED_TEXT_BYTES = 10 * 1024 * 1024;
-
 /** How many bytes from a file's start decide its type when its extension does not. */
 const SNIFF_BYTES = 4096;
 
@@ -475,27 +468,24 @@ function megabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Content types a frame draws as a picture or plays: their size does not matter. */
+/** Content types a frame draws as a picture or plays. */
 const MEDIA_TYPE = /^(?:image|audio|video)\//;
-/** Content types a frame draws as text. */
+/** Content types of text. */
 const TEXT_TYPE = /^(?:text\/|application\/json\b)/;
 
-/**
- * The size up to which a `file` viewer follows its file: none for pictures, sound and video (by
- * the extension, as `viewerContentType` tells them), `MAX_CLICKED_TEXT_BYTES` for any other file.
- */
-export function followedFileLimit(file: string): number {
-  return MEDIA_TYPE.test(CONTENT_TYPES[fileExtension(file)] ?? '') ? Infinity : MAX_CLICKED_TEXT_BYTES;
+/** Whether bytes start with UTF-16's byte order mark. */
+function hasUtf16Bom(bytes: Uint8Array): boolean {
+  return (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
 }
 
 /**
- * What the viewer opens a clicked file as, or null when it cannot show it (the window then shows
- * the file in its folder): not a regular file or not readable, markdown over `MAX_MARKDOWN_BYTES`,
- * text over `MAX_CLICKED_TEXT_BYTES` (HTML has no limit, as in `mindal view open`), or a type that
- * a frame does not draw (a font, wasm, an unknown binary). The type is the one the scheme serves
- * it with (`viewerContentType`).
+ * What the viewer opens a file as, for a click on its path and for `view.open`: `markdown` (up to
+ * `MAX_MARKDOWN_BYTES`; larger, it is text), `html`, `file` (a picture, sound or video by its
+ * name), `text` (a text file's name, UTF-8 without NUL characters at its start, or UTF-16's byte
+ * order mark), any size. Null for what it cannot show: not a regular file, not readable, or
+ * neither (a font, an unknown binary).
  */
-export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
+export async function openedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
   let handle: FileHandle | null = null;
   try {
     // Checked before it is opened: opening a FIFO waits for a writer.
@@ -504,12 +494,12 @@ export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind,
     const stat = await handle.stat();
     if (!stat.isFile()) return null;
     const known = viewerKind(file);
-    if (known === 'markdown') return stat.size <= MAX_MARKDOWN_BYTES ? 'markdown' : null;
-    if (known === 'html') return 'html';
+    if (known === 'html' || (known === 'markdown' && stat.size <= MAX_MARKDOWN_BYTES)) return known;
     const head = await readBytes(handle, 0, Math.min(stat.size, SNIFF_BYTES));
     const type = viewerContentType(file, head, head.length >= stat.size);
-    if (type === null) return null;
-    return MEDIA_TYPE.test(type) || (TEXT_TYPE.test(type) && stat.size <= MAX_CLICKED_TEXT_BYTES) ? 'file' : null;
+    if (type === null) return hasUtf16Bom(head) ? 'text' : null;
+    if (MEDIA_TYPE.test(type)) return 'file';
+    return TEXT_TYPE.test(type) ? 'text' : null;
   } catch {
     return null;
   } finally {
