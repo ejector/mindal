@@ -132,6 +132,12 @@ export interface KeptFields {
   claudeSession: string | null;
 }
 
+/**
+ * Why a status or a bar changes, when nobody asks for it now: a report made `keptAt` (Unix seconds),
+ * while Mindal was closed, or the end of what had reported it.
+ */
+export type ChangeCause = { keptAt: number } | 'ended';
+
 /** A session whose process went on without Mindal, as it is now. */
 export interface AdoptedSession extends KeptFields {
   state: Session['state'];
@@ -411,6 +417,11 @@ export class Model {
   private readonly sessions = new Map<SessionId, Session>();
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
   private readonly reported = new Map<SessionId, StatusState | null>();
+  /**
+   * The sessions whose status, or bar, was changed since the start by whoever asked for it then
+   * (`changedNow`). A report that was kept while Mindal was closed is older, however late it comes.
+   */
+  private readonly changed = { status: new Set<SessionId>(), bar: new Set<SessionId>() };
   /**
    * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
    * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
@@ -1367,10 +1378,9 @@ export class Model {
   /**
    * `{session, workspace?, state, msg?, keepMsg?}`: sets the status and the `reported` value.
    * The message follows `nextStatusMsg` (`keepMsg`: a hook's report, which keeps the current or
-   * the kept-aside message); the kept-aside message is dropped. `at` (Unix seconds): a report made
-   * then, while Mindal was closed. It is no news: `session.updated` comes first (see `adoptSession`).
+   * the kept-aside message); the kept-aside message is dropped.
    */
-  setStatus(params: Params, at?: number): Session {
+  setStatus(params: Params, cause?: ChangeCause): Session {
     const s = this.findSession(params);
     const state = params?.state;
     if (typeof state !== 'string' || !(STATUS_STATES as readonly string[]).includes(state)) {
@@ -1381,12 +1391,29 @@ export class Model {
     const given = optionalString(params, 'msg');
     const msg = nextStatusMsg(s.status, this.keptMsg.get(s.id) ?? null, state as StatusState, given, keepMsg === true);
     this.keptMsg.delete(s.id);
-    s.status = { state: state as StatusState, msg, at: at ?? this.now() };
-    this.reported.set(s.id, state as StatusState);
-    this.onKeptChange(s.id);
-    if (at !== undefined) this.emitEvent('session.updated', s);
-    this.emitEvent('session.status', s);
+    this.changeStatus(s, { shown: { state: state as StatusState, msg }, reported: state as StatusState }, cause);
     return clone(s);
+  }
+
+  /**
+   * The one place that changes the status a session shows or what was last reported for it, but for
+   * its start and `adoptSession`. A kept report is no news: `session.updated` comes first (see
+   * `adoptSession`).
+   */
+  private changeStatus(s: Session, to: { shown?: Pick<SessionStatus, 'state' | 'msg'>; reported?: StatusState | null }, cause?: ChangeCause): void {
+    if (cause === undefined) this.changed.status.add(s.id);
+    if (to.reported !== undefined) this.reported.set(s.id, to.reported);
+    const keptAt = typeof cause === 'object' ? cause.keptAt : undefined;
+    if (to.shown) s.status = { ...to.shown, at: keptAt ?? this.now() };
+    this.onKeptChange(s.id);
+    if (!to.shown) return;
+    if (keptAt !== undefined) this.emitEvent('session.updated', s);
+    this.emitEvent('session.status', s);
+  }
+
+  /** Whether a session's status, or its bar, was changed since the start by whoever asked for it then. */
+  changedNow(id: SessionId, what: 'status' | 'bar'): boolean {
+    return this.changed[what].has(id);
   }
 
   /** `{session, workspace?}`: the user opened the session; `blocked`/`done` → `idle`. */
@@ -1402,8 +1429,7 @@ export class Model {
    */
   agentInput(id: SessionId): Session {
     const s = this.sessionById(id);
-    this.reported.set(id, null);
-    this.onKeptChange(id);
+    this.changeStatus(s, { reported: null });
     this.resetSeen(s);
     return clone(s);
   }
@@ -1429,9 +1455,7 @@ export class Model {
   private resetSeen(s: Session): void {
     if (!SEEN_RESETS.has(s.status.state)) return;
     if (s.status.state === 'blocked' && s.status.msg) this.keptMsg.set(s.id, s.status.msg);
-    s.status = { state: 'idle', msg: null, at: this.now() };
-    this.onKeptChange(s.id);
-    this.emitEvent('session.status', s);
+    this.changeStatus(s, { shown: { state: 'idle', msg: null } });
   }
 
   /** `{session, workspace?, userInput}`; sessions owned by the user are always unlocked. */
@@ -1468,7 +1492,7 @@ export class Model {
    * session, and it is kept separately from `memo` (not dropped when the bar or memo is cleared);
    * `null` clears it (the core's routed background reports).
    */
-  setBar(params: Params): Session {
+  setBar(params: Params, cause?: ChangeCause): Session {
     const s = this.findSession(params);
     const items = parseBarItems(params?.items);
     const memo = barMemo(params?.memo);
@@ -1480,6 +1504,7 @@ export class Model {
     // Internal param of `bar report`: a valid UUID sets, null clears, anything else (or absent) leaves as is.
     if (params?.claudeSession === null) this.setClaudeSession(s.id, null);
     else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') this.setClaudeSession(s.id, params.claudeSession);
+    if (cause === undefined) this.changed.bar.add(s.id);
     const isNew = JSON.stringify(items) !== JSON.stringify(s.bar);
     s.bar = items;
     this.onKeptChange(s.id);

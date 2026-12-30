@@ -54,12 +54,12 @@ describe('reports that were kept while Mindal was closed', () => {
   it('are applied in their order, with the message rules and the time of a report made then', async () => {
     const { machine, id, program, runId } = await closed();
     machine.kill();
-    const at = (Math.floor(Date.now() / 1000) - 500) * 1000;
+    const at = (Math.floor(Date.now() / 1000) - 500) * 1000 + 123;
     keep(machine, id, { state: 'working', msg: 'running the tests', hook: false, input: null });
     keep(machine, id, { state: 'blocked', env: { MINDAL_RUN_ID: runId } });
     keep(machine, id, { state: 'working', at, env: { MINDAL_RUN_ID: runId } });
     await machine.start();
-    expect(machine.get(id).status).toEqual({ state: 'working', msg: 'running the tests', at: at / 1000 });
+    expect(machine.get(id).status).toEqual({ state: 'working', msg: 'running the tests', at: (at - 123) / 1000 });
     expect(program.note).toMatchObject({ status: { state: 'working', msg: 'running the tests' }, reported: 'working' });
     expect(hosts(machine)).toEqual([]);
     // Waited for after the start.
@@ -170,6 +170,44 @@ describe('reports that were kept while Mindal was closed', () => {
     await expect(machine.call('app.takeReports', { name: '../x' })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
+  it('change no status that was changed here since the start, in whichever way', async () => {
+    const { machine, id } = await closed();
+    const ways: Array<[how: string, change: () => Promise<unknown>, state: string, reported: string | null]> = [
+      ['written to', () => machine.call('session.write', { session: id, text: 'next task' }), 'idle', null],
+      ['a key pressed', () => machine.call('session.press', { session: id, key: 'enter' }), 'idle', null],
+      ['opened by the user', () => machine.call('session.markSeen', { session: id }), 'idle', 'blocked'],
+      ['told a status', () => machine.call('session.setStatus', { session: id, state: 'working' }), 'working', 'working'],
+    ];
+    for (const [how, change, state, reported] of ways) {
+      machine.kill();
+      keep(machine, id, { state: 'blocked' });
+      const core = await machine.start();
+      await core.whenRestored();
+      expect(machine.get(id).status.state, how).toBe('blocked');
+      await change();
+      keep(machine, id, { state: 'done' });
+      await machine.call('app.takeReports', { name: id });
+      expect([machine.get(id).status.state, core.model.getReported(id)], how).toEqual([state, reported]);
+      expect(hosts(machine), how).toEqual([]);
+      await turn();
+    }
+  });
+
+  it('change the status after what changes none', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    const core = await machine.start();
+    await core.whenRestored();
+    // There was nothing to see, and the bar is another matter.
+    await machine.call('session.markSeen', { session: id });
+    await machine.call('session.setBar', { session: id, items: [] });
+    await machine.call('session.rename', { session: id, name: 'other' });
+    keep(machine, id, { state: 'done' });
+    keep(machine, id, bar(1));
+    await machine.call('app.takeReports', { name: id });
+    expect([machine.get(id).status.state, machine.get(id).bar]).toEqual(['done', []]);
+  });
+
   it('are applied again when Mindal is killed before their files are gone, with the same result', async () => {
     const { machine, id } = await closed();
     machine.kill();
@@ -270,7 +308,7 @@ describe('reports that were kept while Mindal was closed', () => {
 
 describe('parseKeptReport', () => {
   it('takes what it knows and leaves out the rest', () => {
-    const report = parseKeptReport('/p', JSON.stringify({ kind: 'status', session: 's_1', at: 1500, state: 'done', msg: 5, hook: 'yes', input: [], env: { A: '1', B: 2 }, parents: { start: 1 } }));
-    expect(report).toEqual({ path: '/p', kind: 'status', session: 's_1', at: 1.5, state: 'done', msg: undefined, hook: false, input: undefined, env: { A: '1' }, cwd: null, parents: null });
+    const report = parseKeptReport('/p', JSON.stringify({ kind: 'status', session: 's_1', at: 1999, state: 'done', msg: 5, hook: 'yes', input: [], env: { A: '1', B: 2 }, parents: { start: 1 } }));
+    expect(report).toEqual({ path: '/p', kind: 'status', session: 's_1', at: 1, state: 'done', msg: undefined, hook: false, input: undefined, env: { A: '1' }, cwd: null, parents: null });
   });
 });

@@ -60,7 +60,7 @@ export function parseKeptReport(path: string, text: string): KeptReport | null {
     path,
     kind,
     session,
-    at: at / 1000,
+    at: Math.floor(at / 1000),
     state,
     msg: typeof msg === 'string' ? msg : undefined,
     hook: hook === true,

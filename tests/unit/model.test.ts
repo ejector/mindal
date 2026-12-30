@@ -460,6 +460,24 @@ describe('statuses', () => {
     }
   });
 
+  it('knows whether a status or a bar was changed since the start, but for kept reports and ends', () => {
+    const items = [{ type: 'text', text: 'x' }];
+    const changed = (change: (ctx: ReturnType<typeof withSession>) => void): [status: boolean, bar: boolean] => {
+      const ctx = withSession();
+      change(ctx);
+      return [ctx.model.changedNow(ctx.id, 'status'), ctx.model.changedNow(ctx.id, 'bar')];
+    };
+    const kept = { keptAt: 500 };
+    expect(changed(({ model, id }) => model.setStatus({ session: id, state: 'done' }, kept))).toEqual([false, false]);
+    expect(changed(({ model, id }) => model.setBar({ session: id, items }, kept))).toEqual([false, false]);
+    expect(changed(({ model, id }) => (model.setStatus({ session: id, state: 'idle' }, 'ended'), model.setBar({ session: id, items: [] }, 'ended')))).toEqual([false, false]);
+    expect(changed(({ model, id }) => model.markSeen({ session: id }))).toEqual([false, false]);
+    expect(changed(({ model, id }) => (model.setStatus({ session: id, state: 'done' }, kept), model.markSeen({ session: id })))).toEqual([true, false]);
+    expect(changed(({ model, id }) => model.agentInput(id))).toEqual([true, false]);
+    expect(changed(({ model, id }) => model.setStatus({ session: id, state: 'done' }))).toEqual([true, false]);
+    expect(changed(({ model, id }) => model.setBar({ session: id, items }))).toEqual([false, true]);
+  });
+
   it('agent write/press clears reported and resets blocked/done', () => {
     const { model, events, id } = withSession();
     model.setStatus({ session: id, state: 'done' });

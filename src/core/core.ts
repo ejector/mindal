@@ -18,7 +18,7 @@ import { Model, programName, type ClosedEntry, type ClosedSession, type ModelSta
 import { hasRunLine } from './command-marks';
 import { isId } from './ids';
 import { Persistence, STATE_FILE } from './persistence';
-import { isObject, MindalError, SHUTTING_DOWN, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
+import { MindalError, SHUTTING_DOWN, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import type { FoundSession, SessionBackend, SessionProcess } from './session-backend';
 import { encodeNote, parseNote, shortNote, type SessionNote } from './session-note';
 import { HISTORY_WAIT_MS, inTime, parseOsc7, SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
@@ -477,8 +477,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     routes.delete(id);
     if (!routed.delete(id)) return;
     if (model.getSession(id)?.state !== 'running') return;
-    model.setStatus({ session: id, state: 'idle' });
-    model.setBar({ session: id, items: [] });
+    model.setStatus({ session: id, state: 'idle' }, 'ended');
+    model.setBar({ session: id, items: [] }, 'ended');
   };
   const { backend } = options;
   /**
@@ -1159,8 +1159,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const keptReports = new KeptReports({
     dataDir,
     now: () => Math.floor(now().getTime() / 1000),
-    // Whatever was kept is older than what this Mindal was told itself.
-    call: (method, params, at) => (reportHandlers.isReported(method, params) ? { skipped: true } : reportHandlers.handle(method, params, at)),
+    call: (method, params, at) => reportHandlers.handle(method, params, { keptAt: at }),
     fate: (id) => (letAlone.has(id) ? 'leave' : takenOn.has(id) && model.getSession(id) ? 'apply' : 'drop'),
     keepNote: async (id) => host.get(id)?.keepNote(),
     isStopping: () => stopping,
@@ -2022,16 +2021,14 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 /** The methods that a hook's or status line's report calls, besides `session.route`. */
 interface ReportHandlers {
-  /** Applies one; `at`: the report was kept while Mindal was closed, and made then (Unix seconds). */
-  handle(method: string, params: Params, at?: number): unknown;
-  /** Applies one that this Mindal was told itself. */
-  handleLive(method: ReportMethod, params: Params): unknown;
-  /** Whether this Mindal was told itself what the method would change (or, for `getBar`, reads). */
-  isReported(method: string, params: Params): boolean;
+  /**
+   * Applies one. A report that was kept while Mindal was closed (`kept`) is dropped, `{ skipped: true }`,
+   * where what it would change (or, for `getBar`, reads) was changed since the start: it is older.
+   */
+  handle(method: string, params: Params, kept?: { keptAt: number }): unknown;
 }
 
 const REPORT_METHODS = ['session.setStatus', 'session.setBar', 'session.getBar', 'session.route'] as const;
-type ReportMethod = (typeof REPORT_METHODS)[number];
 
 function createReportHandlers(model: Model, host: SessionHost, route: RouteContext): ReportHandlers {
   /**
@@ -2071,30 +2068,21 @@ function createReportHandlers(model: Model, host: SessionHost, route: RouteConte
     return host.get(session.id)?.runId === runId ? apply() : { skipped: true };
   };
 
-  const handlers: Record<ReportMethod, (params: Params, at?: number) => unknown> = {
-    'session.setStatus': (p, at) => currentRun(p, () => applyReport(p, () => model.setStatus(p, at))),
+  const handlers: Record<(typeof REPORT_METHODS)[number], (params: Params, kept?: { keptAt: number }) => unknown> = {
+    'session.setStatus': (p, kept) => currentRun(p, () => applyReport(p, () => model.setStatus(p, kept))),
     // A routed report's Claude session belongs to the background job, not to the attach session,
     // and a Claude session the attach session recorded earlier (an interactive claude) is not open
     // there while `claude attach` runs: it is cleared.
-    'session.setBar': (p) =>
-      currentRun(p, () => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p))),
+    'session.setBar': (p, kept) =>
+      currentRun(p, () => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p, kept))),
     'session.getBar': (p) => currentRun(p, () => model.getBar(p)),
     'session.route': (p) => routeReport(model, host, route, p),
   };
-  /** What was set in this run: `<session> status`, `<session> bar`. */
-  const reported = new Set<string>();
-  const kindOf = (method: string): string => (method === 'session.setStatus' ? 'status' : 'bar');
-  const handle = (method: string, params: Params, at?: number): unknown => handlers[method as ReportMethod](params, at);
   return {
-    handle,
-    handleLive: (method, params) => {
-      const result = handle(method, params);
-      if ((method === 'session.setStatus' || method === 'session.setBar') && isObject(result) && typeof result.id === 'string') {
-        reported.add(`${result.id} ${kindOf(method)}`);
-      }
-      return result;
+    handle: (method, params, kept) => {
+      const isOlder = kept !== undefined && method !== 'session.route' && model.changedNow(String(params?.session), method === 'session.setStatus' ? 'status' : 'bar');
+      return isOlder ? { skipped: true } : handlers[method as keyof typeof handlers](params, kept);
     },
-    isReported: (method, params) => method !== 'session.route' && reported.has(`${String(params?.session)} ${kindOf(method)}`),
   };
 }
 
@@ -2158,7 +2146,7 @@ function createDispatch(
       onSelect(session.id);
       return session;
     },
-    ...Object.fromEntries(REPORT_METHODS.map((method) => [method, (p: Params) => reports.handleLive(method, p)])),
+    ...Object.fromEntries(REPORT_METHODS.map((method) => [method, (p: Params) => reports.handle(method, p)])),
     'app.takeReports': (p) => takeReports(p),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),

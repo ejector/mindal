@@ -746,12 +746,14 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   with the same operations (`createReportHandlers`, without the dispatch's wait):
   - `replay(id)`, a part of taking a session on: until it is done, live reports of that session wait like everything else
     (`SessionHost.whenFound`). Of the background reports it applies those that `session.route` gives to this session now.
-    `Model.setStatus(params, at)` sends `session.updated` before `session.status`, so nothing notifies; the
+    `Model.setStatus(params, {keptAt})` sends `session.updated` before `session.status`, so nothing notifies; the
     badge counts the result.
   - `replayAllLate()`, once every session is found and the API accepts calls, and `replayLate(name)` when `keep` says that it wrote one
     (`app.takeReports {name}`, internal): a hook that found Mindal closed may write after the first reading. A kept report is always older than
-    what this Mindal was told itself: it changes no status, and no bar, that was set live in this run
-    (`ReportHandlers.isReported`).
+    whatever was asked of this Mindal: it changes no status, and no bar, that was changed since the start by a report, `session.write`,
+    `session.press` or `session.markSeen`. The Model notes that itself, in the one place that changes them
+    (`changeStatus`, `setBar`; `Model.changedNow`), so it holds for a new command too. Not noted: kept reports, and the reset
+    of a session whose `claude attach` ended (`ChangeCause`).
   - A file is removed when the session's host has the note with the result (`HostedSession.keepNote`). Killed before that, the next start applies
     the rest again, with the same result.
   - The folder of a session that was closed, ended or restored without its process is removed; that of one whose process cannot

@@ -136,14 +136,15 @@ is closed waits for its next start. It prints nothing, and ends with
 | Code | |
 | --- | --- |
 | 0 | the report is kept |
-| 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end |
-| any other | Mindal is open, or this is no report of the session itself (`MINDAL_SESSION_ID`): the CLI is to run. Stdin is unread, unless it held no JSON |
+| 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end, a hook of a background Claude session gave no JSON |
+| any other | Mindal is open, or this is no report of the session itself (`MINDAL_SESSION_ID`): the CLI is to run. Stdin is unread, unless it is a status line's and held no JSON object: the CLI says so |
 
 Mindal is open when something listens at `MINDAL_SOCKET` or at the address in `<data folder>/socket-path`;
 an error that does not say the opposite counts as open. Every step has a time limit: 2 seconds to find
 that out, 5 to keep the report
 (half a second for a hook's stdin, 2 for
-the status line's). A hook whose JSON does not come is kept without it.
+the status line's). A hook whose JSON does not come is kept without it, unless it is of a background session:
+only the JSON says which one.
 
 A report is one file, `<data folder>/hosts/<session id>.reports/<number>-<status|bar>-<pid>.json` (0600, the
 folder 0700), written beside its place and renamed. The numbers give the order. A hook or bar report
@@ -151,9 +152,12 @@ with `CLAUDE_JOB_DIR` belongs to a background Claude session, whichever session 
 `background.reports`. The file holds `{kind, session, at, state, msg, hook, input, env, cwd, parents}`:
 
 - `at` in ms since 1970; `input`: of the JSON on stdin only the fields that a report uses (`HOOK_FIELDS`, `BAR_FIELDS` in `src/keep.rs`).
+  The JSON is read as it comes, at most 64 MiB, and the other fields are not held in memory. What `JSON.parse` takes in them (half a surrogate
+  pair, any depth) does no harm.
 - `env`: only the variables named there. Of `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` it says `set` when they are, never the value.
 - `parents`: `{start, processes: [{pid, ppid, command, args}]}`, the processes above the shim up to the child of `MINDAL_APP_PID`, as `ps`
-  shows them, without their arguments except the script of a JavaScript runtime that is an agent's. Null on Windows, for a plain
+  shows them, without their arguments. Of the script of a JavaScript runtime only the end is kept that
+  says that it is an agent's (`node claude`, `node @openai/codex/bin/codex.js`). Null on Windows, for a plain
   `status set`, and when `ps` failed.
 
 A status like the one before it takes its place, a bar those of the same Claude session. At most 200

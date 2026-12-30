@@ -5,8 +5,11 @@
 //! It must never keep a hook from ending: everything that can block runs in a thread of its own, for
 //! which `run` waits only so long.
 use crate::files::{private_folder, Replacement};
-use serde_json::{json, Map, Value};
+use serde::de::{Deserialize, Deserializer as _, Error, IgnoredAny, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use serde_json::{json, Deserializer, Map, Value};
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -57,8 +60,10 @@ const VARIABLES: [&str; 10] = [
 /// Secrets: only that they are set is written, never their value.
 const SECRETS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
-/// What the CLI uses of a hook's JSON, which may hold prompts and a tool's whole output.
-const HOOK_FIELDS: &[&[&str]] = &[&["session_id"], &["hook_event_name"], &["reason"]];
+/// What the CLI uses of a hook's JSON, which may hold prompts and a tool's whole output. Of the
+/// transcript's path it uses only that it is null.
+const HOOK_FIELDS: &[&[&str]] = &[&["session_id"], &["hook_event_name"], &["reason"], &[TRANSCRIPT]];
+const TRANSCRIPT: &str = "transcript_path";
 /// The same for the JSON of Claude Code's status line.
 const BAR_FIELDS: &[&[&str]] = &[
     &["session_id"],
@@ -167,7 +172,7 @@ fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
         return NOT_RUNNING;
     }
     let parents = std::thread::spawn(move || if is_plain { None } else { parents() });
-    let (kind, mut kept) = match record(report) {
+    let (kind, mut kept) = match record(report, is_background) {
         Ok(record) => record,
         Err(code) => return code,
     };
@@ -190,44 +195,92 @@ fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
 
 /// The kind of a report and what is written of its arguments and its stdin, or the exit code when
 /// there is nothing to write.
-fn record(report: Report) -> Result<(&'static str, Value), i32> {
+fn record(report: Report, is_background: bool) -> Result<(&'static str, Value), i32> {
     match report {
         Report::Status { state, message, is_hook } => {
-            let text = if is_hook { input(HOOK_INPUT_LIMIT).0 } else { String::new() };
-            let input = serde_json::from_str(&text).ok().filter(Value::is_object).map(|json: Value| {
-                let mut kept = reduced(&json, HOOK_FIELDS);
-                if json.get("transcript_path") == Some(&Value::Null) {
-                    kept["transcript_path"] = Value::Null;
-                }
-                kept
-            });
+            let mut input = if is_hook { input(HOOK_FIELDS, HOOK_INPUT_LIMIT).ok() } else { None };
+            // Only its JSON says which session it is about.
+            if is_background && input.is_none() {
+                return Err(NOT_RUNNING);
+            }
+            if let Some(Value::Object(fields)) = &mut input {
+                fields.retain(|name, value| name != TRANSCRIPT || value.is_null());
+            }
             Ok(("status", json!({ "kind": "status", "state": state, "msg": message, "hook": is_hook, "input": input })))
         }
-        Report::Bar => {
-            let (text, has_ended) = input(BAR_INPUT_LIMIT);
-            match serde_json::from_str(&text) {
-                Ok(json) => Ok(("bar", json!({ "kind": "bar", "input": reduced(&json, BAR_FIELDS) }))),
-                // The CLI says what is wrong; it would wait for the rest of a half one, though.
-                Err(_) => Err(if has_ended { GO_ON } else { NOT_RUNNING }),
-            }
-        }
+        Report::Bar => match input(BAR_FIELDS, BAR_INPUT_LIMIT) {
+            Ok(input) => Ok(("bar", json!({ "kind": "bar", "input": input }))),
+            // The CLI says what is wrong; it would wait for the rest of a half one, though.
+            Err(has_ended) => Err(if has_ended { GO_ON } else { NOT_RUNNING }),
+        },
     }
 }
 
-/// The fields of a JSON object at these paths, if they are simple values.
-fn reduced(json: &Value, paths: &[&[&str]]) -> Value {
-    let mut kept = Map::new();
-    for (name, value) in json.as_object().into_iter().flatten() {
-        let below: Vec<&[&str]> = paths.iter().filter(|path| path[0] == name).map(|path| &path[1..]).collect();
-        let value = match value {
-            Value::Object(_) if below.iter().any(|path| !path.is_empty()) => reduced(value, &below),
-            Value::String(text) if below.contains(&&[][..]) => json!(cut(text, MAX_FIELD)),
-            Value::Null | Value::Bool(_) | Value::Number(_) if below.contains(&&[][..]) => value.clone(),
-            _ => continue,
-        };
-        kept.insert(name.clone(), value);
+/// The fields of a JSON object at these paths, if they are simple values. The others are passed over
+/// without being held or checked: they may be long, deep, or hold what `JSON.parse` takes and this
+/// parser does not (half a surrogate pair, a number that is too big).
+fn reduced<'de>(json: &mut Deserializer<impl serde_json::de::Read<'de>>, paths: &[&[&str]]) -> serde_json::Result<Value> {
+    json.deserialize_map(Fields(paths))
+}
+
+struct Fields<'a>(&'a [&'a [&'a str]]);
+
+impl<'de> Visitor<'de> for Fields<'_> {
+    type Value = Value;
+
+    fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+        to.write_str("an object")
     }
-    Value::Object(kept)
+
+    fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Value, A::Error> {
+        let mut kept = Map::new();
+        while let Some(Text(name)) = object.next_key()? {
+            let below: Vec<&[&str]> = self.0.iter().filter(|path| path.first() == Some(&name.as_str())).map(|path| &path[1..]).collect();
+            if below.is_empty() {
+                object.next_value::<IgnoredAny>()?;
+                continue;
+            }
+            // Of two with one name the last counts.
+            match simple(object.next_value::<Box<RawValue>>()?.get(), &below) {
+                Some(value) => kept.insert(name, value),
+                None => kept.remove(&name),
+            };
+        }
+        Ok(Value::Object(kept))
+    }
+}
+
+/// What is kept of the value of a field: `below` are the paths from there on, an empty one is the field itself.
+fn simple(json: &str, below: &[&[&str]]) -> Option<Value> {
+    let is_field = below.iter().any(|path| path.is_empty());
+    match json.as_bytes().first()? {
+        b'{' if below.iter().any(|path| !path.is_empty()) => reduced(&mut Deserializer::from_str(json), below).ok(),
+        b'{' | b'[' => None,
+        b'"' if is_field => serde_json::from_str(json).ok().map(|Text(text)| json!(cut(&text, MAX_FIELD))),
+        _ if is_field => serde_json::from_str(json).ok(),
+        _ => None,
+    }
+}
+
+/// A string in which half a surrogate pair becomes U+FFFD, in place of being refused.
+struct Text(String);
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(json: D) -> Result<Self, D::Error> {
+        struct Bytes;
+        impl Visitor<'_> for Bytes {
+            type Value = Text;
+
+            fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+                to.write_str("a string")
+            }
+
+            fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Text, E> {
+                Ok(Text(String::from_utf8_lossy(bytes).into_owned()))
+            }
+        }
+        json.deserialize_bytes(Bytes)
+    }
 }
 
 fn environment(read: impl Fn(&str) -> Option<String>) -> Value {
@@ -245,31 +298,35 @@ fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()).filter(|value| !value.is_empty())
 }
 
-/// What came over stdin until it ended, or until the time was over, and whether it ended.
-fn input(limit: Duration) -> (String, bool) {
+/// The fields at these paths of the JSON object that comes over stdin within this time, which need not
+/// end after it. When there is none: whether stdin has ended.
+fn input(paths: &'static [&'static [&'static str]], limit: Duration) -> Result<Value, bool> {
     if io::stdin().is_terminal() {
-        return (String::new(), true);
+        return Err(true);
     }
     let (say, hear) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut stdin = io::stdin().lock().take(MAX_INPUT);
-        let mut buffer = vec![0; 64 << 10];
-        // The end is said by letting go of the channel.
-        while let Ok(length @ 1..) = stdin.read(&mut buffer) {
-            if say.send(buffer[..length].to_vec()).is_err() {
-                return;
-            }
+        let read = || io::stdin().lock().take(MAX_INPUT);
+        let mut json = Deserializer::from_reader(BufReader::with_capacity(64 << 10, read()));
+        let is_whole = match reduced(&mut json, paths) {
+            Ok(fields) => say.send(Some(fields)).is_ok() && json.end().is_ok(),
+            Err(_) => false,
+        };
+        drop(json);
+        if !is_whole {
+            let _ = io::copy(&mut read(), &mut io::sink());
+            let _ = say.send(None);
         }
     });
     let end = std::time::Instant::now() + limit;
-    let mut read = Vec::new();
-    let has_ended = loop {
+    let mut found = None;
+    loop {
         match hear.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
-            Ok(part) => read.extend(part),
-            Err(error) => break error == RecvTimeoutError::Disconnected,
+            Ok(Some(fields)) => found = Some(fields),
+            Ok(None) => return Err(true),
+            Err(error) => return found.ok_or(error == RecvTimeoutError::Disconnected),
         }
-    };
-    (String::from_utf8_lossy(&read).into_owned(), has_ended)
+    }
 }
 
 /// Writes a report into its folder, one file for each: two that come at once never meet, and one that
@@ -501,14 +558,17 @@ fn is_runtime(command: &str) -> bool {
     ["node", "nodejs", "bun"].contains(&command.rsplit('/').next().unwrap_or_default())
 }
 
-/// The program of a command line, and the script of a JavaScript runtime if it is an agent's: the
-/// rest may hold prompts and keys.
+/// The program of a command line, and of the script of a JavaScript runtime only the end by which
+/// `hook-guard.ts` knows an agent: the rest may hold prompts and keys, and what stands in the place of
+/// the script may be code (`node -e`).
 #[cfg(unix)]
 fn program_and_agent(line: &str) -> String {
+    const AGENTS: [&str; 4] = ["claude", "codex", "@anthropic-ai/claude-code/cli.js", "@openai/codex/bin/codex.js"];
     let mut words = line.split_whitespace();
     let program = words.next().unwrap_or_default();
-    let script = words.find(|word| !word.starts_with('-')).filter(|word| is_runtime(program) && (word.contains("claude") || word.contains("codex")));
-    script.map_or_else(|| program.to_owned(), |script| format!("{program} {script}"))
+    let script = words.find(|word| !word.starts_with('-')).filter(|_| is_runtime(program)).unwrap_or_default();
+    let agent = AGENTS.iter().find(|agent| script.strip_suffix(*agent).is_some_and(|before| before.is_empty() || before.ends_with('/')));
+    agent.map_or_else(|| program.to_owned(), |agent| format!("{program} {agent}"))
 }
 
 #[cfg(test)]
@@ -555,10 +615,16 @@ mod tests {
         assert_eq!(report_of(&["bar".into(), "report".into()], "../a"), None);
     }
 
+    fn fields(json: &str, paths: &[&[&str]]) -> Option<Value> {
+        let streamed = reduced(&mut Deserializer::from_reader(json.as_bytes()), paths).ok();
+        assert_eq!(reduced(&mut Deserializer::from_str(json), paths).ok(), streamed);
+        streamed
+    }
+
     #[test]
     fn a_json_is_reduced_to_the_fields_of_the_report() {
         let hook = json!({ "session_id": "id", "reason": 5, "prompt": "secret", "tool_response": { "session_id": "secret" }, "hook_event_name": ["secret"] });
-        assert_eq!(reduced(&hook, HOOK_FIELDS), json!({ "session_id": "id", "reason": 5 }));
+        assert_eq!(fields(&hook.to_string(), HOOK_FIELDS), Some(json!({ "session_id": "id", "reason": 5 })));
         let bar = json!({
             "session_id": "x".repeat(300),
             "cwd": "/secret",
@@ -573,8 +639,24 @@ mod tests {
             "model": { "id": "m" },
             "effort": {},
         });
-        assert_eq!(reduced(&bar, BAR_FIELDS), kept);
-        assert_eq!(reduced(&json!([1]), BAR_FIELDS), json!({}));
+        assert_eq!(fields(&bar.to_string(), BAR_FIELDS), Some(kept));
+        assert_eq!(fields(r#"{"session_id":"a","reason":"b","session_id":"c","reason":[]}"#, HOOK_FIELDS), Some(json!({ "session_id": "c" })));
+        for other in ["", "[1]", "5", "{", r#"{"session_id":"a""#, r#"{"a":[}"#, r#"{"a":01}"#] {
+            assert_eq!(fields(other, HOOK_FIELDS), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_json_may_hold_what_another_parser_refuses() {
+        let deep = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
+        for odd in [r#""cut \ud83d""#, r#""\udc00\ud83d""#, "1e999", &deep, r#"{"cut \ud83d":{}}"#] {
+            let hook = format!(r#"{{"session_id":"id","a":{odd},"cut \ud83d":{odd},"reason":{odd},"transcript_path":null}}"#);
+            let mut kept = fields(&hook, HOOK_FIELDS).unwrap();
+            let reason = kept.as_object_mut().unwrap().remove("reason");
+            assert_eq!(kept, json!({ "session_id": "id", "transcript_path": null }));
+            assert_eq!(reason.is_some(), odd.starts_with('"'), "{odd}");
+        }
+        assert_eq!(fields(r#"{"reason":"cut \ud83d"}"#, HOOK_FIELDS).unwrap()["reason"].as_str().unwrap().trim_end_matches('\u{fffd}'), "cut ");
     }
 
     #[test]
@@ -599,9 +681,16 @@ mod tests {
         assert_eq!(pids(None), [80, 70, 60, 50]);
         assert!(above(&table, 99, None).is_empty());
         assert_eq!(program_and_agent("claude --append secret"), "claude");
-        assert_eq!(program_and_agent("/usr/bin/node --flag /x/@anthropic-ai/claude-code/cli.js -p secret"), "/usr/bin/node /x/@anthropic-ai/claude-code/cli.js");
+        assert_eq!(program_and_agent("/usr/bin/node --flag /x/@anthropic-ai/claude-code/cli.js -p secret"), "/usr/bin/node @anthropic-ai/claude-code/cli.js");
         assert_eq!(program_and_agent("node server.js --key secret"), "node");
         assert_eq!(program_and_agent("/bin/sh /x/claude secret"), "/bin/sh");
+        assert_eq!(program_and_agent("node /me/bin/claude -p secret"), "node claude");
+        assert_eq!(program_and_agent("node codex"), "node codex");
+        assert_eq!(program_and_agent("node /x/@openai/codex/bin/codex.js exec secret"), "node @openai/codex/bin/codex.js");
+        for code in ["claude={key:'secret'};", "'secret';codex()", "/x/not-claude", "/x/claude/secret.js", "secret/cli.js"] {
+            assert_eq!(program_and_agent(&format!("node -e {code}")), "node", "{code}");
+        }
+        assert_eq!(program_and_agent("node -e x='secret'/claude"), "node claude");
     }
 
     /// Stores reports in a folder of its own and gives what is left in it.
