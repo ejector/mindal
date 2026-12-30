@@ -8,7 +8,9 @@ import { createInterface } from 'node:readline';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RESTARTED_EXITED_LINE, startCore, type Core, type CoreOptions } from '../../src/core/core';
 import type { Session, Workspace } from '../../src/core/protocol';
+import { hostedSessions } from '../../src/core/host-files';
 import { hostBackend, isAlive, until } from '../host-process';
+import { endHosts } from '../leftovers';
 import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -453,7 +455,7 @@ describe.runIf(posix)('a host that does not answer', () => {
 });
 
 describe.runIf(posix)('run-core (bundled)', () => {
-  it('starts the core in the given data folder, prints a ready line and saves on SIGTERM', async () => {
+  it('starts the core in the given data folder, prints a ready line, and on SIGTERM saves and leaves the programs', async () => {
     const dataDir = newDataDir();
     // The core captures the login environment at startup: a temp HOME and bash keep it away from
     // the developer's own shell and rc files.
@@ -480,8 +482,10 @@ describe.runIf(posix)('run-core (bundled)', () => {
       child.kill('SIGTERM');
       expect(await exited).toBe(0);
       expect(existsSync(join(dataDir, 'history', `${session!.id}.snap`))).toBe(true);
+      expect(await hostedSessions(dataDir)).toEqual([session!.id]);
     } finally {
       child.kill('SIGKILL');
+      await endHosts(dataDir);
     }
   });
 

@@ -4,7 +4,9 @@
 // The core follows the Model's events to drive the SessionHost (start on `session.created`, kill
 // on `session.closed`) and forwards the SessionHost's reports (cwd, title, exit) to the Model. It
 // also turns the shells' command starts and ends into restore lines and Claude ids in the Model,
-// and at startup types the saved lines into the restored shells (`typeSavedLines`). A closed
+// and at startup types the saved lines into the restored shells (`typeSavedLines`). Sessions whose
+// process went on without Mindal (it crashed, was killed or got a signal) are taken on as they are
+// (`adopt`): each process keeps a note for that (`noteOf`, `session-note.ts`). A closed
 // session the Model lists for a reopen keeps its history in `history/<id>.snap`; `session.reopen`
 // starts it again with that history, the `── reopened ·` separator and its Claude resume line.
 import { randomBytes } from 'node:crypto';
@@ -12,11 +14,13 @@ import { promises as fsp, realpathSync, statSync, unwatchFile, watch, watchFile,
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
-import { Persistence } from './persistence';
+import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine, type SavedSession } from './model';
+import { isId } from './ids';
+import { Persistence, STATE_FILE } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
-import type { SessionBackend } from './session-backend';
-import { HISTORY_WAIT_MS, inTime, SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
+import type { FoundSession, SessionBackend, SessionProcess } from './session-backend';
+import { encodeNote, parseNote, shortNote, type SessionNote } from './session-note';
+import { HISTORY_WAIT_MS, inTime, parseOsc7, SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv, type Env } from './shell-env';
 import { installShellIntegration } from './shell-integration';
@@ -68,6 +72,11 @@ const FG_NO_SUCH_JOB_EXIT_CODE = 1;
  * fallback) for its saved line; without one the line is not typed (as on a timeout).
  */
 export const RESTORE_READY_TIMEOUT_MS = 60_000;
+/**
+ * The start waits this long for the processes that an earlier Mindal left, so that the window and
+ * the first requests find the sessions as they are; one that answers later is taken on then.
+ */
+export const ADOPT_WAIT_MS = 1_000;
 /** How often a file viewer's file is checked for a change (`fs.watchFile`'s interval). */
 export const VIEWER_WATCH_INTERVAL_MS = 500;
 
@@ -134,6 +143,13 @@ export interface CoreOptions {
   host?: Partial<Pick<SessionHostOptions, 'cols' | 'rows' | 'killGraceMs' | 'readyQuietMs' | 'integratedReadyQuietMs' | 'promptSettleMs' | 'execReadyMaxMs' | 'platform'>>;
 }
 
+/**
+ * What a shutdown does with the sessions' programs: `stop` ends them, `leave` lets those that run go
+ * on for the next Mindal, `leaveFound` only those that this Mindal found running at its start (it
+ * could not start and undoes what it did).
+ */
+export type ProgramsAtShutdown = 'stop' | 'leave' | 'leaveFound';
+
 export type Dispatch = (method: string, params?: Params) => Promise<unknown>;
 
 export interface Core {
@@ -144,8 +160,6 @@ export interface Core {
   /** Folder of the `mindal` shim (first on every session's PATH). */
   readonly binDir: string;
   readonly socketPath: string;
-  /** Random per core start; every session gets it as `MINDAL_RUN_ID`. */
-  readonly runId: string;
   /** The agent API server (`api: true`), else null. */
   readonly api: ApiServer | null;
   /** The kept copy of a corrupted `state.json` (the app says so in the window), else null. */
@@ -221,8 +235,11 @@ export interface Core {
   viewerSession(url: string): SessionId | null;
   /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
   openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
-  /** Closes the API server, saves the snapshots and the state, then kills every session. */
-  shutdown(): Promise<void>;
+  /**
+   * Closes the API server, saves the snapshots and the state, then ends the sessions' programs or
+   * leaves them running (default: `stop`). Runs once: a later call gets the promise of the first.
+   */
+  shutdown(programs?: ProgramsAtShutdown): Promise<void>;
 }
 
 /** An open file viewer in the core: what the scheme serves it with, and its watcher's stop. */
@@ -321,7 +338,6 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return fromEnv ? resolve(fromEnv) : join(home, '.claude');
   };
   const binDir = join(dataDir, 'bin');
-  const runId = randomBytes(8).toString('hex');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
   options.beforeStart?.();
   installShellIntegration(shellIntegrationDir);
@@ -341,6 +357,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     defaultCwd: home,
     now: () => Math.floor(now().getTime() / 1000),
     onSavedChange: () => persistence.scheduleSave(),
+    onKeptChange: (id) => noteChanged(id),
     // Entries that left the list without a reopen lose their history (after any write of it).
     onClosedDropped: (ids) => {
       void chain(() => {
@@ -388,8 +405,44 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * (`reopenLine`), so a Claude stopped, then a command, then `fg`, is still resumed by a reopen.
    */
   const stoppedClaude = new Map<SessionId, { line: RestoreLine; claudeId: string | null }>();
-  /** The shutdown has started: restore lines stay as they are (see `commandStarted`). */
+  /** The shutdown has started. */
   let stopping = false;
+  /** The programs are being ended: restore lines stay as they are (see `commandStarted`). */
+  let endingPrograms = false;
+  /** What a note of another version held that this one does not know: it goes back with the next one. */
+  const unknownNotes = new Map<SessionId, Record<string, unknown>>();
+  /** What the session's process keeps for the next Mindal. */
+  const noteOf = (id: SessionId): SessionNote | null => {
+    const session = model.getSession(id);
+    const kept = model.kept(id);
+    const hosted = host.get(id);
+    if (!session || !kept || !hosted) return null;
+    const { name, mode, exec, shell } = session;
+    return {
+      session: { name, mode, exec, shell },
+      kept,
+      claudeLine: claudeLines.get(id) ?? null,
+      stoppedClaude: stoppedClaude.get(id) ?? null,
+      job: jobLines.get(id) ?? null,
+      background: routed.get(id)?.job ?? null,
+      commands: hosted.commandState,
+      shell: hosted.shell && { file: hosted.shell.file, integrated: hosted.integrated },
+      exited: hosted.state === 'exited' ? { code: hosted.exitCode } : null,
+      closing: false,
+      rest: unknownNotes.get(id) ?? {},
+    };
+  };
+  /** The sessions whose note is out of date. */
+  const notesToSave = new Set<SessionId>();
+  const saveNotes = (): void => {
+    for (const id of notesToSave) host.get(id)?.saveNote();
+    notesToSave.clear();
+  };
+  /** Leaves the new note with the session's process once what is being done now is done. */
+  const noteChanged = (id: SessionId): void => {
+    if (notesToSave.size === 0) setImmediate(saveNotes);
+    notesToSave.add(id);
+  };
   /** Resets a routed session (its command ended); the caller clears the process-table cache. */
   const endRouted = (id: SessionId): void => {
     routes.delete(id);
@@ -425,7 +478,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     processTable.clear();
     backend.clearForegroundCache();
     const session = model.getSession(id);
-    if (!session || stopping || line === null) return;
+    noteChanged(id);
+    if (!session || endingPrograms || line === null) return;
     const syntax = syntaxOf(id);
     const job = jobControlLine(line, syntax);
     if (job !== null) {
@@ -448,8 +502,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     processTable.clear();
     backend.clearForegroundCache();
     endRouted(id);
+    noteChanged(id);
   };
   const lineEnded = (id: SessionId, exitCode: number | null): void => {
+    noteChanged(id);
     const job = jobLines.get(id);
     jobLines.delete(id);
     const jobStop = exitCode !== null && JOB_STOP_EXIT_CODES.has(exitCode);
@@ -462,16 +518,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // and so sent `keepMsg`), unless it is still a live job: the job control only stopped it (Ctrl+Z: `fg`
     // resumes it, message and all), or the line was `jobs`/`bg` or `fg` for no such job.
     if (!jobStop && job !== 'other' && !noSuchJob) model.dropKeptMsg(id);
-    if (!stopping && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);
+    if (!endingPrograms && job !== 'other' && !noSuchJob && !keepCode) model.setRestoreLine(id, null);
     // A reopen happens within the run: a `claude` killed from outside (`KILLED_EXIT_CODES`) is no
     // longer running, so only a live job (stopped, or left by a job-control line) keeps its line.
-    if (!stopping && job !== 'other' && !noSuchJob && !jobStop) claudeLines.delete(id);
+    if (!endingPrograms && job !== 'other' && !noSuchJob && !jobStop) claudeLines.delete(id);
     const claudeLine = claudeLines.get(id);
-    if (!stopping && jobStop && claudeLine) {
+    if (!endingPrograms && jobStop && claudeLine) {
       stoppedClaude.set(id, { line: claudeLine, claudeId: model.isLoaded(id, 'claudeId') ? null : model.claudeSessionOf(id) });
     }
     // The job an `fg`/`%…` resumed ended (not stopped again, nor "no such job").
-    if (!stopping && job === 'foreground' && !noSuchJob && !jobStop) stoppedClaude.delete(id);
+    if (!endingPrograms && job === 'foreground' && !noSuchJob && !jobStop) stoppedClaude.delete(id);
   };
   const forget = (id: SessionId): void => {
     routes.delete(id);
@@ -481,6 +537,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     jobLines.delete(id);
     claudeLines.delete(id);
     stoppedClaude.delete(id);
+    unknownNotes.delete(id);
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
@@ -546,10 +603,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     loginEnv,
     socket: socketPath,
     binDir,
-    runId,
     home,
     shellIntegrationDir,
     savedHistory: (id) => persistence.loadSnapshotAsync(id),
+    noteOf: (id) => {
+      const note = noteOf(id);
+      return note ? { whole: encodeNote(note), short: shortNote(note) } : { whole: null, short: null };
+    },
     events: {
       onCwd: (id, cwd) => model.setCwd(id, cwd),
       onTitle: (id, title) => {
@@ -563,6 +623,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       onExit: (id, code) => {
         forget(id);
         model.setExited(id, code);
+        // Together with the line that says so: it is not to be shown twice.
+        host.get(id)?.saveNote();
+      },
+      onLetGo: (id) => {
+        forget(id);
+        model.setExited(id, null);
       },
       onCommandStart: commandStarted,
       onCommandEnd: commandEnded,
@@ -839,9 +905,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const onEvent = (message: EventMessage): void => {
     switch (message.event) {
       case 'session.created': {
-        const prelude = preludes.get(message.data.id);
-        preludes.delete(message.data.id);
-        tracked.add(message.data.id);
+        const { id } = message.data;
+        const found = foundSessions.get(id);
+        if (found) {
+          foundSessions.delete(id);
+          adopt(message.data, host.prepare(message.data), found.process, found.note);
+          break;
+        }
+        const prelude = preludes.get(id);
+        preludes.delete(id);
+        tracked.add(id);
         host.start(message.data, { prelude });
         break;
       }
@@ -909,55 +982,154 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const settingsWatcher = watchSettings(dataDir, options.settingsDebounceMs ?? SETTINGS_DEBOUNCE_MS, applySettings);
   applySettings();
   const unsubscribe = model.subscribe(onEvent);
-  /** The lines the last run saved, taken at startup (see `takeSavedLines`). */
-  let savedLines: SavedLine[] = [];
   let leftoversError: string | null = null;
-  try {
-    // A Mindal that crashed left its sessions' processes behind: they end before those sessions start again.
-    await host.endLeftovers().catch((error: unknown) => {
-      console.error('Mindal: looking for programs left running failed:', error);
-      leftoversError = error instanceof Error ? error.message : String(error);
+  /** The typing of saved lines still running (`whenRestored`). */
+  const restoreTyping = new Set<Promise<void>>();
+  const typeSaved = (lines: readonly SavedLine[]): void => {
+    if (lines.length === 0) return;
+    const typing = typeSavedLines(lines).finally(() => restoreTyping.delete(typing));
+    restoreTyping.add(typing);
+  };
+  /** What becomes of the lines that the last run saved (`takeSavedLines`). */
+  const savedLinesMode = (): 'type' | 'drop' | 'keep' => (model.getSettings().values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep');
+  /**
+   * Starts a session of the saved state anew, because no process of it is left: a shell that ran
+   * gets a new one under its history, and its saved line is typed; any other is shown as exited.
+   */
+  const restoreSession = (saved: SavedSession, prepared?: HostedSession): void => {
+    const { id } = saved;
+    const prelude = `${persistence.loadSnapshot(id) ?? ''}\x1b[0m\r\n${restartSeparator(now())}\r\n`;
+    const isNewShell = saved.state === 'running' && saved.mode === 'shell';
+    if (isNewShell) {
+      tracked.add(id);
+      host.start(saved, { prelude }, prepared);
+    } else {
+      host.restoreExited(saved, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, saved.exitCode, prepared);
+      model.setExited(id, saved.exitCode);
+    }
+    typeSaved(takeSavedLines(model, [saved], new Set(isNewShell ? [id] : []), savedLinesMode()));
+  };
+  /**
+   * The process that an earlier Mindal left takes its session on. The Model gets what the note says
+   * (a missing field: as after a restart), then the events bring what happened since.
+   */
+  const adopt = (session: Session | SavedSession, hosted: HostedSession, process: SessionProcess, note: SessionNote): void => {
+    const { id } = session;
+    const { programPid, exit, failed, title } = process.facts;
+    const hadProgram = programPid !== null || exit !== null || failed !== null;
+    if (hadProgram) tracked.add(id);
+    unknownNotes.set(id, note.rest);
+    const isRunning = hadProgram && note.exited === null;
+    model.adoptSession(id, {
+      ...note.kept,
+      restoreLine: restoreOff ? null : note.kept.restoreLine,
+      state: isRunning ? 'running' : 'exited',
+      exitCode: note.exited?.code ?? null,
+      // The host of an exited session that was restored never saw its program's title.
+      title: title?.data ?? (hadProgram ? '' : session.title),
     });
-    if (loaded.kind === 'loaded') {
-      const restored = restoreState(loaded.state);
-      const mode = model.getSettings().values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
+    if (isRunning) {
+      if (note.claudeLine) claudeLines.set(id, note.claudeLine);
+      if (note.stoppedClaude) stoppedClaude.set(id, note.stoppedClaude);
+      if (note.job) jobLines.set(id, note.job);
+      if (note.background) {
+        routes.set(id, new Map([[note.background.jobId, note.background]]));
+        routed.set(id, { stamp: 0, job: note.background });
+      }
+    }
+    host.adopt(hosted, session, process, note);
+    noteChanged(id);
+  };
+  /** The processes that are about to become sessions which the state does not know (`session.created`). */
+  const foundSessions = new Map<SessionId, { process: SessionProcess; note: SessionNote }>();
+  /** Whether a process was marked to be ended before the last Mindal went: nobody wants it, and `found` is ended. */
+  const isUnwanted = (id: SessionId, found: FoundSession): boolean => {
+    if (!endingPrograms && !(found.process && parseNote(found.process.facts.note).closing)) return false;
+    host.endLeftover(id, found);
+    return true;
+  };
+  /** What becomes of a session of the saved state, once it is known what an earlier Mindal left of it. */
+  const decide = (saved: SavedSession, hosted: HostedSession, found: FoundSession | null): void => {
+    const { id } = saved;
+    if (hosted.killed) {
+      // Closed meanwhile, or all are: one that cannot be used is only ended when the user asked for just that.
+      if (found && (found.process || !endingPrograms)) host.endLeftover(id, found);
+    } else if (!found || isUnwanted(id, found)) {
+      restoreSession(saved, hosted);
+    } else if (found.process) {
+      adopt(saved, hosted, found.process, parseNote(found.process.facts.note));
+    } else {
+      const line = `mindal: ${found.reason}. Its program may still be running: start Mindal again to try once more, or close the session to end it.`;
+      hosted.goWithout(persistence.loadSnapshot(id) ?? '', `\x1b[0m\r\n${line}`, found);
+      model.setExited(id, null);
+    }
+  };
+  /** What becomes of a process whose session the saved state does not know. */
+  const decideUnknown = (id: SessionId, found: FoundSession | null): void => {
+    if (!found) return;
+    if (!found.process) {
+      console.error(`Mindal: a process of a session ${id} that is not in ${STATE_FILE} is there, but ${found.reason}; it is let alone`);
+      return;
+    }
+    if (isUnwanted(id, found)) return;
+    const note = parseNote(found.process.facts.note);
+    const { name, mode, exec, shell } = note.session ?? { name: 'shell', mode: 'shell' as const, exec: null, shell: null };
+    const cwd = (found.process.facts.folder !== null && parseOsc7(found.process.facts.folder, platform)) || home;
+    foundSessions.set(id, { process: found.process, note });
+    model.addFoundSession({ id, name, mode, exec, shell, cwd });
+  };
+  /**
+   * Which sessions an earlier Mindal may have left a process for. When nobody can tell, each of the
+   * saved ones: a program that still runs must not be taken for ended.
+   */
+  const findSessions = async (saved: readonly SessionId[]): Promise<SessionId[]> => {
+    try {
+      return (await backend.find()).filter((id) => isId('s', id));
+    } catch (error) {
+      console.error('Mindal: looking for programs left running failed:', error);
+      leftoversError = messageOf(error);
+      return [...saved];
+    }
+  };
+  try {
+    const state = loaded.kind === 'loaded' ? loaded.state : null;
+    const savedIds = (state?.sessions ?? []).map((s) => s.id);
+    const found = new Set(await findSessions(savedIds));
+    if (state) {
       // The user turned restore off: the closed sessions' lines lose their `VAR=value` words too
       // (a close made while restore was on kept them), so state.json holds no line as typed.
-      if (mode === 'drop' && restored.state.closed) restored.state.closed = closedWithoutAssignments(restored.state.closed, dropClosedAssignments);
-      model.load(restored.state);
-      // The listed closed sessions keep their history for a reopen.
-      const closedIds = (restored.state.closed ?? []).flatMap((entry) => entry.sessions.map((s) => s.id));
-      persistence.pruneSnapshots([...restored.state.sessions.map((s) => s.id), ...closedIds]);
-      const separator = `\x1b[0m\r\n${restartSeparator(now())}\r\n`;
-      for (const s of restored.state.sessions) {
-        const prelude = (persistence.loadSnapshot(s.id) ?? '') + separator;
-        if (restored.newShell.has(s.id)) {
-          tracked.add(s.id);
-          host.start(s, { prelude });
-        } else {
-          host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
-        }
+      if (savedLinesMode() === 'drop' && state.closed) state.closed = closedWithoutAssignments(state.closed, dropClosedAssignments);
+      model.load(restoredState(state, found));
+    }
+    // The listed closed sessions keep their history for a reopen. A corrupted state's history was moved aside with it.
+    const closedIds = (state?.closed ?? []).flatMap((entry) => entry.sessions.map((s) => s.id));
+    if (loaded.kind !== 'corrupt') persistence.pruneSnapshots([...savedIds, ...closedIds, ...found]);
+    // Each on its own: one that does not answer holds up neither the others nor, for long, the start.
+    for (const saved of state?.sessions ?? []) {
+      if (!found.has(saved.id)) restoreSession(saved);
+      else {
+        const hosted = host.prepare(saved);
+        host.lookUp(saved.id, (process) => decide(saved, hosted, process));
       }
-      savedLines = takeSavedLines(model, restored.state.sessions, restored.newShell, mode);
-    } else {
-      // A corrupted state's history was moved aside with it: only a first launch prunes leftovers.
-      if (loaded.kind === 'missing') persistence.pruneSnapshots([]);
-      const ws = model.createWorkspace({ name: 'default', cwd: home });
+    }
+    for (const id of found) if (!savedIds.includes(id)) host.lookUp(id, (process) => decideUnknown(id, process));
+    await inTime(host.whenAllFound(), ADOPT_WAIT_MS);
+    if (!state && model.listSessions().length === 0) {
+      const ws = model.listWorkspaces()[0] ?? model.createWorkspace({ name: 'default', cwd: home });
       model.createSession({ workspace: ws.id });
     }
     // Saved with the lines that will not be typed dropped: they never come back at a later launch.
     persistence.saveNow();
   } catch (error) {
-    // Do not leave started shells behind without a handle to stop them.
+    // Shells that were just started would be left without a handle to stop them; programs that ran before go on.
+    stopping = true;
     settingsWatcher.close();
     unsubscribe();
     persistence.dispose();
-    await host.dispose();
+    saveNotes();
+    await host.leave((session) => session.isAdopted);
     throw error;
   }
-
-  // The typing waits for each shell's first prompt in the background.
-  const restoring = savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
 
   /** The histories that sessions were asked for and that are not written yet. */
   const saves = new Map<SessionId, Promise<void>>();
@@ -1083,7 +1255,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return run;
   };
 
-  const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
+  const routeContext: RouteContext = { processTable, routes, routed, commandEnds, nextStamp: 1 };
   const dispatch = createDispatch(model, host, routeContext, reopen, findShell, openViewer, () => stopping, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
@@ -1143,9 +1315,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   api?.serve({ model, dispatch });
 
   let shutdownPromise: Promise<void> | null = null;
-  const shutdown = (): Promise<void> => {
-    stopping = true;
+  const shutdown = (programs: ProgramsAtShutdown = 'stop'): Promise<void> => {
     shutdownPromise ??= (async () => {
+      stopping = true;
+      endingPrograms = programs === 'stop';
       clearInterval(snapshotTimer);
       clearInterval(routedTimer);
       settingsWatcher.close();
@@ -1162,14 +1335,18 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       await api?.close();
       try {
         await inTime(histories, HISTORY_WAIT_MS);
-        // Sessions stay `running` in the saved state, so they get a new shell after the restart.
+        // Sessions stay `running` in the saved state, so they get a new shell after the restart, or go on.
         unsubscribe();
         persistence.saveNow();
       } finally {
-        // The sessions are killed even when saving failed; the error is then reported to the caller.
+        // The programs are ended (or left) even when saving failed; the error is then reported to the caller.
         unsubscribe();
         persistence.dispose();
-        await host.dispose();
+        if (programs === 'stop') await host.dispose();
+        else {
+          saveNotes();
+          await host.leave(programs === 'leave' ? undefined : (session) => session.isAdopted);
+        }
         // A history that came after all, or the one of a session that was closed just before.
         await lastRound.catch(() => undefined);
       }
@@ -1184,7 +1361,6 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     dataDir,
     binDir,
     socketPath,
-    runId,
     api,
     corruptStateCopy,
     leftoversError,
@@ -1217,7 +1393,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     typeLine: async (session, text, timeoutMs) => {
       await typeLine(session, text, { timeoutMs });
     },
-    whenRestored: () => restoring,
+    whenRestored: async () => {
+      await host.whenAllFound();
+      await Promise.all([...restoreTyping]);
+    },
     whenReopened: async () => {
       await reopenQueue;
       await Promise.all([...reopenTyping]);
@@ -1422,21 +1601,16 @@ function watchSettings(dataDir: string, debounceMs: number, changed: () => void)
 }
 
 /**
- * The state to load after a restart and which sessions get a new shell: shell sessions that were
- * running (title cleared: the new shell sets its own). Exec sessions that were running become
- * exited (their program is not restarted); sessions that had exited stay so. Owners and input
- * locks are kept.
+ * The state to load after a restart. Of the sessions without a process (`found`: those that may have
+ * one) a shell that ran gets a new one, which sets its own title, and an exec session that ran has
+ * exited (its program is not started again). Owners and input locks are kept.
  */
-function restoreState(saved: ModelState): { state: ModelState; newShell: Set<SessionId> } {
-  const newShell = new Set<SessionId>();
+function restoredState(saved: ModelState, found: ReadonlySet<SessionId>): ModelState {
   const sessions = saved.sessions.map((s) => {
-    if (s.state === 'running' && s.mode === 'shell') {
-      newShell.add(s.id);
-      return { ...s, title: '' };
-    }
-    return s.state === 'running' ? { ...s, state: 'exited' as const } : s;
+    if (s.state !== 'running' || found.has(s.id)) return s;
+    return s.mode === 'shell' ? { ...s, title: '' } : { ...s, state: 'exited' as const };
   });
-  return { state: { ...saved, sessions }, newShell };
+  return { ...saved, sessions };
 }
 
 /** A line the last run saved for a shell restored now, with that session's saved Claude id. */
@@ -1537,7 +1711,6 @@ interface RoutedEntry {
 }
 
 interface RouteContext {
-  runId: string;
   processTable: ProcessTableReader;
   /** The sessions `session.route` named for background reports, by job id, until their command ends (`startCore`'s `routes`). */
   routes: Map<SessionId, Map<string, RoutedJob>>;
@@ -1623,6 +1796,13 @@ async function routeReport(model: Model, host: SessionHost, context: RouteContex
   return { sessions };
 }
 
+/** The methods about what a session's process holds or keeps: right after a start they wait until it is found. */
+const WAITS_FOR_SESSION: ReadonlySet<string> = new Set(
+  ['setStatus', 'setUserInput', 'markSeen', 'setBar', 'getBar', 'read', 'write', 'press'].map((name) => `session.${name}`),
+);
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 /** The protocol methods served by the core (the API server and the IPC bridge call this). */
 function createDispatch(
   model: Model,
@@ -1663,12 +1843,21 @@ function createDispatch(
 
   /**
    * A setStatus/getBar/setBar of a hook or status line report carries the internal param `runId`
-   * (`MINDAL_RUN_ID`): one of another run (a claude started before Mindal restarted) is dropped,
-   * `{ skipped: true }` and no error, before its session is resolved.
+   * (`MINDAL_RUN_ID`): one of another program than the session's present one (a claude started
+   * before the session was restored) is dropped, `{ skipped: true }` and no error, and so is one for
+   * a session that is gone.
    */
   const currentRun = (params: Params, apply: () => unknown): unknown => {
     const runId = optionalText(params, 'runId');
-    return runId !== undefined && runId !== route.runId ? { skipped: true } : apply();
+    if (runId === undefined) return apply();
+    let session: Session;
+    try {
+      session = model.resolveSession(params);
+    } catch (error) {
+      if (error instanceof MindalError && error.code === 'not_found') return { skipped: true };
+      throw error;
+    }
+    return host.get(session.id)?.runId === runId ? apply() : { skipped: true };
   };
 
   const handlers: Record<string, (params: Params) => unknown> = {
@@ -1752,10 +1941,21 @@ function createDispatch(
     },
   };
 
+  /** The session that params name, or '' (what is wrong with them the method itself says). */
+  const sessionIdOf = (params: Params): SessionId => {
+    try {
+      return model.resolveSession(params).id;
+    } catch {
+      return '';
+    }
+  };
+
   // `session.wait` and `events.subscribe` belong to a connection: the ApiServer serves them.
   return async (method, params) => {
     const handler = Object.hasOwn(handlers, method) ? handlers[method] : undefined;
     if (!handler) throw new MindalError('invalid_params', `Unknown method: ${method}`);
+    // What its process kept would take the place of what is set now, and its screen is not there yet.
+    if (WAITS_FOR_SESSION.has(method) && host.isLookingFor) await host.whenFound(sessionIdOf(params));
     return handler(params);
   };
 }

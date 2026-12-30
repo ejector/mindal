@@ -160,6 +160,8 @@ src/
                         when a host counts as gone
     session-host.ts     what Mindal knows of each session and does with its process: readiness,
                         agent input, the marks of the shell, kill and end
+    session-note.ts     what a session's process keeps for the next Mindal: parseNote (of any version),
+                        encodeNote, shortNote
     command-marks.ts    a shell's command lines from its marks (OSC 133, OSC 633 E): followMark as they
                         come, catchUp for what is new in the ones a process kept (no I/O)
     plain-text.ts       plainText(): a text with escape sequences as plain lines (a session without
@@ -352,14 +354,16 @@ tests/
   packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
                         the Windows installer over an installed app while a host runs
                         (`installer.spec.ts`, only in CI), its own playwright.config.ts
-  fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E)
+  fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E); session-note.json
+                        (a recorded note of a session: later versions must read it, never change it)
   leftovers.ts          global setup of every runner that starts processes: a temp folder per run,
-                        and a failure when something still runs at the end
+                        and a failure when something still runs at the end; `checkHostsEnded()`,
+                        `endHosts()` (ends the programs that a killed Mindal left)
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts;
                         `claudeEnv()`: the same for Claude Code's hook and status line commands
                         (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
-                        bundled CLI against it
+                        bundled CLI against it; `leave(signal)` lets the programs go on, `stop()` ends them
   host-process.ts       `startHost()` / `startHostFrom()`: the real `mindal-host` as a process;
                         `HostClient`: a client that keeps every frame and sends anything
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
@@ -595,10 +599,18 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   first launch, fake `claude` and `worker` scripts first on `PATH` that print `FAKE-CLAUDE <args>`
   and run until they read `quit`, Claude's conversation file in `<dataDir>/claude/projects/…`
   and the id reported by `mindal bar report` under `claudeEnv()`. Wait for `state.json` to hold the
-  line (saves are debounced) before quitting or killing (`app.process().kill('SIGKILL')`), and
+  line (saves are debounced) before quitting or killing (`killApp()`, then `endHosts()`: the programs
+  would go on otherwise), and
   match what the terminal shows below the last `── restarted` separator (the snapshot above it
   holds the first run). Unit tests over a `FakeBackend`: `tests/unit/core-restore.test.ts` (the saved
   line) and `tests/unit/restore-typing.test.ts` (what a restart types).
+- Sessions that go on without Mindal: `tests/unit/core-adopt.test.ts` runs one core after the other
+  on the same `FakeBackend` (`killMindal()`: what the dead core still does reaches no process; wait
+  a moment before it, notes are written after the current turn), `slow` and `silent` hold a
+  process's answer back. `tests/integration/live-sessions.test.ts` kills a run-core, and
+  `tests/e2e/live-sessions.spec.ts` the app (`killApp()`), and starts it again on the same data
+  folder. `launchApp().close()` ends the programs of an app that was killed; a test that sets
+  `launched = null` after a kill calls `endHosts(dataDir)` itself.
 - Reopen E2E (`tests/e2e/reopen.spec.ts`): closes by the window's shortcut (`MINDAL_TEST_AUTO_CONFIRM=1`
   answers the helpers question with Close All), reopens by ⌘⇧T / Ctrl+Alt+Shift+T (the page's own
   key handler) or the page menu's File item (`MINDAL_TEST_PAGE_MENU=1`); an agent's close is

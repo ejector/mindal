@@ -1,5 +1,5 @@
 // `core.runningPrograms`: what closing sessions would stop (the window asks before closing them),
-// and `core.runId` (random per core start, given to every session as `MINDAL_RUN_ID`), over a core
+// and the sessions' run ids (`MINDAL_RUN_ID`, random per start of a session's program), over a core
 // with a fake backend.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session } from '../../src/core/protocol';
+import type { SessionStart } from '../../src/core/session-backend';
 import { FakeBackend } from '../fake-backend';
 
 const roots: string[] = [];
@@ -84,19 +85,19 @@ describe('core.runningPrograms', () => {
   });
 });
 
-describe('core.runId', () => {
-  it('is a random hex id given to every session as MINDAL_RUN_ID', async () => {
-    const { core, shellProgram } = await setup();
-    expect(core.runId).toMatch(/^[0-9a-f]{16}$/);
-    expect(shellProgram.start.env!.MINDAL_RUN_ID).toBe(core.runId);
-  });
-
-  it('differs between two starts on the same data folder', async () => {
+describe('MINDAL_RUN_ID', () => {
+  it('is a random hex id of its own for every start of a program', async () => {
     const first = await setup();
-    const dataDir = join(first.root, 'data');
+    const other = (await first.core.dispatch('session.create', { workspace: first.shell.workspace })) as Session;
+    const runIdOf = (program: { start: SessionStart }): string => {
+      expect(program.start.env!.MINDAL_RUN_ID).toBe(program.start.runId);
+      return program.start.runId!;
+    };
+    const ids = [runIdOf(first.shellProgram), runIdOf(first.backend.last())];
+    expect(first.core.host.get(other.id)!.runId).toBe(ids[1]);
     await cores.pop()!.shutdown();
-    const second = await setup({}, dataDir);
-    expect(second.core.runId).not.toBe(first.core.runId);
-    expect(second.shellProgram.start.env!.MINDAL_RUN_ID).toBe(second.core.runId);
+    ids.push(runIdOf((await setup({}, join(first.root, 'data'))).shellProgram));
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f]{16}$/);
+    expect(new Set(ids).size).toBe(3);
   });
 });

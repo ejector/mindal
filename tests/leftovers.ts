@@ -4,7 +4,9 @@
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { hostedSessions } from '../src/core/host-files';
 import { createProcessTableReader, type ProcessEntry } from '../src/core/process-table';
+import { HostBackend } from '../src/core/session-backend';
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -24,6 +26,21 @@ export function checkHostsEnded(dataDir: string): void {
   const hosts = join(dataDir, 'hosts');
   const left = existsSync(hosts) ? readdirSync(hosts) : [];
   if (left.length > 0) throw new Error(`Mindal has quit and left the processes of these sessions: ${left.join(', ')}`);
+}
+
+/**
+ * Ends the processes of the sessions that a Mindal left running in its data folder when it was
+ * killed or got a signal, with their programs. No Mindal may use the folder.
+ */
+export async function endHosts(dataDir: string): Promise<void> {
+  const backend = new HostBackend({ dataDir, program: '' });
+  await Promise.all(
+    (await hostedSessions(dataDir)).map(async (id) => {
+      const found = await backend.connect(id);
+      await (found?.process ? found.process.end() : found?.kill());
+    }),
+  );
+  checkHostsEnded(dataDir);
 }
 
 /**

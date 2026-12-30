@@ -301,8 +301,8 @@ Limits:
   and status line run only inside a Mindal session. Run `claude daemon stop` (it stops the
   background sessions), then start the background session again from a Mindal session.
 
-Mindal also sets `MINDAL_RUN_ID` in every session, so the hooks of a `claude` started before a
-Mindal restart (other than a background one, routed as above) no longer change a session.
+Mindal also sets `MINDAL_RUN_ID` in every session, so the hooks of a `claude` that ran in a session
+before it was restored (other than a background one, routed as above) no longer change the session.
 
 ### The session bar
 

@@ -1,0 +1,152 @@
+// Programs that go on after Mindal is gone, with real processes: a run-core is killed or gets a
+// signal, and the next one on its data folder takes its sessions on.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { hookCommand } from '../../src/cli/setup-claude';
+import { startCore, type Core } from '../../src/core/core';
+import type { Session } from '../../src/core/protocol';
+import { hostBackend, isAlive, until } from '../host-process';
+import { RUN_CORE, runProcess, startRunCore, type RunCore } from '../run-core-process';
+import { claudeEnv, sanitizedEnv } from '../test-env';
+
+const posix = process.platform !== 'win32';
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'ml-')));
+let counter = 0;
+let core: RunCore | null = null;
+
+afterEach(async () => {
+  await core?.stop();
+  core = null;
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+function newRoot(): string {
+  const dir = join(root, `r${++counter}`);
+  mkdirSync(dir);
+  return dir;
+}
+
+async function cli(...args: string[]): Promise<string> {
+  const result = await core!.cli(args);
+  expect(result, result.stderr).toMatchObject({ code: 0 });
+  return result.stdout;
+}
+
+const sessions = async (): Promise<Session[]> => JSON.parse(await cli('session', 'list', '--json')) as Session[];
+const get = async (id: string): Promise<Session> => (await sessions()).find((s) => s.id === id)!;
+const read = (id: string): Promise<string> => cli('session', 'read', id);
+
+/** A value that a shell session's environment holds. */
+async function valueOf(id: string, name: string): Promise<string> {
+  await cli('session', 'write', id, `echo "${name}=[$${name}]"\n`);
+  return until(`${name} is shown`, async () => new RegExp(`^${name}=\\[(.*)\\]$`, 'm').exec(await read(id))?.[1]);
+}
+
+/** The numbers that a counter printed. */
+const ticks = (text: string): number[] => [...text.matchAll(/^tick (\d+)$/gm)].map((match) => Number(match[1]));
+const COUNT = "sh -c 'n=0; while :; do n=$((n+1)); echo tick $n; sleep 0.05; done'";
+
+describe.runIf(posix)('sessions of a Mindal that is gone', () => {
+  it.each(['SIGKILL', 'SIGTERM'] as const)('go on after %s: output, status, reports of their agents, and an exit meanwhile', async (signal) => {
+    const at = newRoot();
+    core = await startRunCore(at);
+    const [shell] = (await sessions()) as [Session];
+    const counting = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--name', 'counting', '--exec', COUNT, '--json')) as Session;
+    const flag = join(at, 'go');
+    const ending = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--exec', `sh -c 'while [ ! -e ${flag} ]; do sleep 0.05; done; echo last words; exit 7'`, '--json')) as Session;
+    const runId = await valueOf(shell.id, 'MINDAL_RUN_ID');
+    await cli('status', 'set', shell.id, 'done', '--msg', 'all green');
+    await until('it counts', async () => ticks(await read(counting.id)).length > 5);
+    const before = ticks(await read(counting.id)).length;
+    // Also what is saved with a delay.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await core.leave(signal);
+    writeFileSync(flag, '');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    core = await startRunCore(at);
+    expect((await sessions()).map((s) => [s.id, s.state, s.exitCode])).toEqual([[shell.id, 'running', null], [counting.id, 'running', null], [ending.id, 'exited', 7]]);
+    // Reported before the restart, waited for after it.
+    expect(await cli('session', 'wait', shell.id, '--status', 'done', '--timeout', '1')).toContain('done');
+    expect((await get(shell.id)).status).toMatchObject({ state: 'done', msg: 'all green' });
+    const numbers = ticks(await read(counting.id));
+    expect(numbers.length).toBeGreaterThan(before + 5);
+    expect(numbers).toEqual(numbers.map((_, i) => i + 1));
+    expect((await read(ending.id)).trimEnd()).toBe('last words\n\n[Session exited (code 7)]');
+    for (const { id } of [shell, counting, ending]) expect(await read(id)).not.toContain('──');
+    // The agent in it still reports through its hook, one of another program does not.
+    const env = (id: string) => claudeEnv(join(at, `c${++counter}`), { MINDAL_SOCKET: core!.socket, MINDAL_SESSION_ID: shell.id, MINDAL_RUN_ID: id });
+    const hook = (id: string) => runProcess('/bin/sh', ['-c', hookCommand(core!.shim, 'working')], env(id), at, '{"session_id":"x"}');
+    expect(await hook('0123456789abcdef')).toMatchObject({ code: 0 });
+    expect((await get(shell.id)).status.state).toBe('done');
+    expect(await hook(runId)).toMatchObject({ code: 0 });
+    expect((await get(shell.id)).status.state).toBe('working');
+    expect(await valueOf(shell.id, 'HOME')).toBe(core.home);
+  }, 60_000);
+
+  it('are restored each on its own when their process died with Mindal', async () => {
+    const at = newRoot();
+    core = await startRunCore(at);
+    const [shell] = (await sessions()) as [Session];
+    const other = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
+    // The process that holds the session, and its shell.
+    const pid = Number(await valueOf(other.id, 'MINDAL_APP_PID'));
+    const shellPid = Number(/^P=(\d+)$/m.exec((await cli('session', 'write', other.id, 'echo P=$$\n'), await until('its pid is shown', async () => { const text = await read(other.id); return /^P=\d+$/m.test(text) && text; })))![1]);
+    await until('it is saved', async () => (await runProcess('/usr/bin/grep', ['-c', other.id, join(core!.dataDir, 'state.json')], core!.env)).code === 0);
+    await core.leave('SIGKILL');
+    process.kill(pid, 'SIGKILL');
+    await until('it is gone', () => !isAlive(pid));
+    core = await startRunCore(at);
+    expect(await until('it has a new shell', async () => { const text = await read(other.id); return text.includes('── restarted') && text; })).toMatch(/── restarted · /);
+    expect(await read(shell.id)).not.toContain('──');
+    expect((await sessions()).map((s) => s.state)).toEqual(['running', 'running']);
+    await until('what was left of it has ended', () => !isAlive(shellPid));
+  }, 60_000);
+
+  it('are not taken by a second Mindal while the first one lives', async () => {
+    const at = newRoot();
+    core = await startRunCore(at);
+    const [shell] = (await sessions()) as [Session];
+    const env = { ...core.env, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc' };
+    const second = await runProcess(process.execPath, [RUN_CORE], env, at);
+    expect(second.code).toBe(1);
+    expect(second.stderr).toMatch(/already running/);
+    expect(await valueOf(shell.id, 'HOME')).toBe(core.home);
+  }, 60_000);
+});
+
+describe('two cores that take the same sessions', () => {
+  it('do not go on doing so: one gives up, and the program lives on in the other', async () => {
+    const at = newRoot();
+    const dataDir = join(at, 'data');
+    const start = (): Promise<Core> =>
+      startCore({
+        backend: hostBackend(dataDir), dataDir, home: at, shellOverride: posix ? '/bin/bash --noprofile --norc' : 'cmd.exe',
+        shellEnv: sanitizedEnv(), loginEnv: sanitizedEnv(), host: { killGraceMs: 300 },
+      });
+    const first = await start();
+    const { id } = first.model.listSessions()[0]!;
+    await first.host.get(id)!.whenSpawned();
+    // The shell has started when it answers.
+    await vi.waitFor(async () => expect((await first.host.get(id)!.readText()).trim()).not.toBe(''), { timeout: 15_000 });
+    first.persistence.saveNow();
+    const second = await start();
+    const states = (): string[] => [first, second].map((c) => c.host.get(id)!.state).sort();
+    try {
+      await until('one gave up', () => states()[0] === 'exited');
+      expect(states()).toEqual(['exited', 'running']);
+      const [loser, winner] = first.host.get(id)!.state === 'exited' ? [first, second] : [second, first];
+      expect(await loser!.host.get(id)!.readText()).toContain('another Mindal may have taken the session over');
+      expect(loser!.model.getSession(id)).toMatchObject({ state: 'exited', exitCode: null });
+      await loser!.shutdown();
+      const hosted = winner!.host.get(id)!;
+      await hosted.write('echo it-lives\r');
+      await until('it answers', async () => (await hosted.readText()).match(/^it-lives/m));
+    } finally {
+      await first.shutdown();
+      await second.shutdown();
+    }
+  }, 60_000);
+});

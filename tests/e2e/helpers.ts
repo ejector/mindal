@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
-import { checkHostsEnded } from '../leftovers';
+import { checkHostsEnded, endHosts } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
@@ -146,11 +146,22 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
     async close() {
       const child = app.process();
       await app.close();
-      // One that was killed could not end them: the next start on its data folder does.
+      // One that was killed could not end them.
       if (child.signalCode === null) checkHostsEnded(dataDir);
+      else await endHosts(dataDir);
       removeDataDir();
     },
   };
+}
+
+/**
+ * Ends the app with a signal (default: as a crash does). The programs of its sessions go on: the
+ * test launches it again on the same data folder, or ends them with `endHosts`.
+ */
+export async function killApp({ app }: LaunchedApp, signal: NodeJS.Signals = 'SIGKILL'): Promise<void> {
+  const exited = app.waitForEvent('close');
+  app.process().kill(signal);
+  await exited;
 }
 
 export async function screenshot(window: Page, name: string): Promise<void> {

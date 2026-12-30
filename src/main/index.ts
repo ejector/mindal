@@ -4,12 +4,13 @@
 // Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
 // app menu or the dock, after a confirmation when sessions are running. A termination signal
 // and the end of the user's OS session (logout, restart or shutdown) quit without asking.
-// Quitting saves the history and the state and stops every session.
+// Quitting saves the history and the state and stops every session; after a signal the sessions'
+// programs go on, and the next start takes them on, as after a crash.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, protocol, session, type Tray, type WebContents } from 'electron';
-import { startCore, type Core } from '../core/core';
+import { startCore, type Core, type ProgramsAtShutdown } from '../core/core';
 import { MindalError } from '../core/protocol';
 import { HostBackend } from '../core/session-backend';
 import { DARK_THEME } from '../core/terminal-theme';
@@ -93,7 +94,7 @@ function openWindow(): BrowserWindow {
   const window = createMainWindow({
     page,
     quitting: () => quitting,
-    onSessionEnd: () => void shutdownAndExit(),
+    onSessionEnd: () => void shutdownAndExit('stop'),
     terminalBackground: core?.settings().terminalTheme.background ?? DARK_THEME.background,
     openViewers: () => core?.openViewers() ?? [],
     viewerSession: (url) => core?.viewerSession(url) ?? null,
@@ -346,7 +347,7 @@ async function confirmClose(question: CloseQuestion, signal: AbortSignal, window
   return response;
 }
 
-/** A failed start: says why, stops what already started and exits 1. */
+/** A failed start: says why, stops what already started (not the programs that it found running) and exits 1. */
 async function failStart(error: unknown): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
   console.error('Mindal could not start:', error);
@@ -355,7 +356,7 @@ async function failStart(error: unknown): Promise<void> {
   stopIpc?.();
   stopIpc = null;
   try {
-    await core?.shutdown();
+    await core?.shutdown('leaveFound');
   } catch (shutdownError) {
     console.error('Mindal: shutting down failed:', shutdownError);
   }
@@ -530,15 +531,15 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 /**
- * Saves the history and the state, stops every session and exits; runs once. It waits for the
- * core's start (a quit during startup).
+ * Saves the history and the state, stops every session's program or leaves them running, and exits;
+ * runs once. It waits for the core's start (a quit during startup).
  */
-function shutdownAndExit(): Promise<void> {
+function shutdownAndExit(programs: ProgramsAtShutdown): Promise<void> {
   exiting ??= (async () => {
     quitting = true;
     await coreStarted;
     try {
-      await core?.shutdown();
+      await core?.shutdown(programs);
     } catch (error) {
       console.error('Mindal: shutting down failed:', error);
     }
@@ -568,25 +569,27 @@ app.on('before-quit', (event) => {
     })
     .then((confirmed) => {
       confirmingQuit = false;
-      if (confirmed) void shutdownAndExit();
+      if (confirmed) void shutdownAndExit('stop');
     });
 });
 
 // A termination signal (`kill`, Ctrl+C in a terminal, a Linux logout) quits without asking:
-// nobody may be there to answer, and the system kills the app soon. These listeners replace
+// nobody may be there to answer, and the system kills the app soon. The sessions' programs go on
+// for the next start: a killed Mindal must not take them with it. These listeners replace
 // Electron's own handlers, which would go through `before-quit` and its question; registered
 // before `ready`, Electron's handlers (installed later) would replace them instead.
 void app.whenReady().then(() => {
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-    process.on(signal, () => void shutdownAndExit());
+    process.on(signal, () => void shutdownAndExit('leave'));
   }
-  // Logout, restart or shutdown (macOS, Linux; Windows uses the window's `session-end`): quit
+  // Logout, restart or shutdown (macOS, Linux; Windows uses the window's `session-end`): stop the
+  // programs, which would not outlive it anyway, and quit
   // without the question, which would cancel the system's termination ("Mindal interrupted …").
   // preventDefault asks the system to wait for the shutdown, which exits the app when done (the
   // docs pass an event with it; Electron's typings leave the argument out).
   powerMonitor.on('shutdown', ((event?: Electron.Event) => {
     event?.preventDefault?.();
-    void shutdownAndExit();
+    void shutdownAndExit('stop');
   }) as () => void);
 });
 

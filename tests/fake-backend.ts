@@ -245,6 +245,11 @@ export class FakeProcess {
     this.connection = null;
   }
 
+  /** Every connection until now belongs to a Mindal that was killed. */
+  forgetMindal(): void {
+    this.connection?.forget();
+  }
+
   input(data: string | Uint8Array): void {
     if (!this.isRunning) return;
     this.written.push(data);
@@ -293,6 +298,8 @@ class Connection implements SessionProcess {
   private held = true;
   private isOpen = true;
   private isLeaving = false;
+  private isForgotten = false;
+  private isListenedTo = false;
   private readonly unanswered: Array<() => void> = [];
 
   constructor(
@@ -358,11 +365,21 @@ class Connection implements SessionProcess {
   lose(): void {
     if (!this.isOpen) return;
     this.close();
-    this.events.onClosed?.();
+    if (this.isListenedTo) this.events.onClosed?.();
+  }
+
+  /** The Mindal that made it is gone: it notices nothing any more, and what it sends goes nowhere. */
+  forget(): void {
+    this.isForgotten = true;
+    this.events = {};
+    if (this.isOpen) this.close();
   }
 
   listen(events: SessionProcessEvents): void {
     this.events = events;
+    this.isListenedTo = true;
+    // It was lost before.
+    if (!this.isOpen) queueMicrotask(() => this.events.onClosed?.());
     this.hold();
   }
 
@@ -415,7 +432,7 @@ class Connection implements SessionProcess {
   }
 
   kill(signal: NodeJS.Signals = 'SIGHUP'): Promise<void> {
-    return this.process.signal(signal);
+    return this.isForgotten ? Promise.resolve() : this.process.signal(signal);
   }
 
   async foreground(options: { cached?: boolean } = {}): Promise<Foreground> {
@@ -426,6 +443,7 @@ class Connection implements SessionProcess {
   }
 
   async end(): Promise<void> {
+    if (this.isForgotten) return;
     this.process.ended = true;
     this.close();
   }
@@ -451,6 +469,8 @@ export class FakeBackend implements SessionBackend {
   programError: string | null = null;
   /** Sessions whose process is there and does not answer. */
   readonly silent = new Set<string>();
+  /** The processes of these sessions answer when it resolves. */
+  readonly slow = new Map<string, Promise<void>>();
   foregroundCacheClears = 0;
 
   /** `onStart`: what a program does first. */
@@ -463,6 +483,11 @@ export class FakeBackend implements SessionBackend {
   /** The process that holds a session now. */
   processOf(id: string): FakeProcess | undefined {
     return this.started.find((process) => process.id === id && !process.ended);
+  }
+
+  /** Mindal was killed: the processes go on, and a core that is started now finds them. */
+  killMindal(): void {
+    for (const process of this.started) process.forgetMindal();
   }
 
   /** The process is in `started` when this returns, before its promise resolves. */
@@ -482,6 +507,7 @@ export class FakeBackend implements SessionBackend {
   }
 
   async connect(id: string): Promise<FoundSession | null> {
+    await this.slow.get(id);
     const process = this.processOf(id);
     if (!process) return null;
     if (!this.silent.has(id)) return { id, process: process.connect(false) };

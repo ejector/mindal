@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { checkHostsEnded } from './leftovers';
+import { endHosts } from './leftovers';
 import { sanitizedEnv } from './test-env';
 
 const repoRoot = join(import.meta.dirname, '..');
@@ -48,6 +48,9 @@ export interface RunCore {
   env: Record<string, string>;
   /** Runs the bundled CLI against this core; `env` is added. */
   cli: (args: string[], env?: Record<string, string>) => Promise<ProcessResult>;
+  /** Ends it with a signal, which leaves the sessions' programs running (on Windows it is killed). */
+  leave: (signal?: NodeJS.Signals) => Promise<void>;
+  /** `leave`, then ends the programs too, as if the computer had been restarted. */
   stop: () => Promise<void>;
 }
 
@@ -86,6 +89,12 @@ export async function startRunCore(root: string, options: RunCoreOptions = {}): 
     child.once('exit', (code) => reject(new Error(`run-core exited with ${code}: ${stderr}`)));
   });
   const ready = JSON.parse(line) as { socket: string; pid: number };
+  const leave = async (signal: NodeJS.Signals = 'SIGTERM'): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill(signal);
+    await exited;
+  };
   return {
     dataDir,
     home,
@@ -94,13 +103,10 @@ export async function startRunCore(root: string, options: RunCoreOptions = {}): 
     shim: join(dataDir, 'bin', 'mindal'),
     env,
     cli: (args, extra = {}) => runProcess(process.execPath, [CLI, ...args], { ...env, ...extra }, root),
+    leave,
     stop: async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      const exited = new Promise((resolve) => child.once('exit', resolve));
-      child.kill('SIGTERM');
-      await exited;
-      // On Windows the signal ends it at once.
-      if (process.platform !== 'win32') checkHostsEnded(dataDir);
+      await leave();
+      await endHosts(dataDir);
     },
   };
 }

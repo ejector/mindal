@@ -43,7 +43,7 @@ export interface SessionEnvOptions {
   socket: string;
   /** The folder with the `mindal` shim; put first on PATH. */
   binDir: string;
-  /** The core's run id (`MINDAL_RUN_ID`, random per core start); left out when not given. */
+  /** The run id of the session's program (`MINDAL_RUN_ID`, random per start of one); left out when not given. */
   runId?: string;
   platform?: NodeJS.Platform;
 }
@@ -53,8 +53,8 @@ export interface SessionEnvOptions {
  * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `MINDAL_RUN_ID` (when `runId` is given), `TERM`,
  * `COLORTERM` and PATH with the bin folder first. The process that holds the session adds its own
  * PID as `MINDAL_APP_PID`: there `mindal status set --hook` stops walking up the process tree (the
- * session's root process is its child). `MINDAL_RUN_ID` tells a report from this core run from
- * one of an earlier run.
+ * session's root process is its child). `MINDAL_RUN_ID` tells a report from this program from
+ * one of an earlier program of the session.
  */
 export function sessionEnv(options: SessionEnvOptions): Env {
   const platform = options.platform ?? process.platform;

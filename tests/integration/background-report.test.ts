@@ -78,9 +78,8 @@ async function session(id: string): Promise<Session> {
 const status = async (id: string) => (await session(id)).status.state;
 const bar = async (id: string): Promise<BarItem[]> => (await session(id)).bar;
 
-/** The run id this core gives its sessions. */
-async function currentRunId(): Promise<string> {
-  const id = await newSession(`run-${++counter}`);
+/** The run id of the program in a session. */
+async function runIdOf(id: string): Promise<string> {
   await runLine(id, 'echo RUN=$MINDAL_RUN_ID');
   // The command line holds `RUN=` too: wait for the echoed value itself.
   let runId: string | undefined;
@@ -91,7 +90,6 @@ async function currentRunId(): Promise<string> {
     },
     { timeout: 15_000, interval: 100 },
   );
-  await core.cli(['session', 'close', id]);
   return runId!;
 }
 
@@ -137,7 +135,7 @@ async function detach(id: string): Promise<void> {
 describe.runIf(posix)('reports of a stale run (AC2)', () => {
   it('change nothing with a stale run id, and work as before with the current one', async () => {
     const id = await newSession('stale');
-    const runId = await currentRunId();
+    const runId = await runIdOf(id);
     // The current run's session process: MINDAL_APP_PID is this test, so the guard lets it through.
     const current = claudeEnv(join(root, `c${++counter}`), { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id, MINDAL_RUN_ID: runId });
     const stale = { ...current, MINDAL_RUN_ID: STALE_RUN };
@@ -237,7 +235,7 @@ describe.runIf(posix)('reports of a background Claude session (AC3, AC4, AC9)', 
     expect(await statusLine(env, statusLineJson(OTHER_UUID))).toEqual(SILENT);
     // Also with the current run id: CLAUDE_JOB_DIR without its own job id, so the routing drops it
     // before the guard runs.
-    const current = backgroundEnv(named, { MINDAL_RUN_ID: await currentRunId() });
+    const current = backgroundEnv(named, { MINDAL_RUN_ID: await runIdOf(named) });
     expect(await hook(current, 'done', { session_id: OTHER_UUID })).toEqual(SILENT);
     expect(await status(attached)).toBe('working');
     expect(await bar(attached)).toEqual([]);

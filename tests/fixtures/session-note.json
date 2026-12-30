@@ -1,0 +1,22 @@
+{
+  "session": { "name": "worker", "mode": "shell", "exec": null, "shell": "zsh" },
+  "status": { "state": "idle", "msg": null, "at": 1798560000 },
+  "reported": "blocked",
+  "keptMsg": "may I run the tests?",
+  "bar": [
+    { "type": "text", "text": "Max", "color": "dim" },
+    { "type": "meter", "value": 0.4, "width": 6 }
+  ],
+  "memo": { "limits": { "five_hour": 40 } },
+  "userInput": "locked",
+  "restoreLine": { "line": "claude --model opus", "cwd": "/work/project" },
+  "claudeSession": "aaaaaaaa-1111-4111-8111-111111111111",
+  "claudeLine": { "line": "claude --model opus", "cwd": "/work/project" },
+  "stoppedClaude": { "line": { "line": "claude", "cwd": "/work" }, "claudeId": "bbbbbbbb-2222-4222-8222-222222222222" },
+  "job": "foreground",
+  "background": { "jobId": "abcdef01", "claudeSession": "abcdef01-3333-4333-8333-333333333333" },
+  "commands": { "running": true, "hasLine": true, "open": true, "line": "claude --model opus" },
+  "shell": { "file": "/bin/zsh", "integrated": true },
+  "exited": { "code": 3 },
+  "closing": true
+}

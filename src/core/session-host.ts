@@ -6,7 +6,7 @@
 // command line for good) and OSC 633 E (the command line a C runs, taken only with the session's
 // nonce). A session whose process cannot be started or is gone shows plain text instead.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { catchUp, followMark, isPromptMark, NO_COMMAND, type CommandChange, type CommandState } from './command-marks';
@@ -22,6 +22,8 @@ import {
   type SessionBackend,
   type SessionProcess,
   type SessionScreen,
+  type SessionStart,
+  type UnreachableSession,
 } from './session-backend';
 import { execPlan, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv, type Env } from './shell-env';
@@ -45,6 +47,13 @@ export const EXEC_READY_MAX_MS = 3000;
 export const WRITE_TIMEOUT_MS = 10_000;
 /** How long a close, a reopen and the shutdown wait for a history: a process may not answer. */
 export const HISTORY_WAIT_MS = 1000;
+/**
+ * A connection that was made again this often within this time and is lost once more is given up:
+ * another Mindal took the session over, and two that take it from each other would go on for ever.
+ * The one that lost it first gives up first.
+ */
+export const MAX_RECONNECTS = 5;
+export const RECONNECTS_WITHIN_MS = 5000;
 
 /** What the SessionHost reports back (the core forwards it to the Model). */
 export interface SessionHostEvents {
@@ -53,6 +62,8 @@ export interface SessionHostEvents {
   /** OSC 0 / OSC 2. */
   onTitle?(id: SessionId, title: string): void;
   onExit?(id: SessionId, exitCode: number): void;
+  /** Its process goes on, but not with this Mindal: the session shows what was saved of it. */
+  onLetGo?(id: SessionId): void;
   /**
    * A command line starts: OSC 133 C while no command line runs, with the line the shell sent in an
    * OSC 633 E with the session's nonce right before it (null when it sent none). A C right after
@@ -74,6 +85,15 @@ export interface SessionHostEvents {
   onLineEnd?(id: SessionId, exitCode: number | null): void;
   /** Something was shown since the last `history`; said once until the next one. */
   onUnsaved?(id: SessionId): void;
+}
+
+/** What the last Mindal knew of a session's program (`HostedSession.adopt`). */
+export interface KnownProgram {
+  commands: CommandState;
+  /** The shell that runs, and whether it got Mindal's integration; null for an exec session, or when it is not known. */
+  shell: { file: string; integrated: boolean } | null;
+  /** Its end was shown already. */
+  exited: { code: number | null } | null;
 }
 
 /** What an event says besides the session. */
@@ -101,8 +121,6 @@ export interface SessionHostOptions {
   socket: string;
   /** Folder with the `mindal` shim (`MINDAL_BIN`, first on PATH). */
   binDir: string;
-  /** The core's run id (`MINDAL_RUN_ID` of every session); none when not given. */
-  runId?: string;
   home?: string;
   cols?: number;
   rows?: number;
@@ -123,6 +141,11 @@ export interface SessionHostOptions {
   theme?: () => TerminalTheme;
   /** The saved history of a session, shown when its process is gone. */
   savedHistory?: (id: SessionId) => Promise<string | null>;
+  /**
+   * What a session's process is to keep for the next Mindal: the whole note, and a short one for
+   * when that is too long. Asked at the start of the process and by `HostedSession.saveNote`.
+   */
+  noteOf?: (id: SessionId) => { whole: unknown; short: unknown };
   events?: SessionHostEvents;
 }
 
@@ -204,6 +227,12 @@ export class HostedSession {
   readonly id: SessionId;
   private phase: Phase = 'preparing';
   private process: SessionProcess | null = null;
+  /** The process is there and cannot be used (`goWithout`): only a close touches it. */
+  private unreachable: UnreachableSession | null = null;
+  /** The note that the process has, as JSON; null: not known. */
+  private savedNote: string | null = null;
+  /** When the connection was made again lately (`reattach`). */
+  private reattachedAt: number[] = [];
   /** What the terminal shows while the process is not there: the text before the program starts, or why there is none. */
   private text = '';
   /** What is to be sent to the process once it is there. */
@@ -211,6 +240,9 @@ export class HostedSession {
   private readonly processWaiters: Array<(process: SessionProcess | null) => void> = [];
   private _cols: number;
   private _rows: number;
+  /** The window said how large the terminal is. */
+  private isSized = false;
+  private _isAdopted = false;
   private sentTheme: TerminalTheme | null = null;
   private modes: InputModes = { bracketedPaste: false, applicationCursor: false };
   /** Output is reported (`updateWatch`). */
@@ -254,7 +286,9 @@ export class HostedSession {
    * `shellIntegration`): an E without it was printed by a program, not the shell, and is ignored,
    * as in VS Code; a D without it ends no restore line.
    */
-  readonly nonce: string = randomUUID();
+  private _nonce: string = randomUUID();
+  /** `MINDAL_RUN_ID` of the program: it tells the reports of this program from those of an earlier one of the session. */
+  private _runId: string = randomBytes(8).toString('hex');
   /** Agent input (`write`, `press`) runs in order: a press never overtakes a waiting write (`ctrl+c` aside). */
   private inputChain: Promise<void> = Promise.resolve();
   /** The shell this session started (null for an exec session, and before its spawn). */
@@ -324,6 +358,24 @@ export class HostedSession {
     return this._exitCode;
   }
 
+  get nonce(): string {
+    return this._nonce;
+  }
+
+  get runId(): string {
+    return this._runId;
+  }
+
+  /** Its process was started by an earlier Mindal. */
+  get isAdopted(): boolean {
+    return this._isAdopted;
+  }
+
+  /** What `saveNote` keeps of the command lines. */
+  get commandState(): CommandState {
+    return this.commands;
+  }
+
   /** The PID of the program that the session started; null before that, and without one. */
   get pid(): number | null {
     return this.process?.facts.programPid ?? null;
@@ -377,30 +429,89 @@ export class HostedSession {
   // The process ------------------------------------------------------------------------------
 
   /** What the process starts with; from here on what is shown goes through it. */
-  startRequest(): { id: SessionId; cols: number; rows: number; text: string; theme: TerminalTheme; nonce: string } {
+  startRequest(): Omit<SessionStart, 'program'> {
     this.phase = 'starting';
     this.sentTheme = this.host.theme();
-    return { id: this.id, cols: this._cols, rows: this._rows, text: this.text, theme: this.sentTheme, nonce: this.nonce };
+    const { id, nonce, runId, text, sentTheme: theme } = this;
+    return { id, cols: this._cols, rows: this._rows, text, theme, nonce, runId, note: this.host.noteOf(id)?.whole };
   }
 
   /** The process is there. Called with `launch` once it was started with a program. */
   attach(process: SessionProcess, launch: Launch | null): void {
     this.connect(process);
+    // It may have changed while the process was being started.
+    this.saveNote();
     if (!launch) return this.updateWatch();
     this.mapExit = launch.mapExit;
-    const { failed } = process.facts;
-    if (failed !== null) {
-      // The reason may begin with the file, which the line names already.
-      const reason = failed.startsWith(`${launch.file}: `) ? failed.slice(launch.file.length + 2) : failed;
-      this.notice(`mindal: failed to start ${launch.name}: ${reason}\r\n`);
-      this.finish(1);
-      return;
-    }
+    if (process.facts.failed === null) this.runs(launch.readiness);
+    else this.startFailed(launch.name, launch.file, process.facts.failed);
+  }
+
+  /** The program runs. */
+  private runs(readiness: Readiness): void {
     this._state = 'running';
-    this.readiness = launch.readiness;
+    this.readiness = readiness;
     this.updateWatch();
     for (const resolve of this.startWaiters.splice(0)) resolve();
-    if (this.readiness.fromStart) this.restartQuietTimer();
+    if (readiness.fromStart) this.restartQuietTimer();
+  }
+
+  private startFailed(name: string, file: string, failed: string): void {
+    // The reason may begin with the file, which the line names already.
+    const reason = failed.startsWith(`${file}: `) ? failed.slice(file.length + 2) : failed;
+    this.notice(`mindal: failed to start ${name}: ${reason}\r\n`);
+    this.finish(1);
+  }
+
+  /**
+   * The process that an earlier Mindal left takes the session on: nothing is started or typed. What
+   * happened since `known` is reported as if it happened now, an end of the program with its line.
+   */
+  adopt(process: SessionProcess, known: KnownProgram, launch: Pick<Launch, 'name' | 'readiness' | 'mapExit'>): void {
+    const { runId, nonce, cols, rows, failed, programPid, exit, watching, marks } = process.facts;
+    this._isAdopted = true;
+    if (runId !== null) this._runId = runId;
+    if (nonce !== null) this._nonce = nonce;
+    if (!this.isSized) [this._cols, this._rows] = [cols, rows];
+    if (known.shell) this.setShell({ file: known.shell.file, args: [] }, known.shell.integrated);
+    this.mapExit = launch.mapExit;
+    this.commands = known.commands;
+    this.sawCommandStart = known.commands.open || marks.some((mark) => mark.osc === 133 && mark.data.startsWith('C'));
+    const isOver = known.exited !== null || (programPid === null && exit === null && failed === null);
+    if (isOver) this.markRestoredExited(known.exited?.code ?? null);
+    this.connect(process);
+    if (!isOver && failed !== null) {
+      this.startFailed(launch.name, known.shell?.file ?? '', failed);
+    } else if (!isOver) {
+      // Its first prompt is long past, unless it was started just now.
+      if (!watching && marks.some(isPromptMark)) this.promptSeen = this._promptReady = this._ready = true;
+      this.runs(launch.readiness);
+      this.catchUp(process);
+    }
+    this.updateWatch();
+    // Whoever shows the session has shown nothing until now.
+    this.outputDropped();
+  }
+
+  /** Reports what happened while nobody was connected to the process. */
+  private catchUp(process: SessionProcess): void {
+    const { title, folder, marks, exit } = process.facts;
+    if (title) this.onOsc(title);
+    if (folder !== null) this.onOsc({ osc: 7, data: folder });
+    this.commandsChanged(catchUp(this.commands, marks, this.nonce));
+    if (marks.some(isPromptMark)) this.promptShown();
+    if (exit) this.programExited(exit);
+  }
+
+  /** Leaves the note of now with the process, if it has another one. */
+  saveNote(): void {
+    if (!this.process || this.killRequested) return;
+    const note = this.host.noteOf(this.id);
+    if (!note) return;
+    const json = JSON.stringify(note.whole);
+    if (json === this.savedNote) return;
+    if (!this.process.setNote(note.whole) && !this.process.setNote(note.short)) return;
+    this.savedNote = json;
   }
 
   private connect(process: SessionProcess): void {
@@ -463,25 +574,33 @@ export class HostedSession {
 
   /** The process was still there after its connection was lost. What happened meanwhile is made up for, and nothing else is reported. */
   reattach(process: SessionProcess): void {
+    this.reattachedAt.push(performance.now());
     this.sentTheme = null;
     this.connect(process);
     this.updateWatch();
-    const { title, folder, marks, exit } = process.facts;
-    if (title) this.onOsc(title);
-    if (folder !== null) this.onOsc({ osc: 7, data: folder });
-    this.commandsChanged(catchUp(this.commands, marks, this.nonce));
-    if (marks.some(isPromptMark)) this.promptShown();
-    if (exit) this.programExited(exit);
+    this.catchUp(process);
+    // What was sent last may be lost.
+    this.savedNote = null;
+    this.saveNote();
     this.outputDropped();
+  }
+
+  /** Whether the connection was made again too often to try it once more (`MAX_RECONNECTS`). */
+  get isLostForGood(): boolean {
+    const now = performance.now();
+    this.reattachedAt = this.reattachedAt.filter((at) => now - at < RECONNECTS_WITHIN_MS);
+    return this.reattachedAt.length >= MAX_RECONNECTS;
   }
 
   /**
    * There is no process: the session has exited and shows `text`, followed by `reason`, a line of
-   * Mindal's. With a null `reason` nothing is said (the session was closed first).
+   * Mindal's. With a null `reason` nothing is said (the session was closed first). `unreachable`:
+   * there is one that cannot be used; its program may run, so no exit is shown, and a close ends it.
    */
-  goWithout(text: string, reason: string | null): void {
+  goWithout(text: string, reason: string | null, unreachable: UnreachableSession | null = null): void {
     this.phase = 'none';
     this.process = null;
+    this.unreachable = unreachable;
     this.unsent = [];
     if (text !== this.text) {
       // The window shows something else until it asks again.
@@ -491,7 +610,8 @@ export class HostedSession {
     if (reason === null) this.abort();
     else {
       this.notice(`${reason}\r\n`);
-      this.finish(1);
+      if (unreachable) this.markRestoredExited(null);
+      else this.finish(1);
     }
     for (const resolve of this.processWaiters.splice(0)) resolve(null);
   }
@@ -587,6 +707,11 @@ export class HostedSession {
 
   private exitedError(): MindalError {
     return new MindalError('exited', `Session ${this.id} has exited`);
+  }
+
+  /** Its process is there and cannot be used. */
+  get isUnreachable(): boolean {
+    return this.unreachable !== null;
   }
 
   /** The shell this session started (program and arguments as given), or null for an exec session and before its spawn. */
@@ -855,6 +980,7 @@ export class HostedSession {
   resize(cols: number, rows: number): void {
     const c = Math.max(1, Math.floor(cols));
     const r = Math.max(1, Math.floor(rows));
+    this.isSized = true;
     if (c === this._cols && r === this._rows) return;
     this._cols = c;
     this._rows = r;
@@ -901,7 +1027,8 @@ export class HostedSession {
    * output. Null when there is no process: what is saved already is the better one.
    */
   history(): Promise<string | null> {
-    if (this.phase === 'preparing') return Promise.resolve(this.text);
+    // Without any, what is saved stays: its process may still be looked for.
+    if (this.phase === 'preparing') return Promise.resolve(this.text === '' ? null : this.text);
     // Of one whose process is being started: at least what it shows already.
     const shown = this.phase === 'starting' ? this.text : null;
     return this.ask<string | null>((process) => process.history(), () => shown);
@@ -915,8 +1042,15 @@ export class HostedSession {
    */
   kill(first?: Promise<unknown>): void {
     if (this.killRequested) return;
+    // A Mindal that ends before the process does must not leave a session that nobody wants.
+    this.send((process) => process.setNote({ closing: true }));
     this.killRequested = true;
     if (this.phase === 'preparing') return this.goWithout(this.text, null);
+    if (this.unreachable) {
+      const { unreachable } = this;
+      this.ended = unreachable.kill().catch((error: unknown) => console.error(`SessionHost: ending ${this.id} failed:`, error));
+      return;
+    }
     this.ended = this.end(first).catch((error: unknown) => console.error(`SessionHost: ending ${this.id} failed:`, error));
   }
 
@@ -932,6 +1066,19 @@ export class HostedSession {
       await process.end(this.hurried);
       this.abort();
     }
+  }
+
+  /** Mindal goes and the program goes on: nothing is reported any more. Resolves when the process has all that was sent. */
+  async leave(): Promise<void> {
+    if (this.killRequested) return;
+    const isPreparing = this.phase === 'preparing';
+    // From here on as after a kill, but nothing is ended.
+    this.killRequested = true;
+    if (isPreparing) return this.goWithout(this.text, null);
+    // One that is being started is left once it is there: until then nobody could find it.
+    const process = await this.whenProcess();
+    this.abort();
+    await process?.leave();
   }
 
   /** The connection of a closed session was lost: what waits for its process gives up; `end` ends the process. */
@@ -979,8 +1126,12 @@ export class SessionHost {
   private readonly sessions = new Map<SessionId, HostedSession>();
   /** Closed sessions whose process is not gone yet. */
   private readonly closing = new Set<HostedSession>();
-  /** The processes that an earlier Mindal left, until they are gone. */
+  /** The sessions whose process is still being looked for (`lookUp`). */
+  private readonly lookUps = new Map<SessionId, Promise<void>>();
+  /** The processes that an earlier Mindal left and nobody wants, until they are gone. */
   private readonly leftovers = new Map<SessionId, Promise<void>>();
+  /** Set by `leave`: a process that is found now is left as it is. */
+  private isLeaving = false;
   private readonly home: string;
 
   constructor(private readonly options: SessionHostOptions) {
@@ -997,6 +1148,10 @@ export class SessionHost {
   /** The active terminal theme, which colour queries are answered from. */
   theme(): TerminalTheme {
     return this.options.theme?.() ?? DARK_THEME;
+  }
+
+  noteOf(id: SessionId): { whole: unknown; short: unknown } | undefined {
+    return this.options.noteOf?.(id);
   }
 
   /** Every session answers colour queries from the active theme from here on. */
@@ -1034,22 +1189,50 @@ export class SessionHost {
   }
 
   /**
-   * Ends the processes that an earlier Mindal left behind (it crashed or was killed). Resolves when
-   * they are known; a session with the ID of one starts when that one is gone. Rejects, with a
-   * message for the user, when nobody can tell whether there are any.
+   * Looks for the process that an earlier Mindal left for a session, and calls `decide` with what
+   * there is (null: it is certainly gone). It is not called when Mindal goes meanwhile. One that
+   * does not answer takes 5 seconds.
    */
-  async endLeftovers(): Promise<void> {
-    for (const id of await this.options.backend.find()) {
-      const gone = this.endLeftover(id)
-        .catch((error: unknown) => console.error(`SessionHost: ending the process left by session ${id} failed:`, error))
-        .finally(() => this.leftovers.delete(id));
-      this.leftovers.set(id, gone);
-    }
+  lookUp(id: SessionId, decide: (found: FoundSession | null) => void): void {
+    const found = this.options.backend.connect(id).catch((error: unknown): FoundSession => {
+      console.error(`SessionHost: looking for the process of ${id} failed:`, error);
+      return { id, process: null, reason: messageOf(error), kill: () => Promise.reject(error as Error) };
+    });
+    const lookUp = found.then((result) => {
+      this.lookUps.delete(id);
+      if (this.isLeaving) return result?.process?.leave();
+      decide(result);
+    });
+    this.lookUps.set(
+      id,
+      lookUp.catch((error: unknown) => console.error(`SessionHost: taking session ${id} on failed:`, error)),
+    );
   }
 
-  private async endLeftover(id: SessionId): Promise<void> {
-    const found = await this.options.backend.connect(id);
-    if (!found?.process) return found?.kill();
+  /** Whether the process of any session is still being looked for. */
+  get isLookingFor(): boolean {
+    return this.lookUps.size > 0;
+  }
+
+  async whenAllFound(): Promise<void> {
+    await Promise.all(this.lookUps.values());
+  }
+
+  /** Resolves when it was decided what becomes of a session whose process is being looked for; at once for any other. */
+  async whenFound(id: SessionId): Promise<void> {
+    await this.lookUps.get(id);
+  }
+
+  /** Ends a process that an earlier Mindal left; a session with its ID starts when it is gone. */
+  endLeftover(id: SessionId, found: FoundSession): void {
+    const gone = this.endFound(id, found)
+      .catch((error: unknown) => console.error(`SessionHost: ending the process left by session ${id} failed:`, error))
+      .finally(() => this.leftovers.delete(id));
+    this.leftovers.set(id, gone);
+  }
+
+  private async endFound(id: SessionId, found: FoundSession): Promise<void> {
+    if (!found.process) return found.kill();
     const { process } = found;
     const { programPid, exit } = process.facts;
     try {
@@ -1060,13 +1243,14 @@ export class SessionHost {
     }
   }
 
-  /** Whether a process still has this session's ID: one that was closed just now (and is reopened), or a leftover. */
+  /** Whether a process still has this session's ID, or may have it: one that was closed just now (and is reopened), or an earlier Mindal's. */
   private isTaken(id: SessionId): boolean {
-    return this.leftovers.has(id) || [...this.closing].some((session) => session.id === id);
+    return this.lookUps.has(id) || this.leftovers.has(id) || [...this.closing].some((session) => session.id === id);
   }
 
   /** Resolves when no process has this session's ID any more. A closed one gets its grace period for as long as its program runs. */
   private async whenFree(id: SessionId): Promise<void> {
+    await this.lookUps.get(id);
     await this.leftovers.get(id);
     await this.endClosed([...this.closing].filter((session) => session.id === id));
   }
@@ -1081,7 +1265,8 @@ export class SessionHost {
     await Promise.all(sessions.map((session) => session.whenEnded()));
   }
 
-  private create(spec: SessionSpec): HostedSession {
+  /** A session whose process is being looked for: `adopt`, `start` or `restoreExited` follows, or `HostedSession.goWithout`. */
+  prepare(spec: SessionSpec): HostedSession {
     if (this.sessions.has(spec.id)) throw new Error(`Session ${spec.id} is already started`);
     const session = new HostedSession(spec, this, this.options.cols ?? DEFAULT_COLS, this.options.rows ?? DEFAULT_ROWS);
     this.sessions.set(spec.id, session);
@@ -1092,10 +1277,10 @@ export class SessionHost {
    * Starts a session: a shell (`shellFor`'s, with the process environment) or an exec command
    * (with the captured login environment). A missing cwd falls back to the home folder with a
    * notice. `options.prelude` (a restored session's history and separator) is shown before
-   * anything else.
+   * anything else. `prepared`: the session, if it is there already.
    */
-  start(spec: SessionSpec, options: { prelude?: string } = {}): HostedSession {
-    const session = this.create(spec);
+  start(spec: SessionSpec, options: { prelude?: string } = {}, prepared?: HostedSession): HostedSession {
+    const session = prepared ?? this.prepare(spec);
     if (options.prelude) session.notice(options.prelude);
     let cwd = spec.cwd;
     if (!isDirectory(cwd)) {
@@ -1107,13 +1292,22 @@ export class SessionHost {
     return session;
   }
 
+  /** A session goes on with the process that an earlier Mindal left (`HostedSession.adopt`). */
+  adopt(session: HostedSession, spec: SessionSpec, process: SessionProcess, known: KnownProgram): void {
+    const isExec = spec.mode === 'exec' && spec.exec !== null;
+    // Without a mark of a prompt nobody can tell whether it waits for input: it counts as ready when it is quiet, or soon.
+    const readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
+    const name = isExec ? spec.exec! : (known.shell?.file ?? 'the shell');
+    session.adopt(process, known, { name, readiness, mapExit: isExec ? this.exitMapper(execPlan(spec.exec!, this.platform).program) : undefined });
+  }
+
   /** Starts the program of a session, without a wait where nothing has to be waited for. */
   private async run(session: HostedSession, spec: SessionSpec, cwd: string): Promise<void> {
     let launch: Launch;
     try {
       if (spec.mode === 'exec' && spec.exec !== null) {
         const base = await Promise.resolve(this.options.loginEnv).catch(() => process.env);
-        launch = this.execLaunch(spec, base, spec.exec);
+        launch = this.execLaunch(session, spec, base, spec.exec);
       } else {
         const start = this.options.shellFor(spec);
         const { shell, notice } = (start instanceof Promise ? await start : start) ?? { shell: null, notice: null };
@@ -1130,30 +1324,34 @@ export class SessionHost {
     await this.hold(session, launch, { program, args, env, cwd }, (reason) => `mindal: failed to start ${name}: ${reason}`);
   }
 
-  private env(spec: SessionSpec, base: Record<string, string | undefined>): Env {
+  private env(session: HostedSession, spec: SessionSpec, base: Record<string, string | undefined>): Env {
     return sessionEnv({
       base,
       sessionId: spec.id,
       workspaceId: spec.workspace,
       socket: this.options.socket,
       binDir: this.options.binDir,
-      runId: this.options.runId,
+      runId: session.runId,
       platform: this.platform,
     });
   }
 
-  private execLaunch(spec: SessionSpec, base: Record<string, string | undefined>, command: string): Launch {
-    const env = this.env(spec, base);
+  private execLaunch(session: HostedSession, spec: SessionSpec, base: Record<string, string | undefined>, command: string): Launch {
+    const env = this.env(session, spec, base);
     const { file, args, program } = execPlan(command, this.platform, env);
     const readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
-    // cmd.exe reports a missing program with 9009: report it like the POSIX shells do (127).
+    return { name: command, file, args, env, readiness, mapExit: this.exitMapper(program) };
+  }
+
+  /** cmd.exe reports a missing program with 9009: it is reported like the POSIX shells do (127). */
+  private exitMapper(program: string | null): Launch['mapExit'] {
+    if (this.platform !== 'win32') return undefined;
     const missing = { code: 127, notice: program ? `mindal: command not found: ${program}\r\n` : undefined };
-    const mapExit = this.platform === 'win32' ? (code: number) => (code === 9009 ? missing : { code }) : undefined;
-    return { name: command, file, args, env, readiness, mapExit };
+    return (code) => (code === 9009 ? missing : { code });
   }
 
   private shellLaunch(session: HostedSession, spec: SessionSpec, shell: ShellSpec): Launch {
-    const env = this.env(spec, this.options.shellEnv ?? process.env);
+    const env = this.env(session, spec, this.options.shellEnv ?? process.env);
     const { shellIntegrationDir } = this.options;
     // The scripts send the nonce with each command line (OSC 633 E).
     const start = shellIntegrationDir
@@ -1179,7 +1377,7 @@ export class SessionHost {
     if (session.killed) return;
     let process: SessionProcess;
     try {
-      process = await this.options.backend.start({ ...start, ...session.startRequest(), runId: this.options.runId });
+      process = await this.options.backend.start({ ...start, ...session.startRequest() });
     } catch (error) {
       session.goWithout(session.shownText, session.killed ? null : failure(messageOf(error)));
       return;
@@ -1190,10 +1388,12 @@ export class SessionHost {
   /**
    * The connection to a session's process was lost: it is made again if the process is still
    * there. Otherwise what is left of its programs is ended, and the session has exited and shows
-   * the history that was saved last.
+   * the history that was saved last. One that is lost again and again belongs to another Mindal
+   * by now (`MAX_RECONNECTS`), or cannot be used: it is let alone, with its program.
    */
   async connectionLost(session: HostedSession, process: SessionProcess): Promise<void> {
     if (session.killed) return session.letGo();
+    if (session.isLostForGood) return this.giveUp(session);
     let found: FoundSession | null = null;
     let reason = 'its process ended unexpectedly';
     try {
@@ -1213,12 +1413,22 @@ export class SessionHost {
     session.goWithout(history, session.killed ? null : `\x1b[0m\r\nmindal: the session was lost: ${reason}`);
   }
 
+  /** The session shows what was saved of it last, and its process goes on without this Mindal. */
+  private async giveUp(session: HostedSession): Promise<void> {
+    const history = (await this.options.savedHistory?.(session.id).catch(() => null)) ?? '';
+    const reason = 'the connection to its process is lost again and again; another Mindal may have taken the session over';
+    const kill = (): Promise<void> => Promise.resolve();
+    session.goWithout(history, session.killed ? null : `\x1b[0m\r\nmindal: ${reason}`, { id: session.id, process: null, reason, kill });
+    if (!session.killed) this.report('onLetGo', session.id);
+  }
+
   /**
    * Adds a restored session that runs no program (exec sessions and sessions that had already
-   * exited): its terminal shows `text`, and it is exited with the saved exit code.
+   * exited): its terminal shows `text`, and it is exited with the saved exit code. `prepared`:
+   * the session, if it is there already.
    */
-  restoreExited(spec: SessionSpec, text: string, exitCode: number | null): HostedSession {
-    const session = this.create(spec);
+  restoreExited(spec: SessionSpec, text: string, exitCode: number | null, prepared?: HostedSession): HostedSession {
+    const session = prepared ?? this.prepare(spec);
     session.notice(text);
     session.markRestoredExited(exitCode);
     void this.hold(session, null, { program: null, cwd: spec.cwd }, (reason) => `mindal: ${reason}`);
@@ -1248,10 +1458,35 @@ export class SessionHost {
    * Ends every session (shutdown): SIGHUP, then, once all have exited or after the grace period,
    * SIGKILL to their process trees at once, so jobs that ignore SIGHUP (`nohup`) do not outlive
    * the app, which exits before a closed session's grace period would be over. Sessions closed
-   * just before are ended then too. Resolves when their processes are gone.
+   * just before are ended then too. Resolves when their processes are gone. A process that cannot
+   * be used is let alone: the user cannot see what runs in it, and the next start looks for it again.
    */
   async dispose(): Promise<void> {
-    for (const id of this.sessions.keys()) void this.close(id);
+    for (const [id, session] of this.sessions) {
+      if (session.isUnreachable) this.sessions.delete(id);
+      else void this.close(id);
+    }
+    await this.settle();
+  }
+
+  /**
+   * Leaves the sessions that `keep` names to the next Mindal, by default those whose program runs or
+   * is being started. The processes of the others are ended, those of closed sessions too.
+   */
+  async leave(keep: (session: HostedSession) => boolean = (session) => session.state !== 'exited'): Promise<void> {
+    this.isLeaving = true;
+    const left: Array<Promise<void>> = [];
+    for (const [id, session] of this.sessions) {
+      if (!keep(session)) continue;
+      this.sessions.delete(id);
+      left.push(session.leave().catch((error: unknown) => console.error(`SessionHost: leaving ${id} failed:`, error)));
+    }
+    await Promise.all([this.dispose(), ...left]);
+  }
+
+  /** Resolves when nothing is being ended or looked for any more. */
+  private async settle(): Promise<void> {
+    await this.whenAllFound();
     await Promise.all([this.endClosed([...this.closing]), ...this.leftovers.values()]);
   }
 }

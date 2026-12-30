@@ -77,8 +77,8 @@ session" and the skill's "Showing a page to the user".
   sessions' processes, the API server and persistence. It runs the host-free core from
   `src/core/` in-process.
 - **mindal-host** (`host/`, Rust) holds one session: it runs the program, keeps the screen with its
-  history and answers the program's terminal queries. It would outlive main, but for now main ends
-  its hosts when it quits, and at its start those that a crash left.
+  history and answers the program's terminal queries. It outlives main when that crashes, is killed
+  or gets a signal; the next main takes the sessions on (see "Sessions that go on"). A quit ends it.
 - **renderer** is a thin client. It stores nothing but the sidebar's width (in `localStorage`);
   after a crash or reload it re-reads the state and re-attaches to sessions with snapshots.
 - **CLI** (`out/cli/mindal.js`) is a short-lived Node process (Electron as Node through the
@@ -104,10 +104,10 @@ session" and the skill's "Showing a page to the user".
 | Session backend | `src/core/session-backend.ts`, `src/core/host-client.ts`, `src/core/host-protocol.ts`, `src/core/host-files.ts` | Mindal's side of `mindal-host` (see "Mindal's side of `mindal-host`" under Build): the only way to a session's program: the interface `SessionBackend` / `SessionProcess` and `HostBackend`, its real implementation; one connection (`HostClient`); the frames and what is in them; the copy of the program and the host files | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
 | Character widths | `src/core/char-width.ts`, `src/core/char-width-table.ts` | `useCharWidths(terminal)`: the columns of every character in an xterm.js and which characters share a cell, as in libghostty-vt's grapheme mode; used by the window's terminals, and in tests by the ones without a window | **implemented** |
-| SessionHost | `src/core/session-host.ts`, `src/core/command-marks.ts`, `src/core/keys.ts`, `src/core/plain-text.ts` | per session: its process, readiness, write/press/read, OSC 0/2/7/133/633 E, exit, close | **implemented** |
+| SessionHost | `src/core/session-host.ts`, `src/core/command-marks.ts`, `src/core/session-note.ts`, `src/core/keys.ts`, `src/core/plain-text.ts` | per session: its process, readiness, write/press/read, OSC 0/2/7/133/633 E, exit, close | **implemented** |
 | Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): each takes the line's `LineSyntax` (`posix`: zsh, bash, fish quoting; `pwsh`: PowerShell's backtick escapes, `''`/`""` inside quotes, `\` a plain character, no `VAR=value` prefixes); a substitution (`$(…)`, `` `…` ``, PowerShell's `(…)`/`@(…)`) is part of its word, quotes and nesting followed; `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, `claude --cloud`, `claude -w`/`--worktree`, a `claude` line with an unquoted redirection, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>`, `--from-pr [value]`, `--teleport [session]` dropped, `--resume <id>` added; `claude attach …` unchanged; line continuations removed), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) ; `isClaudeAttachLine` (a `claude attach …` line, typed again as it is); `withoutAssignments` (the line from its program word on: a closed session's line saved while restore is off) | **implemented** |
 | Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim, `setup claude` and `setup codex`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
-| Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
+| Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the sessions that go on without Mindal (`adopt`, `noteOf`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app) | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/settings-window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts`, `src/main/viewer-scroll.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), a file viewer's scroll position kept over its reload (`viewer-scroll.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the settings window (one at a time, closing destroys it), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
@@ -396,8 +396,9 @@ session" and the skill's "Showing a page to the user".
   `CLAUDE_CODE_*`, `CLAUDE_JOB_DIR`, `MINDAL_*`, `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`), then get
   `MINDAL_SOCKET`, `MINDAL_SESSION_ID`, `MINDAL_WORKSPACE_ID`, `MINDAL_BIN` (the shim folder),
   `MINDAL_APP_PID` (set by `mindal-host` to its own PID: the process that starts the program, where
-  `status set --hook` stops walking up the process tree), `MINDAL_RUN_ID` (`core.runId`: 16 random hex digits per core start, so a
-  Claude Code hook or status line report of an earlier run is told apart; see `session.route`),
+  `status set --hook` stops walking up the process tree), `MINDAL_RUN_ID` (`HostedSession.runId`: 16 random hex digits per start of a program, kept by its
+  host, so a Claude Code hook or status line report of an earlier program of the session is told
+  apart; see `session.route`),
   `TERM=xterm-256color`, `COLORTERM=truecolor` and the shim folder first on PATH.
 - **SessionHost** (`SessionHost` → one `HostedSession` per session): the screen is in the session's
   process (`SessionProcess`: 120×30 until the window resizes it, 10 000 lines of history), which gets
@@ -637,8 +638,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   (`KILLED_EXIT_CODES`: 129, 137, 143; not 130, Ctrl+C) or the job control stopped it
   (`JOB_STOP_EXIT_CODES`: 128 + SIGTSTP, SIGTTIN, SIGTTOU of the platform, e.g. Ctrl+Z), or the
   line was `bg`/`jobs`, or `fg`/`%…` ending with 1 (the shell's "no such job": the stopped job
-  is still alive; otherwise the end of `fg`/`%…` is the end of the job it resumed); once `shutdown()` starts
-  (`stopping`), neither changes restore lines (see "Restore lines"). The Model's
+  is still alive; otherwise the end of `fg`/`%…` is the end of the job it resumed); once a `shutdown()` that ends the programs starts
+  (`endingPrograms`), neither changes restore lines (see "Restore lines"). The Model's
   `onSavedChange` (a restore line or Claude session id changed; neither sends an event) schedules
   the state save. `onCommandStart` and `onCommandEnd` of every session clear the process table's
   cache (a `claude attach` started or ended there shows in the next read); `onCommandEnd` takes
@@ -674,8 +675,59 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   (after the saved restore lines are taken, see "Typing the saved lines").
   `core.corruptStateCopy` is the kept copy of a corrupted file (else null). Snapshot files of
   sessions not in the state are pruned (on a restore or a first launch; a corrupted state's
-  history was moved aside with it). If startup fails after sessions started, they are killed
-  before `startCore` rejects.
+  history was moved aside with it). If startup fails after sessions started, they are ended
+  before `startCore` rejects; those that ran before go on.
+- Sessions that go on: before the restore, `backend.find()` says which sessions still have a
+  process. Those of the saved state are prepared (`host.prepare`: input and sizes wait, nothing is
+  shown) and connected in parallel (`host.lookUp`); the start waits for all of them, but at most
+  `ADOPT_WAIT_MS` (1 s), and one that answers later (a silent one takes 5 s) is decided then.
+  Until then `session.read`, `write`, `press`, `setStatus`, `setUserInput`, `markSeen`, `setBar`
+  and `getBar` of that session wait. `decide`:
+  - a process that can be used takes its session on (`adopt`): `Model.adoptSession` gets what the
+    note says (below) and sends `session.updated`, `session.status` and `session.bar`, in this order, so no
+    notification sees a new status; `HostedSession.adopt` takes size, run id, nonce, title, folder
+    and command marks from the facts of the HELLO and reports what happened since the note
+    (`catchUp`), an exit of the program with its line. Nothing is started, typed or printed
+    otherwise, and nothing about it is restored: no separator, no saved line.
+  - no process (it is certainly gone): the restore as below, for this session alone.
+  - a note with `closing`: the session was closed, or a quit was ending it, when Mindal was killed.
+    The process is ended, then the session is restored.
+  - one that is there and cannot be used (`process: null`): the session is shown as exited, without
+    a code, with its saved history and the reason. A close ends the process; a quit does not touch it, and the next
+    start tries again.
+  A process whose session is not in the state (the state was lost, or Mindal was killed before it
+  was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
+  kind from the note, owned by the user); one that cannot be used is logged and left alone. When
+  `find` rejects, every saved session is looked for, and the window says so (`core.leftoversError`).
+- The note (`src/core/session-note.ts`) is JSON that a session's host keeps for the next Mindal (NOTE
+  in `host/PROTOCOL.md`, at most 256 KiB; when the whole is longer, `shortNote` without messages,
+  lines and names). A host may hold it for weeks, so a later version must read every earlier one: a
+  field that is missing or makes no sense counts as not known, and fields of another version are
+  kept when the note is written again. `tests/fixtures/session-note.json` is a recorded example. Fields that
+  say nothing are left out:
+
+  | Field | Content |
+  | --- | --- |
+  | `session` | `{name, mode, exec, shell}`, for a state that does not know the session |
+  | `status`, `reported`, `keptMsg` | the shown status `{state, msg, at}`; the last reported one (`session.wait`); the message kept for hooks |
+  | `bar`, `memo` | the bar's items and what `bar report` keeps with them |
+  | `userInput` | `locked` or `unlocked` |
+  | `restoreLine`, `claudeSession` | as in `state.json` |
+  | `claudeLine`, `stoppedClaude`, `job` | the core's `claudeLines`, `stoppedClaude` and `jobLines` |
+  | `background` | `{jobId, claudeSession}` of the background Claude session it shows (`routed`) |
+  | `commands` | the command line as far as it was reported (`CommandState`): `{running, hasLine, open, line}` |
+  | `shell` | `{file, integrated}` of the shell that runs |
+  | `exited` | `{code}`: the end of the program was shown |
+  | `closing` | the process is to be ended |
+
+  It goes with the start request and is written again after a change (`Model`'s `onKeptChange`, a
+  command's start and end; several changes at once make one note), at once with the exit line, and
+  only when it differs. Folder and title are not in it: the host knows them.
+- Two Mindals on one data folder: the app allows one instance and a core with the API takes the
+  socket before it looks for sessions, so the second one does not start. Where that did not
+  help, each connection to a host replaces the other; a session whose connection was made again
+  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more is given up (`onLetGo`): it is shown
+  as exited, with the reason, and its program goes on in the other Mindal.
 - History: every 30 s the sessions with output since their last snapshot are asked for their
   history, all at once, except those that have not answered since an earlier round; each history is
   written when it comes, one file after another. A session whose history could not be had is asked
@@ -727,8 +779,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   `claudeSession: null`): the attach session does not hold the background conversation, nor an
   earlier interactive one while `claude attach` runs there.
   Other hook and status line reports skip `session.route` and pass `MINDAL_RUN_ID` as the internal `runId` of `session.setStatus`,
-  `session.getBar` and `session.setBar`, which answer `{skipped: true}` (no error, the session not
-  even resolved) when it is not `core.runId`.
+  `session.getBar` and `session.setBar`, which answer `{skipped: true}` (no error) when it is not the
+  run id of the named session's program, and for a session that is gone.
 - Viewers: `view.open {session, workspace?, target, js?}` → the session with its viewer, after
   the session is resolved and the target checked again (`viewerKind`; a file an absolute path of
   a regular file, normalized with `resolve`; a URL kept as its `href`, refused when its origin is
@@ -757,13 +809,15 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   what closing those sessions would stop, checked in parallel: a running exec session's program
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
   exited or unknown ones are left out.
-- `shutdown()`: writes the state before it waits for anything (running sessions stay `running` on
-  disk so they get a new shell after the restart), asks every session for its history, closes the
+- `shutdown(programs = 'stop')`: writes the state before it waits for anything (running sessions stay `running` on
+  disk so they get a new shell after the restart, or go on), asks every session for its history, closes the
   API server (every request not answered yet is answered `internal` `Mindal is shutting down`, the
   socket and `socket-path` are removed), waits up to 1 s for the histories, writes the state again,
   then kills every session and writes the histories that still came; the sessions are killed even
   when saving fails, and the failure then rejects `shutdown()`. A process that does not react is
-  killed 3 s after its session's grace period.
+  killed 3 s after its session's grace period. `leave` (a termination signal) disconnects from the sessions whose
+  program runs or is being started instead, once their hosts have the last note, and ends only the others (exited, closed);
+  `leaveFound` (main could not start) leaves those that this start found and ends what it started itself.
 
 `run-core` (`src/core/run-core.ts`, bundled to `out/core/run-core.js`): `node
 out/core/run-core.js --data-dir <dir> [--shell "<command line>"]` (or `MINDAL_DATA_DIR`,
@@ -772,7 +826,7 @@ anything is written). It starts the core with
 the API and writes the `mindal` shim (plain `node` running `out/cli/mindal.js`) once the socket
 is taken (`beforeStart`), so a core already serving the folder keeps its shim. It prints one
 JSON line `{"ready": true, "pid", "dataDir", "socket", "corruptStateCopy"}` and on
-SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
+SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits 0.
 
 ## Data flow
 
@@ -1015,12 +1069,13 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
     core's start, then, while sessions are running, asks `N sessions are running. Quit?`
     (`1 session is running. Quit?`; Quit / Cancel; a sheet on the window when it is visible and
     not minimized, else an app dialog) unless `MINDAL_TEST_AUTO_CONFIRM=1`; Cancel keeps
-    everything running. Confirmed, `shutdownAndExit()` (runs once) removes the IPC handlers and
+    everything running. Confirmed, `shutdownAndExit('stop')` (runs once) removes the IPC handlers and
     stops the window bridges, runs `core.shutdown()` (snapshots, state, sessions killed),
     removes the tray and exits. A second quit while the question is open is ignored.
   - Quits nobody is there to confirm call `shutdownAndExit()` directly, without the question,
     even while it is open: `SIGTERM`, `SIGINT` and `SIGHUP` (listeners added after `ready`,
-    which replace Electron's handlers that would go through `before-quit`), `powerMonitor`'s
+    which replace Electron's handlers that would go through `before-quit`; `'leave'`: the programs go
+    on, as after a crash), and with `'stop'` `powerMonitor`'s
     `shutdown` (macOS and Linux logout, restart or shutdown; it calls `preventDefault()` so the
     system waits for the exit, and the question would cancel the system's termination) and the
     window's `session-end` (Windows logout or shutdown, where Electron emits no `before-quit`).
@@ -2088,7 +2143,7 @@ its own files there too.
   'line' | 'claudeId')` says whether a session's value is still the one `Model.load` read (any
   `setRestoreLine` / `setClaudeSession` for it ends that, also one with the same value).
   Exiting
-  Mindal does not end them: from the start of the shutdown no command start or end changes them,
+  Mindal does not end them: from the start of a shutdown that ends the programs no command start or end changes them,
   the shutdown saves the state before it kills the shells, and a killed session reports nothing.
   Loading checks them (`restoreLine` an object with a non-empty `line` and an absolute `cwd`,
   `claudeSession` a UUID; else the file is corrupt; absent in a 0.1.1 file). `Model.load` keeps

@@ -13,6 +13,7 @@ import { startCore, type Core, type CoreOptions } from '../../src/core/core';
 import { Model } from '../../src/core/model';
 import { encodeMessage, NdjsonDecoder, SOCKET_PATH_FILE, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
 import { hostBackend } from '../host-process';
+import { endHosts } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -579,6 +580,7 @@ describe.runIf(posix)('run-core (bundled) with the API', () => {
       expect(existsSync(ready.socket)).toBe(false);
     } finally {
       child.kill('SIGKILL');
+      await endHosts(dataDir);
     }
   });
 

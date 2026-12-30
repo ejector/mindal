@@ -5,8 +5,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
+import { checkHostsEnded } from '../leftovers';
 import {
   expectTerminalText,
+  killApp,
   launchApp,
   mindal,
   mindalJson,
@@ -172,7 +174,7 @@ test('quitting with running sessions asks first; Cancel keeps everything running
   expect(existsSync(join(dataDir, 'state.json'))).toBe(true);
 });
 
-test('a termination signal quits without asking and saves', async () => {
+test('a termination signal quits without asking, saves and leaves the programs running', async () => {
   test.skip(process.platform === 'win32', 'POSIX signals');
   const dataDir = tempDir('mindal-e2e-signal-');
   extraDirs.push(dataDir);
@@ -184,13 +186,29 @@ test('a termination signal quits without asking and saves', async () => {
   // A question would never be answered: the app would not exit.
   await stubQuitQuestion(app, null);
 
-  const exited = app.waitForEvent('close');
-  app.process().kill('SIGTERM');
-  await exited;
+  await killApp(launched, 'SIGTERM');
   launched = null;
   expect((await mindal(dataDir, ['workspace', 'list'])).code).toBe(4);
   expect(existsSync(join(dataDir, 'state.json'))).toBe(true);
   expect(readFileSync(join(dataDir, 'history', `${shell}.snap`), 'utf8')).toContain('before-signal');
+
+  launched = await launchApp({ dataDir });
+  expect(await readySelectedSession(launched)).toBe(shell);
+  expect(await terminalText(launched.window, shell)).toMatch(/^\$ echo before-signal\nbefore-signal\n\$ $/);
+});
+
+test('the shutdown of the system stops the programs', async () => {
+  test.skip(process.platform === 'win32', "Windows uses the window's session-end");
+  const dataDir = tempDir('mindal-e2e-shutdown-');
+  extraDirs.push(dataDir);
+  launched = await launchApp({ dataDir, env: { MINDAL_TEST_AUTO_CONFIRM: '' } });
+  await readySelectedSession(launched);
+  const { app } = launched;
+  const exited = app.waitForEvent('close');
+  await app.evaluate(({ powerMonitor }) => void powerMonitor.emit('shutdown', { preventDefault: () => {} })).catch(() => {});
+  await exited;
+  launched = null;
+  checkHostsEnded(dataDir);
 });
 
 test('quitting and starting again restores workspaces, sessions, output and locks', async () => {

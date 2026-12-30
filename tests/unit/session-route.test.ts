@@ -72,7 +72,7 @@ async function setup(routedCheckMs = 60_000) {
 const route = (core: Core, params: Record<string, unknown>) => core.dispatch('session.route', params) as Promise<{ sessions: string[] }>;
 
 describe('run ids and session.route without background', () => {
-  it('drops a setStatus/getBar/setBar whose run id is not the current one, before resolving its session', async () => {
+  it('drops a setStatus/getBar/setBar whose run id is not that of the program in its session, and one for a session that is gone', async () => {
     const { core, first } = await setup();
     const stale = { session: first.id, runId: 'deadbeefdeadbeef' };
     expect(await core.dispatch('session.setStatus', { ...stale, state: 'working' })).toEqual({ skipped: true });
@@ -81,16 +81,20 @@ describe('run ids and session.route without background', () => {
     expect(await core.dispatch('session.setStatus', { session: 's_gone', runId: 'deadbeefdeadbeef', state: 'working' })).toEqual({ skipped: true });
     expect(core.model.getSession(first.id)?.status.state).toBe('idle');
     expect(core.model.getSession(first.id)?.bar).toEqual([]);
-    await core.dispatch('session.setStatus', { session: first.id, runId: core.runId, state: 'working' });
+    const { runId } = core.host.get(first.id)!;
+    await core.dispatch('session.setStatus', { session: first.id, runId, state: 'working' });
     expect(core.model.getSession(first.id)?.status.state).toBe('working');
-    await expect(core.dispatch('session.setStatus', { session: 's_gone', runId: core.runId, state: 'working' })).rejects.toMatchObject({ code: 'not_found' });
+    expect(await core.dispatch('session.setStatus', { session: 's_gone', runId, state: 'done' })).toEqual({ skipped: true });
+    const other = (await core.dispatch('session.create', { workspace: first.workspace })) as Session;
+    expect(await core.dispatch('session.setStatus', { session: other.id, runId, state: 'done' })).toEqual({ skipped: true });
+    await expect(core.dispatch('session.setStatus', { runId, state: 'done' })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(core.dispatch('session.getBar', { session: first.id, runId: 5 })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
   it('session.route is for background reports only', async () => {
     const { core, table, first } = await setup();
     await expect(route(core, { session: first.id })).rejects.toMatchObject({ code: 'invalid_params' });
-    await expect(route(core, { session: first.id, runId: core.runId })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(route(core, { session: first.id, runId: core.host.get(first.id)!.runId })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(route(core, { session: first.id, background: false, claudeSession: UUID })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(route(core, { background: 'yes', claudeSession: UUID })).rejects.toMatchObject({ code: 'invalid_params' });
     expect(table.reads).toBe(0);

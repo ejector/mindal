@@ -116,6 +116,29 @@ export interface ModelState {
   closed?: ClosedEntry[];
 }
 
+/** What the Model holds of a session and a session's process keeps for the next Mindal (`Model.kept`, `Model.adoptSession`). */
+export interface KeptFields {
+  /** Null: not known (it stays as it is). */
+  status: SessionStatus | null;
+  /** The last status that was reported since the agent's last input: what `session.wait` answers from. */
+  reported: StatusState | null;
+  keptMsg: string | null;
+  bar: BarItem[];
+  /** Undefined: none. */
+  memo: unknown;
+  /** Null: not known (it stays as it is). */
+  userInput: UserInput | null;
+  restoreLine: RestoreLine | null;
+  claudeSession: string | null;
+}
+
+/** A session whose process went on without Mindal, as it is now. */
+export interface AdoptedSession extends KeptFields {
+  state: Session['state'];
+  exitCode: number | null;
+  title: string;
+}
+
 export interface ModelOptions {
   /** Workspace cwd when the caller gives none (the window); defaults to the home folder. */
   defaultCwd?: string;
@@ -128,6 +151,8 @@ export interface ModelOptions {
    * session id): the core schedules a state save.
    */
   onSavedChange?: (id: SessionId) => void;
+  /** Called when something changed, or may have, that `kept` gives for a session, or its name. */
+  onKeptChange?: (id: SessionId) => void;
   /**
    * Called when entries leave the list of closed sessions without being reopened (past the cap
    * of their kind, or their workspace closed), with their sessions' IDs: the core deletes their
@@ -414,6 +439,7 @@ export class Model {
    */
   private readonly loadedFields = new Map<SessionId, { line: boolean; claudeId: boolean }>();
   private readonly onSavedChange: (id: SessionId) => void;
+  private readonly onKeptChange: (id: SessionId) => void;
   /**
    * IDs of closed workspaces and sessions and of ended splits, never pruned: an agent may still
    * hold one, and it must never name a new one. The one exception: a reopen takes the IDs of the
@@ -445,6 +471,7 @@ export class Model {
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
     for (const id of options.retiredIds ?? []) this.retired.add(id);
     this.onSavedChange = options.onSavedChange ?? (() => undefined);
+    this.onKeptChange = options.onKeptChange ?? (() => undefined);
     this.onClosedDropped = options.onClosedDropped ?? (() => undefined);
     this.reopenLine = options.reopenLine;
     this.onListenerError =
@@ -828,6 +855,7 @@ export class Model {
       throw new MindalError('invalid_params', `Name "${name}" is already used in workspace ${ws.name}`);
     }
     s.name = name;
+    this.onKeptChange(s.id);
     this.emitEvent('session.updated', s);
     return clone(s);
   }
@@ -1348,6 +1376,7 @@ export class Model {
     this.keptMsg.delete(s.id);
     s.status = { state: state as StatusState, msg, at: this.now() };
     this.reported.set(s.id, state as StatusState);
+    this.onKeptChange(s.id);
     this.emitEvent('session.status', s);
     return clone(s);
   }
@@ -1366,6 +1395,7 @@ export class Model {
   agentInput(id: SessionId): Session {
     const s = this.sessionById(id);
     this.reported.set(id, null);
+    this.onKeptChange(id);
     this.resetSeen(s);
     return clone(s);
   }
@@ -1378,7 +1408,7 @@ export class Model {
    * is the fallback.
    */
   dropKeptMsg(id: SessionId): void {
-    this.keptMsg.delete(id);
+    if (this.keptMsg.delete(id)) this.onKeptChange(id);
   }
 
   /**
@@ -1392,6 +1422,7 @@ export class Model {
     if (!SEEN_RESETS.has(s.status.state)) return;
     if (s.status.state === 'blocked' && s.status.msg) this.keptMsg.set(s.id, s.status.msg);
     s.status = { state: 'idle', msg: null, at: this.now() };
+    this.onKeptChange(s.id);
     this.emitEvent('session.status', s);
   }
 
@@ -1407,6 +1438,7 @@ export class Model {
     }
     if (s.userInput !== value) {
       s.userInput = value as UserInput;
+      this.onKeptChange(s.id);
       this.emitEvent('session.updated', s);
     }
     return clone(s);
@@ -1440,10 +1472,10 @@ export class Model {
     // Internal param of `bar report`: a valid UUID sets, null clears, anything else (or absent) leaves as is.
     if (params?.claudeSession === null) this.setClaudeSession(s.id, null);
     else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') this.setClaudeSession(s.id, params.claudeSession);
-    if (JSON.stringify(items) !== JSON.stringify(s.bar)) {
-      s.bar = items;
-      this.emitEvent('session.bar', s);
-    }
+    const isNew = JSON.stringify(items) !== JSON.stringify(s.bar);
+    s.bar = items;
+    this.onKeptChange(s.id);
+    if (isNew) this.emitEvent('session.bar', s);
     return clone(s);
   }
 
@@ -1459,7 +1491,9 @@ export class Model {
     const before = this.claudeSessions.get(id);
     this.claudeSessions.delete(id);
     if (claudeId !== null && isClaudeSessionId(claudeId) && s.state !== 'exited') this.claudeSessions.set(id, claudeId);
-    if (this.claudeSessions.get(id) !== before) this.onSavedChange(id);
+    if (this.claudeSessions.get(id) === before) return;
+    this.onSavedChange(id);
+    this.onKeptChange(id);
   }
 
   /** The Claude Code session id a session last reported or its `claude` line named, or null. */
@@ -1485,6 +1519,7 @@ export class Model {
       this.restoreLines.set(id, { line: restoreLine.line, cwd: restoreLine.cwd });
     }
     this.onSavedChange(id);
+    this.onKeptChange(id);
   }
 
   /**
@@ -1635,6 +1670,94 @@ export class Model {
     s.state = 'exited';
     s.exitCode = exitCode;
     this.emitEvent('session.exited', s);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Sessions whose process went on without Mindal
+
+  /** What the session's process is to keep of it for the next Mindal; null for an unknown session. */
+  kept(id: SessionId): KeptFields | null {
+    const s = this.sessions.get(id);
+    if (!s) return null;
+    return clone({
+      status: s.status,
+      reported: this.getReported(id),
+      keptMsg: this.keptMsg.get(id) ?? null,
+      bar: s.bar,
+      memo: this.barMemos.get(id),
+      userInput: s.userInput,
+      restoreLine: this.restoreLines.get(id) ?? null,
+      claudeSession: this.claudeSessionOf(id),
+    });
+  }
+
+  /**
+   * A session of the saved state goes on with the process that held it before: what that kept takes
+   * the place of what `load` gave the session. Its line and Claude id are no longer the loaded ones
+   * (`isLoaded`): nobody types them again. `session.updated` comes first, so that a listener sees
+   * no change of the status in the `session.status` after it: it is no news.
+   */
+  adoptSession(id: SessionId, adopted: AdoptedSession): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const wasRunning = s.state === 'running';
+    const { status, reported, keptMsg, bar, memo, userInput, restoreLine, claudeSession, state, exitCode, title } = clone(adopted);
+    s.state = state;
+    s.exitCode = exitCode;
+    s.title = title;
+    if (status) s.status = status;
+    if (userInput && s.owner !== 'user') s.userInput = userInput;
+    this.reported.set(id, reported);
+    this.loadedFields.delete(id);
+    for (const map of [this.keptMsg, this.barMemos, this.claudeSessions, this.restoreLines]) map.delete(id);
+    if (keptMsg !== null) this.keptMsg.set(id, keptMsg);
+    if (state === 'running') {
+      s.bar = bar;
+      if (memo !== undefined && bar.length > 0) this.barMemos.set(id, memo);
+      if (claudeSession !== null) this.claudeSessions.set(id, claudeSession);
+      if (restoreLine) this.restoreLines.set(id, restoreLine);
+    }
+    this.emitEvent('session.updated', s);
+    this.emitEvent('session.status', s);
+    if (s.bar.length > 0) this.emitEvent('session.bar', s);
+    if (wasRunning && state === 'exited') this.emitEvent('session.exited', s);
+  }
+
+  /**
+   * A session that the saved state does not know, but whose process is there (the state was lost,
+   * or not saved yet when Mindal was killed): it comes back at the end of the first workspace, which
+   * is made if there is none, owned by the user. Its name gets a number when it is taken.
+   */
+  addFoundSession(found: Pick<Session, 'id' | 'name' | 'cwd' | 'mode' | 'exec' | 'shell'>): void {
+    if (this.sessions.has(found.id)) return;
+    const first = [...this.workspaces.values()][0] ?? this.workspaces.get(this.createWorkspace({ name: 'default', cwd: this.defaultCwd }).id)!;
+    // Closed as far as the state knows: it is not to be reopened beside itself.
+    this.retired.delete(found.id);
+    const stale = this.closed.filter((entry) => entry.sessions.some((s) => s.id === found.id));
+    this.closed = this.closed.filter((entry) => !stale.includes(entry));
+    const session: Session = {
+      ...found,
+      workspace: first.id,
+      name: this.uniqueName(first, found.name),
+      owner: 'user',
+      parent: null,
+      folded: false,
+      userInput: 'unlocked',
+      state: 'running',
+      exitCode: null,
+      title: '',
+      status: { state: 'idle', msg: null, at: this.now() },
+      bar: [],
+      split: null,
+      splitPlace: null,
+      viewer: null,
+    };
+    this.sessions.set(session.id, session);
+    this.reported.set(session.id, null);
+    first.sessions.push(session.id);
+    this.reportDropped(stale);
+    this.emitEvent('session.created', session);
+    this.emitEvent('workspace.updated', first);
   }
 
   // -------------------------------------------------------------------------------------------

@@ -2,13 +2,16 @@
 // POSIX script that prints `FAKE-CLAUDE <its arguments>` and runs until it reads `quit`), a temp
 // Claude config folder (`CLAUDE_CONFIG_DIR`, never the real `~/.claude`) with a prepared
 // conversation file, and Claude's status line report through `mindal bar report` under
-// `claudeEnv()`. Each test quits (or kills) the app and launches it again over the same data folder.
+// `claudeEnv()`. Each test quits the app (or kills it with everything
+// that it started) and launches it again over the same data folder.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { endHosts } from '../leftovers';
 import { claudeEnv } from '../test-env';
 import {
   expectTerminalText,
+  killApp,
   launchApp,
   mindal,
   PROMPT_AT_END,
@@ -165,17 +168,17 @@ test.describe('restore after a restart', () => {
     await expect.poll(() => sinceRestart(third.app, third.session), { timeout: 15_000 }).toContain(resumed);
   });
 
-  test('a claude line comes back after the app was killed', async () => {
+  test('a claude line comes back after the computer went down', async () => {
     const p = prepare(true);
     const first = await runFirst(p, 'claude --effort high', /^FAKE-CLAUDE --effort high$/m);
     await reportClaude(p, first.session, CLAUDE_ID);
     conversation(p, CLAUDE_ID);
     // The saves are debounced: the kill comes once both are on disk.
     await expect.poll(() => saved(p, first.session)).toEqual({ line: 'claude --effort high', claude: CLAUDE_ID });
-    const exited = first.app.app.waitForEvent('close');
-    first.app.app.process().kill('SIGKILL');
-    await exited;
+    // Nothing is left of the app and of the programs in its sessions.
     launched = null;
+    await killApp(first.app);
+    await endHosts(p.dataDir);
 
     const second = await launch(p);
     await expect.poll(() => sinceRestart(second.app, second.session), { timeout: 15_000 }).toContain(`FAKE-CLAUDE --effort high --resume ${CLAUDE_ID}`);

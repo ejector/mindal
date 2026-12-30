@@ -3,7 +3,7 @@
 import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MindalError } from '../../src/core/protocol';
-import { parseOsc7, SessionHost, type HostedSession, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
+import { MAX_RECONNECTS, parseOsc7, SessionHost, type HostedSession, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
 import type { ShellSpec } from '../../src/core/shell';
 import type { Env } from '../../src/core/shell-env';
 import { FakeBackend, type FakeProcess } from '../fake-backend';
@@ -78,14 +78,14 @@ describe('SessionHost (fake backend)', () => {
     expect(() => host.start(shellSpec())).toThrow(/already started/);
   });
 
-  it('gives every session MINDAL_RUN_ID when the host has a run id, and none without one', () => {
-    const { backend, host } = makeHost({ platform: 'linux', extra: { runId: 'run123' } });
-    host.start(shellSpec());
-    expect(backend.last().start.env!.MINDAL_RUN_ID).toBe('run123');
-    expect(backend.last().start.runId).toBe('run123');
-    const plain = makeHost({ platform: 'linux' });
-    plain.host.start(shellSpec());
-    expect(plain.backend.last().start.env!.MINDAL_RUN_ID).toBeUndefined();
+  it('gives every program a run id of its own, in its environment and to its process', () => {
+    const { backend, host } = makeHost({ platform: 'linux' });
+    const ids = ['s_aaaa', 's_bbbb'].map((id) => {
+      const { runId } = host.start(shellSpec(id));
+      expect([backend.last().start.env!.MINDAL_RUN_ID, backend.last().start.runId]).toEqual([runId, runId]);
+      return runId;
+    });
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   it('rootPids gives the PID of the program of running sessions only', async () => {
@@ -716,7 +716,28 @@ describe('SessionHost (fake backend)', () => {
     await host.dispose();
   });
 
-  it('ends the processes that an earlier Mindal left; a session with the ID of one starts when it is gone', async () => {
+  it('gives a session up that is lost again and again, and leaves its program alone', async () => {
+    const onLetGo = vi.fn();
+    const { backend, host, events } = makeHost({ killGraceMs: 10, extra: { savedHistory: async () => 'saved\r\n' }, events: { onLetGo } });
+    const s = await running(host);
+    const p = backend.last();
+    // Another Mindal takes it, this one takes it back, and so on.
+    let other = p.connect(false);
+    for (let lost = 1; lost <= MAX_RECONNECTS; lost++) {
+      const taken = new Promise<void>((resolve) => other.listen({ onClosed: resolve }));
+      await taken;
+      other = p.connect(false);
+    }
+    await s.whenExited();
+    expect(await s.readText()).toMatch(/^saved\n\nmindal: .*another Mindal may have taken the session over$/);
+    expect(onLetGo).toHaveBeenCalledWith('s_aaaa');
+    expect(events.onExit).not.toHaveBeenCalled();
+    host.close('s_aaaa');
+    await host.dispose();
+    expect([p.isRunning, p.isConnected, p.signals]).toEqual([true, true, []]);
+  });
+
+  it('ends a process that nobody wants; a session with its ID starts when it is gone', async () => {
     const { backend, host } = makeHost({ killGraceMs: 10_000 });
     for (const id of ['s_aaaa', 's_bbbb', 's_cccc']) {
       const connection = await backend.start({ id, program: '/bin/bash', cols: 80, rows: 24 });
@@ -725,16 +746,31 @@ describe('SessionHost (fake backend)', () => {
     const [a, b, c] = backend.started as [FakeProcess, FakeProcess, FakeProcess];
     b.exit(0);
     backend.silent.add('s_cccc');
-    await host.endLeftovers();
+    for (const { id } of [a, b, c]) host.lookUp(id, (found) => host.endLeftover(id, found!));
     const s = host.start(shellSpec());
     await s.whenSpawned();
     expect([a.ended, a.signals]).toEqual([true, ['SIGHUP', 'SIGKILL']]);
     await vi.waitFor(() => expect([b.ended, c.ended]).toEqual([true, true]));
     expect(b.signals).toEqual([]);
     expect(backend.started).toHaveLength(4);
-    backend.findError = new Error('the folder cannot be read');
-    await expect(host.endLeftovers()).rejects.toThrow('the folder cannot be read');
     await host.dispose();
+  });
+
+  it('leaves running programs to the next Mindal, one that is just being started too, and ends the rest', async () => {
+    const { backend, host, events } = makeHost({ killGraceMs: 10 });
+    const s = await running(host);
+    const over = host.start(shellSpec('s_bbbb'));
+    await over.whenSpawned();
+    await backend.last().exit(3);
+    const waiting = s.write('never typed').catch((error: MindalError) => error.code);
+    host.start(shellSpec('s_cccc'));
+    await host.leave();
+    const [first, second, third] = backend.started as [FakeProcess, FakeProcess, FakeProcess];
+    expect([first, third].map((p) => [p.isRunning, p.isConnected, p.signals])).toEqual([[true, false, []], [true, false, []]]);
+    expect(second.ended).toBe(true);
+    expect(await waiting).toBe('exited');
+    expect(events.onExit).toHaveBeenCalledTimes(1);
+    expect(host.ids()).toEqual([]);
   });
 });
 
