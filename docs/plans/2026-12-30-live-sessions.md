@@ -172,6 +172,7 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [ ] Ubuntu: the built `.AppImage` itself: a counter, Leave Running, a status through the shim, a new start, both are there
 - [ ] Windows: the real installer runs over the installed app while hosts run and a session calls `mindal status set` in a loop; the installation succeeds, the programs go on, the last status shows after the start
 - [ ] Unused copies of old hosts are removed
+- [ ] The installers carry the licence notices of libghostty-vt (MIT) and of the Rust crates built into `mindal-host`
 
 ### Task 11: Documents and the last check
 - [ ] README (quitting, restarting, updating with Leave Running, building from source), the design document's line about the reversed decision, ARCHITECTURE.md, AGENTS.md (layout, isolation rules, host teardown, commands), the skill text: exit code 4 or a broken-off wait means that Mindal is closed and helpers may still run; start no replacements, try again later with the same IDs, tell the user if it stays closed; how a session that went on differs from a restored one (the `── restarted` line)
@@ -194,3 +195,4 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - Not done: uninstalling Mindal does not stop programs that were left running, and they cannot be stopped without starting Mindal. Proposed by: user agent. Why: beyond the task.
 - On Windows the host is built for the MSVC target and linked by `rust-lld` against the static libghostty-vt, with the C runtime linked in. Why: MSVC's own linker rejects the library's object files, its DLL would be a second file to install and copy, and the MinGW target would need a second compiler; `rust-lld` comes with Rust.
 - `build-host.mjs` takes any Zig 0.17.x from PATH and does not download one; CI pins 0.17.1 by checksum. Why: the library accepts every patch release of 0.17, and a build should not install a compiler unasked.
+- The installers carry the licence notices of what is built into `mindal-host`. Proposed by: main session. Why: found in Task 1; the MIT licence asks for the notice in every copy.

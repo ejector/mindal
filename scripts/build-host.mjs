@@ -3,7 +3,7 @@
 // Windows; on Linux, where none is published, one built from source with Zig.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 
@@ -13,8 +13,8 @@ const BASE_URL = `https://release.files.ghostty.org/libghostty-vt/${VERSION}`;
 const ZIG = '0.17';
 
 /**
- * Per OS: the files to download with their SHA-256, where the static library is in them (null:
- * build it), and the Rust target (null: the toolchain's own).
+ * Per OS: the files to download with their SHA-256, where the static library is in them or the
+ * `zig build` options that make it, and the Rust target (null: the toolchain's own).
  */
 const PLATFORMS = {
   darwin: {
@@ -32,7 +32,7 @@ const PLATFORMS = {
       [`libghostty-vt-${VERSION}.tar.gz`]: 'e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570',
       [`libghostty-vt-${VERSION}-deps.tar.gz`]: 'a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8',
     },
-    library: null,
+    options: ['-Doptimize=ReleaseFast', '-Dcpu=baseline', '-Dtarget=x86_64-linux-musl'],
     target: 'x86_64-unknown-linux-musl',
   },
 };
@@ -71,10 +71,11 @@ function findCargo() {
   return cargo;
 }
 
+/** The path and the version of the Zig on PATH. */
 function findZig() {
   const zig = find('zig');
   const version = zig && spawnSync(zig, ['version'], { encoding: 'utf8' }).stdout?.trim();
-  if (version?.startsWith(`${ZIG}.`)) return zig;
+  if (version?.startsWith(`${ZIG}.`)) return { zig, version };
   throw new BuildError(
     `${zig ? `Zig ${ZIG}.x is needed, ${zig} is ${version || 'of an unknown version'}` : 'Zig is missing'}: on Linux libghostty-vt is built from source. ` +
       `Put Zig ${ZIG}.x from https://ziglang.org/download/ on PATH and try again.`,
@@ -100,11 +101,11 @@ async function download(file, sha256, folder) {
 }
 
 /** Builds the static library in the unpacked sources; returns its path. */
-function buildLibrary(zig, folder, target) {
+function buildLibrary(zig, folder, options) {
   const prefix = join(folder, 'built');
   run(
     zig,
-    ['build', '--prefix', prefix, '--system', join(folder, `libghostty-vt-${VERSION}-deps`), '-Doptimize=ReleaseFast', '-Dcpu=baseline', `-Dtarget=${target}`],
+    ['build', '--prefix', prefix, '--system', join(folder, `libghostty-vt-${VERSION}-deps`), ...options],
     {
       cwd: join(folder, `libghostty-vt-${VERSION}`),
       // Zig 0.17 crashes with `--system` when its global cache is not a new one.
@@ -114,14 +115,31 @@ function buildLibrary(zig, folder, target) {
   return join(prefix, 'lib', 'libghostty-vt.a');
 }
 
+/** Removes the work folders that interrupted runs left in host/vendor. */
+function removeStaleWork() {
+  for (const name of existsSync(vendor) ? readdirSync(vendor) : []) {
+    const pid = Number(/^work-(\d+)$/.exec(name)?.[1]);
+    if (!pid) continue;
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      // Any other error means that the process is there.
+      if (error.code === 'ESRCH') rmSync(join(vendor, name), { recursive: true, force: true });
+    }
+  }
+}
+
 /** Puts the static library into host/vendor/ghostty-vt, where host/build.rs links it from. */
-async function prepareLibrary({ files, library }) {
+async function prepareLibrary({ files, library, options }) {
   const target = join(vendor, 'ghostty-vt');
   const stamp = join(target, 'source.txt');
-  const source = `${Object.entries(files).map(([file, sha256]) => `${sha256}  ${file}`).join('\n')}\n`;
-  if (existsSync(stamp) && readFileSync(stamp, 'utf8') === source) return;
+  removeStaleWork();
+  const { zig, version } = library ? {} : findZig();
+  const made = library ? library.join('/') : `Zig ${version} ${options.join(' ')}`;
+  const source = `${[...Object.entries(files).map(([file, sha256]) => `${sha256}  ${file}`), made].join('\n')}\n`;
+  const upToDate = () => existsSync(stamp) && readFileSync(stamp, 'utf8') === source;
+  if (upToDate()) return;
 
-  const zig = library ? null : findZig();
   const work = join(vendor, `work-${process.pid}`);
   mkdirSync(work, { recursive: true });
   try {
@@ -132,13 +150,19 @@ async function prepareLibrary({ files, library }) {
       await download(file, sha256, work);
       run(tar, ['-xf', file], { cwd: work });
     }
-    const built = library ? join(work, ...library) : buildLibrary(zig, work, 'x86_64-linux-musl');
+    const built = library ? join(work, ...library) : buildLibrary(zig, work, options);
     const ready = join(work, 'ready');
     mkdirSync(ready);
     copyFileSync(built, join(ready, windows ? 'ghostty-vt.lib' : 'libghostty-vt.a'));
     writeFileSync(join(ready, 'source.txt'), source);
+    // Another build may have put the same library there meanwhile: that one stays.
+    if (upToDate()) return;
     rmSync(target, { recursive: true, force: true });
-    renameSync(ready, target);
+    try {
+      renameSync(ready, target);
+    } catch (error) {
+      if (!upToDate()) throw error;
+    }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -165,8 +189,13 @@ async function main() {
   const out = join(root, 'out', 'host');
   mkdirSync(out, { recursive: true });
   // A new file each time: macOS kills a program whose signed file was written over in place.
-  copyFileSync(join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), platform.target ?? '', 'release', name), join(out, `${name}.new`));
-  renameSync(join(out, `${name}.new`), join(out, name));
+  const fresh = join(out, `${name}.${process.pid}.new`);
+  try {
+    copyFileSync(join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), platform.target ?? '', 'release', name), fresh);
+    renameSync(fresh, join(out, name));
+  } finally {
+    rmSync(fresh, { force: true });
+  }
 }
 
 try {

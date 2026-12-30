@@ -2120,8 +2120,9 @@ its own files there too.
   libghostty-vt into `host/vendor/ghostty-vt/`, downloaded with a SHA-256 kept in the script: the
   prebuilt library on macOS (universal) and Windows, the sources and their Zig packages on Linux,
   built there with the Zig 0.17.x on PATH. `source.txt` beside the library names what it was made
-  from; a change in the script fetches it again. cargo comes from PATH or `~/.cargo/bin`. Linux
-  builds for `x86_64-unknown-linux-musl`, a static binary that needs no glibc; Windows for
+  from (the files and their checksums; the library's place in them, or the Zig version and the
+  build options); when the script or the Zig on PATH says otherwise, it is made again. cargo comes
+  from PATH or `~/.cargo/bin`. Linux builds for `x86_64-unknown-linux-musl`, a static binary that needs no glibc; Windows for
   `x86_64-pc-windows-msvc` with `rust-lld` and the C runtime linked in (`host/.cargo/config.toml`),
   because MSVC's `link.exe` rejects the library's object files. `--test` runs `cargo test` the
   same way (`npm run test:host`).
@@ -2129,8 +2130,8 @@ its own files there too.
 
 ### Packaging and releases
 
-- electron-builder (`electron-builder.yml`, `npm run dist`) packs `out/`, `resources/` and the
-  production `node_modules` into `app.asar`; output in `release/`. Targets: macOS arm64 `.dmg`
+- electron-builder (`electron-builder.yml`, `npm run dist`) packs `out/` (without
+  `out/host/`), `resources/` and the production `node_modules` into `app.asar`; output in `release/`. Targets: macOS arm64 `.dmg`
   (ad-hoc signature, no notarization), Windows x64 NSIS `.exe` (unsigned), Linux x64 `.AppImage`
   and `.deb`. `productName` `Mindal` names the bundle and files; the app name stays `mindal`
   (`package.json` has no `productName`), so the data folder is the same as from source.

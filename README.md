@@ -35,8 +35,11 @@ one. Data (workspaces, sessions, history) stays in the data folder (see below).
 Requirements:
 
 - Node.js 20.19 or newer
-- Rust ([rustup.rs](https://rustup.rs)); on Linux also `rustup target add x86_64-unknown-linux-musl`
-  and [Zig](https://ziglang.org/download/) 0.17 on `PATH`
+- Rust 1.82 or newer ([rustup.rs](https://rustup.rs)) and the system's linker and libraries: the
+  Xcode command line tools (`xcode-select --install`) on macOS, gcc or clang on Linux, Visual
+  Studio Build Tools with the C++ workload on Windows
+- On Linux also `rustup target add x86_64-unknown-linux-musl` and
+  [Zig](https://ziglang.org/download/) 0.17 on `PATH`
 - macOS (Linux and Windows are supported by the code but not yet verified, see below)
 
 

@@ -55,6 +55,8 @@ jobs:
           # Ubuntu 24.04 restricts unprivileged user namespaces, which Electron's sandbox needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      - uses: ./.github/actions/host-toolchain
+
       - run: npm ci
 
       - run: npm run build

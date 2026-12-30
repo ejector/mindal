@@ -13,6 +13,8 @@ directories:
 
 files:
   - out/**/*
+  # Nothing uses mindal-host yet, and a program inside app.asar could not be started anyway.
+  - "!out/host/**"
   - resources/**/*
   - package.json
   # node-pty's sources and build intermediates are not needed at run time.

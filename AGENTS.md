@@ -609,8 +609,10 @@ into it.
 
 1. `npm run typecheck`
 2. `npm test`
-3. For anything the window shows or main does: `npm run test:e2e`, and look at the screenshots
+3. For a change in `host/` or `scripts/build-host.mjs`: `npm run test:host` (`npm test` builds
+   `mindal-host` but does not run its tests).
+4. For anything the window shows or main does: `npm run test:e2e`, and look at the screenshots
    in `test-results/screenshots/`.
-4. For a change to the packaging or to what a packaged app does differently (`app.isPackaged`,
+5. For a change to the packaging or to what a packaged app does differently (`app.isPackaged`,
    paths from `app.getAppPath()`): `npm run dist && npm run test:packaged`.
-5. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.
+6. Update `ARCHITECTURE.md` / `AGENTS.md` if the change touched what they describe.

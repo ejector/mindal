@@ -1,10 +1,11 @@
 // scripts/build-host.mjs: the binary it built (global-setup.ts runs it), and what it says when a
-// tool is missing. The failing runs use a copy of the script in an empty folder, so they build and
-// download nothing.
+// tool is missing or a download is not the expected file. The failing runs use a copy of the script
+// in an empty folder, so they build and download nothing.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sanitizedEnv } from '../test-env';
 
@@ -21,18 +22,18 @@ describe('build-host', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  /** Runs the copied script with only `<dir>/bin` on PATH. */
-  const build = () => {
+  /** Runs the copied script with only `<dir>/bin` on PATH; `nodeArgs` go before the script. */
+  const build = (...nodeArgs: string[]) => {
     const env = sanitizedEnv();
     for (const name of Object.keys(env)) if (name.toUpperCase() === 'PATH') delete env[name];
-    return spawnSync(process.execPath, [join(dir, 'scripts', 'build-host.mjs')], {
+    return spawnSync(process.execPath, [...nodeArgs, join(dir, 'scripts', 'build-host.mjs')], {
       encoding: 'utf8',
       env: { ...env, PATH: join(dir, 'bin'), HOME: dir, USERPROFILE: dir, CARGO_HOME: join(dir, 'cargo') },
     });
   };
   const tool = (name: string, script: string) => {
     mkdirSync(join(dir, 'bin'), { recursive: true });
-    writeFileSync(join(dir, 'bin', name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'bin', windows ? `${name}.exe` : name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   };
 
   it('puts a binary with libghostty-vt into out/host', () => {
@@ -61,5 +62,21 @@ describe('build-host', () => {
     const result = build();
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/Zig 0\.17\.x is needed, .* is 0\.16\.0/);
+  });
+
+  it('refuses a download with another checksum', () => {
+    tool('cargo', 'exit 1');
+    tool('zig', 'echo 0.17.1');
+    const fetchWrongBytes = join(dir, 'fetch-wrong-bytes.mjs');
+    writeFileSync(fetchWrongBytes, "globalThis.fetch = async () => new Response('something else');\n");
+    // Left by a run that was interrupted, and by one that still goes on.
+    const { pid: ended } = spawnSync(process.execPath, ['--version']);
+    const running = `work-${process.pid}`;
+    for (const name of [`work-${ended}`, running]) mkdirSync(join(dir, 'host', 'vendor', name), { recursive: true });
+
+    const result = build('--import', pathToFileURL(fetchWrongBytes).href);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/libghostty-vt\/1\.1\.0\/\S+ has the SHA-256 [0-9a-f]{64}, expected [0-9a-f]{64}/);
+    expect(readdirSync(join(dir, 'host', 'vendor'))).toEqual([running]);
   });
 });
