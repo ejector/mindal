@@ -270,6 +270,9 @@ export type EventData<E extends EventName> = E extends `workspace.${string}`
 /** Longest `timeoutMs` a request accepts (Node's timers run anything longer after 1 ms). */
 export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
+/** The message of the `internal` error for a request that comes too late: Mindal quits. */
+export const SHUTTING_DOWN = 'Mindal is shutting down';
+
 // ---------------------------------------------------------------------------------------------
 // Errors
 

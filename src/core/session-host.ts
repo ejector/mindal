@@ -508,6 +508,12 @@ export class HostedSession {
     if (exit) this.programExited(exit);
   }
 
+  /** Resolves when the process has the note of now, and what its program printed until now was reported. */
+  async keepNote(): Promise<void> {
+    this.saveNote();
+    await this.process?.sync();
+  }
+
   /** Leaves the note of now with the process, if it has another one. Returns whether it has that of now, or a short one. */
   saveNote(): boolean {
     if (!this.process || this.killRequested || this.isEnding) return false;
@@ -1205,6 +1211,8 @@ export class SessionHost {
   private readonly closing = new Set<HostedSession>();
   /** The sessions whose process is still being looked for (`lookUp`). */
   private readonly lookUps = new Map<SessionId, Promise<void>>();
+  /** Those, and the ones that were found and are not taken on yet. */
+  private readonly takeOvers = new Map<SessionId, Promise<void>>();
   /** The processes that an earlier Mindal left and nobody wants, until they are gone. */
   private readonly leftovers = new Map<SessionId, { found: FoundSession; gone: Promise<void> }>();
   private readonly home: string;
@@ -1266,17 +1274,17 @@ export class SessionHost {
   /**
    * Looks for the process that an earlier Mindal left for a session, and calls `decide` with what
    * there is (null: it is certainly gone), also when Mindal goes meanwhile. One that does not
-   * answer takes 5 seconds.
+   * answer takes 5 seconds. The session is found (`whenFound`) when what `decide` returns is
+   * settled; a new process of it need not wait for that.
    */
   lookUp(id: SessionId, decide: (found: FoundSession | null) => void | Promise<void>): void {
     const lookUp = this.look(id).then((found) => {
       this.lookUps.delete(id);
       return decide(found);
     });
-    this.lookUps.set(
-      id,
-      lookUp.catch((error: unknown) => console.error(`SessionHost: taking session ${id} on failed:`, error)),
-    );
+    const done = lookUp.catch((error: unknown) => console.error(`SessionHost: taking session ${id} on failed:`, error));
+    this.lookUps.set(id, done);
+    this.takeOvers.set(id, done.finally(() => this.takeOvers.delete(id)));
   }
 
   /** The process of a session. When looking for it fails nobody knows that it is gone: it counts as one that cannot be used. */
@@ -1301,18 +1309,18 @@ export class SessionHost {
     return this.lookUps.has(id);
   }
 
-  /** Whether the process of any session is still being looked for. */
+  /** Whether any session is still being looked for or taken on. */
   get isLookingFor(): boolean {
-    return this.lookUps.size > 0;
+    return this.takeOvers.size > 0;
   }
 
   async whenAllFound(): Promise<void> {
-    await Promise.all(this.lookUps.values());
+    await Promise.all(this.takeOvers.values());
   }
 
   /** Resolves when it was decided what becomes of a session whose process is being looked for; at once for any other. */
   async whenFound(id: SessionId): Promise<void> {
-    await this.lookUps.get(id);
+    await this.takeOvers.get(id);
   }
 
   /** Ends a process that an earlier Mindal left; a session with its ID starts when it is gone. `isClosed`: the session was closed. */

@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, protocol, session, type Tray, type WebContents } from 'electron';
 import { startCore, type Core, type ProgramsAtShutdown } from '../core/core';
 import { MindalError } from '../core/protocol';
-import { HostBackend } from '../core/session-backend';
+import { HostBackend, programForShim } from '../core/session-backend';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
@@ -423,9 +423,10 @@ function claudeSessionsGate(): (() => Promise<void>) | undefined {
 async function start(): Promise<void> {
   try {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const backend = new HostBackend({ dataDir, program: hostProgram() });
     core = await startCore({
       dataDir,
-      backend: new HostBackend({ dataDir, program: hostProgram() }),
+      backend,
       api: true,
       // The tests' shell (a command line used as is); the user's login shell otherwise.
       shellOverride: process.env.MINDAL_TEST_SHELL || undefined,
@@ -433,8 +434,8 @@ async function start(): Promise<void> {
       // Under `npm run dev` the page is the Vite dev server's: no viewer may show its origin.
       refusedViewerOrigins: page.kind === 'url' ? [page.url] : undefined,
       // Only once the socket is ours: a Mindal already serving this folder keeps its shim.
-      beforeStart: () => {
-        writeElectronCliShim(join(dataDir, 'bin'), dataDir);
+      beforeStart: async () => {
+        writeElectronCliShim(join(dataDir, 'bin'), dataDir, await programForShim(backend));
       },
     });
     handleViewerScheme(core);

@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { app } from 'electron';
 import { writeCliShim } from '../core/cli-shim';
 
-/** Writes `<binDir>/mindal` and `mindal.cmd` for this Electron app; returns the POSIX shim's path. */
-export function writeElectronCliShim(binDir: string, dataDir: string): string {
+/** Writes `<binDir>/mindal` and `mindal.cmd` for this Electron app; `host`: the copy of `mindal-host`, if there is one. Returns the POSIX shim's path. */
+export function writeElectronCliShim(binDir: string, dataDir: string, host?: string): string {
   return writeCliShim({
     binDir,
     dataDir,
     runtime: process.execPath,
     script: join(app.getAppPath(), 'out', 'cli', 'mindal.js'),
     electronAsNode: true,
+    host,
   });
 }

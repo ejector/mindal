@@ -4,6 +4,7 @@ pub mod client;
 pub mod colors;
 pub mod ffi;
 pub mod files;
+pub mod keep;
 pub mod osc;
 pub mod parser;
 pub mod protocol;

@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { endHosts } from '../leftovers';
 import {
+  barText,
   expectTerminalText,
   killApp,
   launchApp,
@@ -151,4 +152,60 @@ test('a program that ended while the app was gone shows its exit once', async ()
     await expectTerminalText(window, id, /^waiting *\nlast words *\n+\[Session exited \(code 7\)\]\s*$/);
   }
   await screenshot(launched!.window, 'live-sessions-exit');
+});
+
+test('what agents report while the app is gone is shown after its start, without a notification', async () => {
+  writeFileSync(join(dataDir, 'settings.yaml'), 'notifications:\n  statuses: [blocked, done]\n');
+  launched = await launchApp({ dataDir });
+  await readySelectedSession(launched);
+  // An agent that calls `mindal` as its hooks do, once a file is there.
+  const statusLine = JSON.stringify({ session_id: '9cb27d19-0cfd-4a2b-8c3d-1234567890ab', cost: { total_cost_usd: 1.25 } });
+  const reports = [
+    ['bar report', statusLine],
+    ['status set SESSION working --msg "running the tests"', ''],
+    ['status set SESSION STATE --hook', '{}'],
+  ];
+  writeFileSync(
+    home('agent.cjs'),
+    `const { existsSync, writeFileSync } = require('fs');
+const { spawnSync } = require('child_process');
+const [state] = process.argv.slice(2);
+console.log('agent ready');
+setInterval(() => {
+  if (!existsSync('go') || existsSync(state + '.json')) return;
+  const run = ([line, input]) => spawnSync('mindal ' + line.replace('SESSION', process.env.MINDAL_SESSION_ID).replace('STATE', state), { shell: true, input, encoding: 'utf8', windowsHide: true });
+  writeFileSync(state + '.json', JSON.stringify(${JSON.stringify(reports)}.map(run).map(({ status, stdout, stderr }) => [status, stdout + stderr])));
+}, 50);
+`,
+  );
+  const agent = async (name: string, state: string): Promise<string> => {
+    const { id } = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', name, '--exec', `node agent.cjs ${state}`]);
+    await expect.poll(async () => (await mindal(dataDir, ['session', 'read', id])).stdout, { timeout: 20_000 }).toContain('agent ready');
+    return id;
+  };
+  const asking = await agent('asking', 'blocked');
+  await agent('finished', 'done');
+  await expect.poll(() => readFileSync(join(dataDir, 'state.json'), 'utf8')).toContain('finished');
+
+  await killApp(launched);
+  launched = null;
+  writeFileSync(home('go'), '');
+  for (const state of ['blocked', 'done']) {
+    await expect.poll(() => existsSync(home(`${state}.json`)) && readFileSync(home(`${state}.json`), 'utf8'), { timeout: 30_000 }).toBe(JSON.stringify(reports.map(() => [0, ''])));
+  }
+
+  launched = await launchApp({ dataDir });
+  const { app, window } = launched;
+  await expect(sessionRow(window, 'asking').locator('.status')).toHaveAttribute('data-state', 'blocked', { timeout: 15_000 });
+  await expect(sessionRow(window, 'asking')).toContainText('running the tests');
+  await expect(sessionRow(window, 'finished').locator('.status')).toHaveAttribute('data-state', 'done');
+  await expect.poll(() => app.evaluate(() => (globalThis as { mindalTestBadge?: number }).mindalTestBadge)).toBe(2);
+  await screenshot(window, 'live-sessions-reports-kept');
+  expect(await app.evaluate(() => (globalThis as { mindalTestNotifications?: unknown[] }).mindalTestNotifications ?? [])).toEqual([]);
+  await sessionRow(window, 'asking').click();
+  await expect.poll(() => barText(window, asking)).toContain('$1.25');
+  // The user has seen it.
+  await expect(sessionRow(window, 'asking').locator('.status')).toHaveAttribute('data-state', 'idle');
+  await expect.poll(() => app.evaluate(() => (globalThis as { mindalTestBadge?: number }).mindalTestBadge)).toBe(1);
+  await screenshot(window, 'live-sessions-reports-bar');
 });

@@ -1,0 +1,661 @@
+//! `mindal-host keep <data folder> <arguments of the CLI>`: keeps a status or bar report of a
+//! session's program while Mindal is closed. The `mindal` shims run it before the CLI; PROTOCOL.md
+//! says what the exit codes and the files mean.
+//!
+//! It must never keep a hook from ending: everything that can block runs in a thread of its own, for
+//! which `run` waits only so long.
+use crate::files::{private_folder, Replacement};
+use serde_json::{json, Map, Value};
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The report is kept.
+pub const KEPT: i32 = 0;
+/// Mindal is open, or this is nothing to keep: the CLI does what it always does.
+pub const GO_ON: i32 = 1;
+/// Mindal is closed and the report cannot be kept.
+pub const NOT_RUNNING: i32 = 4;
+
+/// How long finding out whether Mindal is open may take, and then keeping the report.
+const OPEN_LIMIT: Duration = Duration::from_secs(2);
+const KEEP_LIMIT: Duration = Duration::from_secs(5);
+/// How long a Mindal that was opened meanwhile gets to take the report.
+const TAKE_LIMIT: Duration = Duration::from_secs(1);
+/// How long stdin may stay open: a hook reports without its JSON then, as the CLI does it.
+const HOOK_INPUT_LIMIT: Duration = Duration::from_millis(500);
+const BAR_INPUT_LIMIT: Duration = Duration::from_secs(2);
+
+const MAX_INPUT: u64 = 64 << 20;
+/// The longest text of a report, in characters: a message, and a field of the agent's JSON.
+const MAX_MESSAGE: usize = 16 << 10;
+const MAX_FIELD: usize = 200;
+/// The longest variable or path that is kept, in bytes.
+const MAX_VALUE: usize = 4 << 10;
+/// Most reports in one folder; the oldest go.
+const MAX_STATUSES: usize = 200;
+const MAX_BARS: usize = 20;
+/// The folder of the reports that name no session of Mindal: those of background Claude sessions.
+const BACKGROUND: &str = "background";
+const STATES: [&str; 5] = ["working", "blocked", "done", "error", "idle"];
+
+/// What the CLI uses of the environment, by name; nothing else is written.
+const VARIABLES: [&str; 10] = [
+    "MINDAL_SESSION_ID",
+    "MINDAL_RUN_ID",
+    "MINDAL_APP_PID",
+    "CLAUDE_JOB_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "HOME",
+    "USERPROFILE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+/// Secrets: only that they are set is written, never their value.
+const SECRETS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/// What the CLI uses of a hook's JSON, which may hold prompts and a tool's whole output.
+const HOOK_FIELDS: &[&[&str]] = &[&["session_id"], &["hook_event_name"], &["reason"]];
+/// The same for the JSON of Claude Code's status line.
+const BAR_FIELDS: &[&[&str]] = &[
+    &["session_id"],
+    &["rate_limits", "five_hour", "used_percentage"],
+    &["rate_limits", "five_hour", "resets_at"],
+    &["rate_limits", "seven_day", "used_percentage"],
+    &["rate_limits", "seven_day", "resets_at"],
+    &["cost", "total_cost_usd"],
+    &["model", "display_name"],
+    &["model", "id"],
+    &["effort", "level"],
+    &["context_window", "remaining_percentage"],
+    &["context_window", "used_percentage"],
+];
+
+#[derive(Debug, PartialEq)]
+enum Report {
+    Status { state: String, message: Option<String>, is_hook: bool },
+    Bar,
+}
+
+enum Step {
+    /// Mindal is closed: the report is being kept now.
+    Closed,
+    /// It is kept; a Mindal that was opened meanwhile is told.
+    Kept,
+    End(i32),
+}
+
+/// Runs the command and returns its exit code. `args`: the data folder and the CLI's arguments.
+pub fn run(args: impl Iterator<Item = OsString>) -> i32 {
+    let mut args = args.map(|arg| arg.to_string_lossy().into_owned());
+    let (Some(folder), args) = (args.next().filter(|folder| !folder.is_empty()), args.collect::<Vec<_>>()) else {
+        return GO_ON;
+    };
+    let Some(report) = report_of(&args, &variable("MINDAL_SESSION_ID").unwrap_or_default()) else {
+        return GO_ON;
+    };
+    let (say, hear) = mpsc::channel();
+    let worker = std::thread::Builder::new().spawn(move || {
+        let end = keep(Path::new(&folder), report, &say);
+        let _ = say.send(Step::End(end));
+    });
+    if worker.is_err() {
+        return GO_ON;
+    }
+    // What a step that takes too long, or a panic, comes to.
+    let (mut limit, mut otherwise) = (OPEN_LIMIT, GO_ON);
+    loop {
+        match hear.recv_timeout(limit) {
+            Ok(Step::Closed) => (limit, otherwise) = (KEEP_LIMIT, NOT_RUNNING),
+            Ok(Step::Kept) => (limit, otherwise) = (TAKE_LIMIT, KEPT),
+            Ok(Step::End(code)) => return code,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return otherwise,
+        }
+    }
+}
+
+/// The report that these arguments of the CLI make for the session itself; none for everything else,
+/// also for what the CLI would refuse: it says so itself.
+fn report_of(args: &[String], own: &str) -> Option<Report> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if own.is_empty() || own.len() > 64 || !own.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)) {
+        return None;
+    }
+    let mut rest = match &args[..] {
+        ["bar", "report"] => return Some(Report::Bar),
+        ["status", "set", rest @ ..] => rest,
+        _ => return None,
+    };
+    let (mut words, mut message, mut is_hook) = (Vec::new(), None, false);
+    while let [arg, after @ ..] = rest {
+        rest = after;
+        if *arg == "--hook" && !is_hook {
+            is_hook = true;
+        } else if *arg == "--msg" && message.is_none() {
+            let [value, after @ ..] = rest else { return None };
+            (message, rest) = (Some(*value), after);
+        } else if let (Some(value), None) = (arg.strip_prefix("--msg="), message) {
+            message = Some(value);
+        } else if arg.starts_with('-') {
+            return None;
+        } else {
+            words.push(*arg);
+        }
+    }
+    match words[..] {
+        [session, state] if session == own && STATES.contains(&state) => {
+            Some(Report::Status { state: state.into(), message: message.map(|text| cut(text, MAX_MESSAGE)), is_hook })
+        }
+        _ => None,
+    }
+}
+
+fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
+    if open_address(folder).is_some() {
+        return GO_ON;
+    }
+    let _ = say.send(Step::Closed);
+    let session = variable("MINDAL_SESSION_ID").unwrap_or_default();
+    let is_plain = matches!(report, Report::Status { is_hook: false, .. });
+    // Such a report carries the variables of whatever started Claude's supervisor.
+    let is_background = !is_plain && variable("CLAUDE_JOB_DIR").is_some();
+    let hosts = folder.join("hosts");
+    if !(host_lives(&hosts.join(format!("{session}.json"))) || is_background && any_host_lives(&hosts)) {
+        return NOT_RUNNING;
+    }
+    let parents = std::thread::spawn(move || if is_plain { None } else { parents() });
+    let (kind, mut kept) = match record(report) {
+        Ok(record) => record,
+        Err(code) => return code,
+    };
+    kept["session"] = json!(session);
+    kept["at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64));
+    kept["env"] = environment(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()));
+    kept["cwd"] = json!(std::env::current_dir().ok().map(|path| path.to_string_lossy().into_owned()).filter(|path| path.len() <= MAX_VALUE));
+    kept["parents"] = json!(parents.join().ok().flatten());
+    let name = if is_background { BACKGROUND } else { &session };
+    if store(&hosts.join(format!("{name}.reports")), kind, &kept).is_err() {
+        return NOT_RUNNING;
+    }
+    let _ = say.send(Step::Kept);
+    // Opened meanwhile, it may have read the folder already.
+    if let Some(address) = open_address(folder) {
+        let _ = tell(&address, name);
+    }
+    KEPT
+}
+
+/// The kind of a report and what is written of its arguments and its stdin, or the exit code when
+/// there is nothing to write.
+fn record(report: Report) -> Result<(&'static str, Value), i32> {
+    match report {
+        Report::Status { state, message, is_hook } => {
+            let text = if is_hook { input(HOOK_INPUT_LIMIT).0 } else { String::new() };
+            let input = serde_json::from_str(&text).ok().filter(Value::is_object).map(|json: Value| {
+                let mut kept = reduced(&json, HOOK_FIELDS);
+                if json.get("transcript_path") == Some(&Value::Null) {
+                    kept["transcript_path"] = Value::Null;
+                }
+                kept
+            });
+            Ok(("status", json!({ "kind": "status", "state": state, "msg": message, "hook": is_hook, "input": input })))
+        }
+        Report::Bar => {
+            let (text, has_ended) = input(BAR_INPUT_LIMIT);
+            match serde_json::from_str(&text) {
+                Ok(json) => Ok(("bar", json!({ "kind": "bar", "input": reduced(&json, BAR_FIELDS) }))),
+                // The CLI says what is wrong; it would wait for the rest of a half one, though.
+                Err(_) => Err(if has_ended { GO_ON } else { NOT_RUNNING }),
+            }
+        }
+    }
+}
+
+/// The fields of a JSON object at these paths, if they are simple values.
+fn reduced(json: &Value, paths: &[&[&str]]) -> Value {
+    let mut kept = Map::new();
+    for (name, value) in json.as_object().into_iter().flatten() {
+        let below: Vec<&[&str]> = paths.iter().filter(|path| path[0] == name).map(|path| &path[1..]).collect();
+        let value = match value {
+            Value::Object(_) if below.iter().any(|path| !path.is_empty()) => reduced(value, &below),
+            Value::String(text) if below.contains(&&[][..]) => json!(cut(text, MAX_FIELD)),
+            Value::Null | Value::Bool(_) | Value::Number(_) if below.contains(&&[][..]) => value.clone(),
+            _ => continue,
+        };
+        kept.insert(name.clone(), value);
+    }
+    Value::Object(kept)
+}
+
+fn environment(read: impl Fn(&str) -> Option<String>) -> Value {
+    let kept = VARIABLES.iter().filter_map(|name| Some((*name, read(name)?))).filter(|(_, value)| value.len() <= MAX_VALUE);
+    let secrets = SECRETS.iter().filter(|name| read(name).is_some_and(|value| !value.trim().is_empty()));
+    let secrets = secrets.map(|name| (*name, "set".to_owned()));
+    Value::Object(kept.chain(secrets).map(|(name, value)| (name.to_owned(), json!(value))).collect())
+}
+
+fn cut(text: &str, length: usize) -> String {
+    text.chars().take(length).collect()
+}
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()).filter(|value| !value.is_empty())
+}
+
+/// What came over stdin until it ended, or until the time was over, and whether it ended.
+fn input(limit: Duration) -> (String, bool) {
+    if io::stdin().is_terminal() {
+        return (String::new(), true);
+    }
+    let (say, hear) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdin = io::stdin().lock().take(MAX_INPUT);
+        let mut buffer = vec![0; 64 << 10];
+        // The end is said by letting go of the channel.
+        while let Ok(length @ 1..) = stdin.read(&mut buffer) {
+            if say.send(buffer[..length].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    let end = std::time::Instant::now() + limit;
+    let mut read = Vec::new();
+    let has_ended = loop {
+        match hear.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+            Ok(part) => read.extend(part),
+            Err(error) => break error == RecvTimeoutError::Disconnected,
+        }
+    };
+    (String::from_utf8_lossy(&read).into_owned(), has_ended)
+}
+
+/// Writes a report into its folder, one file for each: two that come at once never meet, and one that
+/// was not finished is never read. The names give the order.
+fn store(folder: &Path, kind: &str, report: &Value) -> io::Result<()> {
+    let content = serde_json::to_vec(report)?;
+    // Mindal, when it is opened meanwhile, removes the folder.
+    for _ in 0..3 {
+        private_folder(folder)?;
+        let kept = kept_files(folder)?;
+        let number = kept.last().map_or(0, |last| last.number) + 1;
+        let target = folder.join(format!("{number:08}-{kind}-{}.json", std::process::id()));
+        match Replacement::write(&target, &content).and_then(Replacement::put) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        }
+        for old in superseded(&kept, kind, report) {
+            let _ = std::fs::remove_file(old);
+        }
+        return Ok(());
+    }
+    Err(io::ErrorKind::NotFound.into())
+}
+
+struct Kept {
+    number: u64,
+    kind: String,
+    path: PathBuf,
+}
+
+/// The reports in a folder, in order. What an interrupted one left long ago is removed.
+fn kept_files(folder: &Path) -> io::Result<Vec<Kept>> {
+    let mut kept = Vec::new();
+    for entry in std::fs::read_dir(folder)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".tmp") {
+            let age = entry.metadata().and_then(|found| found.modified()).ok().and_then(|time| time.elapsed().ok());
+            if age.is_some_and(|age| age > Duration::from_secs(60)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let mut parts = name.splitn(3, '-');
+        if let (Some(Ok(number)), Some(kind @ ("status" | "bar"))) = (parts.next().map(str::parse), parts.next()) {
+            // An unfinished one counts for the number only.
+            let kind = if name.ends_with(".json") { kind } else { "" };
+            kept.push(Kept { number, kind: kind.into(), path: entry.path() });
+        }
+    }
+    kept.sort_by(|one, other| (one.number, &one.path).cmp(&(other.number, &other.path)));
+    Ok(kept)
+}
+
+/// The files that a new report makes needless: the same status right before it (an agent reports
+/// `working` after every step), older bars of the same Claude session, and the oldest ones when
+/// there are too many.
+fn superseded<'a>(kept: &'a [Kept], kind: &str, report: &Value) -> Vec<&'a Path> {
+    let same: Vec<&Path> = kept.iter().filter(|one| one.kind == kind).map(|one| one.path.as_path()).collect();
+    let read = |path: &Path| std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let mut needless: Vec<&Path> = if kind == "bar" {
+        let session = report["input"].get("session_id");
+        same.iter().copied().filter(|path| read(path).is_some_and(|old| old["input"].get("session_id") == session)).collect()
+    } else {
+        same.last().copied().into_iter().filter(|path| read(path).is_some_and(|old| essence(&old) == essence(report))).collect()
+    };
+    let most = if kind == "bar" { MAX_BARS } else { MAX_STATUSES };
+    let left: Vec<&Path> = same.into_iter().filter(|path| !needless.contains(path)).collect();
+    needless.extend(&left[..(left.len() + 1).saturating_sub(most)]);
+    needless
+}
+
+/// What two equal reports have in common: not their time, nor the PIDs of the programs above them.
+/// Which programs those are counts: a report of an agent inside another one is dropped later.
+fn essence(report: &Value) -> Value {
+    let mut essence = report.clone();
+    essence["at"] = Value::Null;
+    if let Some(parents) = essence.get_mut("parents").and_then(Value::as_object_mut) {
+        parents.remove("start");
+        for parent in parents.get_mut("processes").and_then(Value::as_array_mut).into_iter().flatten() {
+            parent["pid"] = Value::Null;
+            parent["ppid"] = Value::Null;
+        }
+    }
+    essence
+}
+
+/// The address at which Mindal answers, looked for as the CLI does it.
+fn open_address(folder: &Path) -> Option<String> {
+    let from_file = || Some(std::fs::read_to_string(folder.join("socket-path")).ok()?.trim().to_owned());
+    variable("MINDAL_SOCKET").into_iter().chain(from_file()).find(|address| !address.is_empty() && system::is_open(address))
+}
+
+fn host_lives(file: &Path) -> bool {
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(file).ok()?).ok();
+    read().is_some_and(|host| host["socket"].as_str().is_some_and(system::is_open))
+}
+
+fn any_host_lives(hosts: &Path) -> bool {
+    let files = std::fs::read_dir(hosts).into_iter().flatten().flatten().map(|entry| entry.path());
+    files.filter(|path| path.extension().is_some_and(|end| end == "json")).any(|path| host_lives(&path))
+}
+
+/// Asks Mindal to read a folder of reports, and waits until it has.
+fn tell(address: &str, name: &str) -> io::Result<()> {
+    let mut stream = system::connect(address)?;
+    writeln!(stream, "{}", json!({ "id": 1, "method": "app.takeReports", "params": { "name": name } }))?;
+    BufReader::new(stream).read_line(&mut String::new()).map(|_| ())
+}
+
+#[cfg(unix)]
+mod system {
+    use std::io;
+    use std::os::unix::net::UnixStream;
+
+    pub fn connect(address: &str) -> io::Result<UnixStream> {
+        UnixStream::connect(address)
+    }
+
+    /// Whether anybody listens there. An error that says something else counts as yes: the CLI finds out.
+    pub fn is_open(address: &str) -> bool {
+        connect(address).map_or_else(
+            |error| ![libc::ENOENT, libc::ECONNREFUSED, libc::ENOTSOCK, libc::ENOTDIR].map(Some).contains(&error.raw_os_error()),
+            |_| true,
+        )
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use crate::win::{check, wide};
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND};
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+
+    pub fn connect(address: &str) -> io::Result<File> {
+        OpenOptions::new().read(true).write(true).open(address)
+    }
+
+    /// Whether the pipe is there, without connecting to it.
+    pub fn is_open(address: &str) -> bool {
+        const GONE: [u32; 4] = [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_INVALID_NAME, ERROR_BAD_PATHNAME];
+        // SAFETY: the name ends with a zero.
+        let found = check(unsafe { WaitNamedPipeW(wide(address).as_ptr(), 1) });
+        !found.is_err_and(|error| error.raw_os_error().is_some_and(|code| GONE.contains(&(code as u32))))
+    }
+}
+
+/// The programs above the shim up to the session's own, from the inside out, for the check whether
+/// the report comes from an agent inside another one. None when they cannot be read, and on Windows,
+/// where the CLI does not check that.
+#[cfg(windows)]
+fn parents() -> Option<Value> {
+    None
+}
+
+#[cfg(unix)]
+fn parents() -> Option<Value> {
+    // Linux cuts `comm` off; the CLI reads the same columns.
+    let column = if cfg!(target_os = "macos") { "comm" } else { "args" };
+    // SAFETY: the call has no conditions.
+    let shim = unsafe { libc::getppid() } as u32;
+    let app = variable("MINDAL_APP_PID").and_then(|pid| pid.parse().ok());
+    let table = processes(column)?;
+    let start = table.get(&shim)?.0;
+    let above = above(&table, start, app);
+    let lines = if column == "comm" && above.iter().any(|(_, _, command)| is_runtime(command)) { processes("args") } else { None };
+    let parents = above.into_iter().map(|(pid, ppid, command)| {
+        if column == "args" {
+            return json!({ "pid": pid, "ppid": ppid, "command": program_and_agent(&command) });
+        }
+        let args = lines.as_ref().and_then(|lines| lines.get(&pid)).filter(|_| is_runtime(&command));
+        json!({ "pid": pid, "ppid": ppid, "command": command, "args": args.map(|(_, line)| program_and_agent(line)) })
+    });
+    Some(json!({ "start": start, "processes": parents.collect::<Vec<_>>() }))
+}
+
+#[cfg(unix)]
+type Processes = std::collections::HashMap<u32, (u32, String)>;
+
+#[cfg(unix)]
+fn processes(column: &str) -> Option<Processes> {
+    use std::process::{Command, Stdio};
+    const LIMIT: Duration = Duration::from_secs(2);
+    let mut ps = Command::new("ps")
+        .args(["-A", "-ww", "-o", &format!("pid=,ppid=,{column}=")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut output = ps.stdout.take()?;
+    let (say, hear) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut table = Vec::new();
+        let _ = say.send(output.read_to_end(&mut table).map(|_| table));
+    });
+    let table = hear.recv_timeout(LIMIT);
+    if table.is_err() {
+        let _ = ps.kill();
+    }
+    let is_whole = ps.wait().is_ok_and(|status| status.success());
+    let table = table.ok()?.ok().filter(|_| is_whole)?;
+    Some(parse_processes(&String::from_utf8_lossy(&table)))
+}
+
+#[cfg(unix)]
+fn parse_processes(table: &str) -> Processes {
+    let line = |line: &str| {
+        let (pid, rest) = line.trim().split_once(char::is_whitespace)?;
+        let (ppid, command) = rest.trim_start().split_once(char::is_whitespace)?;
+        Some((pid.parse().ok()?, (ppid.parse().ok()?, command.trim().to_owned())))
+    };
+    table.lines().filter_map(line).collect()
+}
+
+/// The processes from `pid` up to the child of `app` or to the first process.
+#[cfg(unix)]
+fn above(table: &Processes, mut pid: u32, app: Option<u32>) -> Vec<(u32, u32, String)> {
+    let mut found = Vec::new();
+    while let Some((ppid, command)) = table.get(&pid).filter(|_| pid > 1 && Some(pid) != app && found.len() < 512) {
+        found.push((pid, *ppid, command.clone()));
+        pid = *ppid;
+    }
+    found
+}
+
+#[cfg(unix)]
+fn is_runtime(command: &str) -> bool {
+    ["node", "nodejs", "bun"].contains(&command.rsplit('/').next().unwrap_or_default())
+}
+
+/// The program of a command line, and the script of a JavaScript runtime if it is an agent's: the
+/// rest may hold prompts and keys.
+#[cfg(unix)]
+fn program_and_agent(line: &str) -> String {
+    let mut words = line.split_whitespace();
+    let program = words.next().unwrap_or_default();
+    let script = words.find(|word| !word.starts_with('-')).filter(|word| is_runtime(program) && (word.contains("claude") || word.contains("codex")));
+    script.map_or_else(|| program.to_owned(), |script| format!("{program} {script}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn parsed(line: &str) -> Option<Report> {
+        report_of(&line.split(' ').map(str::to_owned).collect::<Vec<_>>(), "s_a1")
+    }
+
+    fn status(state: &str, message: Option<&str>, is_hook: bool) -> Option<Report> {
+        Some(Report::Status { state: state.into(), message: message.map(str::to_owned), is_hook })
+    }
+
+    #[test]
+    fn only_reports_of_the_session_itself_are_kept() {
+        assert_eq!(parsed("bar report"), Some(Report::Bar));
+        assert_eq!(parsed("status set s_a1 done"), status("done", None, false));
+        assert_eq!(parsed("status set s_a1 working --hook"), status("working", None, true));
+        assert_eq!(parsed("status set --hook s_a1 idle --msg=a=b"), status("idle", Some("a=b"), true));
+        assert_eq!(parsed("status set s_a1 --msg --hook blocked"), status("blocked", Some("--hook"), false));
+        for other in [
+            "status set s_b2 done",
+            "status set s_a1 finished",
+            "status set s_a1",
+            "status set s_a1 done more",
+            "status set s_a1 done --json",
+            "status set s_a1 done --workspace W",
+            "status set s_a1 done --msg",
+            "status set s_a1 done --msg a --msg b",
+            "status set s_a1 done --hook --hook",
+            "status set s_a1 done -h",
+            "status set -- s_a1 done",
+            "status",
+            "bar report --json",
+            "bar clear s_a1",
+            "bar set s_a1 --items []",
+            "session list",
+        ] {
+            assert_eq!(parsed(other), None, "{other}");
+        }
+        assert_eq!(report_of(&["bar".into(), "report".into()], ""), None);
+        assert_eq!(report_of(&["bar".into(), "report".into()], "../a"), None);
+    }
+
+    #[test]
+    fn a_json_is_reduced_to_the_fields_of_the_report() {
+        let hook = json!({ "session_id": "id", "reason": 5, "prompt": "secret", "tool_response": { "session_id": "secret" }, "hook_event_name": ["secret"] });
+        assert_eq!(reduced(&hook, HOOK_FIELDS), json!({ "session_id": "id", "reason": 5 }));
+        let bar = json!({
+            "session_id": "x".repeat(300),
+            "cwd": "/secret",
+            "rate_limits": { "five_hour": { "used_percentage": 1.5, "resets_at": 7, "more": 1 }, "seven_day": null },
+            "model": { "id": "m", "display_name": { "secret": 1 } },
+            "cost": "secret",
+            "effort": {},
+        });
+        let kept = json!({
+            "session_id": "x".repeat(200),
+            "rate_limits": { "five_hour": { "used_percentage": 1.5, "resets_at": 7 } },
+            "model": { "id": "m" },
+            "effort": {},
+        });
+        assert_eq!(reduced(&bar, BAR_FIELDS), kept);
+        assert_eq!(reduced(&json!([1]), BAR_FIELDS), json!({}));
+    }
+
+    #[test]
+    fn of_the_environment_only_known_names_are_kept_and_no_secret() {
+        let kept = environment(|name| match name {
+            "HOME" => Some("/home/me".into()),
+            "MINDAL_RUN_ID" => Some("r1".into()),
+            "CLAUDE_CONFIG_DIR" => Some("x".repeat(MAX_VALUE + 1)),
+            "ANTHROPIC_API_KEY" => Some("sk-secret".into()),
+            "ANTHROPIC_AUTH_TOKEN" => Some(" ".into()),
+            _ => None,
+        });
+        assert_eq!(kept, json!({ "HOME": "/home/me", "MINDAL_RUN_ID": "r1", "ANTHROPIC_API_KEY": "set" }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_programs_above_a_report_are_kept_without_their_arguments() {
+        let table = parse_processes("  1 0 /sbin/init\n 50 1 host s_a1\n 60 50 /bin/zsh -l\n 70 60 claude --append secret\n 80 70 /bin/sh -c secret\n 90 80 /bin/sh shim\n");
+        let pids = |app| above(&table, 80, app).iter().map(|(pid, ..)| *pid).collect::<Vec<_>>();
+        assert_eq!(pids(Some(50)), [80, 70, 60]);
+        assert_eq!(pids(None), [80, 70, 60, 50]);
+        assert!(above(&table, 99, None).is_empty());
+        assert_eq!(program_and_agent("claude --append secret"), "claude");
+        assert_eq!(program_and_agent("/usr/bin/node --flag /x/@anthropic-ai/claude-code/cli.js -p secret"), "/usr/bin/node /x/@anthropic-ai/claude-code/cli.js");
+        assert_eq!(program_and_agent("node server.js --key secret"), "node");
+        assert_eq!(program_and_agent("/bin/sh /x/claude secret"), "/bin/sh");
+    }
+
+    /// Stores reports in a folder of its own and gives what is left in it.
+    fn stored(reports: &[(&str, Value)]) -> Vec<Value> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!("mk-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        for (kind, report) in reports {
+            store(&folder, kind, report).unwrap();
+        }
+        #[cfg(unix)]
+        for path in kept_files(&folder).unwrap().iter().map(|one| one.path.as_path()).chain([folder.as_path()]) {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
+        let left = kept_files(&folder).unwrap().iter().map(|one| serde_json::from_slice(&std::fs::read(&one.path).unwrap()).unwrap()).collect();
+        std::fs::remove_dir_all(&folder).unwrap();
+        left
+    }
+
+    fn working(at: u32, above: &[&str]) -> (&'static str, Value) {
+        let parents: Vec<Value> = above.iter().map(|command| json!({ "pid": at, "ppid": at + 1, "command": command })).collect();
+        ("status", json!({ "state": "working", "at": at, "parents": { "start": at, "processes": parents } }))
+    }
+
+    #[test]
+    fn a_status_takes_the_place_of_an_equal_one_right_before_it() {
+        let done = ("status", json!({ "state": "done", "at": 3 }));
+        let left = stored(&[working(1, &["claude"]), working(2, &["claude"]), done.clone(), working(4, &["claude"]), working(5, &["claude", "claude"]), working(6, &["claude"])]);
+        assert_eq!(left.iter().map(|report| report["at"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn of_the_bars_of_a_claude_session_the_last_one_is_kept() {
+        let bar = |at: u32, session: &str| ("bar", json!({ "at": at, "input": { "session_id": session } }));
+        let left = stored(&[bar(1, "a"), bar(2, "b"), working(3, &[]), bar(4, "a")]);
+        assert_eq!(left.iter().map(|report| report["at"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
+    #[test]
+    fn the_oldest_reports_go_when_there_are_too_many() {
+        let report = |at: usize| ("status", json!({ "state": "working", "msg": at, "at": at }));
+        let left = stored(&(1..=MAX_STATUSES + 3).map(report).collect::<Vec<_>>());
+        assert_eq!((left.len(), &left[0]["at"]), (MAX_STATUSES, &json!(4)));
+    }
+
+    #[test]
+    fn unfinished_files_are_no_reports() {
+        let folder = std::env::temp_dir().join(format!("mk-{}-unfinished", std::process::id()));
+        store(&folder, "status", &json!({})).unwrap();
+        std::fs::write(folder.join("00000007-status-1.json.1-0.tmp"), "{").unwrap();
+        std::fs::write(folder.join("other"), "").unwrap();
+        store(&folder, "bar", &json!({})).unwrap();
+        let kept: Vec<(u64, String)> = kept_files(&folder).unwrap().into_iter().map(|one| (one.number, one.kind)).collect();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(kept, [(1, "status".into()), (7, String::new()), (8, "bar".into())]);
+    }
+}

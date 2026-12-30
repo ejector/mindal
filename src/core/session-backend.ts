@@ -495,3 +495,11 @@ export class HostBackend implements SessionBackend {
     clearForegroundCache();
   }
 }
+
+/** The copy of the host program for the `mindal` shims; undefined, with a message, when there is none: reports are not kept then. */
+export async function programForShim(backend: HostBackend): Promise<string | undefined> {
+  return backend.program().catch((error: unknown) => {
+    console.error('Mindal: copying mindal-host into the data folder failed:', error);
+    return undefined;
+  });
+}

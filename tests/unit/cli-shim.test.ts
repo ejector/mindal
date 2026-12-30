@@ -45,6 +45,36 @@ describe('shim content', () => {
   });
 });
 
+describe('the shims with a copy of mindal-host', () => {
+  it('let it keep a report before the CLI runs, in sh', () => {
+    const text = shShim({ binDir: '/d/bin', dataDir: '/d', runtime: '/usr/bin/node', script: '/m.js', host: "/it's/host/ab/mindal-host" });
+    expect(text.split('\n').slice(4)).toEqual([
+      "MINDAL_KEEP='/it'\\''s/host/ab/mindal-host'",
+      'export MINDAL_KEEP',
+      'case "$1 $2" in',
+      "  'status set' | 'bar report')",
+      '    if [ -n "$MINDAL_SESSION_ID" ]; then',
+      '      { "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@" >/dev/null; } 2>/dev/null',
+      '      case $? in',
+      '        0) exit 0 ;;',
+      "        4) echo 'mindal: Mindal is not running' >&2; exit 4 ;;",
+      '      esac',
+      '    fi',
+      '    ;;',
+      'esac',
+      `exec '/usr/bin/node' '/m.js' "$@"`,
+      '',
+    ]);
+  });
+
+  it('do the same in cmd.exe, with the paths taken from the shim and each call on one line', () => {
+    const lines = cmdShim({ binDir: 'b', dataDir: 'C:\\ä', runtime: 'node.exe', script: 'm.js', host: 'C:\\ä\\host\\ab\\mindal-host.exe' }).split('\r\n');
+    const keep = (words: string): string =>
+      `if defined MINDAL_SESSION_ID if "%~1 %~2"=="${words}" "%MINDAL_KEEP%" keep "%~dp0.." %* >nul 2>&1 && exit /b 0 || if errorlevel 4 if not errorlevel 5 (echo mindal: Mindal is not running>&2& exit /b 4)`;
+    expect(lines.slice(4)).toEqual(['set "MINDAL_KEEP=%~dp0..\\host\\ab\\mindal-host.exe"', keep('status set'), keep('bar report'), '"node.exe" "m.js" %*', 'exit /b %ERRORLEVEL%', '']);
+  });
+});
+
 describe('writeCliShim', () => {
   it.runIf(process.platform !== 'win32')('writes both shims, the POSIX one executable, and rewrites a changed one', () => {
     const binDir = join(root, 'data', 'bin');

@@ -1,0 +1,276 @@
+// Reports that `mindal-host keep` kept while Mindal was closed, over a core with fake processes: what
+// the start makes of them. The files are written here as the host writes them (`host/src/keep.rs`);
+// the whole way from a hook on is in `tests/integration/kept-reports.test.ts`.
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { waitForSession } from '../../src/core/api-server';
+import { BACKGROUND, parseKeptReport, reportsFolder } from '../../src/core/kept-reports';
+import { barText } from '../../src/core/bar';
+import type { ProcessEntry } from '../../src/core/process-table';
+import type { SessionId } from '../../src/core/protocol';
+import { AttentionWatch } from '../../src/main/attention';
+import type { FakeProcess } from '../fake-backend';
+import { Machine, removeMachines, turn } from '../machine';
+
+const CLAUDE_ID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
+const JOB = '9cb27d19';
+const NOTIFY = 'notifications:\n  statuses: [blocked, done]\n';
+const LATER = Math.floor(Date.now() / 1000) + 1000;
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await removeMachines();
+});
+
+let count = 0;
+/** Keeps a report for a session, as a hook of its present program if `runId` is not another one. */
+function keep(machine: Machine, name: string, report: Record<string, unknown>): string {
+  const folder = reportsFolder(machine.dataDir, name);
+  mkdirSync(folder, { recursive: true });
+  const { kind = 'status', session = name, env = {}, ...rest } = report;
+  const whole = { kind, session, at: Date.now(), hook: kind === 'status', input: {}, cwd: '/', parents: null, ...rest, env: { MINDAL_SESSION_ID: session, HOME: machine.home, ...(env as object) } };
+  const path = join(folder, `${String(++count).padStart(8, '0')}-${kind as string}-1.json`);
+  writeFileSync(path, JSON.stringify(whole));
+  return path;
+}
+
+const bar = (cost: number, more: object = {}): Record<string, unknown> => ({ kind: 'bar', input: { session_id: CLAUDE_ID, cost: { total_cost_usd: cost } }, ...more });
+const hosts = (machine: Machine): string[] => readdirSync(join(machine.dataDir, 'hosts'));
+const barOf = (machine: Machine, id: SessionId): string => barText(machine.get(id).bar, Date.now() / 1000);
+
+/** A machine whose Mindal was killed, with its first session. */
+async function closed(settings = ''): Promise<{ machine: Machine; id: SessionId; program: FakeProcess; runId: string }> {
+  const machine = new Machine(settings);
+  await machine.start();
+  const { id, program } = machine.first();
+  const runId = machine.core.host.get(id)!.runId;
+  await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(1));
+  await turn();
+  return { machine, id, program, runId };
+}
+
+describe('reports that were kept while Mindal was closed', () => {
+  it('are applied in their order, with the message rules and the time of a report made then', async () => {
+    const { machine, id, program, runId } = await closed();
+    machine.kill();
+    const at = (Math.floor(Date.now() / 1000) - 500) * 1000;
+    keep(machine, id, { state: 'working', msg: 'running the tests', hook: false, input: null });
+    keep(machine, id, { state: 'blocked', env: { MINDAL_RUN_ID: runId } });
+    keep(machine, id, { state: 'working', at, env: { MINDAL_RUN_ID: runId } });
+    await machine.start();
+    expect(machine.get(id).status).toEqual({ state: 'working', msg: 'running the tests', at: at / 1000 });
+    expect(program.note).toMatchObject({ status: { state: 'working', msg: 'running the tests' }, reported: 'working' });
+    expect(hosts(machine)).toEqual([]);
+    // Waited for after the start.
+    const waited = await waitForSession(machine.core.model, { session: id, statuses: ['working'], timeoutMs: 1000 }, new AbortController().signal);
+    expect(waited).toMatchObject({ status: 'working' });
+  });
+
+  it('draw the last bar as it was drawn then, and a Claude that ended clears it', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    keep(machine, id, bar(0.25, { env: { ANTHROPIC_API_KEY: 'set' } }));
+    await machine.start();
+    expect(barOf(machine, id)).toContain('API');
+    expect(barOf(machine, id)).toContain('$0.25');
+    expect(machine.core.model.claudeSessionOf(id)).toBe(CLAUDE_ID);
+    await turn();
+    machine.kill();
+    keep(machine, id, { state: 'idle', input: { session_id: CLAUDE_ID, reason: 'clear' } });
+    await machine.start();
+    expect(barOf(machine, id)).toContain('$0.25');
+    await turn();
+    machine.kill();
+    keep(machine, id, { state: 'idle', input: { session_id: CLAUDE_ID, reason: 'other' } });
+    await machine.start();
+    expect(machine.get(id).bar).toEqual([]);
+  });
+
+  it('are dropped as today: of another program, of a run without a transcript, of an agent inside another one', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    const parents = (...commands: string[]): object => ({ start: 10, processes: commands.map((command, i) => ({ pid: 10 + i, ppid: 11 + i, command, args: null })) });
+    const env = { MINDAL_APP_PID: '14' };
+    keep(machine, id, { state: 'working', env, parents: parents('/bin/sh', 'claude', '/bin/zsh', '/bin/zsh') });
+    keep(machine, id, { state: 'done', env: { MINDAL_RUN_ID: '0000000000000000' } });
+    keep(machine, id, { state: 'error', input: { transcript_path: null } });
+    if (process.platform !== 'win32') {
+      keep(machine, id, { state: 'done', env, parents: parents('/bin/sh', 'claude', '/bin/zsh', 'claude') });
+      // Its parents end without the session's process: it runs in a tmux, say.
+      keep(machine, id, { state: 'done', env: { MINDAL_APP_PID: '99' }, parents: { start: 10, processes: [{ pid: 10, ppid: 1, command: 'claude', args: null }] } });
+    }
+    await machine.start();
+    expect(machine.get(id).status.state).toBe('working');
+    expect(hosts(machine)).toEqual([]);
+  });
+
+  it('raise no notification and count in the badge; the next live one is news', async () => {
+    const { machine, id } = await closed(NOTIFY);
+    machine.kill();
+    const other = 's_none';
+    keep(machine, id, { state: 'working' });
+    keep(machine, id, { state: 'blocked' });
+    // The process answers only after the window is there.
+    let answer!: () => void;
+    machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+    const core = await machine.start();
+    const shown: string[] = [];
+    let badge = 0;
+    const watch = new AttentionWatch({
+      sessions: () => core.model.listSessions(),
+      workspaceName: () => 'default',
+      settings: () => core.model.getSettings().values,
+      look: () => ({ focused: false, visible: false, selected: other }) as never,
+      show: (notice) => shown.push(notice.body),
+      setBadge: (number) => (badge = number),
+    });
+    core.model.subscribe((message) => watch.onEvent(message));
+    expect(badge).toBe(0);
+    answer();
+    await core.whenRestored();
+    expect([machine.get(id).status.state, badge, shown]).toEqual(['blocked', 1, []]);
+    await machine.call('session.setStatus', { session: id, state: 'done' });
+    expect(shown).toHaveLength(1);
+  }, 20_000);
+
+  it('come before every live report, which waits for them', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    for (let i = 0; i < 50; i++) keep(machine, id, { state: i % 2 ? 'working' : 'blocked', msg: `kept ${i}`, at: LATER * 1000 });
+    let answer!: () => void;
+    machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+    const core = await machine.start();
+    const seen: Array<string | null> = [];
+    core.model.subscribe((message) => message.event === 'session.status' && seen.push(message.data.status.msg));
+    const live = machine.call('session.setStatus', { session: id, state: 'done', msg: 'live' });
+    answer();
+    await live;
+    expect(seen.at(-1)).toBe('live');
+    expect(seen.filter((msg) => msg?.startsWith('kept'))).toEqual(Array.from({ length: 50 }, (_, i) => `kept ${i}`));
+    await core.whenRestored();
+    expect(machine.get(id).status).toMatchObject({ state: 'done', msg: 'live' });
+  });
+
+  it('that were written during the start are taken when they are told, but never over a live one', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    const core = await machine.start();
+    await core.whenRestored();
+    keep(machine, id, { state: 'blocked' });
+    await machine.call('app.takeReports', { name: id });
+    expect(machine.get(id).status.state).toBe('blocked');
+    await machine.call('session.setStatus', { session: id, state: 'done' });
+    keep(machine, id, { state: 'working' });
+    keep(machine, id, bar(1));
+    await machine.call('app.takeReports', { name: id });
+    // Nobody had drawn the bar yet.
+    expect([machine.get(id).status.state, barOf(machine, id).includes('$1.00')]).toEqual(['done', true]);
+    expect(hosts(machine)).toEqual([]);
+    await expect(machine.call('app.takeReports', { name: '../x' })).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  it('are applied again when Mindal is killed before their files are gone, with the same result', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    const reports = [{ state: 'working', msg: 'one' }, { state: 'blocked', msg: 'two' }];
+    for (const report of reports) keep(machine, id, report);
+    await machine.start();
+    const { status } = machine.get(id);
+    await turn();
+    machine.kill();
+    // As if they were still there; of two the first goes first.
+    keep(machine, id, { ...reports[1], at: status.at * 1000 });
+    await machine.start();
+    expect(machine.get(id).status).toEqual(status);
+  });
+
+  it('go with their session: closed, being ended, or without its process', async () => {
+    const { machine, id, program } = await closed();
+    const ending = await machine.open();
+    const dead = await machine.open();
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(3));
+    machine.core.host.get(ending.id)!.announceEnd();
+    await turn();
+    machine.kill();
+    await dead.program.die();
+    for (const name of [id, ending.id, dead.id, 's_gone']) keep(machine, name, { state: 'blocked' });
+    const core = await machine.start();
+    await core.whenRestored();
+    expect([id, ending.id, dead.id].map((one) => machine.get(one).status.state)).toEqual(['blocked', 'idle', 'idle']);
+    expect(hosts(machine)).toEqual([]);
+    expect(program.ended).toBe(false);
+    keep(machine, id, { state: 'done' });
+    await machine.call('session.close', { session: id });
+    await vi.waitFor(() => expect(hosts(machine)).toEqual([]));
+  });
+
+  it('wait for the next start when the process of their session does not answer', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    keep(machine, id, { state: 'blocked' });
+    machine.backend.silent.add(id);
+    const core = await machine.start();
+    await core.whenRestored();
+    expect(hosts(machine)).toEqual([`${id}.reports`]);
+    machine.kill();
+    machine.backend.silent.clear();
+    await machine.start();
+    expect(machine.get(id).status.state).toBe('blocked');
+  });
+
+  it('of a session that the state does not know come back with it', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    keep(machine, id, { state: 'done', msg: 'found' });
+    writeFileSync(machine.statePath, JSON.stringify({ ...machine.saved(), sessions: [], workspaces: [] }));
+    await machine.start();
+    expect(machine.get(id).status).toMatchObject({ state: 'done', msg: 'found' });
+  });
+
+  it('of a background Claude session go to those that show it now', async () => {
+    const { machine, id, program } = await closed();
+    const other = await machine.open();
+    const slow = await machine.open();
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(3));
+    await turn();
+    machine.kill();
+    for (const one of [program, slow.program]) one.foreground = 'claude';
+    const table: ProcessEntry[] = [program, slow.program].map((one, i) => ({ pid: 500 + i, ppid: one.programPid!, commandLine: `claude attach ${JOB}` }));
+    const env = { CLAUDE_JOB_DIR: `/c/jobs/${JOB}`, MINDAL_RUN_ID: 'old' };
+    keep(machine, BACKGROUND, { session: id, state: 'blocked', input: { session_id: CLAUDE_ID }, env });
+    keep(machine, BACKGROUND, { session: id, ...bar(0.5), env });
+    // A claude that runs inside the background one.
+    keep(machine, BACKGROUND, { session: id, state: 'done', input: { session_id: CLAUDE_ID.replace('9', '8') }, env });
+    let answer!: () => void;
+    machine.backend.slow.set(slow.id, new Promise((resolve) => (answer = resolve)));
+    const core = await machine.start({ processTable: { read: async () => table, readFresh: async () => table, clear: () => {} } });
+    expect(machine.get(id).status.state).toBe('blocked');
+    await machine.call('session.setStatus', { session: id, state: 'working' });
+    answer();
+    await core.whenRestored();
+    // The live one stays, though the kept ones were read again for the others.
+    expect([id, other.id, slow.id].map((one) => machine.get(one).status.state)).toEqual(['working', 'idle', 'blocked']);
+    expect([id, other.id, slow.id].map((one) => barOf(machine, one).includes('$0.50'))).toEqual([true, false, true]);
+    expect(hosts(machine)).toEqual([]);
+  }, 20_000);
+
+  it('that hold no report are removed', async () => {
+    const { machine, id } = await closed();
+    machine.kill();
+    keep(machine, id, { state: 'done' });
+    for (const content of ['', '{', '[]', '{"kind":"other"}']) writeFileSync(keep(machine, id, {}), content);
+    keep(machine, id, { state: 'thinking' });
+    const core = await machine.start();
+    await core.whenRestored();
+    expect(machine.get(id).status.state).toBe('done');
+    expect(existsSync(reportsFolder(machine.dataDir, id))).toBe(false);
+  });
+});
+
+describe('parseKeptReport', () => {
+  it('takes what it knows and leaves out the rest', () => {
+    const report = parseKeptReport('/p', JSON.stringify({ kind: 'status', session: 's_1', at: 1500, state: 'done', msg: 5, hook: 'yes', input: [], env: { A: '1', B: 2 }, parents: { start: 1 } }));
+    expect(report).toEqual({ path: '/p', kind: 'status', session: 's_1', at: 1.5, state: 'done', msg: undefined, hook: false, input: undefined, env: { A: '1' }, cwd: null, parents: null });
+  });
+});

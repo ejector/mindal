@@ -7,6 +7,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 fn main() {
+    let mut given = std::env::args_os().skip(1);
+    if given.next().is_some_and(|first| first == "keep") {
+        std::process::exit(mindal_host::keep::run(given));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--version"] => println!("mindal-host {VERSION} (libghostty-vt {})", screen::library_version()),
@@ -25,7 +29,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: mindal-host <data folder> <session id>  (the request comes on stdin)\n       mindal-host --version");
+            eprintln!("usage: mindal-host <data folder> <session id>  (the request comes on stdin)\n       mindal-host keep <data folder> <arguments of the CLI>\n       mindal-host --version");
             std::process::exit(2);
         }
     }

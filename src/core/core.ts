@@ -18,13 +18,14 @@ import { Model, programName, type ClosedEntry, type ClosedSession, type ModelSta
 import { hasRunLine } from './command-marks';
 import { isId } from './ids';
 import { Persistence, STATE_FILE } from './persistence';
-import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
+import { isObject, MindalError, SHUTTING_DOWN, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import type { FoundSession, SessionBackend, SessionProcess } from './session-backend';
 import { encodeNote, parseNote, shortNote, type SessionNote } from './session-note';
 import { HISTORY_WAIT_MS, inTime, parseOsc7, SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, namesItsProgram, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv, type Env } from './shell-env';
 import { installShellIntegration } from './shell-integration';
+import { BACKGROUND, KeptReports } from './kept-reports';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
 import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
@@ -104,7 +105,7 @@ export interface CoreOptions {
    * Runs once the socket is taken (with `api`) and before the state is loaded and sessions start,
    * e.g. to write the CLI shim only when no other core serves the data folder.
    */
-  beforeStart?: () => void;
+  beforeStart?: () => void | Promise<void>;
   /** Home folder (the default workspace's cwd and the fallback cwd); default `os.homedir()`. */
   home?: string;
   /** Base environment of shell sessions (and the PATH a shell's bare name is looked up on after the login env's); default `process.env`. */
@@ -354,7 +355,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   const binDir = join(dataDir, 'bin');
   const shellIntegrationDir = join(dataDir, 'shell-integration');
-  options.beforeStart?.();
+  await options.beforeStart?.();
   installShellIntegration(shellIntegrationDir);
   try {
     ensureSettingsFile(dataDir);
@@ -994,7 +995,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       }
       if (!stat.isFile()) throw new MindalError('invalid_params', `Not a file: ${target}`);
     }
-    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
     return model.openViewer({ session: params?.session, workspace: params?.workspace, kind, target, js });
   };
 
@@ -1028,6 +1029,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         tracked.delete(id);
         if (listed) keepHistory(id, history);
         else persistence.deleteSnapshot(id);
+        void keptReports.drop(id);
         break;
       }
     }
@@ -1149,6 +1151,35 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     typeReopened([id]);
     noteChanged(id);
   };
+  const routeContext: RouteContext = { processTable, routes, routed, commandEnds, nextStamp: 1 };
+  const reportHandlers = createReportHandlers(model, host, routeContext);
+  /** The sessions that were taken on with their process, and those whose process cannot be used now. */
+  const takenOn = new Set<SessionId>();
+  const letAlone = new Set<SessionId>();
+  const keptReports = new KeptReports({
+    dataDir,
+    now: () => Math.floor(now().getTime() / 1000),
+    // Whatever was kept is older than what this Mindal was told itself.
+    call: (method, params, at) => (reportHandlers.isReported(method, params) ? { skipped: true } : reportHandlers.handle(method, params, at)),
+    fate: (id) => (letAlone.has(id) ? 'leave' : takenOn.has(id) && model.getSession(id) ? 'apply' : 'drop'),
+    keepNote: async (id) => host.get(id)?.keepNote(),
+    isStopping: () => stopping,
+  });
+  /** `app.takeReports`: `mindal-host keep` found Mindal closed, and open once it had kept a report. */
+  const takeReports = async (params: Params): Promise<object> => {
+    const name = requiredText(params, 'name');
+    if (name !== BACKGROUND && !isId('s', name)) throw new MindalError('invalid_params', `${name} is no session ID`);
+    await (name === BACKGROUND ? host.whenAllFound() : host.whenFound(name));
+    await keptReports.replayLate(name);
+    return {};
+  };
+  /** Takes a session on, with what its program reported meanwhile. */
+  const takeOn = (...adopted: Parameters<typeof adopt>): Promise<void> => {
+    const { id } = adopted[0];
+    adopt(...adopted);
+    takenOn.add(id);
+    return keptReports.replay(id);
+  };
   /** The processes that are about to become sessions which the state does not know (`session.created`). */
   const foundSessions = new Map<SessionId, { process: SessionProcess; note: SessionNote }>();
   /** The sessions of processes that the saved state does not know. */
@@ -1177,10 +1208,11 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (!found) return restoreSession(saved, hosted);
     if (!found.process) {
       if (restoreOff) model.setRestoreLine(id, null);
+      letAlone.add(id);
       return host.letAlone(hosted, found, persistence.loadSnapshot(id) ?? '');
     }
     const note = parseNote(found.process.facts.note);
-    if (!note.closing) return adopt(saved, hosted, found.process, note);
+    if (!note.closing) return takeOn(saved, hosted, found.process, note);
     // The last Mindal was killed while it ended the process: for a close that is not in the state
     // yet, for one after which the session was reopened, or for a quit.
     if (!note.closed && note.reopenLine) reopenLines.set(id, note.reopenLine);
@@ -1194,6 +1226,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (stopping) return foundTooLate(id, found, askedUnknown.has(id));
     if (!found) return;
     if (!found.process) {
+      letAlone.add(id);
       console.error(`Mindal: a process of a session ${id} that is not in ${STATE_FILE} is there, but ${found.reason}; it is let alone`);
       return;
     }
@@ -1203,6 +1236,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const cwd = (found.process.facts.folder !== null && parseOsc7(found.process.facts.folder, platform)) || home;
     foundSessions.set(id, { process: found.process, note });
     model.addFoundSession({ id, name, mode, exec, shell, cwd });
+    // Its `session.created` took it on.
+    takenOn.add(id);
+    return keptReports.replay(id);
   };
   /**
    * Which sessions an earlier Mindal may have left a process for. When nobody can tell, each of the
@@ -1310,17 +1346,17 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
    * the entry's top session.
    */
   const reopenNow = async (params: Params): Promise<Session> => {
-    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
     const first = model.closedEntry(params);
     const target = optionalText(params, 'session') ?? first.sessions[0]!.id;
     // Not for long: other reopens wait behind this one. Without it the history saved last is shown.
     await inTime(Promise.all(first.sessions.map((s) => historyWrites.get(s.id)?.catch(() => undefined))), HISTORY_WAIT_MS);
-    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
     // Found again: the entry may have left the list meanwhile (`not_found` then).
     const entry = model.closedEntry({ session: target });
     const separator = `\x1b[0m\r\n${reopenSeparator(now())}\r\n`;
     const histories = await Promise.all(entry.sessions.map((s) => persistence.loadSnapshotAsync(s.id)));
-    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
     // An entry that left the list during the reads makes `model.reopenSession` throw `not_found`.
     const ids = entry.sessions.map((s) => s.id);
     entry.sessions.forEach((s, i) => {
@@ -1347,8 +1383,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return run;
   };
 
-  const routeContext: RouteContext = { processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext, reopen, findShell, openViewer, () => stopping, options.onSelect);
+  const dispatch = createDispatch(model, host, reportHandlers, takeReports, reopen, findShell, openViewer, () => stopping, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -1455,6 +1490,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return lost;
   };
   api?.serve({ model, dispatch });
+  // Reports that were written after their folder was read, by a hook that had found Mindal closed.
+  const lateReports = host.whenAllFound().then(() => keptReports.replayAllLate());
 
   /**
    * A reopened session's Claude line that still waits to be typed becomes its saved line, where no
@@ -1555,6 +1592,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     },
     whenRestored: async () => {
       await host.whenAllFound();
+      await lateReports;
       await Promise.all([...restoreTyping]);
     },
     whenReopened: async () => {
@@ -1982,26 +2020,20 @@ const WAITS_FOR_SESSION: ReadonlySet<string> = new Set(
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The protocol methods served by the core (the API server and the IPC bridge call this). */
-function createDispatch(
-  model: Model,
-  host: SessionHost,
-  route: RouteContext,
-  reopen: (params: Params) => Promise<Session>,
-  findShell: (value: string) => Promise<ShellSpec | null>,
-  openViewer: (params: Params) => Promise<Session>,
-  isStopping: () => boolean,
-  onSelect?: (session: SessionId) => void,
-): Dispatch {
-  /** A session's running process host; `exited` when it has exited. */
-  const running = (session: Session): HostedSession => {
-    const hosted = host.get(session.id);
-    if (!hosted || hosted.state === 'exited' || session.state === 'exited') {
-      throw new MindalError('exited', `Session ${session.id} has exited`);
-    }
-    return hosted;
-  };
+/** The methods that a hook's or status line's report calls, besides `session.route`. */
+interface ReportHandlers {
+  /** Applies one; `at`: the report was kept while Mindal was closed, and made then (Unix seconds). */
+  handle(method: string, params: Params, at?: number): unknown;
+  /** Applies one that this Mindal was told itself. */
+  handleLive(method: ReportMethod, params: Params): unknown;
+  /** Whether this Mindal was told itself what the method would change (or, for `getBar`, reads). */
+  isReported(method: string, params: Params): boolean;
+}
 
+const REPORT_METHODS = ['session.setStatus', 'session.setBar', 'session.getBar', 'session.route'] as const;
+type ReportMethod = (typeof REPORT_METHODS)[number];
+
+function createReportHandlers(model: Model, host: SessionHost, route: RouteContext): ReportHandlers {
   /**
    * Applies a setStatus/setBar. A routed background report (internal params `background` and
    * `jobId`) applies only to a session `session.route` named for that job since its last command
@@ -2039,6 +2071,54 @@ function createDispatch(
     return host.get(session.id)?.runId === runId ? apply() : { skipped: true };
   };
 
+  const handlers: Record<ReportMethod, (params: Params, at?: number) => unknown> = {
+    'session.setStatus': (p, at) => currentRun(p, () => applyReport(p, () => model.setStatus(p, at))),
+    // A routed report's Claude session belongs to the background job, not to the attach session,
+    // and a Claude session the attach session recorded earlier (an interactive claude) is not open
+    // there while `claude attach` runs: it is cleared.
+    'session.setBar': (p) =>
+      currentRun(p, () => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p))),
+    'session.getBar': (p) => currentRun(p, () => model.getBar(p)),
+    'session.route': (p) => routeReport(model, host, route, p),
+  };
+  /** What was set in this run: `<session> status`, `<session> bar`. */
+  const reported = new Set<string>();
+  const kindOf = (method: string): string => (method === 'session.setStatus' ? 'status' : 'bar');
+  const handle = (method: string, params: Params, at?: number): unknown => handlers[method as ReportMethod](params, at);
+  return {
+    handle,
+    handleLive: (method, params) => {
+      const result = handle(method, params);
+      if ((method === 'session.setStatus' || method === 'session.setBar') && isObject(result) && typeof result.id === 'string') {
+        reported.add(`${result.id} ${kindOf(method)}`);
+      }
+      return result;
+    },
+    isReported: (method, params) => method !== 'session.route' && reported.has(`${String(params?.session)} ${kindOf(method)}`),
+  };
+}
+
+/** The protocol methods served by the core (the API server and the IPC bridge call this). */
+function createDispatch(
+  model: Model,
+  host: SessionHost,
+  reports: ReportHandlers,
+  takeReports: (params: Params) => Promise<object>,
+  reopen: (params: Params) => Promise<Session>,
+  findShell: (value: string) => Promise<ShellSpec | null>,
+  openViewer: (params: Params) => Promise<Session>,
+  isStopping: () => boolean,
+  onSelect?: (session: SessionId) => void,
+): Dispatch {
+  /** A session's running process host; `exited` when it has exited. */
+  const running = (session: Session): HostedSession => {
+    const hosted = host.get(session.id);
+    if (!hosted || hosted.state === 'exited' || session.state === 'exited') {
+      throw new MindalError('exited', `Session ${session.id} has exited`);
+    }
+    return hosted;
+  };
+
   const handlers: Record<string, (params: Params) => unknown> = {
     'app.ping': () => ({ pong: true }),
     'workspace.list': () => model.listWorkspaces(),
@@ -2058,7 +2138,7 @@ function createDispatch(
       if (typeof shell === 'string' && shell.trim() !== '' && !withExec) {
         const found = await findShell(shell);
         // The lookup may have waited for the login env: a shutdown meanwhile makes no session.
-        if (isStopping()) throw new MindalError('internal', 'Mindal is shutting down');
+        if (isStopping()) throw new MindalError('internal', SHUTTING_DOWN);
         if (found === null) throw new MindalError('invalid_params', `Shell not found: ${shell.trim()}`);
       }
       return model.createSession(p);
@@ -2078,16 +2158,10 @@ function createDispatch(
       onSelect(session.id);
       return session;
     },
-    'session.setStatus': (p) => currentRun(p, () => applyReport(p, () => model.setStatus(p))),
+    ...Object.fromEntries(REPORT_METHODS.map((method) => [method, (p: Params) => reports.handleLive(method, p)])),
+    'app.takeReports': (p) => takeReports(p),
     'session.setUserInput': (p) => model.setUserInput(p),
     'session.markSeen': (p) => model.markSeen(p),
-    // A routed report's Claude session belongs to the background job, not to the attach session,
-    // and a Claude session the attach session recorded earlier (an interactive claude) is not open
-    // there while `claude attach` runs: it is cleared.
-    'session.setBar': (p) =>
-      currentRun(p, () => applyReport(p, () => model.setBar(p?.background === true ? { ...p, claudeSession: null } : p))),
-    'session.getBar': (p) => currentRun(p, () => model.getBar(p)),
-    'session.route': (p) => routeReport(model, host, route, p),
     'view.open': (p) => openViewer(p),
     'view.close': (p) => model.closeViewer(p),
     'session.read': async (p) => {

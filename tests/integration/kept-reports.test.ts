@@ -1,0 +1,392 @@
+// Reports of agents while Mindal is closed, the whole way: the `mindal` shims, `mindal-host keep`
+// and the next start of Mindal, with real processes. On POSIX the hook commands are those that
+// `mindal setup claude` and `mindal setup codex` install, run as the agents run them.
+import { spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
+import { setupCodex } from '../../src/cli/setup-codex';
+import { barText } from '../../src/core/bar';
+import { writeCliShim } from '../../src/core/cli-shim';
+import { startCore, type Core } from '../../src/core/core';
+import type { Session } from '../../src/core/protocol';
+import { programForShim } from '../../src/core/session-backend';
+import { gitBashPath } from '../../src/core/shell';
+import { hostBackend, until, wait } from '../host-process';
+import { endHosts } from '../leftovers';
+import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
+import { claudeEnv, sanitizedEnv } from '../test-env';
+
+const windows = process.platform === 'win32';
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'mk-')));
+const SILENT: ProcessResult = { code: 0, stdout: '', stderr: '' };
+const CLOSED = { code: 4, stdout: '' };
+const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
+const SECRET = 'sk-ant-made-up-0123456789';
+let counter = 0;
+
+function newRoot(): string {
+  const dir = join(root, `r${++counter}`);
+  mkdirSync(dir);
+  return dir;
+}
+
+/** Every file below a folder. */
+const filesIn = (folder: string): string[] =>
+  readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+const reportFolders = (dataDir: string): string[] => readdirSync(join(dataDir, 'hosts')).filter((name) => name.endsWith('.reports'));
+
+afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+
+/** A program that runs with this input: a string, or `open`: it never ends. */
+function run(command: string, args: string[], env: Record<string, string>, input: string | 'open', verbatim = false): Promise<ProcessResult & { ms: number }> {
+  return new Promise((resolve, reject) => {
+    const began = Date.now();
+    const child = spawn(command, args, { env, windowsVerbatimArguments: verbatim, windowsHide: true });
+    child.stdin.on('error', () => {});
+    if (input !== 'open') child.stdin.end(input);
+    const result = { code: null as number | null, stdout: '', stderr: '' };
+    child.stdout.on('data', (data: Buffer) => (result.stdout += data.toString()));
+    child.stderr.on('data', (data: Buffer) => (result.stderr += data.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ ...result, code, ms: Date.now() - began }));
+  });
+}
+
+const gitBash = windows ? gitBashPath(process.env, () => null, existsSync) : null;
+
+/** The shims of this system: how a line of arguments, quoted for its shell, runs in each. */
+const shims: Array<[name: string, run: (shim: string, line: string, env: Record<string, string>, input?: string) => Promise<ProcessResult>]> = windows
+  ? [
+      ['mindal.cmd', (shim, line, env, input = '') => run('cmd.exe', ['/d', '/s', '/c', `""${shim}.cmd" ${line}"`], env, input, true)],
+      ...(gitBash === null ? [] : [['mindal in Git Bash', (shim, line, env, input = '') => run(gitBash, ['-c', `'${shim}' ${line}`], env, input)] as (typeof shims)[number]]),
+    ]
+  : [['mindal', (shim, line, env, input = '') => run('/bin/sh', ['-c', `'${shim}' ${line}`], env, input)]];
+
+describe.each(shims)('a report through %s', (_name, through) => {
+  // cmd.exe reads a batch file in another code page than the one it was written in.
+  const at = join(root, `dät a ${++counter}`);
+  const dataDir = join(at, 'data');
+  let core: Core | null = null;
+  let shim = '';
+
+  const start = async (): Promise<Core> => {
+    mkdirSync(dataDir, { recursive: true });
+    const backend = hostBackend(dataDir);
+    return (core = await startCore({
+      backend, dataDir, home: at, api: true, shellOverride: windows ? 'cmd.exe' : '/bin/bash --noprofile --norc',
+      shellEnv: sanitizedEnv(), loginEnv: sanitizedEnv(), host: { killGraceMs: 300 },
+      beforeStart: async () => {
+        shim = writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI, host: await programForShim(backend) });
+      },
+    }));
+  };
+  const leave = async (): Promise<void> => {
+    await core?.shutdown('leave');
+    core = null;
+  };
+  afterEach(async () => {
+    await leave();
+    await endHosts(dataDir);
+    rmSync(at, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it('goes to Mindal while it is open, and is kept for its next start while it is closed', async () => {
+    await start();
+    const [{ id }] = core!.model.listSessions() as [Session];
+    await core!.host.get(id)!.whenSpawned();
+    const env = claudeEnv(join(at, 'c'), { MINDAL_SESSION_ID: id, MINDAL_RUN_ID: core!.host.get(id)!.runId, MINDAL_SOCKET: core!.socketPath, ANTHROPIC_API_KEY: SECRET });
+    const send = (line: string, input?: string): Promise<ProcessResult> => through(shim, line, env, input);
+    const status = (): object => {
+      const { state, msg } = core!.model.getSession(id)!.status;
+      return { state, msg };
+    };
+    const line = (cost: number): string => JSON.stringify({ session_id: UUID, cost: { total_cost_usd: cost }, workspace: { current_dir: SECRET } });
+    const bar = (): string => barText(core!.model.getSession(id)!.bar, Date.now() / 1000);
+
+    expect(await send(`status set ${id} working --msg "a > b & c"`)).toMatchObject(SILENT);
+    expect(status()).toEqual({ state: 'working', msg: 'a > b & c' });
+    expect(await send('bar report', line(0.25))).toMatchObject(SILENT);
+    const drawn = bar();
+    expect(drawn).toContain('$0.25');
+    expect(await send('status set nobody done')).toMatchObject({ code: 2 });
+    expect(await send(`status set ${id} finished`)).toMatchObject({ code: 2 });
+
+    await leave();
+    expect(await send(`status set ${id} blocked --msg "x < y | z"`)).toMatchObject(SILENT);
+    expect(await send(`status set ${id} working --hook`, JSON.stringify({ session_id: UUID, hook_event_name: 'PostToolUse', prompt: SECRET }))).toMatchObject(SILENT);
+    expect(await send('bar report', line(0.75))).toMatchObject(SILENT);
+    // What is no report of the session itself fails as ever.
+    expect(await send(`status set s_other1 done`)).toMatchObject(CLOSED);
+    expect(await send('session list')).toMatchObject(CLOSED);
+    expect(await send(`bar clear ${id}`)).toMatchObject(CLOSED);
+    expect(await send(`status set ${id} finished`)).toMatchObject({ code: 2 });
+    expect(await send('bar report', 'no json')).toMatchObject({ code: 2 });
+    expect(reportFolders(dataDir)).toEqual([`${id}.reports`]);
+    for (const file of filesIn(dataDir)) expect(readFileSync(file).includes(SECRET), file).toBe(false);
+    if (!windows) for (const file of filesIn(join(dataDir, 'hosts', `${id}.reports`))) expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    await start();
+    expect(status()).toEqual({ state: 'working', msg: 'x < y | z' });
+    expect(bar()).toBe(drawn.replace('0.25', '0.75'));
+    await core!.whenRestored();
+    expect(reportFolders(dataDir)).toEqual([]);
+    for (const file of filesIn(dataDir)) expect(readFileSync(file).includes(SECRET), file).toBe(false);
+    expect(await send(`status set ${id} done`)).toMatchObject(SILENT);
+    expect(status()).toEqual({ state: 'done', msg: null });
+
+    // Its process is gone: nobody will ever ask.
+    await leave();
+    await endHosts(dataDir);
+    const failed = await send(`status set ${id} done`);
+    expect(failed).toMatchObject(CLOSED);
+    expect(failed.stderr.trim()).toBe('mindal: Mindal is not running');
+    expect(reportFolders(dataDir)).toEqual([]);
+  }, 120_000);
+});
+
+describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
+  let core: RunCore | null = null;
+  const fake = join(root, 'fake');
+  const agents = { claude: join(fake, 'claude'), codex: join(fake, 'codex') };
+  const script = (name: string, text: string): string => {
+    const path = join(fake, name);
+    writeFileSync(path, text);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  /** Runs `$1` as an agent runs a hook, or in another agent (`$2`) that a tool of it started. */
+  const hook = join(fake, 'hook.sh');
+  const inside = join(fake, 'inside.sh');
+  if (!windows) {
+    mkdirSync(fake);
+    // `ps` shows these processes as …/claude and …/codex.
+    for (const path of Object.values(agents)) symlinkSync('/bin/bash', path);
+    script('hook.sh', '/bin/sh -c "$1"\nexit $?\n');
+    script('inside.sh', `/bin/sh -c '"$2" ${hook} "$1"; exit $?' sh "$1" "$2"\nexit $?\n`);
+  }
+
+  afterEach(async () => {
+    await core?.stop();
+    core = null;
+  });
+
+  async function cli(...args: string[]): Promise<string> {
+    const result = await core!.cli(args);
+    expect(result, result.stderr).toMatchObject({ code: 0 });
+    return result.stdout;
+  }
+  const get = async (id: string): Promise<Session> => (JSON.parse(await cli('session', 'list', '--json')) as Session[]).find((s) => s.id === id)!;
+  const shown = async (id: string): Promise<[string, string | null]> => {
+    const { state, msg } = (await get(id)).status;
+    return [state, msg];
+  };
+  const barOf = async (id: string): Promise<string> => barText((await get(id)).bar, Date.now() / 1000);
+
+  /** A Mindal with a session, and the environment of an agent in it. */
+  async function open(extra: Record<string, string> = {}): Promise<{ at: string; id: string; env: Record<string, string>; shim: string }> {
+    const at = newRoot();
+    core = await startRunCore(at);
+    const id = (await cli('session', 'new', '--workspace', 'default')).trim();
+    await cli('session', 'write', id, 'echo "RUN=[$MINDAL_RUN_ID]"');
+    await cli('session', 'press', id, 'enter');
+    const runId = await until('the run id is shown', async () => /^RUN=\[(\w+)\]/m.exec(await cli('session', 'read', id))?.[1]);
+    return { at, id, shim: core.shim, env: claudeEnv(join(at, 'c'), { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id, MINDAL_RUN_ID: runId, ...extra }) };
+  }
+  const start = async (at: string): Promise<void> => {
+    core = await startRunCore(at);
+  };
+
+  it('of Claude Code are applied by the next start, but not those of a claude inside it', async () => {
+    const { at, id, env, shim } = await open();
+    const claude = (command: string, input: object, ...inner: string[]): Promise<ProcessResult> =>
+      runProcess(agents.claude, [inner.length > 0 ? inside : hook, command, ...inner], env, at, JSON.stringify({ session_id: UUID, transcript_path: '/t', ...input }));
+    expect(await claude(hookCommand(shim, 'working'), { hook_event_name: 'UserPromptSubmit' })).toEqual(SILENT);
+    await cli('status', 'set', id, 'working', '--msg', 'the tests');
+    const line = { model: { display_name: 'Haiku' }, cost: { total_cost_usd: 0.5 }, rate_limits: { five_hour: { used_percentage: 40, resets_at: Math.floor(Date.now() / 1000) + 9000 } } };
+    expect(await claude(statusLineCommand(shim), line)).toEqual(SILENT);
+    const drawn = await barOf(id);
+    expect(drawn).toContain('40%');
+    await core!.leave('SIGKILL');
+
+    expect(await claude(hookCommand(shim, 'working'), { hook_event_name: 'PostToolUse' })).toEqual(SILENT);
+    expect(await claude(statusLineCommand(shim), { ...line, rate_limits: { five_hour: { ...line.rate_limits.five_hour, used_percentage: 60 } } })).toEqual(SILENT);
+    expect(await claude(hookCommand(shim, 'blocked'), { hook_event_name: 'PermissionRequest' })).toEqual(SILENT);
+    // Of one that a tool of it started.
+    expect(await claude(hookCommand(shim, 'done'), { hook_event_name: 'Stop' }, agents.claude)).toEqual(SILENT);
+    expect(await claude(hookCommand(shim, 'done'), { hook_event_name: 'Stop' }, agents.codex)).toEqual(SILENT);
+    await start(at);
+    expect(await shown(id)).toEqual(['blocked', 'the tests']);
+    expect((await barOf(id)).replace(/[▰▱]/g, '')).toBe(drawn.replace('40%', '60%').replace(/[▰▱]/g, ''));
+
+    await core!.leave();
+    expect(await claude(hookCommand(shim, 'done'), { hook_event_name: 'Stop' })).toEqual(SILENT);
+    await start(at);
+    expect(await shown(id)).toEqual(['done', null]);
+    await core!.leave();
+    expect(await claude(hookCommand(shim, 'idle'), { hook_event_name: 'SessionEnd', reason: 'other' })).toEqual(SILENT);
+    await start(at);
+    expect([await shown(id), await barOf(id)]).toEqual([['idle', null], '']);
+  }, 60_000);
+
+  it('of Codex are applied by the next start', async () => {
+    const { at, id, env, shim } = await open();
+    const codexHome = join(at, 'codex');
+    await setupCodex({ env: { CODEX_HOME: codexHome, MINDAL_DATA_DIR: core!.dataDir, HOME: core!.home }, cwd: at });
+    const { hooks } = JSON.parse(readFileSync(join(codexHome, 'hooks.json'), 'utf8')) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+    const codex = (event: string, transcript: string | null = '/t', ...inner: string[]): Promise<ProcessResult> =>
+      runProcess(agents.codex, [inner.length > 0 ? inside : hook, hooks[event]![0]!.hooks[0]!.command, ...inner], env, at, JSON.stringify({ session_id: UUID, transcript_path: transcript, hook_event_name: event }));
+    expect(hooks.Stop![0]!.hooks[0]!.command).toContain(shim);
+    for (const [event, state] of [['UserPromptSubmit', 'working'], ['PermissionRequest', 'blocked'], ['Stop', 'done'], ['Interrupt', 'idle']] as const) {
+      await core!.leave();
+      expect(await codex(event)).toEqual(SILENT);
+      // Its internal threads, and one inside it.
+      expect(await codex('PreToolUse', null)).toEqual(SILENT);
+      expect(await codex('SessionEnd', '/t', agents.codex)).toEqual(SILENT);
+      await start(at);
+      expect((await shown(id))[0], event).toBe(state);
+    }
+  }, 60_000);
+
+  it('of a background Claude session go to the session that shows it', async () => {
+    const { at, id, env, shim } = await open({ CLAUDE_JOB_DIR: '/c/jobs/9cb27d19', MINDAL_RUN_ID: '0000000000000000' });
+    const attach = join(at, 'claude');
+    writeFileSync(attach, `#!${process.execPath}\nconsole.log('ATTACHED');\nprocess.stdin.on('data', () => process.exit(0));\n`);
+    chmodSync(attach, 0o755);
+    const viewer = (await cli('session', 'new', '--workspace', 'default')).trim();
+    await cli('session', 'write', viewer, `${attach} attach 9cb27d19`);
+    await cli('session', 'press', viewer, 'enter');
+    await until('it is attached', async () => /^ATTACHED/m.test(await cli('session', 'read', viewer)));
+    const background = (command: string, input: object): Promise<ProcessResult> => runProcess('/bin/sh', ['-c', command], env, at, JSON.stringify({ session_id: UUID, ...input }));
+    await core!.leave('SIGKILL');
+    expect(await background(hookCommand(shim, 'blocked'), { hook_event_name: 'PermissionRequest' })).toEqual(SILENT);
+    expect(await background(statusLineCommand(shim), { cost: { total_cost_usd: 0.5 } })).toEqual(SILENT);
+    // A claude that the background one started.
+    expect(await background(hookCommand(shim, 'done'), { session_id: UUID.replace('9', '8') })).toEqual(SILENT);
+    expect(reportFolders(join(at, 'data'))).toEqual(['background.reports']);
+    await start(at);
+    expect([await shown(id), await shown(viewer)]).toEqual([['idle', null], ['blocked', null]]);
+    expect([await barOf(id), await barOf(viewer)]).toEqual(['', expect.stringContaining('$0.50')]);
+    await until('they are gone', () => reportFolders(join(at, 'data')).length === 0);
+    // Its end takes back what it showed.
+    await cli('session', 'write', viewer, 'q\n');
+    await until('it is reset', async () => (await shown(viewer))[0] === 'idle');
+  }, 60_000);
+
+  it('end in time and without a word when stdin never ends', async () => {
+    const { at, id, env, shim } = await open();
+    const all = async (): Promise<void> => {
+      for (const command of [hookCommand(shim, 'blocked'), statusLineCommand(shim)]) {
+        const { ms, ...result } = await run('/bin/sh', ['-c', command], env, core ? '' : 'open');
+        expect(result).toEqual(SILENT);
+        expect(ms).toBeLessThan(6000);
+      }
+    };
+    // While Mindal is open, the keeping leaves stdin to the CLI, which waits half a second for a hook's.
+    expect(await run('/bin/sh', ['-c', hookCommand(shim, 'working')], env, 'open')).toMatchObject(SILENT);
+    expect((await shown(id))[0]).toBe('working');
+    await core!.leave();
+    core = null;
+    await all();
+    await start(at);
+    expect((await shown(id))[0]).toBe('blocked');
+  }, 60_000);
+
+  it('do as they did without it when mindal-host is missing, broken, of another version or slow', async () => {
+    const { at, id, env, shim } = await open();
+    const text = readFileSync(shim, 'utf8');
+    const host = /^MINDAL_KEEP='(.*)'$/m.exec(text)![1]!;
+    expect(readFileSync(host).equals(readFileSync(join('out', 'host', 'mindal-host')))).toBe(true);
+    const others = [
+      join(at, 'missing'),
+      at,
+      script('broken', '\x7fELF broken'),
+      script('other', '#!/bin/sh\necho usage >&2\nexit 2\n'),
+      script('killed', '#!/bin/sh\nkill -9 $$\n'),
+      script('slow', '#!/bin/sh\nsleep 1\nexit 1\n'),
+    ];
+    const shimWith = (path: string): string => {
+      const changed = join(at, `mindal-${++counter}`);
+      writeFileSync(changed, text.replace(host, path), { mode: 0o755 });
+      return changed;
+    };
+    for (const [i, path] of others.entries()) {
+      expect(await run(shimWith(path), ['status', 'set', id, 'working', '--msg', `${i}`], env, ''), path).toMatchObject(SILENT);
+      expect(await shown(id)).toEqual(['working', `${i}`]);
+    }
+    await core!.leave();
+    for (const path of others) expect(await run(shimWith(path), ['status', 'set', id, 'done'], env, ''), path).toMatchObject({ code: 4, stdout: '', stderr: expect.stringContaining('Mindal is not running') });
+    // The folder cannot be written: a full disk, say.
+    writeFileSync(join(at, 'data', 'hosts', `${id}.reports`), '');
+    expect(await run(shim, ['status', 'set', id, 'done'], env, '')).toMatchObject(CLOSED);
+    rmSync(join(at, 'data', 'hosts', `${id}.reports`));
+    await start(at);
+    expect(await shown(id)).toEqual(['working', `${others.length - 1}`]);
+  }, 60_000);
+
+  it('may come many at once', async () => {
+    const { at, id, env, shim } = await open();
+    await core!.leave();
+    const results = await Promise.all(Array.from({ length: 30 }, (_, i) => run(shim, ['status', 'set', id, 'working', '--msg', `m${i}`], env, '')));
+    for (const result of results) expect(result).toMatchObject(SILENT);
+    const folder = join(at, 'data', 'hosts', `${id}.reports`);
+    const messages = filesIn(folder).map((path) => (JSON.parse(readFileSync(path, 'utf8')) as { msg: string }).msg);
+    expect(messages.sort()).toEqual(Array.from({ length: 30 }, (_, i) => `m${i}`).sort());
+    await start(at);
+    expect(await shown(id)).toEqual(['working', expect.stringMatching(/^m\d+$/)]);
+  }, 60_000);
+
+  it('that come while Mindal goes and is started again are neither lost nor applied late', async () => {
+    const { at, id, env, shim } = await open();
+    let last = 0;
+    let isDone = false;
+    /** One after the other, as an agent makes them. */
+    const reporting = (async () => {
+      while (!isDone) {
+        const result = await run('/bin/sh', ['-c', `'${shim}' status set ${id} working --msg "$0"`, `${last + 1}`], env, '');
+        expect(result, `report ${last + 1}`).toMatchObject(SILENT);
+        last++;
+      }
+    })();
+    try {
+      for (let round = 0; round < 8; round++) {
+        await core!.leave(round % 2 ? 'SIGKILL' : 'SIGTERM');
+        const kept = last;
+        if (round % 4 > 1) await until('some were kept', () => last > kept + 3);
+        await start(at);
+        // What the present Mindal shows only ever goes on.
+        let before = 0;
+        for (let i = 0; i < 4; i++) {
+          const now = Number((await shown(id))[1]);
+          expect(now).toBeGreaterThanOrEqual(before);
+          before = now;
+        }
+        expect(before).toBeGreaterThanOrEqual(kept);
+        await wait(100);
+      }
+    } finally {
+      isDone = true;
+      await reporting;
+    }
+    expect(await shown(id)).toEqual(['working', `${last}`]);
+    await until('no file is left', () => reportFolders(join(at, 'data')).length === 0);
+  }, 120_000);
+
+  it('are reported live by a Mindal that has quit meanwhile: the CLI keeps what it could not deliver', async () => {
+    const { at, id, env } = await open();
+    const host = /^MINDAL_KEEP='(.*)'$/m.exec(readFileSync(core!.shim, 'utf8'))![1]!;
+    await core!.leave();
+    // As after the shim's own `keep` had found Mindal open.
+    const late = (args: string[], input: string, extra: Record<string, string> = {}): Promise<ProcessResult> =>
+      run(process.execPath, [CLI, ...args], { ...env, MINDAL_DATA_DIR: join(at, 'data'), MINDAL_KEEP: host, ...extra }, input);
+    expect(await late(['status', 'set', id, 'blocked', '--hook'], JSON.stringify({ session_id: UUID }))).toMatchObject(SILENT);
+    expect(await late(['bar', 'report'], JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } }))).toMatchObject(SILENT);
+    expect(await late(['session', 'list'], '')).toMatchObject(CLOSED);
+    expect(await late(['status', 'set', id, 'done'], '', { MINDAL_KEEP: '' })).toMatchObject(CLOSED);
+    await start(at);
+    expect((await shown(id))[0]).toBe('blocked');
+    expect(await barOf(id)).toContain('$0.50');
+  }, 60_000);
+});

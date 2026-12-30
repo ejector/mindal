@@ -16,6 +16,7 @@ import {
   MAX_TIMEOUT_MS,
   MindalError,
   NdjsonDecoder,
+  SHUTTING_DOWN,
   SOCKET_PATH_FILE,
   STATUS_STATES,
   toErrorPayload,
@@ -273,7 +274,7 @@ function inWorkspace(message: EventMessage, workspace: WorkspaceId | null): bool
 
 class ShuttingDown extends MindalError {
   constructor() {
-    super('internal', 'Mindal is shutting down');
+    super('internal', SHUTTING_DOWN);
   }
 }
 

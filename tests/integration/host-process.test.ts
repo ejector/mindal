@@ -225,14 +225,17 @@ describe('a host without a program', () => {
 describe('the screen of a host', () => {
   it('is exact at its place in the output', async () => {
     const { client } = await run({ cols: 60, rows: 10 });
-    type(client, 'lines 6000');
     const places: number[] = [];
+    // Each one is asked for while the program prints: it begins anew for each, since it may be done before the next is asked for.
     while (places.length < 8) {
-      await client.next(FROM.OUTPUT, () => true, client.frames.length);
+      const done = join(dir, `done-${places.length}`);
+      const from = client.frames.length;
+      type(client, `lines 750 ${done}`);
+      await client.next(FROM.OUTPUT, () => true, from);
       await client.ask(TO.SCREEN);
       places.push(client.frames.findLastIndex((frame) => frame.type === FROM.SCREEN));
+      await until('it printed all lines', () => existsSync(done));
     }
-    await client.printed(/all lines/, places.at(-1));
     const end = await shown(await client.ask(TO.SCREEN));
     const last = client.frames.length - 1;
     for (const place of places) {

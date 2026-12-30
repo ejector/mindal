@@ -24,7 +24,8 @@ export async function leftovers(text: string, timeoutMs = 5000): Promise<Process
 /** Throws when a Mindal that has quit left the process of a session in its data folder. */
 export function checkHostsEnded(dataDir: string): void {
   const hosts = join(dataDir, 'hosts');
-  const left = existsSync(hosts) ? readdirSync(hosts) : [];
+  // Reports that came after Mindal had gone are for its next start, which removes those of ended sessions.
+  const left = existsSync(hosts) ? readdirSync(hosts).filter((name) => !name.endsWith('.reports')) : [];
   if (left.length > 0) throw new Error(`Mindal has quit and left the processes of these sessions: ${left.join(', ')}`);
 }
 

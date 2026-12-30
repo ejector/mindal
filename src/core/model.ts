@@ -1367,9 +1367,10 @@ export class Model {
   /**
    * `{session, workspace?, state, msg?, keepMsg?}`: sets the status and the `reported` value.
    * The message follows `nextStatusMsg` (`keepMsg`: a hook's report, which keeps the current or
-   * the kept-aside message); the kept-aside message is dropped.
+   * the kept-aside message); the kept-aside message is dropped. `at` (Unix seconds): a report made
+   * then, while Mindal was closed. It is no news: `session.updated` comes first (see `adoptSession`).
    */
-  setStatus(params: Params): Session {
+  setStatus(params: Params, at?: number): Session {
     const s = this.findSession(params);
     const state = params?.state;
     if (typeof state !== 'string' || !(STATUS_STATES as readonly string[]).includes(state)) {
@@ -1380,9 +1381,10 @@ export class Model {
     const given = optionalString(params, 'msg');
     const msg = nextStatusMsg(s.status, this.keptMsg.get(s.id) ?? null, state as StatusState, given, keepMsg === true);
     this.keptMsg.delete(s.id);
-    s.status = { state: state as StatusState, msg, at: this.now() };
+    s.status = { state: state as StatusState, msg, at: at ?? this.now() };
     this.reported.set(s.id, state as StatusState);
     this.onKeptChange(s.id);
+    if (at !== undefined) this.emitEvent('session.updated', s);
     this.emitEvent('session.status', s);
     return clone(s);
   }

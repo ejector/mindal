@@ -13,20 +13,15 @@ import {
   formatSessions,
   formatTable,
   formatWorkspaces,
-  hookObject,
-  isEphemeralHook,
-  isPromptSubmit,
   parseArgs,
   parseItemsOption,
   parseStatusList,
-  reportedBarItems,
-  reportedLimits,
   runCli,
-  sessionEndKeepsBar,
   UsageError,
   viewTarget,
   type Parsed,
 } from '../../src/cli/main';
+import { hookObject, isEphemeralHook, isPromptSubmit, reportedBarItems, reportedLimits, sessionEndKeepsBar } from '../../src/cli/reports';
 import { barText, parseBarItems } from '../../src/core/bar';
 import { SHELL_CHOICES } from '../../src/core/shell';
 import type { Session } from '../../src/core/protocol';

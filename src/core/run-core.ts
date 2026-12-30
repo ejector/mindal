@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { writeCliShim } from './cli-shim';
 import { startCore } from './core';
 import { HOST_PROGRAM_NAME } from './host-files';
-import { HostBackend } from './session-backend';
+import { HostBackend, programForShim } from './session-backend';
 
 export interface RunCoreArgs {
   dataDir: string;
@@ -45,13 +45,14 @@ async function main(): Promise<void> {
     process.stderr.write(`run-core: ${(error as Error).message}\n`);
     process.exit(2);
   }
-  // The bundle lives in out/core; the CLI bundle next to it in out/cli. Written only once the
-  // socket is taken: a core already serving this data folder (the app) keeps its own shim.
-  const writeShim = (): void => {
-    writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js') });
-  };
   // `mindal-host` lies in out/host.
   const backend = new HostBackend({ dataDir: args.dataDir, program: join(__dirname, '..', 'host', HOST_PROGRAM_NAME) });
+  // The bundle lives in out/core; the CLI bundle next to it in out/cli. Written only once the
+  // socket is taken: a core already serving this data folder (the app) keeps its own shim.
+  const writeShim = async (): Promise<void> => {
+    const host = await programForShim(backend);
+    writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js'), host });
+  };
   const core = await startCore({ backend, dataDir: args.dataDir, shellOverride: args.shell, api: true, beforeStart: writeShim });
   let stopping = false;
   const stop = (): void => {
