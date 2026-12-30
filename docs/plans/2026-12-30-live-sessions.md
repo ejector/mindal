@@ -114,10 +114,10 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 ## Tasks
 
 ### Task 1: Build the host on the three systems
-- [ ] `scripts/build-host.mjs`: fetch libghostty-vt 1.1.0 by checksums kept in the repository (replaces `host/fetch-ghostty.sh`), build it from source with a pinned Zig on Linux, run cargo, put the binary into `out/host/`; `npm run build` runs it; clear errors when Rust or Zig is missing
-- [ ] `host/build.rs` links on macOS arm64, Windows x64 and Linux x64 (static, musl); the crate has `cargo test` with the existing screen module covered (history, normal screen under the alternate one, a cut inside a sequence)
-- [ ] The Linux binary starts in an Ubuntu 22.04 and a Debian 12 container
-- [ ] `ci.yml`: Rust, Zig on Linux, caches, `cargo test`; runs on pushes of `live-sessions` until the last task; push and see the host build and its tests green on all three systems (stop and report if Windows cannot link the library)
+- [x] `scripts/build-host.mjs`: fetch libghostty-vt 1.1.0 by checksums kept in the repository (replaces `host/fetch-ghostty.sh`), build it from source with a pinned Zig on Linux, run cargo, put the binary into `out/host/`; `npm run build` runs it; clear errors when Rust or Zig is missing
+- [x] `host/build.rs` links on macOS arm64, Windows x64 and Linux x64 (static, musl); the crate has `cargo test` with the existing screen module covered (history, normal screen under the alternate one, a cut inside a sequence)
+- [x] The Linux binary starts in an Ubuntu 22.04 and a Debian 12 container
+- [x] `ci.yml`: Rust, Zig on Linux, caches, `cargo test`; runs on pushes of `live-sessions` until the last task; push and see the host build and its tests green on all three systems (stop and report if Windows cannot link the library)
 
 ### Task 2: The host's screen gives what Mindal needs
 - [ ] Grapheme mode by default; `window`, `history` and `text` outputs; program-set colours in `window`
@@ -192,3 +192,5 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - A host whose session is unknown comes back as a session, unless it was marked closing. Proposed by: architect. Why: a lost or late `state.json` must not kill programs.
 - CI and the release workflow run on pushes of `live-sessions` until the last task; publishing stays limited to tags. Proposed by: architect. Why: Linux, Windows and the installers can be checked only there.
 - Not done: uninstalling Mindal does not stop programs that were left running, and they cannot be stopped without starting Mindal. Proposed by: user agent. Why: beyond the task.
+- On Windows the host is built for the MSVC target and linked by `rust-lld` against the static libghostty-vt, with the C runtime linked in. Why: MSVC's own linker rejects the library's object files, its DLL would be a second file to install and copy, and the MinGW target would need a second compiler; `rust-lld` comes with Rust.
+- `build-host.mjs` takes any Zig 0.17.x from PATH and does not download one; CI pins 0.17.1 by checksum. Why: the library accepts every patch release of 0.17, and a build should not install a compiler unasked.
