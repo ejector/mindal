@@ -120,20 +120,31 @@ interface WidthTerminal {
     register(provider: { version: string; wcwidth(character: number): Width; charProperties(character: number, preceding: number): number }): void;
     activeVersion: string;
   };
+  readonly parser?: { registerCsiHandler(id: { prefix: string; final: string }, handler: (parameters: (number | number[])[]) => boolean): unknown };
 }
 
 interface BufferLine {
+  readonly length: number;
   getWidth(column: number): number;
   getString(column: number): string;
+  getFg(column: number): number;
+  set(column: number, cell: [foreground: number, text: string, width: number, code: number]): void;
+  setCellFromCodepoint(column: number, character: number, width: number, look: object): void;
+  addCodepointToCell(column: number, character: number, width: number): void;
   copyCellsFrom(source: BufferLine, from: number, to: number, length: number, reverse: boolean): void;
   /** The text of the cells that hold more than one character, by column. */
   _combined: Record<number, string>;
 }
 
+const MOVES_BACK = ['backspace', 'cursorBackward'] as const;
+const ERASES = ['eraseInLine', 'eraseInDisplay', 'eraseChars', 'deleteChars', 'insertChars'] as const;
+
 /** The parts of xterm.js's internals that print. xterm.js is pinned to an exact version. */
-interface Printer {
+interface Printer extends Record<(typeof MOVES_BACK)[number] | (typeof ERASES)[number], (...parameters: unknown[]) => boolean> {
   print(characters: Uint32Array, start: number, end: number): void;
   _parser: { precedingJoinState: number };
+  _coreService: { decPrivateModes: { wraparound: boolean } };
+  _curAttrData: object;
   _activeBuffer: { x: number; y: number; ybase: number; lines: { get(row: number): BufferLine | undefined } };
 }
 
@@ -142,16 +153,20 @@ function printerOf(terminal: object): Printer | null {
   return typeof printer?.print === 'function' && printer._parser && printer._activeBuffer ? (printer as Printer) : null;
 }
 
-/** What `charProperties` gave for the last character in the cell before the cursor; 0 when it is empty. */
-function cellBefore({ x, y, ybase, lines }: Printer['_activeBuffer']): number {
-  const line = lines.get(ybase + y);
-  if (!line || x === 0) return 0;
+const columnsOf = (properties: number): number => (properties >> 1) & 3;
+
+/** What `charProperties` gives for the last character of a cell with this text. */
+function propertiesOf(text: string): number {
   let properties = 0;
-  for (const character of line.getString(line.getWidth(x - 1) === 0 ? x - 2 : x - 1)) {
-    properties = charProperties(character.codePointAt(0)!, properties);
-  }
+  for (const character of text) properties = charProperties(character.codePointAt(0)!, properties);
   return properties;
 }
+
+/**
+ * The longest text of a cell that is looked at again after an escape sequence. A longer one only
+ * takes more characters without a width: reading it each time would make the work quadratic.
+ */
+const MAX_LOOKED_AT = 64;
 
 const repaired = new WeakSet<object>();
 
@@ -200,11 +215,107 @@ export function useCharWidths(terminal: WidthTerminal): void {
   });
   terminal.unicode.activeVersion = 'mindal';
   if (!printer) return;
-  repairCopies(printer._activeBuffer.lines.get(0));
+  const lineOf = ({ lines, ybase, y }: Printer['_activeBuffer']): BufferLine => lines.get(ybase + y)!;
+  repairCopies(lineOf(printer._activeBuffer));
+
+  // Where the cursor came by steps back, until the next character.
+  let steppedBack = '';
+  const place = ({ x, y }: Printer['_activeBuffer']): string => `${x},${y}`;
+  /**
+   * A program that takes an emoji with U+FE0F for one column (vim does) writes on over its second
+   * half. xterm.js would erase it; this way it stays, in one column. Not after steps back over it:
+   * these are as many as the program thinks there are, so it is the emoji that it writes over.
+   */
+  const keepHalf = (): void => {
+    const buffer = printer._activeBuffer;
+    const line = lineOf(buffer);
+    const half = buffer.x;
+    if (half === 0 || half >= line.length || line.getWidth(half - 1) !== 2 || place(buffer) === steppedBack) return;
+    const text = line.getString(half - 1).replaceAll(String.fromCharCode(VS16), '');
+    if (columnsOf(propertiesOf(text)) !== 1) return;
+    line.set(half - 1, [line.getFg(half - 1), text, 1, text.charCodeAt(0)]);
+    line.setCellFromCodepoint(half, 0, 1, printer._curAttrData);
+  };
+  for (const name of MOVES_BACK) {
+    const move = printer[name];
+    printer[name] = function (...parameters) {
+      const done = move.apply(this, parameters);
+      steppedBack = place(this._activeBuffer);
+      return done;
+    };
+  }
+  for (const name of ERASES) {
+    const erase = printer[name];
+    printer[name] = function (...parameters) {
+      keepHalf();
+      return erase.apply(this, parameters);
+    };
+  }
+
+  // `mindal-host` turns the grapheme mode off before a character that stays out of the cell before
+  // it, in a screen that it gives back. It holds for one character: no program can lose the mode.
+  let apart = false;
+  terminal.parser?.registerCsiHandler({ prefix: '?', final: 'l' }, ([mode]) => {
+    apart ||= mode === 2027;
+    return false;
+  });
+
   const print = printer.print;
   printer.print = function (characters, start, end) {
-    // After an escape sequence xterm.js does not know what is before the cursor; the library looks.
-    if (this._parser.precedingJoinState === 0 && characters[start]! > 0xff) this._parser.precedingJoinState = cellBefore(this._activeBuffer);
+    const buffer = this._activeBuffer;
+    const line = lineOf(buffer);
+    const last = line.length - 1;
+    const wraps = this._coreService.decPrivateModes.wraparound;
+    if (!wraps && end - start > 1 && buffer.x + 2 * (end - start) > last) {
+      // Without the wrap a character may find no room at the edge: the next one must not join it.
+      for (; start < end; start++) this.print(characters, start, start + 1);
+      return;
+    }
+    // The cell that the next character may join: the one before the cursor. Without the wrap the
+    // cursor stays on the last column, and it is that one when it has a character.
+    let column = apart ? -1 : buffer.x - 1;
+    if (apart) apart = false;
+    else if (!wraps && column >= last - 1 && line.getString(last)) column = last;
+    else if (column > 0 && line.getWidth(column) === 0) column--;
+    // xterm.js joins only to a cell that ends at the cursor and can grow.
+    const byHand = column >= 0 && (column + line.getWidth(column) > buffer.x || column === last && !wraps);
+    let state = this._parser.precedingJoinState;
+    if ((state === 0 || byHand || !wraps) && characters[start]! > 0xff) {
+      // After an escape sequence xterm.js does not know what is before the cursor; the library looks.
+      const text = column < 0 ? '' : line.getString(column);
+      state = text.length > MAX_LOOKED_AT ? 0 : propertiesOf(text);
+    }
+    if (byHand) {
+      for (; start < end; start++) {
+        const next = charProperties(characters[start]!, state);
+        if (!(next & JOINED)) break;
+        const before = line.getWidth(column);
+        const after = columnsOf(next) || before;
+        if (after > before) continue;
+        line.addCodepointToCell(column, characters[start]!, after);
+        state = next;
+        if (after < before) {
+          line.setCellFromCodepoint(column + 1, 0, 1, this._curAttrData);
+          buffer.x = column + 1;
+          start++;
+          break;
+        }
+      }
+      if (start < end) {
+        keepHalf();
+        if (line.getWidth(column) === 1) state = propertiesOf(line.getString(column));
+      }
+    }
+    if (!wraps && start < end && buffer.x >= last) {
+      const next = charProperties(characters[start]!, state);
+      if (!(next & JOINED)) {
+        // It goes to the last column. A wide one has no room there, and then nothing changes.
+        buffer.x = last;
+        if (columnsOf(next) === 2) start++;
+      }
+    }
+    steppedBack = '';
+    this._parser.precedingJoinState = state;
     printing = true;
     try {
       print.call(this, characters, start, end);

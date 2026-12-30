@@ -130,8 +130,13 @@ export class XtermScreen {
     const lines: string[] = [];
     for (let y = 0; y < buffer.length; y++) {
       const line = buffer.getLine(y)!;
-      if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += line.translateToString(false);
-      else lines.push(line.translateToString(false));
+      const next = buffer.getLine(y + 1);
+      const last = line.length - 1;
+      // The last cell stays empty when the next character is too wide for it.
+      const gap = next?.isWrapped && next.getCell(0)!.getWidth() === 2 && line.getCell(last)!.getChars() === '';
+      const text = line.translateToString(false, 0, gap ? last : undefined);
+      if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
+      else lines.push(text);
     }
     return lines.map((line) => line.trimEnd()).join('\n').replace(/\n+$/, '');
   }

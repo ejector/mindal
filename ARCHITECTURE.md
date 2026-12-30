@@ -397,7 +397,7 @@ session" and the skill's "Showing a page to the user".
   (`@xterm/headless`, 120×30 until the window resizes it, scrollback 10 000, serialize addon)
   gets every PTY chunk and Mindal's own lines; output listeners get the same chunks. OSC 0/2 →
   `onTitle`, OSC 7 (`file://host/path`) → `onCwd`, exit → `onExit`, OSC 133 C while no command line runs (a command line starts; a C while one runs was printed by a program and starts nothing, unless it follows an E with the nonce and the running command has no line yet: the user's own shell integration, e.g. iTerm2's or Powerlevel10k's preexec hook, sent its C before Mindal's, and the shell's line is reported then; Mindal's zsh preexec hook is put first, like its precmd) → `onCommandStart(id, line)` with the line of the OSC 633 E right before it (VS Code's `E;<line>;<nonce>`, unescaped by `parseOsc633Line`: `\\` → `\`, `\xNN` → that character; taken only when its nonce is the session's `HostedSession.nonce`, a random UUID the injected shell gets in `MINDAL_NONCE` (PowerShell in its `-Command` text), so a program cannot forge a line; null without one; an E is forgotten at the next A), OSC 133 D or A after a C (a command line ended) → `onCommandEnd(id, exitCode)` (D's code; null for an A or a D without one), and every OSC 133 D whose nonce (`D;<code>;<nonce>`, `commandEndNonce`) is the session's → `onLineEnd(id, exitCode)`, the shell's own end of the line, which no program can print (after `onCommandEnd` for the same D, or alone when a D or A a program printed, e.g. through `ssh` or `tmux`, ended the command first; the core
-  forwards them to the Model). `readText(lines?)` joins wrapped rows and trims trailing blanks; with `lines` it
+  forwards them to the Model). `readText(lines?)` joins wrapped rows (without the empty last cell before a wide character that did not fit) and trims trailing blanks; with `lines` it
   walks back from the end and translates only the rows it returns. `rootPids()` gives the PTY
   root pid of every running session (`PtyProcess.pid`, `HostedSession.pid`) and
   `commandActivity()` whether a session runs a command now (an exec session while it runs; a shell
@@ -429,11 +429,18 @@ session" and the skill's "Showing a page to the user".
   grapheme mode: an emoji takes 2 columns, and so does one made of several characters (a flag, a
   keycap, a skin tone, a family), all in one cell. The table of the characters (kind, width,
   whether a variation selector changes it) is measured from the library by
-  `scripts/make-char-width.mjs`. Four things xterm.js cannot learn from a provider are done on its
+  `scripts/make-char-width.mjs`. What xterm.js cannot learn from a provider is done on its
   internals: after an escape sequence a character still joins the cell before the cursor; U+FE0E
   takes a column back from a wide emoji; a character without a width at the start of a row (a byte
   order mark) takes no column; and cells of several characters stay as they are when lines wrap
-  again after a resize (`copyCellsFrom` of xterm.js 6 mixes them up). A history saved with the
+  again after a resize (`copyCellsFrom` of xterm.js 6 mixes them up). With the cursor in the middle
+  of a wide character, what joins it does so. An emoji that is wide only because of U+FE0F stays,
+  without the U+FE0F and in one column, when a program writes or erases at its second one (vim takes
+  it for one column), except after steps back (backspace, `CSI D`), which lead to the emoji itself;
+  `mindal-host` does the same (`keep_half` in `screen.rs`). Without the wrap (`CSI ? 7 l`) a
+  character without room at the edge is left out and nothing joins its neighbour. `CSI ? 2027 l`
+  keeps the next character out of the cell before it: `mindal-host` puts it between two neighbours
+  that were written one by one (`format_line`). A history saved with the
   earlier widths keeps its text; a row that was full with emoji wraps into the next.
 - **Terminal queries** (`src/core/terminal-queries.ts`): the headless terminal answers the
   program's queries and its replies go straight to the PTY, whether or not the session is shown

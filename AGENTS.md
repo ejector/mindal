@@ -454,7 +454,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (skipped on Windows).
 - Emoji E2E (`tests/e2e/emoji.spec.ts`): a file of emoji with a bar after each, printed by the
   shell; `mindalDebug.columns(session, character)` gives the columns in which the window's terminal
-  has a character, row by row. What it looks like: `test-results/screenshots/emoji-widths.png`.
+  has a character, row by row; the page is reloaded to see what a snapshot gives. A second test
+  prints emoji the way vim does (skipped on Windows). What it looks like:
+  `test-results/screenshots/emoji-widths.png`, `emoji-one-column.png`.
 - Settings window E2E (`tests/e2e/settings-window.spec.ts`): the window is found by its page's URL
   (`/settings.html`) and in main by its title `Settings`; `app.openSettings` is invoked from the
   main page, or Cmd+, / Ctrl+, pressed in it (the pages catch the key themselves: Playwright's keys

@@ -106,6 +106,10 @@ impl Window {
     }
 
     /// Whether a line feed also goes to the first column.
+    pub fn insert(&self) -> bool {
+        self.modes.insert
+    }
+
     pub fn newline(&self) -> bool {
         self.newline
     }

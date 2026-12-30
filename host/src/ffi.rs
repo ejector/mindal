@@ -28,6 +28,7 @@ pub struct PointValue {
 }
 
 /// `GhosttyGridRef`.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct GridRef {
     pub node: *mut c_void,
@@ -45,6 +46,7 @@ pub struct Selection {
 
 pub const SUCCESS: c_int = 0;
 pub const INVALID_VALUE: c_int = -2;
+pub const OUT_OF_SPACE: c_int = -3;
 
 pub const TERMINAL_OPT_SCROLLBACK_MAX_BYTES: c_int = 28;
 pub const TERMINAL_OPT_SCROLLBACK_MAX_LINES: c_int = 29;
@@ -102,6 +104,7 @@ extern "C" {
     ) -> c_int;
     pub fn ghostty_terminal_grid_ref(terminal: Terminal, point: Point, out: *mut GridRef) -> c_int;
     pub fn ghostty_grid_ref_cell(cell: *const GridRef, out: *mut u64) -> c_int;
+    pub fn ghostty_grid_ref_graphemes(cell: *const GridRef, out: *mut u32, len: usize, written: *mut usize) -> c_int;
     pub fn ghostty_grid_ref_row(cell: *const GridRef, out: *mut u64) -> c_int;
     pub fn ghostty_cell_get(cell: u64, data: c_int, out: *mut c_void) -> c_int;
     pub fn ghostty_row_get(row: u64, data: c_int, out: *mut c_void) -> c_int;

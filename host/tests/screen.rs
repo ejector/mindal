@@ -251,3 +251,35 @@ fn facts_are_the_last_ones_and_the_marks_since_the_prompt() {
     screen.write(format!("\x1b]633;E;{}\x07", "x".repeat(MAX_STRING - 10)).repeat(5).as_bytes());
     assert!(screen.facts().marks.iter().map(|mark| mark.data.len()).sum::<usize>() <= MAX_STRING);
 }
+
+#[test]
+fn an_emoji_that_loses_its_second_column_stays_in_the_first() {
+    let shown = |output: &str| screen(output.as_bytes()).text(None).unwrap();
+    // What vim writes: it takes these emoji for one column.
+    for (emoji, narrow) in [("⚠️", "⚠"), ("❤️", "❤"), ("1️⃣", "1⃣")] {
+        assert_eq!(shown(&format!("- {emoji}\x1b[1;4H: note")), format!("- {narrow}: note"));
+        assert_eq!(shown(&format!("- {emoji} note\x1b[1;4H\x1b[K")), format!("- {narrow}"));
+    }
+    // These are wide by themselves, and after steps back it is the emoji that is written over.
+    assert_eq!(shown("- 😀\x1b[1;4H: note"), "-  : note");
+    assert_eq!(shown("- ⚠️\u{8}: note"), "-  : note");
+}
+
+#[test]
+fn an_emoji_stays_when_the_output_is_cut_at_any_byte() {
+    let output = "\x1b[1;31m⚠️\x1b[0m\x1b[1;2H語\x1b[2;1H❤️\x1b[2;2H😀x\x1b[3;1H⚠️\x1b[3;2H\u{301}y";
+    goes_on_after_any_cut(output);
+    let whole = text(&screen(output.as_bytes()));
+    for cut in 0..=output.len() {
+        let mut screen = screen(&output.as_bytes()[..cut]);
+        screen.write(b"");
+        screen.write(&output.as_bytes()[cut..]);
+        assert_eq!(text(&screen), whole, "cut after byte {cut}");
+    }
+}
+
+#[test]
+fn the_text_has_no_gap_before_a_wide_character_that_wrapped() {
+    let lines = ["✅", "❤️", "🇺🇦", "👩🏽‍💻", "語"].map(|wide| format!("{}{wide}yz", "x".repeat(usize::from(COLS) - 1)));
+    assert_eq!(screen(lines.join("\r\n").as_bytes()).text(None).unwrap(), lines.join("\n"));
+}

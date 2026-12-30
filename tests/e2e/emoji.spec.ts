@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { launchApp, mindal, readySelectedSession, screenshot, terminalLook, typeCommand, windows, type LaunchedApp } from './helpers';
+import { launchApp, readySelectedSession, screenshot, terminalText, typeCommand, windows, type LaunchedApp } from './helpers';
 
 let launched: LaunchedApp | null = null;
 
@@ -32,9 +32,24 @@ test('a bar after an emoji stands in the right column', async () => {
   await expect.poll(columns).toEqual(expected);
   await screenshot(window, 'emoji-widths');
 
-  // A new theme brings a new snapshot of the terminal in main.
-  expect(await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).toMatchObject({ code: 0 });
-  await expect.poll(() => terminalLook(window, session)).toMatchObject({ background: '#ffffff' });
+  // A new page has only what the snapshot of the terminal in main gives it.
+  await window.reload();
+  await expect.poll(() => window.evaluate(() => 'mindalDebug' in window)).toBe(true);
   await expect.poll(columns).toEqual(expected);
   await screenshot(window, 'emoji-widths-snapshot');
+});
+
+test('an emoji stays when a program takes it for one column', async () => {
+  test.skip(windows, 'ConPTY writes the screen anew with its own widths');
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const session = await readySelectedSession(launched);
+  const file = join(dataDir, 'vim.txt');
+  // As vim writes a line: it puts the cursor where it expects it after such an emoji.
+  const rows = [['', '⚠️', ': note'], ['- **', '❤️', 'Thanks**'], ['(', 'ℹ️', ') info'], ['| ', '✔️', ' | yes |']] as const;
+  writeFileSync(file, rows.map(([before, emoji, after]) => `${before}${emoji}\x1b[${before.length + 2}G${after}\n`).join(''));
+  await typeCommand(launched, `clear; cat '${file}'`);
+  const shown = rows.map((row) => row.join('').replace('\ufe0f', '')).join('\n');
+  await expect.poll(async () => (await terminalText(window, session)).replace(/ +$/gm, '')).toContain(shown);
+  await screenshot(window, 'emoji-one-column');
 });

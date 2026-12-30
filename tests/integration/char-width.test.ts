@@ -1,8 +1,13 @@
 // The widths of characters in Mindal's terminals beside those of libghostty-vt, the terminal in
 // `mindal-host`: every character alone and next to others, and emoji sequences at every column.
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node-pty';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useCharWidths } from '../../src/core/char-width';
 import { differences, HostScreen, XtermScreen } from '../screen-check';
+import { sanitizedEnv } from '../test-env';
 
 const hosts: HostScreen[] = [];
 function hostScreen(cols: number, rows: number): HostScreen {
@@ -136,8 +141,8 @@ describe('sequences', () => {
     for (const cols of [33, 21, 28, 57]) {
       host.resize(cols, 20);
       window.terminal.resize(cols, 20);
-      // A row whose last column was too narrow for the next character ends with an empty cell.
-      expect(window.text().replaceAll(' ', ''), `${cols} columns`).toBe(text);
+      // One that U+FE0E made narrow after it had wrapped leaves the empty cell before it.
+      expect(window.text().replaceAll(' ⌚\ufe0e', '⌚\ufe0e'), `${cols} columns`).toBe(text);
       expect(await host.text(), `${cols} columns`).toBe(text);
     }
   });
@@ -173,4 +178,167 @@ describe('sequences', () => {
       }
     }
   });
+});
+
+describe('a cursor in the middle of a character', () => {
+  /** Writes the output to both, expects the same cells and cursor and gives them back as rows of `[text, width]`. */
+  async function cells(output: string, cols = 6, rows = 3): Promise<[string, number][][]> {
+    const [host, window, copy] = [hostScreen(cols, rows), new XtermScreen(cols, rows), new XtermScreen(cols, rows)];
+    host.write(output);
+    await window.write(output);
+    await copy.write(await host.window());
+    expect(differences(window, copy), JSON.stringify(output)).toEqual([]);
+    host.write('\x1b[6n');
+    await window.write('\x1b[6n');
+    expect(window.replies(), JSON.stringify(output)).toBe(await host.replies());
+    const buffer = window.terminal.buffer.active;
+    return Array.from({ length: rows }, (_, y) =>
+      Array.from({ length: cols }, (_, x) => buffer.getLine(y)!.getCell(x)!)
+        .map((cell): [string, number] => [cell.getChars(), cell.getWidth()])
+        .filter(([text, width]) => text && width),
+    );
+  }
+
+  it.each<[string, [string, number][]]>([
+    // What joins the character does so and moves nothing; what does not is written over its half.
+    ['日x\x1b[1;2H\u0301', [['日\u0301', 2], ['x', 1]]],
+    ['日x\x1b[1;2H\u0301y', [['y', 1], ['x', 1]]],
+    ['👨x\x1b[1;2H\u200d👩', [['👨\u200d👩', 2], ['x', 1]]],
+    ['👨x\x1b[1;2H\u200d\x1b[m👩', [['👨\u200d👩', 2], ['x', 1]]],
+    ['a⌚x\x1b[1;3H\ufe0e', [['a', 1], ['⌚\ufe0e', 1], ['x', 1]]],
+    ['a⌚x\x1b[1;3H\ufe0eb', [['a', 1], ['⌚\ufe0e', 1], ['b', 1], ['x', 1]]],
+    ['日x\x1b[1;2Hy', [['y', 1], ['x', 1]]],
+    ['😀x\x1b[1;2H\x1b[K', []],
+    // One that is wide only because of U+FE0F stays in its first column.
+    ['⚠️x\x1b[1;2H:', [['⚠', 1], [':', 1], ['x', 1]]],
+    ['⚠️\x1b[31m\x1b[1;2H\x1b[44m:', [['⚠', 1], [':', 1]]],
+    ['1️⃣x\x1b[2G ', [['1⃣', 1], [' ', 1], ['x', 1]]],
+    ['a❤️x\r\x1b[2C日', [['a', 1], ['❤', 1], ['日', 2]]],
+    ['⚠️x\x1b[1;2H\u0301y', [['⚠\u0301', 1], ['y', 1], ['x', 1]]],
+    ['\x1b[1;4m⚠️\x1b[0mx\x1b[4h\x1b[2G:\x1b[4l', [['⚠', 1], [':', 1], ['x', 1]]],
+    ['\x1b(0⚠️\x1b[1;2Hq', [['⚠', 1], ['─', 1]]],
+    ['⚠️x\x1b[1;2H\x1b[K', [['⚠', 1]]],
+    ['⚠️x\x1b[1;2H\x1b[J', [['⚠', 1]]],
+    ['⚠️x\x1b[1;2H\x1b[X', [['⚠', 1], ['x', 1]]],
+    ['⚠️xy\x1b[1;2H\x1b[P', [['⚠', 1], ['x', 1], ['y', 1]]],
+    ['⚠️x\x1b[1;2H\x1b[@', [['⚠', 1], ['x', 1]]],
+    // Steps back over it lead to the emoji itself for a program that takes it for one column.
+    ['⚠️x\b\by', [['y', 1], ['x', 1]]],
+    ['⚠️x\x1b[2D\x1b[31my', [['y', 1], ['x', 1]]],
+    ['⚠️\b\x1b[K', []],
+    ['⚠️x\b\b\x1b[1;1H\x1b[1Cy', [['y', 1], ['x', 1]]],
+  ])('is as in the host: %j', async (output, expected) => {
+    expect((await cells(output))[0]).toEqual(expected);
+  });
+
+  it('keeps the look of an emoji that gets narrow', async () => {
+    const window = new XtermScreen(6, 3);
+    await window.write('\x1b[1;31;44m⚠️\x1b[0m\x1b[1;2H:');
+    const cell = window.terminal.buffer.active.getLine(0)!.getCell(0)!;
+    expect([cell.getChars(), cell.isBold() !== 0, cell.getFgColor(), cell.getBgColor()]).toEqual(['⚠', true, 1, 4]);
+  });
+
+  it.each<[string, [string, number][]]>([
+    ['abcde🇺🇦', [['e', 1]]],
+    ['abcde👍🏽', [['e', 1]]],
+    ['abcde👨‍👩‍👧', [['e\u200d\u200d', 1]]],
+    ['abcde1️⃣', [['e', 1], ['1⃣', 1]]],
+    ['abcde1️⃣x', [['e', 1], ['x', 1]]],
+    ['abcd🇺🇦🇯🇵', [['🇺🇦', 2]]],
+    ['abcd❤️e\u0301', [['e\u0301', 1]]],
+    ['abcdef\x1b[1;6H\u0301', [['e', 1], ['f\u0301', 1]]],
+    ['abcdef\u0301日', [['e', 1], ['f\u0301', 1]]],
+  ])('is as in the host at the edge without the wrap: %j', async (output, expected) => {
+    const [row] = await cells(`\x1b[?7l${output}`);
+    expect(row!.slice(row!.findIndex(([text]) => text === 'd') + 1 || 4)).toEqual(expected);
+    // With the wrap back, all is as before.
+    await cells(`\x1b[?7l${output}\x1b[?7h\r\n🇺🇦1️⃣.`);
+  });
+
+  // The file `VIM_FILE` as /usr/bin/vim 9.1 draws it.
+  const VIM_FILE = '⚠️: note\n- **❤️Thanks**\n(ℹ️) info\n- ✔️ done\n| ✔️ | yes |\n⚠️ Do not run this twice\n';
+  const VIM_OUTPUT =
+    '\x1b[1;1H⚠️\x1b[1;2H: note\r\n- **❤️\x1b[2;6HThanks**\r\n(ℹ️\x1b[3;3H) info\r\n- ✔️\x1b[4;5Hdone\r\n| ✔️\x1b[5;5H| yes |\r\n⚠️\x1b[6;3HDo not run this twice';
+
+  function expectVimFile(rows: string[]): void {
+    for (const [y, line] of VIM_FILE.trimEnd().split('\n').entries()) {
+      // vim steps over a space that is empty on the screen: the emoji's second half is there.
+      const plain = (text: string): string => text.replace(/[\ufe0f ]/g, '');
+      expect(plain(rows[y]!)).toBe(plain(line));
+    }
+  }
+
+  it('shows the emoji of a file in vim', async () => {
+    const rows = (await cells(VIM_OUTPUT, 40, 10)).map((row) => row.map(([text]) => text).join(''));
+    expectVimFile(rows);
+    expect(rows[0]).toBe('⚠: note');
+  });
+
+  const vim = '/usr/bin/vim';
+  it.runIf(existsSync(vim))('shows them in the vim of this system', { timeout: 30_000 }, async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'mindal-vim-'));
+    try {
+      const file = join(folder, 'notes.md');
+      writeFileSync(file, VIM_FILE);
+      const env = { ...sanitizedEnv(), HOME: folder, TERM: 'xterm-256color', LANG: 'C.UTF-8', LC_ALL: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8' };
+      const program = spawn(vim, ['-u', 'NONE', '-i', 'NONE', '-n', file], { cols: 60, rows: 12, cwd: folder, env });
+      let output = '';
+      program.onData((data) => (output += data));
+      const ended = new Promise((resolve) => program.onExit(resolve));
+      const window = new XtermScreen(60, 12);
+      // The last line of the file, and then the line numbers in front of all of them.
+      for (const [keys, sign] of [['', /this twice/], [':set nu\r', /6 (?:\x1b\[\d*m)*⚠[^]*this twice/]] as const) {
+        const from = output.length;
+        program.write(keys);
+        await expect.poll(() => output.slice(from), { timeout: 10_000 }).toMatch(sign);
+      }
+      program.write(':q!\r');
+      await ended;
+      // Up to the end of the alternate screen.
+      const shown = output.slice(0, output.lastIndexOf('\x1b[?1049l'));
+      await window.write(shown);
+      const host = hostScreen(60, 12);
+      host.write(shown);
+      const copy = new XtermScreen(60, 12);
+      await copy.write(await host.window());
+      expect(differences(window, copy)).toEqual([]);
+      expectVimFile(window.text().split('\n').map((row) => row.replace(/^ +\d /, '')));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('neighbours that were written one by one', () => {
+  it.each([
+    '\x1b[1;3H🇺\x1b[1;1H🇯\x1b[1;5Hx',
+    '\x1b[1;3H\x1b[31m👩\x1b[1;1H\x1b[44m👨\u200d\x1b[1;5Hx',
+    '\x1b[1;5H🇫\x1b[1;3H🇺\x1b[1;1H🇯\x1b[2;1H.',
+    // Around a wrap, and before one.
+    '\x1b[2;1H🇺\x1b[1;9H🇯\x1b[3;1H.',
+    'abcdefgh🇯x\x1b[1;7H🇺\x1b[1;5H🇯\x1b[3;1H.',
+    '\x1b[1;9H🇺xy\x1b[1;7H🇯\x1b[3;1H.',
+  ])('stay apart in a screen that is given back: %j', async (output) => {
+    const [host, window, copy] = [hostScreen(10, 4), new XtermScreen(10, 4), new XtermScreen(10, 4)];
+    host.write(`above\r\n\n\n\n\n${output}`);
+    await window.write(`above\r\n\n\n\n\n${output}`);
+    await copy.write(await host.window());
+    expect(differences(window, copy).filter((difference) => !difference.includes('wrapped is'))).toEqual([]);
+    const next = new XtermScreen(10, 4);
+    await next.write(await host.history());
+    expect(next.text()).toBe(window.text());
+    // This holds for one character: what comes next joins as always.
+    for (const screen of [window, copy]) await screen.write('\x1b[4;1H🇺\x1b[m🇦|');
+    expect(differences(window, copy).filter((difference) => !difference.includes('wrapped is'))).toEqual([]);
+  });
+});
+
+it('many characters in one cell take no time that grows with their square', async () => {
+  for (const output of [`a${'\x1b[m\u0301'.repeat(40_000)}`, `日x${'\x1b[1;2H\u0301'.repeat(40_000)}`]) {
+    const window = new XtermScreen(80, 24);
+    const start = performance.now();
+    await window.write(output);
+    // Before: 5.5 s, now 10 ms.
+    expect(performance.now() - start).toBeLessThan(1_500);
+  }
 });

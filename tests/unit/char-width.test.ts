@@ -40,6 +40,28 @@ describe('useCharWidths', () => {
     expect([cell(0).getChars(), buffer.cursorX]).toEqual(['a', 2]);
   });
 
+  it('keeps an emoji in one column when a program writes over its second one', async () => {
+    const { buffer, cell } = await screen('⚠️\x1b[1;2H: note');
+    expect([cell(0).getChars(), cell(0).getWidth(), cell(1).getChars(), buffer.cursorX]).toEqual(['⚠', 1, ':', 7]);
+    // One that is wide by itself goes, as ever.
+    expect((await screen('😀\x1b[1;2H: note')).cell(0).getChars()).toBe('');
+  });
+
+  it('keeps it when what comes after it is erased, and not after steps back', async () => {
+    expect((await screen('⚠️ note\x1b[1;2H\x1b[K')).buffer.getLine(0)!.translateToString(true)).toBe('⚠');
+    expect((await screen('⚠️\bx')).buffer.getLine(0)!.translateToString(true)).toBe(' x');
+  });
+
+  it('joins nothing to the neighbour of an emoji that has no room', async () => {
+    const { buffer } = await screen('\x1b[?7labcde🇺🇦', 6);
+    expect(buffer.getLine(0)!.translateToString(true)).toBe('abcde');
+  });
+
+  it('keeps the next character apart after the mark of mindal-host', async () => {
+    const { cell } = await screen('🇯\x1b[?2027l🇺\x1b[m🇦');
+    expect([cell(0).getChars(), cell(2).getChars()]).toEqual(['🇯', '🇺🇦']);
+  });
+
   it('keeps the characters of every cell when lines wrap again', async () => {
     const text = '🇺🇦1️⃣👨‍👩‍👧.'.repeat(30);
     const { terminal, buffer } = await screen(`${text}\r\n`, 100);

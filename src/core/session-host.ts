@@ -763,7 +763,13 @@ export class HostedSession {
       let start = end;
       while (start > 0 && buffer.getLine(start)?.isWrapped) start--;
       let text = '';
-      for (let y = start; y <= end; y++) text += buffer.getLine(y)?.translateToString(false) ?? '';
+      for (let y = start; y <= end; y++) {
+        const line = buffer.getLine(y);
+        const last = (line?.length ?? 0) - 1;
+        // The last cell stays empty when the next character is too wide for it.
+        const gap = y < end && line?.getCell(last)?.getChars() === '' && buffer.getLine(y + 1)?.getCell(0)?.getWidth() === 2;
+        text += line?.translateToString(false, 0, gap ? last : undefined) ?? '';
+      }
       end = start - 1;
       text = text.replace(/\s+$/, '');
       if (text === '' && out.length === 0) continue; // trailing blank lines

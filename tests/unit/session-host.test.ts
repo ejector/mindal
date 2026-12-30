@@ -360,6 +360,19 @@ describe('SessionHost (fake PTY)', () => {
     expect(s.readText(0)).toEqual([]);
   });
 
+  it('readText leaves out the empty cell before a wide character that wrapped', async () => {
+    const { backend, host } = makeHost();
+    const s = host.start(shellSpec());
+    s.resize(10, 20);
+    const lines = ['✅', '❤️', '🇺🇦', '👩🏽‍💻', '語'].map((wide) => `${'x'.repeat(9)}${wide}yz`);
+    // A space that was printed there stays, and so does one before a narrow character.
+    lines.push(`${'x'.repeat(9)} ✅yz`, `${'x'.repeat(9)} yz`);
+    backend.last().output(lines.map((line) => `${line}\r\n`).join(''));
+    await s.flush();
+    expect(s.readText()).toEqual(lines);
+    expect(s.readText(2)).toEqual(lines.slice(-2));
+  });
+
   it('passes user input to a running process only', () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
