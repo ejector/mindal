@@ -3,8 +3,8 @@
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
 keys, read their output, start other Claude Code (or Codex) agents in them and wait for their
-status, and show the user a page (a markdown or HTML file, a dev server's page) over a session's
-terminal. The user sees every session and its status in the sidebar.
+status, show the user a page (a markdown or HTML file, a dev server's page) over a session's
+terminal, and open a program there for the user to use. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
 
@@ -279,6 +279,67 @@ mindal view close "$MINDAL_SESSION_ID"
   Linux), which closes the page, not the session. Close it yourself with `mindal view close`
   when it is no longer needed; it succeeds also when the user already closed it.
 - Viewers are not kept across a restart of Mindal and go away when their session closes.
+
+## Running a program over a session
+
+An overlay is a terminal that covers a session's terminal while one program runs in it. When the
+program ends, the overlay closes and the user is back where they were. Use it when the user should
+do or see something in a program right now and then go on: stage changes in `lazygit`, edit a file
+in `vim`, log in somewhere, pick from a list, look at a test run.
+
+```sh
+mindal overlay open "$MINDAL_SESSION_ID" lazygit --cwd "$PWD"
+mindal overlay open "$MINDAL_SESSION_ID" 'npm test' --cwd "$PWD" --wait
+mindal overlay open "$MINDAL_SESSION_ID" 'vim notes.md' --cwd "$PWD" --block
+mindal overlay close "$MINDAL_SESSION_ID"
+```
+
+What to use for what:
+
+- A program that you need to read, type into or leave running (a dev server, a build, another
+  agent): a session, `mindal session new --exec`. You can neither read an overlay nor type into it,
+  and an agent that runs in one shows no status.
+- Something to read (a report, a plan, a diff): `mindal view open`.
+- A program that the user works in for a moment: an overlay.
+
+How it works:
+
+- Give `--cwd "$PWD"` for work in your own folder. Without `--cwd` the program runs in the
+  session's current folder, which can be another one than yours. A relative `--cwd` is taken from
+  your folder.
+- The program is one argument, a command line that `/bin/sh` runs (`cmd.exe` on Windows): `&&`,
+  pipes and variables work, the user's shell aliases do not.
+- Without `--wait` or `--block` the command returns at once and prints the overlay's ID (`ov_…`;
+  `--json`: the session with its `overlay`). `session list --json` gives each session's `overlay`
+  (null without one; its `state` is `running`, or `exited` while it waits for a key).
+- `--wait` keeps the last screen and the exit code until the user presses a key. Use it for a
+  program that prints something and ends. A program that could not be started keeps its message in
+  the same way, also without `--wait`.
+- `--block` returns when the overlay has closed, and exits with the program's exit code (127: not
+  found). It cannot be used with `--wait`, and it prints nothing: the program's output is on the
+  user's screen, so let the program write what you need into a file.
+- `--block` has no time limit. An overlay does not change which session the window shows: over a
+  session that the user is not looking at, `--block` waits until they go there and finish. Tell the
+  user what you opened and in which session, and run the command in the background if your tool
+  stops long commands. If the command is interrupted, the overlay stays open.
+- A session has one overlay. Opening another one while its program runs is an error (exit code 1);
+  one that only waits for a key is replaced.
+- The user closes it with Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and Linux), which
+  ends the program and leaves the session open. `mindal overlay close` does the same, and succeeds
+  also when there is no overlay. Close only an overlay that you opened. It ends with its session
+  and when Mindal quits.
+
+What `--block` tells you:
+
+| Exit code | Output | Meaning |
+| --- | --- | --- |
+| the program's | nothing (`--json`: `{"exitCode": N, "closed": false}`) | the program ended |
+| 1 | a message on stderr (`--json`: `{"exitCode": null, "closed": true}`) | the overlay was closed before the program ended |
+| 4 | a message on stderr (`--json`: `error`) | Mindal is not running, or quit meanwhile |
+| 1, 2, 3 | a message on stderr (`--json`: `error`) | the overlay was not opened (see [Output and exit codes](#output-and-exit-codes)) |
+
+A program can end with 1 to 4 too. Mindal's own codes always come with a message on stderr that
+starts with `mindal:`, or with `--json` with `error` or `"closed": true`.
 
 ## After a restart of Mindal
 
@@ -642,6 +703,9 @@ and `--help`.
 | 2 | invalid arguments |
 | 3 | the workspace or session was not found, or the name is ambiguous |
 | 4 | Mindal is not running |
+
+`mindal overlay open --block` exits with the exit code of its program instead: see
+[Running a program over a session](#running-a-program-over-a-session) for how to tell the two apart.
 
 Other commands: `mindal events` prints events as JSON lines until interrupted
 (`settings.changed` carries the settings in use and the file's problems;

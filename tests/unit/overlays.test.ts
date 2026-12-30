@@ -56,6 +56,8 @@ describe('overlay.open', () => {
     if (process.platform !== 'win32') await program.run('ls', folder);
     const sessions = machine.core.model.listSessions().map((s) => s.id);
     machine.core.host.get(id)!.resize(91, 17);
+    // What is sent to a process reaches it a little later.
+    await vi.waitFor(() => expect(program.sizes).toEqual([[91, 17]]));
     const events: EventMessage[] = [];
     machine.core.model.subscribe((event) => events.push(event));
 

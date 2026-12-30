@@ -1,6 +1,8 @@
 // Overlays with real programs, on all systems: the codes they end with, a program that is not
 // there, their folder and environment, `block` over the agent API, a hook's report from inside, and
-// that no quit and no killed Mindal leaves one behind.
+// that no quit and no killed Mindal leaves one behind. Then the same through the bundled CLI:
+// `mindal overlay open` and `close`, their output and exit codes.
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,8 +14,8 @@ import { Overlays } from '../../src/core/overlays';
 import type { OverlayEnd, Session } from '../../src/core/protocol';
 import { hostBackend, isAlive, until } from '../host-process';
 import { endHosts } from '../leftovers';
-import { CLI, startRunCore, type RunCore } from '../run-core-process';
-import { claudeEnv } from '../test-env';
+import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
+import { claudeEnv, sanitizedEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mo-')));
@@ -244,4 +246,139 @@ describe('an overlay with a real program', () => {
     const { dataDir } = runCore;
     await until('its files are gone', async () => (await hostedSessions(dataDir)).every((id) => id.startsWith('s_')));
   }, 120_000);
+});
+
+describe('mindal overlay', () => {
+  /** What the CLI needs to find the Mindal of a data folder. */
+  const envFor = (dataDir: string): Record<string, string> => ({ ...sanitizedEnv(), MINDAL_DATA_DIR: dataDir });
+  const cli = (dataDir: string, args: string[], cwd = root): Promise<ProcessResult> =>
+    runProcess(process.execPath, [CLI, 'overlay', ...args], envFor(dataDir), cwd);
+  const errorOf = ({ stdout }: ProcessResult): unknown => (JSON.parse(stdout) as { error: unknown }).error;
+  const message = (text: string): unknown => expect.stringMatching(new RegExp(`^mindal: ${text}`));
+
+  it('opens an overlay and prints its ID, refuses a second one over a running program, and closes it', async () => {
+    const core = await start();
+    const { id } = first(core);
+    const { command, pids } = staying();
+    const opened = await cli(core.dataDir, ['open', id, command]);
+    expect(opened).toEqual({ code: 0, stdout: `${first(core).overlay!.id}\n`, stderr: '' });
+    expect(first(core).overlay).toMatchObject({ command, wait: false, state: 'running' });
+    const running = await pids();
+
+    // By its name, too.
+    expect(await cli(core.dataDir, ['open', 'shell', node(TELL), '--workspace', 'default'])).toEqual({
+      code: 1, stdout: '', stderr: message(`Session ${id} has an overlay already: node `),
+    });
+    const refused = await cli(core.dataDir, ['open', id, node(TELL), '--block', '--json']);
+    expect(refused).toMatchObject({ code: 1, stderr: '' });
+    expect(errorOf(refused)).toMatchObject({ code: 'busy' });
+    const listed = await runProcess(process.execPath, [CLI, 'session', 'list', '--json'], envFor(core.dataDir));
+    expect((JSON.parse(listed.stdout) as Session[]).map((s) => s.overlay)).toEqual([first(core).overlay]);
+
+    expect(await cli(core.dataDir, ['close', id])).toEqual({ code: 0, stdout: '', stderr: '' });
+    await expectGone(running);
+    expect(first(core)).toMatchObject({ overlay: null, state: 'running' });
+    // There is none any more.
+    expect(await cli(core.dataDir, ['close', 'shell', '--workspace', 'default', '--json'])).toEqual({ code: 0, stdout: 'null\n', stderr: '' });
+  }, 120_000);
+
+  it("runs in the session's folder or in that of --cwd, and one that waits for a key gives way to the next", async () => {
+    const core = await start();
+    const { id, cwd } = first(core);
+    const sub = join(root, 'own dir');
+    mkdirSync(sub, { recursive: true });
+    const opened = await cli(core.dataDir, ['open', id, node(TELL, '3'), '--wait', '--json'], sub);
+    expect(opened.code).toBe(0);
+    expect(JSON.parse(opened.stdout)).toMatchObject({ id, overlay: { wait: true, command: node(TELL, '3') } });
+    const text = await textAtEnd(core);
+    expect(text).toContain(`cwd=${cwd}\nsession=${id}\n`);
+    expect(text).toContain('[Program exited (code 3). Press any key to close]');
+    const before = first(core).overlay!.id;
+    // A relative folder counts from that of the CLI.
+    expect((await cli(core.dataDir, ['open', id, node(TELL), '--wait', '--cwd', 'own dir'])).code).toBe(0);
+    expect(first(core).overlay!.id).not.toBe(before);
+    expect(await textAtEnd(core)).toContain(`cwd=${sub}\n`);
+  }, 120_000);
+
+  it('exits with the code of the program with --block, and prints nothing of it', async () => {
+    const core = await start();
+    const { id } = first(core);
+    for (const code of [0, 5]) expect(await cli(core.dataDir, ['open', id, node(TELL, String(code)), '--block'])).toEqual({ code, stdout: '', stderr: '' });
+    expect(await cli(core.dataDir, ['open', id, node(TELL, '3'), '--block', '--json'])).toEqual({ code: 3, stdout: '{"exitCode":3,"closed":false}\n', stderr: '' });
+    expect(await cli(core.dataDir, ['open', id, 'nosuchprogram --flag', '--block'])).toEqual({ code: 127, stdout: '', stderr: '' });
+    expect(isOpen(core)).toBe(false);
+  }, 180_000);
+
+  it('tells its own errors from the codes of the program', async () => {
+    const core = await start();
+    const { id } = first(core);
+    expect(await cli(core.dataDir, ['open', id, node(TELL), '--wait', '--block'])).toMatchObject({ code: 2, stdout: '', stderr: message('Give either --wait or --block, not both\\n') });
+    expect(await cli(core.dataDir, ['open', 's_zzzz', node(TELL, '3'), '--block'])).toMatchObject({ code: 3, stdout: '', stderr: message('') });
+    const unknown = await cli(core.dataDir, ['open', 's_zzzz', node(TELL, '3'), '--block', '--json']);
+    expect(unknown).toMatchObject({ code: 3, stderr: '' });
+    expect(errorOf(unknown)).toMatchObject({ code: 'not_found' });
+    expect((await cli(core.dataDir, ['close', 's_zzzz'])).code).toBe(3);
+    expect(isOpen(core)).toBe(false);
+  }, 120_000);
+
+  it.each(['the overlay', 'its session'])('says with --block that %s was closed before the program ended', async (what) => {
+    const core = await start();
+    const { id } = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
+    const isRunning = (): Promise<unknown> => until('it is open', () => core.model.getSession(id)?.overlay);
+    const close = (): Promise<unknown> => core.dispatch(what === 'the overlay' ? 'overlay.close' : 'session.close', { session: id });
+    const text = cli(core.dataDir, ['open', id, staying().command, '--block']);
+    await isRunning();
+    if (what === 'the overlay') {
+      await close();
+      expect(await text).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
+      const json = cli(core.dataDir, ['open', id, staying().command, '--block', '--json']);
+      await isRunning();
+      await close();
+      expect(await json).toEqual({ code: 1, stdout: '{"exitCode":null,"closed":true}\n', stderr: '' });
+    } else {
+      await close();
+      expect(await text).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
+    }
+  }, 120_000);
+
+  it.each(['leave', 'stop'] as const)('exits with 4 when Mindal quits (%s) during --block', async (how) => {
+    const core = await start();
+    const { command, pids } = staying();
+    const end = cli(core.dataDir, ['open', first(core).id, command, '--block']);
+    await pids();
+    await quit(core, how);
+    expect(await end).toEqual({ code: 4, stdout: '', stderr: message('Mindal is not running') });
+  }, 120_000);
+
+  it('exits with 4 when Mindal is killed during --block', async () => {
+    const at = join(root, `r${++counter}`);
+    mkdirSync(at);
+    const env = { USERPROFILE: join(at, 'home') };
+    runCore = await startRunCore(at, { env });
+    folders.push(runCore.dataDir);
+    const listed = await runCore.cli(['session', 'list', '--json']);
+    const { command, pids } = staying();
+    const end = cli(runCore.dataDir, ['open', (JSON.parse(listed.stdout) as Session[])[0]!.id, command, '--block', '--json']);
+    const running = await pids();
+    await runCore.leave('SIGKILL');
+    const result = await end;
+    expect(result).toMatchObject({ code: 4, stderr: '' });
+    expect(errorOf(result)).toMatchObject({ code: 'not_running' });
+    runCore = await startRunCore(at, { env });
+    await expectGone(running);
+  }, 120_000);
+
+  it('leaves the overlay open when it is interrupted during --block', async () => {
+    const core = await start();
+    const { command, pids } = staying();
+    const waits = vi.spyOn(Overlays.prototype, 'openAndWait');
+    const child = spawn(process.execPath, [CLI, 'overlay', 'open', first(core).id, command, '--block'], { env: envFor(core.dataDir), stdio: 'ignore' });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    const running = await pids();
+    child.kill('SIGINT');
+    await exited;
+    await until('the server has let go of the wait', () => waits.mock.calls[0]![1]!.aborted);
+    expect(first(core).overlay).toMatchObject({ command, state: 'running' });
+    expect(running.map(isAlive)).toEqual([true, true]);
+  }, 90_000);
 });

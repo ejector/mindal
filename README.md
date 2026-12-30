@@ -53,7 +53,8 @@ login shell; PowerShell on Windows; another shell with the `terminal.shell` sett
 [Choosing the shell](#choosing-the-shell)). Closing the window does not quit: the sessions keep
 running and the window comes back from the tray icon or the dock (on Linux the window is
 minimized). Quit from the tray menu or the app menu (⌘Q / Ctrl+Shift+Q); with running sessions
-Mindal asks `N sessions are running. Quit?`. On the next start every workspace and session comes
+Mindal asks `N sessions are running. Quit?`. Open
+[overlays](#running-a-program-over-a-session) always end with Mindal. On the next start every workspace and session comes
 back with its previous output, a `── restarted · <date> ──` line and a new shell in the last
 folder (the shell `terminal.shell` names then, or the session's own shell, see
 [Choosing the shell](#choosing-the-shell)); programs started with `--exec` are not restarted.
@@ -173,7 +174,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace rename <W> <name>` | rename a workspace |
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
-| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, `splitPlace`, its 1-based place from the left, `shell`, its own shell or null when it follows `terminal.shell`, and `viewer`, the page shown over it or null) |
+| `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, `splitPlace`, its 1-based place from the left, `shell`, its own shell or null when it follows `terminal.shell`, `viewer`, the page shown over it or null, and `overlay`, the program that runs over it or null) |
 | `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd" \| --shell sh] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. The shell is `terminal.shell`'s, or with `--shell` one of the same values (`default`, `pwsh`, `cmd`, `git-bash`, a path or command line, …) kept as the session's own; a `--shell` that cannot be found is an error and no session is made, and `--shell` with `--exec` is a usage error. A `--split-of` session without `--shell` gets the own shell of the session it splits, if it has one. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
@@ -189,6 +190,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal view open <s> <file\|url> [--js]` | show a markdown file, an HTML file or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
 | `mindal view close <s>` | close the session's viewer; succeeds also when it shows none |
+| `mindal overlay open <s> "cmd" [--cwd dir] [--wait \| --block]` | run a program over the session's terminal until it ends (see [Running a program over a session](#running-a-program-over-a-session)); prints the overlay's ID. It runs in the session's current folder, or in `--cwd` (a relative one is taken from the current folder); `--wait` keeps the last screen until a key is pressed; `--block` waits for the end and exits with the program's exit code |
+| `mindal overlay close <s>` | close the session's overlay and end its program; succeeds also when it has none |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
 | `mindal bar show <s>` | print a session's bar as text (`--json`: its items) |
@@ -203,7 +206,8 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal setup codex` | install Mindal's status hooks into Codex (`hooks.json`); see [Codex](#codex) |
 
 Exit codes: `0` success, `1` error or timeout, `2` invalid arguments, `3` session or workspace
-not found or ambiguous, `4` Mindal is not running.
+not found or ambiguous, `4` Mindal is not running. `mindal overlay open --block` exits with the exit
+code of its program instead; [below](#running-a-program-over-a-session) is how to tell the two apart.
 
 ## Showing pages over a session
 
@@ -251,6 +255,49 @@ Agents learn the command from the skill (`mindal skill show`). After upgrading f
 without the viewer, run `mindal setup claude` again: the installed skill's description then names
 showing pages, so Claude Code loads the skill when you ask it to show you a report, a plan or a
 page.
+
+## Running a program over a session
+
+An overlay is a terminal that covers a session's terminal while one program runs in it: look at your
+changes in `lazygit`, edit a file, run the tests. When the program ends, the overlay closes and you
+are back at the same terminal, which went on running underneath and kept its size.
+
+```sh
+mindal overlay open "$MINDAL_SESSION_ID" lazygit          # over the session you are in
+mindal overlay open "$MINDAL_SESSION_ID" 'npm test' --wait   # keeps the result until you press a key
+mindal overlay open <s> 'git rebase -i main' --block      # returns when the program has ended
+mindal overlay close <s>
+```
+
+- It is an ordinary terminal: colours, the mouse, copy and paste, file drops, the font and the zoom
+  work as in a session. It takes the keyboard while its session is the one in use, also when that
+  session is locked by an agent, and gives it back when it closes. In a split it covers only the
+  pane of its session.
+- It closes when its program ends. With `--wait` it stays and shows
+  `[Program exited (code N). Press any key to close]`. A program that could not be started, such as a
+  mistyped name, always stays like that, so that you can read why.
+- Close it earlier with Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and Linux) or
+  `mindal overlay close <s>`. This ends the program and everything it started, without a question;
+  the session stays. An overlay over a [page](#showing-pages-over-a-session) closes first, and the
+  page is still there.
+- The command is one argument, a command line that `/bin/sh` runs (`cmd.exe` on Windows): `&&`,
+  pipes and variables work, the aliases of your shell do not. It runs in the session's current
+  folder, or in the one given with `--cwd`.
+- A session has one overlay. Opening another while its program runs is an error; one that waits for
+  a key is replaced. Opening one never changes which session the window shows: over another session
+  you see it when you go there.
+- An overlay ends with its session and with Mindal, whatever you answer when Mindal asks before it
+  quits. It never comes back after a restart. A Claude Code or Codex in an overlay does not change
+  the status and the session bar of the session under it.
+
+`--block` is for scripts and agents. It waits until the overlay has closed, without a time limit, and
+exits with the program's exit code (`127` when the program was not found). The output of the program
+stays on its own screen. When the overlay was closed before its program ended, the exit code is `1`;
+when Mindal quit, it is `4`. Codes `1` to `4` can also be the program's own: those of Mindal come with
+a message on stderr that starts with `mindal:`. With `--json` it prints
+`{"exitCode": N, "closed": false}` for a program that ended, `{"exitCode": null, "closed": true}` for
+an overlay that was closed, and `{"error": …}` for an error of Mindal. Interrupting the command leaves
+the overlay open.
 
 ## Claude Code
 
@@ -573,9 +620,10 @@ The OS decides whether the notifications show. Allow them in:
 | Settings… | ⌘, | Ctrl+, |
 | Quit | ⌘Q | Ctrl+Shift+Q |
 
-Close Session closes the focused pane's viewer (see
-[Showing pages over a session](#showing-pages-over-a-session)) instead of the session when it shows
-one. While a viewer's page has the keyboard focus, the shortcuts above work as from the terminal,
+Close Session closes the focused pane's overlay (see
+[Running a program over a session](#running-a-program-over-a-session)) instead of the session when it
+has one, else its viewer (see [Showing pages over a session](#showing-pages-over-a-session)) when it
+shows one. While a viewer's page has the keyboard focus, the shortcuts above work as from the terminal,
 except that copy and paste act on the page.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude

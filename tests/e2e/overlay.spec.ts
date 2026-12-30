@@ -1,8 +1,9 @@
-// An overlay in the window: a program that runs over a session's terminal, opened through the agent
-// API. It takes the keyboard and a dropped file, while the terminal under it keeps its size and its
+// An overlay in the window: a program that runs over a session's terminal, opened with `mindal
+// overlay open`. It takes the keyboard and a dropped file, while the terminal under it keeps its size and its
 // program, also in a split; its end gives the keyboard back. One that waits for a key keeps its last
 // screen through a copy and scrolling. Close Session closes it, then the viewer under it, then the
-// session. A locked session stays locked under it. It shows on a session that was not shown once
+// session. A program that is not there keeps its message on the screen. A second one is refused while
+// the first runs. A locked session stays locked under it. It shows on a session that was not shown once
 // that is, and again after a reload of the window.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,8 +36,9 @@ import {
   type LaunchedApp,
 } from './helpers';
 
-/** Says its terminal's size, at the start and when it changes, and each line that it gets; `quit` ends it. */
-const PROGRAM = `const size = () => console.log('size ' + process.stdout.columns + 'x' + process.stdout.rows);
+/** Says its PID and its terminal's size, at the start and when that changes, and each line that it gets; `quit` ends it. */
+const PROGRAM = `console.log('pid ' + process.pid);
+const size = () => console.log('size ' + process.stdout.columns + 'x' + process.stdout.rows);
 size();
 process.stdout.on('resize', size);
 require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -73,9 +75,22 @@ test.afterEach(async () => {
 });
 
 /** Opens an overlay over a session. */
-async function open(session: string, command: string, params: Record<string, unknown> = {}): Promise<Overlay> {
-  return ((await client.call('overlay.open', { session, command, ...params })) as Session).overlay!;
+async function open(session: string, command: string, ...options: string[]): Promise<Overlay> {
+  return (await mindalJson<Session>(launched.dataDir, ['overlay', 'open', session, command, ...options])).overlay!;
 }
+/** The PID that the program in an overlay (`PROGRAM`) said. */
+async function pidOf(window: Page, overlay: string): Promise<number> {
+  await expectTerminalText(window, overlay, /^pid \d+ *$/m);
+  return Number(/^pid (\d+)/m.exec(await terminalText(window, overlay))![1]);
+}
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const focused = (window: Page, session: string): Promise<boolean | undefined> => overlayState(window, session).then((overlay) => overlay?.focused);
 /** The last size that the program in a terminal said. */
@@ -129,7 +144,7 @@ test('waits for a key: a copy, scrolling and bare modifiers keep its last screen
   const id = await readySelectedSession(launched);
   const saved = await app.evaluate(({ clipboard }) => clipboard.readText());
   try {
-    const { id: overlay } = await open(id, report, { wait: true });
+    const { id: overlay } = await open(id, report, '--wait');
     await expectTerminalText(window, overlay, /^copyme42 *\n+\[Program exited \(code 0\)\. Press any key to close\]$/m);
     await expect.poll(() => overlayState(window, id)).toMatchObject({ state: 'exited', shown: true, focused: true });
     await screenshot(window, 'overlay-exited');
@@ -161,12 +176,12 @@ test('waits for a key: a copy, scrolling and bare modifiers keep its last screen
     await typeCommand(launched, 'echo back-again');
     await expectTerminalText(window, id, /^back-again *$/m);
     // Shift+Enter has bytes of its own.
-    await open(id, report, { wait: true });
+    await open(id, report, '--wait');
     await expect.poll(() => overlayState(window, id)).toMatchObject({ state: 'exited', focused: true });
     await window.keyboard.press('Shift+Enter');
     await expect.poll(() => overlayState(window, id)).toBeNull();
     // The text of an input method comes without a key.
-    await open(id, report, { wait: true });
+    await open(id, report, '--wait');
     await expect.poll(() => overlayState(window, id)).toMatchObject({ state: 'exited', focused: true });
     await compose(window, id, 'é');
     await expect.poll(() => overlayState(window, id)).toBeNull();
@@ -191,11 +206,13 @@ test('Close Session closes the overlay, then the viewer under it, then the sessi
   await expect.poll(() => focused(window, id)).toBe(true);
   await typeCommand(launched, 'typed');
   await expectTerminalText(window, overlay, /^got <typed> *$/m);
+  const pid = await pidOf(window, overlay);
   expect(await viewerState(window, id)).toMatchObject({ focused: false });
   expect(await frameFocused(app)).toBe(false);
   await closeSession(window);
   await expect.poll(() => overlayState(window, id)).toBeNull();
   await expect.poll(() => viewerState(window, id)).toMatchObject({ shown: true, focused: true });
+  await expect.poll(() => isAlive(pid)).toBe(false);
 
   // A viewer that opens under an overlay leaves it the keyboard.
   await expect.poll(() => frameFocused(app)).toBe(true);
@@ -291,4 +308,66 @@ test('shows on a session once that is shown, over its lock, and again after a re
   await typeCommand(launched, 'quit');
   await expect.poll(() => overlayState(window, worker.id)).toBeNull();
   expect((await sessions()).find((s) => s.id === worker.id)).toMatchObject({ userInput: 'locked', overlay: null });
+});
+
+test('a program that is not there keeps its message until a key, with --block it gives 127; a shell that was used closes with any code', async () => {
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const { id: overlay } = await open(id, 'nosuchprogram');
+  await expectTerminalText(window, overlay, /nosuchprogram[^]*\n\[Program exited \(code 127\)\. Press any key to close\]$/);
+  await expect.poll(() => overlayState(window, id)).toMatchObject({ state: 'exited', focused: true });
+  await screenshot(window, 'overlay-not-found');
+  await window.keyboard.press('x');
+  await expect.poll(() => overlayState(window, id)).toBeNull();
+  expect(await mindal(dataDir, ['overlay', 'open', id, 'nosuchprogram', '--block'])).toEqual({ code: 127, stdout: '', stderr: '' });
+  expect((await sessions())[0]!.overlay).toBeNull();
+
+  const { id: shell } = await open(id, windows ? 'cmd.exe' : '/bin/bash --noprofile --norc');
+  await expect.poll(() => focused(window, id)).toBe(true);
+  await expectTerminalText(window, shell, /[$#>] ?$/);
+  await typeCommand(launched, 'exit 127');
+  await expect.poll(() => overlayState(window, id)).toBeNull();
+  await typeCommand(launched, 'echo back-again');
+  await expectTerminalText(window, id, /^back-again *$/m);
+});
+
+test('a second overlay is refused while the first runs, and takes the place of one that waits for a key', async () => {
+  const { window, dataDir } = launched;
+  const id = await readySelectedSession(launched);
+  const { id: running } = await open(id, program, '--wait');
+  await expect.poll(() => focused(window, id)).toBe(true);
+  expect(await mindal(dataDir, ['overlay', 'open', id, report])).toEqual({
+    code: 1, stdout: '', stderr: expect.stringMatching(/^mindal: Session s_\w+ has an overlay already: /),
+  });
+  await typeCommand(launched, 'quit');
+  await expectTerminalText(window, running, /\[Program exited \(code 3\)\. Press any key to close\]$/);
+  const { id: next } = await open(id, program);
+  await expect.poll(() => overlayState(window, id)).toMatchObject({ id: next, state: 'running', shown: true, focused: true });
+  await typeCommand(launched, 'second');
+  await expectTerminalText(window, next, /^got <second> *$/m);
+  const pid = await pidOf(window, next);
+  expect(await mindal(dataDir, ['overlay', 'close', id])).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect.poll(() => overlayState(window, id)).toBeNull();
+  await expect.poll(() => isAlive(pid)).toBe(false);
+});
+
+test('goes with its session, and whoever waits for it with --block is told', async () => {
+  const { window, dataDir } = launched;
+  const first = await readySelectedSession(launched);
+  const { id } = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'covered']);
+  await sessionRow(window, 'covered').click();
+  await readySelectedSession(launched);
+  const end = mindal(dataDir, ['overlay', 'open', id, program, '--block']);
+  await expect.poll(() => focused(window, id)).toBe(true);
+  const pid = await pidOf(window, (await overlayState(window, id))!.id);
+  // Its × in the sidebar closes the session itself, not the overlay first.
+  await sessionRow(window, 'covered').hover();
+  await sessionRow(window, 'covered').locator('.close').click();
+  await expect(sessionRow(window, 'covered')).toHaveCount(0);
+  expect(await end).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
+  await expect.poll(() => isAlive(pid)).toBe(false);
+  await expect.poll(() => shownPanes(window)).toEqual([first]);
+  expect(await overlayState(window, first)).toBeNull();
+  await typeCommand(launched, 'echo still-here');
+  await expectTerminalText(window, first, /^still-here *$/m);
 });

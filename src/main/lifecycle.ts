@@ -188,9 +188,10 @@ function shortName(name: string): string {
 
 /**
  * The question before quitting while programs run, or null when none does (quit without asking).
- * It names a few of them and says what Leave Running and Stop do.
+ * It names a few of them and says what Leave Running and Stop do. Overlays raise no question, but
+ * when one is open (`hasOverlay`) it says that Leave Running does not keep them.
  */
-export function quitQuestion(running: QuitProgram[]): CloseQuestion | null {
+export function quitQuestion(running: QuitProgram[], hasOverlay = false): CloseQuestion | null {
   const [only] = running;
   if (!only) return null;
   const isOne = running.length === 1;
@@ -212,5 +213,6 @@ export function quitQuestion(running: QuitProgram[]): CloseQuestion | null {
   }
   const leave = `Leave Running: ${isOne ? 'it goes on in the background, and you see it' : 'they go on in the background, and you see them'} again when you open Mindal.`;
   const stop = `Stop: ${isOne ? 'it ends' : 'they end'} now. Your sessions come back with their output when you open Mindal.`;
-  return { message: 'Quit Mindal?', detail: `${programs}\n\n${leave}\n\n${stop}`, buttons: [...QUIT_BUTTONS] };
+  const overlays = hasOverlay ? '\n\nOpen overlays are closed in both cases, and their programs end.' : '';
+  return { message: 'Quit Mindal?', detail: `${programs}\n\n${leave}\n\n${stop}${overlays}`, buttons: [...QUIT_BUTTONS] };
 }

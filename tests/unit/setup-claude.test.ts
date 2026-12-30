@@ -129,6 +129,7 @@ describe('setupClaude', () => {
     // Claude Code loads the skill by its description: it names showing pages over the session.
     const description = /^description: (.*)$/m.exec(skill)?.[1] ?? '';
     expect(description).toContain("show the user a markdown file, an HTML report, a plan, a diff or a dev server's page over the session's terminal (`mindal view open`)");
+    expect(description).toContain('run a program over it that the user uses and closes (`mindal overlay open`)');
     expect(description).toContain('or the user should see a report, a plan, a diff or a page rendered');
     // A plain YAML scalar of at most 1024 characters (the skill format's limit).
     expect(description.length).toBeLessThanOrEqual(1024);

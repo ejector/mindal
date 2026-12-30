@@ -131,10 +131,10 @@ After this task the branch is pushed and a draft pull request into `live-session
 - [x] ARCHITECTURE.md and AGENTS.md about this task's changes
 
 ### Task 3: `mindal overlay open` and `close` (user-facing)
-- [ ] The CLI commands with their options, help, exit codes and `--json` results; integration tests, on Windows too, also of a quit and a killed Mindal during `--block`
-- [ ] The quit question's sentence about open overlays
-- [ ] E2E `overlay.spec.ts` with screenshots: criteria 1–6, 13, a session that is not shown, a session closed with its overlay
-- [ ] README, skill.md, ARCHITECTURE.md and AGENTS.md about overlays and the CLI
+- [x] The CLI commands with their options, help, exit codes and `--json` results; integration tests, on Windows too, also of a quit and a killed Mindal during `--block`
+- [x] The quit question's sentence about open overlays
+- [x] E2E `overlay.spec.ts` with screenshots: criteria 1–6, 13, a session that is not shown, a session closed with its overlay
+- [x] README, skill.md, ARCHITECTURE.md and AGENTS.md about overlays and the CLI
 
 ### Task 4: `commands` in `settings.yaml` (user-facing)
 - [ ] Key names, canonical form, matching with Alt, the keys that Mindal takes per OS
@@ -181,3 +181,7 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - An overlay that waits for a key takes no dropped files. Why: nothing reads them any more.
 - Shift+Enter and the text of an input method close an overlay that waits for a key too. Why: they type something, though xterm.js reports no key for them.
 - F11 off macOS does not close an overlay that waits for a key, but programs in sessions and overlays still get it. Why: it is Toggle Full Screen's key in the menu, and the programs in the terminal get it today.
+- With `--json` an overlay that was closed before its program ended gives only `"closed": true` on stdout, without a message on stderr. Why: the other commands write nothing to stderr with `--json` either, and output that holds both streams stays valid JSON.
+- With `--json` `overlay close` prints `null`, as `view close` does. Why: the same kind of command.
+- The quit question says that open overlays are closed as its last sentence, also for one that only waits for a key. Why: it applies to Leave Running and Stop alike.
+- The description of the skill that `setup claude` installs names `mindal overlay open`. Why: Claude Code loads the skill by it, as for `view open`.

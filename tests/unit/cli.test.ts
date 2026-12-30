@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectDiscovered, discoverSocket, MindalClient, NotRunningError } from '../../src/cli/client';
+import { connectDiscovered, ConnectionLostError, discoverSocket, MindalClient, NotRunningError } from '../../src/cli/client';
 import { dataDirFrom, defaultDataDir } from '../../src/core/config-dirs';
 import {
   COMMANDS,
@@ -25,7 +25,7 @@ import {
 import { hookObject, isEphemeralHook, isPromptSubmit, reportedBarItems, reportedLimits, sessionEndKeepsBar } from '../../src/core/reports';
 import { barText, parseBarItems } from '../../src/core/bar';
 import { SHELL_CHOICES } from '../../src/core/shell';
-import { RemoteError, type Session } from '../../src/core/protocol';
+import { RemoteError, SHUTTING_DOWN, type Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-cli-unit-'));
@@ -250,6 +250,82 @@ describe('view open and view close', () => {
   });
 });
 
+describe('overlay open and overlay close', () => {
+  /** Runs an overlay command with a Mindal that gives `answer`, or fails with it; what it asked for, and its output. */
+  async function overlayRun(argv: string[], answer: unknown = { overlay: null }) {
+    const parsed = command(argv);
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const output = await parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: root,
+      print: () => undefined,
+      readStdin: async () => '',
+      call: async (method: string, params?: unknown) => {
+        calls.push({ method, params });
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+    return { calls, output };
+  }
+
+  it('sends the command line, the folder against its own one, and the flags; prints the ID', async () => {
+    const session = { id: 's_ab12', overlay: { id: 'ov_cd34' } };
+    const plain = await overlayRun(['overlay', 'open', 's_ab12', 'npm test && ls'], session);
+    // Without --cwd the session's folder counts, not that of the CLI.
+    expect(plain.calls).toEqual([{ method: 'overlay.open', params: { session: 's_ab12', command: 'npm test && ls' } }]);
+    expect(plain.output).toEqual({ json: session, text: 'ov_cd34' });
+    const more = await overlayRun(['overlay', 'open', 'worker', 'top', '--workspace', 'demo', '--cwd', 'sub', '--wait'], session);
+    expect(more.calls[0]!.params).toEqual({ session: 'worker', workspace: 'demo', command: 'top', cwd: join(root, 'sub'), wait: true });
+  });
+
+  it("with --block gives the program's code, and says when the overlay was closed before", async () => {
+    for (const exitCode of [0, 3, 127]) {
+      const { calls, output } = await overlayRun(['overlay', 'open', 's_ab12', 'x', '--block'], { exitCode, closed: false });
+      expect(calls[0]!.params).toEqual({ session: 's_ab12', command: 'x', block: true });
+      expect(output).toEqual({ json: { exitCode, closed: false }, text: null, exitCode });
+    }
+    const closed = { exitCode: null, closed: true };
+    expect((await overlayRun(['overlay', 'open', 's_ab12', 'x', '--block'], closed)).output).toEqual({
+      json: closed, text: null, complaint: 'The overlay was closed before its program ended', exitCode: 1,
+    });
+  });
+
+  it('counts a Mindal that goes during --block as one that does not run, other errors as they are', async () => {
+    const open = ['overlay', 'open', 's_ab12', 'x'];
+    const quits = new RemoteError({ code: 'internal', message: SHUTTING_DOWN });
+    for (const gone of [quits, new ConnectionLostError()]) {
+      await expect(overlayRun([...open, '--block'], gone)).rejects.toBeInstanceOf(NotRunningError);
+      await expect(overlayRun(open, gone)).rejects.toBe(gone);
+    }
+    const busy = new RemoteError({ code: 'busy', message: 'Session s_ab12 has an overlay already: top' });
+    await expect(overlayRun([...open, '--block'], busy)).rejects.toBe(busy);
+    expect(exitCodeFor('busy')).toBe(EXIT.error);
+  });
+
+  it('sends overlay.close and prints nothing (null with --json)', async () => {
+    const { calls, output } = await overlayRun(['overlay', 'close', 'worker', '--workspace', 'demo'], { id: 's_ab12', overlay: null });
+    expect(calls).toEqual([{ method: 'overlay.close', params: { session: 'worker', workspace: 'demo' } }]);
+    expect(output).toEqual({ json: null, text: null });
+  });
+
+  it('says in the help whose folder counts, what --block exits with and how to tell that from the codes of Mindal', () => {
+    const help = commandHelp(command(['overlay', 'open', 's', 'c']).command);
+    expect(help).toContain('Usage: mindal overlay open <s> <command> [--workspace <W>] [--cwd <dir>] [--wait | --block] [--json]');
+    const flat = help.replace(/\s+/g, ' ');
+    expect(flat).toContain("It runs in the session's current folder, which may be another one than yours");
+    expect(flat).toContain("exits with the program's exit code (127: not found)");
+    expect(flat).toContain('come with a message on stderr that starts with `mindal:`, or with --json with `error` or `"closed": true`');
+    expect(commandHelp(command(['overlay', 'close', 's']).command)).toContain('Usage: mindal overlay close <s> [--workspace <W>] [--json]');
+  });
+});
+
 describe('parseArgs', () => {
   it('finds the command, its arguments and options', () => {
     const parsed = command(['session', 'write', 'worker', '--workspace', 'demo', 'echo hi']);
@@ -354,6 +430,8 @@ describe('parseArgs', () => {
       'bar customize',
       'view open',
       'view close',
+      'overlay open',
+      'overlay close',
       'events',
       'settings',
       'settings set',
@@ -637,6 +715,9 @@ describe('runCli without a server', () => {
     expect(badKey.code).toBe(2);
     expect(badKey.stderr).toMatch(/^mindal: Unknown key: hyperspace\./);
     expect((await run(['status', 'set', 's_ab12', 'finished'])).code).toBe(2);
+    expect(await run(['overlay', 'open', 's_ab12', 'x', '--wait', '--block'])).toMatchObject({ code: 2, stderr: expect.stringMatching(/^mindal: Give either --wait or --block, not both/) });
+    expect((await run(['overlay', 'open', 's_ab12', ' '])).code).toBe(2);
+    expect((await run(['overlay', 'open', 's_ab12', 'x', '--block'])).code).toBe(4);
     const badItems = await run(['bar', 'set', 's_ab12', '--items', '{"type": "text"}']);
     expect(badItems).toMatchObject({ code: 2, stdout: '' });
     expect(badItems.stderr).toMatch(/^mindal: --items must be a JSON array of items/);

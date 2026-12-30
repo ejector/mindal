@@ -574,11 +574,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `tests/integration/quit.test.ts`.
 - Overlay tests: `tests/unit/overlays.test.ts` over a `Machine` (the overlay's program is
   `backend.processOf(<ov_… ID>)`), `tests/integration/overlays.test.ts` with real programs on every OS (Node
-  scripts, so a command line is the same for sh and cmd.exe). An overlay is no session: read its
+  scripts, so a command line is the same for sh and cmd.exe), over the agent API and through the bundled CLI
+  ("mindal overlay"). An overlay is no session: read its
   terminal with `core.host.get(<ov_… ID>)!.readText()`, not with `session.read`. The bridge's side is in
-  `tests/unit/bridge.test.ts` ("an overlay"), the window's rules in `tests/unit/renderer-overlay.test.ts`.
-- Overlay E2E (`tests/e2e/overlay.spec.ts`): overlays are opened through the agent API (`MindalClient` on the
-  path in `<dataDir>/socket-path`) with Node scripts that say their size and each line that they get.
+  `tests/unit/bridge.test.ts` ("an overlay"), the window's rules in `tests/unit/renderer-overlay.test.ts`,
+  the skill's section in `tests/unit/skill-overlay.test.ts`.
+- Overlay E2E (`tests/e2e/overlay.spec.ts`): overlays are opened with `mindal overlay open` through the app's shim,
+  with Node scripts that say their PID, their size and each line that they get.
   `overlayState(window, session)` reads `mindalDebug.overlay` (its `id`, state, whether it is shown and has
   the focus), `knownOverlay(window, session)` the overlay in the window's state, also for a session it does not
   show (wait for it before checking that a hidden pane shows none); with that `id`, `terminalText()` and `terminalSize()` read the overlay's terminal. While a viewer's
