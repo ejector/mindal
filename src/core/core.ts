@@ -16,7 +16,7 @@ import { Model, programName, type ClosedEntry, type ClosedSession, type ModelSta
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import type { SessionBackend } from './session-backend';
-import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
+import { HISTORY_WAIT_MS, inTime, SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv, type Env } from './shell-env';
 import { installShellIntegration } from './shell-integration';
@@ -195,7 +195,10 @@ export interface Core {
    * be typed); for tests.
    */
   whenReopened(): Promise<void>;
-  /** Saves the history snapshots of all sessions started in this run now (not those restored as exited). */
+  /**
+   * Saves the history snapshots of all sessions started in this run now (not those restored as
+   * exited); resolves when they and those of sessions closed before are written.
+   */
   saveSnapshots(): Promise<void>;
   /**
    * The URL a session's viewer frame loads: a file viewer's `mindal-view://<token>/<the file's
@@ -328,7 +331,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     console.error(`Mindal: writing the default ${SETTINGS_FILE} failed:`, error);
   }
   // Snapshot writes and deletes run one after another (`chain`): two writes of one session's file
-  // could finish in either order, so an older snapshot could replace a newer one.
+  // could finish in either order, so an older snapshot could replace a newer one. Only files are
+  // waited for in there, never a session's process: one that does not answer holds up nobody else.
   let lastRound: Promise<void> = Promise.resolve();
   const chain = (task: () => Promise<void> | void): Promise<void> => (lastRound = lastRound.catch(() => undefined).then(task));
   // The settings are read once the watcher runs (below): until then the Model holds the defaults.
@@ -727,17 +731,19 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
 
   /** The history and separator of each session a reopen is about to start (`session.reopen`). */
   const preludes = new Map<SessionId, string>();
-  /** The history writes of closed sessions the Model lists, until they are done. */
+  /** The histories of closed sessions the Model lists, asked for and not written yet; of each session the last close. */
   const historyWrites = new Map<SessionId, Promise<void>>();
   /**
-   * Writes a listed closed session's history to its snapshot, after the snapshot writes before it
-   * (`chain`); not when the session left the list meanwhile (its drop deletes the file after this).
+   * Writes a listed closed session's history to its snapshot once it is there, after the snapshot
+   * writes before it (`chain`); not when the session left the list meanwhile (its drop deletes the
+   * file) or was reopened and closed again.
    */
   const keepHistory = (id: SessionId, history: Promise<string | null>): void => {
-    const write = chain(async () => {
-      const text = await history;
-      if (text !== null && model.isListedClosed(id)) await persistence.saveSnapshot(id, text);
-    });
+    const write = history.then((text) =>
+      chain(async () => {
+        if (text !== null && historyWrites.get(id) === write && model.isListedClosed(id)) await persistence.saveSnapshot(id, text);
+      }),
+    );
     historyWrites.set(id, write);
     void write
       .catch((error: unknown) => console.error(`Mindal: saving the history of closed ${id} failed:`, error))
@@ -953,44 +959,47 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // The typing waits for each shell's first prompt in the background.
   const restoring = savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
 
-  const saveSnapshot = async (id: SessionId): Promise<void> => {
-    const session = host.get(id);
-    if (!session) return;
+  /** The histories that sessions were asked for and that are not written yet. */
+  const saves = new Map<SessionId, Promise<void>>();
+  const saveSnapshot = async (id: SessionId, session: HostedSession): Promise<void> => {
     dirty.delete(id);
     try {
       // The cursor ends on the last row with text: the separator after a restart goes below it.
       const history = await session.history();
       // Without a process what is saved already stays.
-      if (history === null || host.get(id) !== session) return; // or closed meanwhile
-      await persistence.saveSnapshot(id, history);
+      if (history === null) return;
+      await chain(async () => {
+        // Closed meanwhile. The shutdown closes sessions too, and theirs is still the one to save.
+        if (host.get(id) !== session && !stopping) return;
+        await persistence.saveSnapshot(id, history);
+        // Closed while the file was being written: `session.closed` deleted it before it existed. A
+        // listed closed session's history is written after this (`keepHistory`), and a reopened one's
+        // file is its own.
+        if (host.get(id) !== session && !model.isListedClosed(id) && !model.getSession(id)) persistence.deleteSnapshot(id);
+      });
     } catch (error) {
       // Tried again in the next round: the session does not say again that something is not saved.
       if (host.get(id) === session) dirty.add(id);
-      throw error;
+      console.error(`Mindal: saving the history of ${id} failed:`, error);
     }
-    // Closed while the file was being written: `session.closed` deleted it before it existed. A
-    // listed closed session's history is written after this (`keepHistory`), and a reopened one's
-    // file is its own.
-    if (host.get(id) !== session && !model.isListedClosed(id) && !model.getSession(id)) persistence.deleteSnapshot(id);
   };
+  /** Saves the histories of these sessions, each on its own: all are asked at once. Never rejects. */
   const saveSnapshots = async (ids: Iterable<SessionId> = host.ids().filter((id) => tracked.has(id))): Promise<void> => {
-    for (const id of [...ids]) {
-      try {
-        await saveSnapshot(id);
-      } catch (error) {
-        console.error(`Mindal: saving the history of ${id} failed:`, error);
-      }
-    }
+    await Promise.all(
+      [...ids].map((id) => {
+        const session = host.get(id);
+        if (!session) return;
+        const save = saveSnapshot(id, session).finally(() => {
+          if (saves.get(id) === save) saves.delete(id);
+        });
+        saves.set(id, save);
+        return save;
+      }),
+    );
   };
-  // Snapshot rounds run one after another, with the closed sessions' history writes (`chain`).
-  const runRound = (ids?: Iterable<SessionId>): Promise<void> => chain(() => saveSnapshots(ids));
-  let timerRoundPending = false;
   const snapshotTimer = setInterval(() => {
-    if (timerRoundPending) return; // the previous timer round is still writing
-    timerRoundPending = true;
-    void runRound(dirty).finally(() => {
-      timerRoundPending = false;
-    });
+    // One that has not answered since an earlier round is not asked again.
+    void saveSnapshots([...dirty].filter((id) => !saves.has(id)));
   }, options.snapshotIntervalMs ?? SNAPSHOT_INTERVAL_MS);
   snapshotTimer.unref();
 
@@ -1046,7 +1055,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
     const first = model.closedEntry(params);
     const target = optionalText(params, 'session') ?? first.sessions[0]!.id;
-    await Promise.all(first.sessions.map((s) => historyWrites.get(s.id)?.catch(() => undefined)));
+    // Not for long: other reopens wait behind this one. Without it the history saved last is shown.
+    await inTime(Promise.all(first.sessions.map((s) => historyWrites.get(s.id)?.catch(() => undefined))), HISTORY_WAIT_MS);
     if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
     // Found again: the entry may have left the list meanwhile (`not_found` then).
     const entry = model.closedEntry({ session: target });
@@ -1140,21 +1150,28 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       clearInterval(routedTimer);
       settingsWatcher.close();
       for (const id of [...viewerRecords.keys()]) forgetViewer(id);
+      // Before anything is waited for: at a logout the system may end Mindal at any moment.
+      try {
+        persistence.saveNow();
+      } catch (error) {
+        console.error('Mindal: saving the state failed; it is tried again:', error);
+      }
+      // Asked at once and in parallel; one that does not answer in time costs only its own history.
+      const histories = saveSnapshots();
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
       try {
-        // Runs after a timer round already writing, so nothing writes after it or during dispose.
-        await runRound();
+        await inTime(histories, HISTORY_WAIT_MS);
         // Sessions stay `running` in the saved state, so they get a new shell after the restart.
         unsubscribe();
-        // A close during the round (the window's) queued its history write after it.
-        await lastRound.catch(() => undefined);
         persistence.saveNow();
       } finally {
         // The sessions are killed even when saving failed; the error is then reported to the caller.
         unsubscribe();
         persistence.dispose();
         await host.dispose();
+        // A history that came after all, or the one of a session that was closed just before.
+        await lastRound.catch(() => undefined);
       }
     })();
     return shutdownPromise;
@@ -1205,7 +1222,10 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       await reopenQueue;
       await Promise.all([...reopenTyping]);
     },
-    saveSnapshots: () => runRound(),
+    saveSnapshots: async () => {
+      await Promise.all([saveSnapshots(), ...[...historyWrites.values()].map((write) => write.catch(() => undefined))]);
+      await lastRound.catch(() => undefined);
+    },
     viewerFrameUrl: (id) => {
       const viewer = model.getSession(id)?.viewer;
       if (!viewer) return null;

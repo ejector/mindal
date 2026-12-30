@@ -97,9 +97,10 @@ export interface SessionProcess {
   /**
    * Ends the process, with its program's terminal if that still runs (jobs that ignore a hangup
    * stay: `kill` them before). Resolves when it is gone; one that does not react is killed.
-   * Rejects when it does not end even so; it may be called again then.
+   * Rejects when it does not end even so; it may be called again then. `hurried`: once it resolves,
+   * somebody waits for this (Mindal quits), and one that does not react is killed after 3 seconds.
    */
-  end(): Promise<void>;
+  end(hurried?: Promise<unknown>): Promise<void>;
   /**
    * Disconnects and leaves it running. Resolves when it has got everything that was sent. A question
    * that is not answered yet may be rejected: wait for the answer before.
@@ -152,6 +153,8 @@ export interface SessionBackend {
 const START_TIMEOUT_MS = 30_000;
 /** How long a host may take to end; on Windows its program gets 2 seconds of it. */
 const END_TIMEOUT_MS = 10_000;
+/** How long it still has once somebody waits for it. */
+const HURRIED_END_TIMEOUT_MS = 3_000;
 /** How long the programs of a host that is killed have to end by themselves. */
 const KILL_GRACE_MS = 2_000;
 const RETRY_MS = 50;
@@ -211,8 +214,8 @@ export async function spawnHost(
   });
 }
 
-/** Ends a host that does not react, with everything it started, and removes its files. */
-async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs = END_TIMEOUT_MS): Promise<void> {
+/** Ends a host that does not react, with everything it started (`isHurried`: which had its time already), and removes its files. */
+async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs = END_TIMEOUT_MS, isHurried = false): Promise<void> {
   if (windows) {
     // Its console closes with it, and the programs in there end.
     try {
@@ -223,8 +226,10 @@ async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs =
   } else {
     // The host itself ignores the first signal.
     const tree = new ProcessTree(file.pid);
-    await tree.signal('SIGHUP');
-    await wait(KILL_GRACE_MS);
+    if (!isHurried) {
+      await tree.signal('SIGHUP');
+      await wait(KILL_GRACE_MS);
+    }
     await tree.signal('SIGKILL');
   }
   for (const end = Date.now() + timeoutMs; processExists(file.pid); await wait(RETRY_MS)) {
@@ -274,27 +279,33 @@ class HostProcess extends HostClient implements SessionProcess {
     return this.tree ? this.tree.foreground(options) : null;
   }
 
-  end(): Promise<void> {
-    return (this.ending ??= this.endNow().catch((error: unknown) => {
+  end(hurried?: Promise<unknown>): Promise<void> {
+    return (this.ending ??= this.endNow(hurried).catch((error: unknown) => {
       this.ending = null;
       throw error;
     }));
   }
 
-  private async endNow(): Promise<void> {
-    const { dataDir, endTimeoutMs } = this.backend.options;
+  private async endNow(hurried?: Promise<unknown>): Promise<void> {
+    const { dataDir, endTimeoutMs = END_TIMEOUT_MS } = this.backend.options;
     this.ignore();
     this.send(TO.END);
-    if (!(await this.whenClosed(endTimeoutMs ?? END_TIMEOUT_MS))) {
+    let isHurried = false;
+    const inHurry = hurried?.then(() => {
+      isHurried = true;
+      return this.whenClosed(Math.min(endTimeoutMs, HURRIED_END_TIMEOUT_MS));
+    });
+    const patient = this.whenClosed(endTimeoutMs);
+    if (!(await (inHurry ? Promise.race([patient, inHurry]) : patient))) {
       // The connection is still open, so this is its process.
-      await killHost(dataDir, this.id, this.file, endTimeoutMs);
+      await killHost(dataDir, this.id, this.file, endTimeoutMs, isHurried);
       return this.disconnect();
     }
     // The connection may have ended before, and the host lives on: its file is still there.
     const file = await readHostFile(dataDir, this.id);
     if (file === null || file === 'unreadable' || file.token !== this.file.token) return;
     const found = await this.backend.connect(this.id);
-    await (found?.process ? found.process.end() : found?.kill());
+    await (found?.process ? found.process.end(hurried) : found?.kill());
   }
 }
 

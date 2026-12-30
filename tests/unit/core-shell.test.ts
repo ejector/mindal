@@ -169,13 +169,13 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     const first = firstSession(core);
     expect(spawnOf(programs, first).start.program).toBe(OVERRIDE);
     const hosted = core.host.get(first)!;
-    await hosted.flush();
+    await hosted.readText();
     expect((await hosted.readText()).split('\n')[0]).toBe('mindal: shell not found: /no/such/shell; started the default shell');
     // A named choice of another OS, the same way.
     await changeSetting(core, s, 'cmd');
     const made = await create(core);
     expect(spawnOf(programs, made.id).start.program).toBe(OVERRIDE);
-    await core.host.get(made.id)!.flush();
+    await core.host.get(made.id)!.readText();
     expect((await core.host.get(made.id)!.readText()).split('\n')[0]).toBe('mindal: shell not found: cmd; started the default shell');
   });
 
@@ -195,7 +195,7 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     spawnOf(programs, a).run('FOO=1 claude', s.home);
     pb.run('FOO=1 claude', s.home);
     await vi.waitFor(() => expect(core.model.restoreLineOf(a)?.line).toBe('FOO=1 claude'));
-    await core.host.get(b)!.flush();
+    await core.host.get(b)!.readText();
     expect(core.model.restoreLineOf(b)).toBeNull();
   });
 
@@ -246,7 +246,7 @@ describe.skipIf(process.platform === 'win32')('the shell of each session (core, 
     await changeSetting(core, s, later);
     const after = await create(core);
     expect(spawnOf(programs, after.id).start.program).toBe(OVERRIDE);
-    await core.host.get(after.id)!.flush();
+    await core.host.get(after.id)!.readText();
     expect((await core.host.get(after.id)!.readText()).split('\n')[0]).toBe(`mindal: shell not found: ${later}; started the default shell`);
   });
 

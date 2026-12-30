@@ -27,6 +27,13 @@ const { SerializeAddon } = ((serializeModule as { default?: SerializeExports }).
 /** What may end in an event: the end of an OSC (of `ESC \` the ESC), a mode, a reset. */
 const CAUSES = /(?<=\x07|\x1b(?=\\)|\x1b\[\?[\d;]*[hl]|\x1bc)/;
 
+/** The marks that a process keeps when another one comes (`Facts::add` in `host/src/osc.rs`). */
+export function keepMark(marks: readonly Osc[], osc: Osc): Osc[] {
+  const isMark = (mark: Osc, kind: string): boolean => mark.osc === 133 && mark.data.split(';')[0] === kind;
+  const ended = marks.findLastIndex((mark) => isMark(mark, 'C')) + 1;
+  return [...(isMark(osc, 'A') ? marks.slice(ended).filter((mark) => isMark(mark, 'D')) : marks), osc];
+}
+
 type Foreground = string | null | undefined;
 
 /** Not the PIDs of real processes: a test may end what is left of the processes that it started. */
@@ -58,6 +65,8 @@ export class FakeProcess {
   lastWords = '';
   /** A signal does not end the program. */
   ignoresSignals = false;
+  /** It answers no question any more: they reject only when the connection ends. */
+  isSilent = false;
   /** `kill` rejects with it. */
   signalError: Error | null = null;
   private readonly serializer = new SerializeAddon();
@@ -214,11 +223,7 @@ export class FakeProcess {
   private keep(osc: Osc): void {
     if (osc.osc === 7) this.folder = osc.data;
     else if (osc.osc <= 2) this.title = osc;
-    else {
-      const isMark = (mark: Osc | undefined, kind: string): boolean => mark?.osc === 133 && mark.data.split(';')[0] === kind;
-      if (isMark(osc, 'A')) this.marks = this.marks.slice(-1).filter((last) => isMark(last, 'D'));
-      this.marks.push(osc);
-    }
+    else this.marks = keepMark(this.marks, osc);
   }
 
   // What a connection asks for ----------------------------------------------------------------
@@ -288,6 +293,7 @@ class Connection implements SessionProcess {
   private held = true;
   private isOpen = true;
   private isLeaving = false;
+  private readonly unanswered: Array<() => void> = [];
 
   constructor(
     private readonly process: FakeProcess,
@@ -328,8 +334,16 @@ class Connection implements SessionProcess {
   private ask<T>(answer: () => T): Promise<T> {
     return new Promise((resolve, reject) => {
       this.after(() => {
-        if (this.isOpen && !this.isLeaving) resolve(answer());
-        else reject(new HostError('closed', 'its process went away'));
+        if (this.process.isSilent && this.isOpen) {
+          this.unanswered.push(() => reject(new HostError('closed', 'its process went away')));
+          return;
+        }
+        try {
+          if (this.isOpen && !this.isLeaving) resolve(answer());
+          else reject(new HostError('closed', 'its process went away'));
+        } catch (error) {
+          reject(new HostError('failed', (error as Error).message));
+        }
         this.hold();
       });
     });
@@ -337,6 +351,7 @@ class Connection implements SessionProcess {
 
   private close(): void {
     this.isOpen = false;
+    for (const reject of this.unanswered.splice(0)) reject();
     this.process.disconnect();
   }
 

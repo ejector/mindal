@@ -3,7 +3,7 @@
 import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MindalError } from '../../src/core/protocol';
-import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type HostedSession, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
+import { parseOsc7, SessionHost, type HostedSession, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
 import type { ShellSpec } from '../../src/core/shell';
 import type { Env } from '../../src/core/shell-env';
 import { FakeBackend, type FakeProcess } from '../fake-backend';
@@ -106,7 +106,7 @@ describe('SessionHost (fake backend)', () => {
     const chunks: string[] = [];
     s.onOutput((d) => chunks.push(d));
     backend.last().output('hello\r\n\x1b]0;first\x07\x1b]2;second\x07\x1b]7;file://host/c/tmp/a%20b\x07world\r\n');
-    await s.flush();
+    await s.readText();
     expect(chunks.join('')).toContain('hello');
     expect(await s.readText()).toBe(['hello', 'world'].join('\n'));
     expect(events.onTitle).toHaveBeenNthCalledWith(1, 's_aaaa', 'first');
@@ -121,19 +121,19 @@ describe('SessionHost (fake backend)', () => {
     const s = host.start(shellSpec());
     const p = backend.last();
     p.output('\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;A\x07$ ');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).not.toHaveBeenCalled();
     expect(events.onCommandStart).not.toHaveBeenCalled();
     p.output('\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenCalledWith('s_aaaa', null);
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
     expect(events.onCommandEnd).toHaveBeenCalledWith('s_aaaa', 0);
     p.output('\x1b]133;C\x07\x1b]133;A\x07$ ');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
     p.output('\x1b]133;C\x07');
-    await s.flush();
+    await s.readText();
     p.ignoresSignals = true;
     host.close('s_aaaa');
     await p.output('\x1b]133;C\x07\x1b]133;D;0\x07');
@@ -150,23 +150,23 @@ describe('SessionHost (fake backend)', () => {
     expect(host.start(shellSpec('s_bbbb')).nonce).not.toBe(nonce);
     p.output('\x1b]133;A\x07$ \x1b]133;B\x07');
     p.output(`\x1b]633;E;claude --model opus "a\\x3b b\\\\c";${nonce}\x07\x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus "a; b\\c"');
     p.output('\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;C\x07');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
     // An E whose C never came is forgotten at the next prompt.
     p.output(`\x1b]133;D;0\x07\x1b]633;E;stale;${nonce}\x07\x1b]133;A\x07$ \x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
     // Other OSC 633 messages change nothing.
     p.output(`\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;E;ls -l;${nonce}\x07\x1b]633;P;Cwd=/x\x07\x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'ls -l');
     // An E without the nonce, or with another one, was printed by a program: the C has no line.
     for (const e of ['E;claude evil', 'E;claude evil;guess', `E;claude evil;${nonce}x`]) {
       p.output(`\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]633;${e}\x07\x1b]133;C\x07`);
-      await s.flush();
+      await s.readText();
       expect(events.onCommandStart, e).toHaveBeenLastCalledWith('s_aaaa', null);
     }
   });
@@ -176,25 +176,25 @@ describe('SessionHost (fake backend)', () => {
     const s = host.start(shellSpec());
     const p = backend.last();
     p.output(`\x1b]133;A\x07$ \x1b]633;E;claude;${s.nonce}\x07\x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenCalledTimes(1);
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude');
     // Even with the right nonce (a program cannot know it): ignored while the line runs.
     p.output(`\x1b]633;E;claude evil;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenCalledTimes(1);
     expect(events.onCommandEnd).not.toHaveBeenCalled();
     p.output('\x1b]133;D;143\x07\x1b]133;A\x07$ ');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
     expect(events.onCommandEnd).toHaveBeenLastCalledWith('s_aaaa', 143);
     // The E seen while the line ran is not the next line's.
     p.output('\x1b]133;C\x07');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
     // An A after a C, or a D without a code, ends it with no exit code.
     p.output('\x1b]133;A\x07$ \x1b]133;C\x07\x1b]133;D\x07');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenNthCalledWith(2, 's_aaaa', null);
     expect(events.onCommandEnd).toHaveBeenNthCalledWith(3, 's_aaaa', null);
   });
@@ -205,21 +205,21 @@ describe('SessionHost (fake backend)', () => {
     const p = backend.last();
     // iTerm2's or Powerlevel10k's preexec hook sends its C before Mindal's E and C.
     p.output(`\x1b]133;A\x07$ \x1b]133;C;foreign\x07\x1b]633;E;claude --model opus;${s.nonce}\x07\x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenCalledTimes(2);
     expect(events.onCommandStart).toHaveBeenNthCalledWith(1, 's_aaaa', null);
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', 'claude --model opus');
     // Once the command has its line, nothing replaces it: not even an E with the nonce.
     p.output(`\x1b]633;E;claude evil;${s.nonce}\x07\x1b]133;C\x07\x1b]133;C\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenCalledTimes(2);
     expect(events.onCommandEnd).not.toHaveBeenCalled();
     p.output(`\x1b]133;D;0;${s.nonce}\x07\x1b]133;A\x07$ `);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
     // A C without a line while a command without one runs still changes nothing.
     p.output('\x1b]133;C\x07\x1b]133;C\x07');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandStart).toHaveBeenCalledTimes(3);
     expect(events.onCommandStart).toHaveBeenLastCalledWith('s_aaaa', null);
   });
@@ -232,32 +232,21 @@ describe('SessionHost (fake backend)', () => {
     p.output(`\x1b]133;A\x07$ \x1b]633;E;claude;${s.nonce}\x07\x1b]133;C\x07`);
     // A program prints a D, then one with another nonce: the command ends, the line does not.
     p.output('\x1b]133;D;0\x07\x1b]133;D;1;guess\x07');
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
     expect(onLineEnd).not.toHaveBeenCalled();
     // The shell's D comes later: the line ends, with its code.
     p.output(`\x1b]133;D;130;${s.nonce}\x07\x1b]133;A\x07$ `);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(1);
     expect(onLineEnd).toHaveBeenCalledTimes(1);
     expect(onLineEnd).toHaveBeenLastCalledWith('s_aaaa', 130);
     // The usual order: the shell's D ends both, the command first.
     p.output(`\x1b]633;E;ls;${s.nonce}\x07\x1b]133;C\x07\x1b]133;D;0;${s.nonce}\x07`);
-    await s.flush();
+    await s.readText();
     expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
     expect(events.onCommandEnd).toHaveBeenLastCalledWith('s_aaaa', 0);
     expect(onLineEnd).toHaveBeenLastCalledWith('s_aaaa', 0);
-    expect(commandEndNonce('D;0;abc')).toBe('abc');
-    expect(commandEndNonce('D;0')).toBeNull();
-  });
-
-  it("parseOsc633Line unescapes VS Code's escapes and gives the nonce", () => {
-    expect(parseOsc633Line('E;a\\\\b\\x3bc\\x0ad\\x1B')).toEqual({ line: 'a\\b;c\nd\x1b', nonce: null });
-    expect(parseOsc633Line('E;')).toEqual({ line: '', nonce: null });
-    expect(parseOsc633Line('E;x;nonce')).toEqual({ line: 'x', nonce: 'nonce' });
-    expect(parseOsc633Line('E;x;')).toEqual({ line: 'x', nonce: '' });
-    expect(parseOsc633Line('A')).toBeNull();
-    expect(parseOsc633Line('P;Cwd=/x')).toBeNull();
   });
 
   it('readText joins wrapped rows, trims trailing blanks and returns the last N lines', async () => {
@@ -265,10 +254,9 @@ describe('SessionHost (fake backend)', () => {
     const s = host.start(shellSpec());
     // It has its process with the size it was asked with: the new one follows.
     s.resize(10, 5);
-    await s.flush();
+    await s.readText();
     expect(backend.last().sizes).toEqual([[10, 5]]);
     backend.last().output('one\r\n0123456789abcdef\r\nthree   \r\n\r\n');
-    await s.flush();
     expect(await s.readText()).toBe(['one', '0123456789abcdef', 'three'].join('\n'));
     expect(await s.readText(2)).toBe(['0123456789abcdef', 'three'].join('\n'));
     expect(await s.readText(0)).toBe('');
@@ -282,7 +270,6 @@ describe('SessionHost (fake backend)', () => {
     // A space that was printed there stays, and so does one before a narrow character.
     lines.push(`${'x'.repeat(9)} ✅yz`, `${'x'.repeat(9)} yz`);
     backend.last().output(lines.map((line) => `${line}\r\n`).join(''));
-    await s.flush();
     expect(await s.readText()).toBe(lines.join('\n'));
     expect(await s.readText(2)).toBe(lines.slice(-2).join('\n'));
   });
@@ -293,11 +280,11 @@ describe('SessionHost (fake backend)', () => {
     s.input('typed ahead\r');
     await s.whenSpawned();
     s.input('ls\r');
-    await s.flush();
+    await s.readText();
     expect(backend.last().written).toEqual(['typed ahead\r', 'ls\r']);
     await backend.last().exit(0);
     s.input('more');
-    await s.flush();
+    await s.readText();
     expect(backend.last().written).toEqual(['typed ahead\r', 'ls\r']);
   });
 
@@ -307,7 +294,7 @@ describe('SessionHost (fake backend)', () => {
     const chunks: string[] = [];
     a.onOutput((d) => chunks.push(d));
     await backend.last().exit(3);
-    await a.flush();
+    await a.readText();
     expect(a.state).toBe('exited');
     expect(a.exitCode).toBe(3);
     expect(chunks.join('')).toContain('[Session exited (code 3)]');
@@ -323,7 +310,7 @@ describe('SessionHost (fake backend)', () => {
   it('starts in the home folder with a notice when the cwd is missing', async () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
-    await s.flush();
+    await s.readText();
     expect(backend.last().start.cwd).toBe(homedir());
     expect((await s.readText()).split('\n')[0]).toBe(`Folder /no/such/folder no longer exists; started in ${homedir()}.`);
     expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', homedir());
@@ -390,7 +377,6 @@ describe('SessionHost (fake backend)', () => {
     const { backend, host } = makeHost({ events: { onTitle: boom, onCwd: boom, onExit: boom } });
     const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
     backend.last().output('\x1b]0;title\x07\x1b]7;file:///c/tmp\x07after\r\n');
-    await s.flush();
     expect(await s.readText()).toContain('after');
     await backend.last().exit(0);
     expect(s.state).toBe('exited');
@@ -428,7 +414,7 @@ describe('SessionHost (fake backend)', () => {
     const { backend, host, events } = makeHost();
     backend.programError = 'posix_spawn failed';
     const s = host.start(shellSpec());
-    await s.flush();
+    await s.readText();
     expect(s.state).toBe('exited');
     expect(await s.readText()).toContain('mindal: failed to start /bin/bash: posix_spawn failed');
     expect(events.onExit).toHaveBeenCalledWith('s_aaaa', 1);
@@ -490,6 +476,27 @@ describe('SessionHost (fake backend)', () => {
     host.start(shellSpec('s_bbbb'));
     expect(await host.close('s_bbbb')).toBeNull();
     expect(await host.close('s_unknown', { history: true })).toBeNull();
+  });
+
+  it('a close still ends the program when the connection is lost while it waits for the history', async () => {
+    const { backend, host, events } = makeHost({ killGraceMs: 10 });
+    const s = await running(host);
+    const p = backend.last();
+    p.isSilent = true;
+    const history = host.close('s_aaaa', { history: true });
+    await p.loseConnection();
+    await expect(history).rejects.toMatchObject({ code: 'exited' });
+    await s.whenEnded();
+    expect([p.signals, p.ended, s.state]).toEqual([['SIGHUP', 'SIGKILL'], true, 'exited']);
+    // A shutdown meanwhile waits for it too.
+    await running(host, 's_bbbb');
+    const q = backend.last();
+    q.isSilent = true;
+    host.close('s_bbbb', { history: true }).catch(() => {});
+    void q.loseConnection();
+    await host.dispose();
+    expect([q.signals, q.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
+    expect(events.onExit).not.toHaveBeenCalled();
   });
 
   it('a session closed while its process starts has the text it showed as history, and its process is ended', async () => {
@@ -579,7 +586,6 @@ describe('SessionHost (fake backend)', () => {
     expect(events.onExit).toHaveBeenCalledWith('s_aaaa', 1);
     // Neither a restored session: it shows its history and why it is only that.
     const r = host.restoreExited(shellSpec('s_bbbb'), 'old\r\n', 3);
-    await r.flush();
     expect(await r.readText()).toBe('old\nmindal: mindal-host is missing');
     expect(r.exitCode).toBe(3);
     await host.dispose();
@@ -593,13 +599,13 @@ describe('SessionHost (fake backend)', () => {
     p.output('\x1b]133;A\x07$ ');
     expect(p.watched).toBe(true); // it is not ready yet
     await vi.waitFor(() => expect(s.ready).toBe(true));
-    await s.flush();
+    await s.readText();
     expect(p.watched).toBe(false);
     const stop = s.onOutput(() => {});
-    await s.flush();
+    await s.readText();
     expect(p.watched).toBe(true);
     stop();
-    await s.flush();
+    await s.readText();
     expect(p.watched).toBe(false);
     await p.output('more');
     expect(onUnsaved.mock.calls).toEqual([['s_aaaa']]);
@@ -620,7 +626,7 @@ describe('SessionHost (fake backend)', () => {
     const dropped = vi.fn();
     const chunks: string[] = [];
     s.onOutput((d) => chunks.push(d), dropped);
-    await s.flush();
+    await s.readText();
     await p.dropOutput();
     expect(dropped).toHaveBeenCalledTimes(1);
     await p.output('two');
@@ -650,6 +656,46 @@ describe('SessionHost (fake backend)', () => {
     expect(await s.readText()).toContain('[Session exited (code 4)]');
     await host.dispose();
     expect(p.ended).toBe(true);
+  });
+
+  it('reports of the command lines only what happened while the connection was lost', async () => {
+    const onLineEnd = vi.fn();
+    const { backend, host, events } = makeHost({ events: { onLineEnd } });
+    const s = await running(host);
+    const p = backend.last();
+    const calls = (): unknown[] => [events.onCommandStart, events.onCommandEnd, onLineEnd].map((event) => vi.mocked(event).mock.calls.map((call) => call[1] as unknown));
+    /** The connection is lost while this happens. */
+    const away = async (happens: () => unknown): Promise<void> => {
+      const connect = backend.connect.bind(backend);
+      vi.spyOn(backend, 'connect').mockImplementationOnce(async (id) => {
+        expect(p.isConnected).toBe(false);
+        await happens();
+        return connect(id);
+      });
+      await p.loseConnection();
+      await s.readText();
+    };
+    await p.run('make', '/w');
+    await p.endLine(2);
+    await p.run('claude', '/w');
+    expect(calls()).toEqual([['make', 'claude'], [2], [2]]);
+    // The marks of the running line and of the end before it are known.
+    await away(() => {});
+    await away(() => p.output('more'));
+    expect(calls()).toEqual([['make', 'claude'], [2], [2]]);
+    p.foreground = undefined;
+    expect(await s.runningProgram()).toBe('');
+    // It ends as if nothing had been.
+    await p.endLine(0);
+    expect(calls()).toEqual([['make', 'claude'], [2, 0], [2, 0]]);
+    await away(() => {});
+    expect(calls()).toEqual([['make', 'claude'], [2, 0], [2, 0]]);
+    expect(await s.runningProgram()).toBeNull();
+    // What happens meanwhile is told once.
+    await away(() => p.run('vim', '/w'));
+    await away(() => p.endLine(1));
+    expect(calls()).toEqual([['make', 'claude', 'vim'], [2, 0, 1], [2, 0, 1]]);
+    await host.dispose();
   });
 
   it('shows the saved history and the reason when the process of a session is gone, and ends what is left', async () => {
@@ -1111,7 +1157,6 @@ describe('SessionHost restore', () => {
     // As it was serialized then: a full row that wraps, one that does not, the cursor in the last row.
     const history = `first\r\n${row}wrapped\r\n${row}\r\n🚀 last\x1b[4D`;
     const session = host.start(shellSpec('s_old2'), { prelude: `${history}\x1b[0m\r\n── restarted ──\r\n` });
-    await session.flush();
     expect(await session.readText()).toBe(['first', `${row}wrapped`, row, '🚀 last', '── restarted ──'].join('\n'));
   });
 
@@ -1119,7 +1164,6 @@ describe('SessionHost restore', () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec('s_pre1'), { prelude: 'old output\r\n── restarted ──\r\n' });
     backend.last().output('$ ');
-    await s.flush();
     expect(await s.readText()).toBe(['old output', '── restarted ──', '$'].join('\n'));
     await host.dispose();
   });
@@ -1138,7 +1182,7 @@ describe('SessionHost restore', () => {
   it('adds an exited session without a program that shows its text and rejects agent input', async () => {
     const { backend, host, events } = makeHost();
     const s = host.restoreExited(shellSpec('s_ex1'), 'old\r\nSession exited: the app was restarted\r\n', 3);
-    await s.flush();
+    await s.readText();
     expect(backend.last().start.program).toBeNull();
     expect(s.state).toBe('exited');
     expect(s.exitCode).toBe(3);
@@ -1212,7 +1256,6 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const s = host.start(shellSpec('s_shd1'));
     expect(backend.last().start.text).toBe(notice);
     backend.last().output('$ ');
-    await s.flush();
     expect(await s.readText()).toBe(['mindal: shell not found: /no/fish; started the default shell', '$'].join('\n'));
     await host.dispose();
   });
@@ -1267,7 +1310,7 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const a = host.start(shellSpec('s_shg1'));
     const b = host.start(shellSpec('s_shg2'));
     await b.whenSpawned();
-    await Promise.all([a.flush(), b.flush()]);
+    await Promise.all([a.readText(), b.readText()]);
     expect(backend.started).toHaveLength(0);
     expect((await a.readText()).split('\n')[0]).toBe('mindal: failed to start the shell: no shell');
     expect((await b.readText()).split('\n')[0]).toBe('mindal: failed to start the shell: no shell later');
@@ -1280,7 +1323,7 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const { backend, host, events } = makeHost({ extra: { shellFor: () => Promise.resolve(null as unknown as ShellStart) } });
     const s = host.start(shellSpec('s_shi1'));
     await s.whenSpawned();
-    await s.flush();
+    await s.readText();
     expect(backend.started).toHaveLength(0);
     expect(s.state).toBe('exited');
     expect((await s.readText()).split('\n')[0]).toBe('mindal: failed to start the shell: No shell for s_shi1');

@@ -253,7 +253,9 @@ export class TerminalView {
     try {
       snapshot = await window.mindal.invoke<SnapshotResult>('session.snapshot', { session: this.session });
     } catch {
-      return; // closed meanwhile: the view goes away with its session
+      // The session was closed, and the view goes away with it; or its process did not give the
+      // screen, and main sends a `resync` to try again.
+      return;
     }
     if (this.disposed || run !== this.attachRun) return;
     // Batches of an earlier attach may still wait in xterm's write queue, and `reset()` and

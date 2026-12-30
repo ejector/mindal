@@ -227,7 +227,7 @@ describe('closed sessions in the core', () => {
     expect(core.settings().values.restore.enabled).toBe(false);
     const x = await newSession(core, s, 'agent');
     programOf(x.id).run('claude --model opus "fix the secret bug"', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     // The entry holds the resume line: the prompt is not saved.
@@ -247,7 +247,7 @@ describe('closed sessions in the core', () => {
     const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
     programOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden FOO=1 claude --model opus "fix the secret bug"', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]).toMatchObject({ claudeSession: CLAUDE_ID }));
@@ -268,7 +268,7 @@ describe('closed sessions in the core', () => {
     const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
     programOf(x.id).run('FOO=1 claude', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]?.restoreLine).toEqual({ line: `FOO=1 claude --resume ${CLAUDE_ID}`, cwd: s.proj }));
@@ -281,7 +281,7 @@ describe('closed sessions in the core', () => {
     const { core: first, programOf } = await start(s);
     const x = await newSession(first, s, 'agent');
     programOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
-    await first.host.get(x.id)!.flush();
+    await first.host.get(x.id)!.readText();
     await first.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await first.dispatch('session.close', { session: x.id });
     await quit(first);
@@ -304,7 +304,7 @@ describe('closed sessions in the core', () => {
     const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
     programOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     await vi.waitFor(() => expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).toContain('sk-ant-hidden'));
@@ -365,10 +365,10 @@ describe('closed sessions in the core', () => {
       if (code === undefined) continue;
       const program = programOf(x.id);
       program.run('claude', s.proj);
-      await core.host.get(x.id)!.flush();
+      await core.host.get(x.id)!.readText();
       await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
       program.output(`\x1b]133;D;${code};${program.start.nonce}\x07\x1b]133;A\x07$ `);
-      await core.host.get(x.id)!.flush();
+      await core.host.get(x.id)!.readText();
       await core.dispatch('session.close', { session: x.id });
     }
     expect(core.model.closedEntry({ session: killed.id }).sessions[0]!.restoreLine).toBeUndefined();
@@ -385,11 +385,11 @@ describe('closed sessions in the core', () => {
     const end = async (id: SessionId, code: number): Promise<void> => {
       const program = programOf(id);
       program.output(`\x1b]133;D;${code};${program.start.nonce}\x07\x1b]133;A\x07$ `);
-      await core.host.get(id)!.flush();
+      await core.host.get(id)!.readText();
     };
     const runLine = async (id: SessionId, line: string): Promise<void> => {
       programOf(id).run(line, s.proj);
-      await core.host.get(id)!.flush();
+      await core.host.get(id)!.readText();
     };
     // Stopped, `ls`, then `fg` (still running at the close), and stopped, then `ls` (closed while stopped).
     const resumed = await newSession(core, s, 'resumed');
@@ -422,15 +422,15 @@ describe('closed sessions in the core', () => {
     const program = programOf(x.id);
     const end = async (code: number): Promise<void> => {
       program.output(`\x1b]133;D;${code};${program.start.nonce}\x07\x1b]133;A\x07$ `);
-      await core.host.get(x.id)!.flush();
+      await core.host.get(x.id)!.readText();
     };
     // Claude A stopped by Ctrl+Z, then Claude B runs, reports its id and exits.
     program.run('claude --model opus', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await end([...JOB_STOP_EXIT_CODES][0]!);
     program.run('claude', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: OTHER_CLAUDE_ID });
     await end(0);
     expect(core.model.claudeSessionOf(x.id)).toBe(OTHER_CLAUDE_ID);
@@ -452,11 +452,11 @@ describe('closed sessions in the core', () => {
     const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
     programOf(x.id).run('claude', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     // That Claude ended without its SessionEnd hook; a new one starts and has not reported yet.
     programOf(x.id).run('claude', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     expect(core.model.claudeSessionOf(x.id)).toBeNull();
     await core.dispatch('session.close', { session: x.id });
     await vi.waitFor(() => expect(savedClosed(s)[0]?.sessions[0]).toBeDefined());
@@ -469,14 +469,14 @@ describe('closed sessions in the core', () => {
     const { core, programOf } = await start(s);
     const noFile = await newSession(core, s, 'no-file');
     programOf(noFile.id).run('claude', s.proj);
-    await core.host.get(noFile.id)!.flush();
+    await core.host.get(noFile.id)!.readText();
     await core.dispatch('session.setBar', { session: noFile.id, items: [], claudeSession: CLAUDE_ID });
     const npm = await newSession(core, s, 'npm');
     programOf(npm.id).run('npm run dev', s.proj);
     await vi.waitFor(() => expect(core.model.restoreLineOf(npm.id)?.line).toBe('npm run dev'));
     const attach = await newSession(core, s, 'attach');
     programOf(attach.id).run('claude attach 3f2a9c', s.proj);
-    await core.host.get(attach.id)!.flush();
+    await core.host.get(attach.id)!.readText();
     for (const id of [noFile.id, npm.id, attach.id]) await core.dispatch('session.close', { session: id });
 
     for (const id of [noFile.id, npm.id, attach.id]) await core.dispatch('session.reopen', { session: id });
@@ -492,7 +492,7 @@ describe('closed sessions in the core', () => {
     const { core, programOf, programs } = await start(s);
     const x = await newSession(core, s, 'agent');
     programOf(x.id).run('claude', s.proj);
-    await core.host.get(x.id)!.flush();
+    await core.host.get(x.id)!.readText();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     // The new shell shows no prompt of its own: the user runs a command at its first one.

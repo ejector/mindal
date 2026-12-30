@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { catchUp, followMark, isPromptMark, NO_COMMAND, type CommandChange, type CommandState } from './command-marks';
 import { keySequence } from './keys';
 import { plainText } from './plain-text';
 import { MindalError, type Session, type SessionId } from './protocol';
@@ -42,8 +43,8 @@ export const PROMPT_SETTLE_MS = 150;
 export const EXEC_READY_MAX_MS = 3000;
 /** Default time `write` waits for readiness. */
 export const WRITE_TIMEOUT_MS = 10_000;
-/** A close that keeps the history waits this long for it before the program is ended. */
-const HISTORY_WAIT_MS = 1000;
+/** How long a close, a reopen and the shutdown wait for a history: a process may not answer. */
+export const HISTORY_WAIT_MS = 1000;
 
 /** What the SessionHost reports back (the core forwards it to the Model). */
 export interface SessionHostEvents {
@@ -193,29 +194,6 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
 }
 
 /**
- * An OSC 633 E (`E;<line>;<nonce>`, as VS Code's shell integration sends it): the line unescaped
- * as VS Code does (`\\` → `\`, `\xNN` → that character) and the nonce (null when none follows the
- * line); null for another OSC 633 message.
- */
-export function parseOsc633Line(data: string): { line: string; nonce: string | null } | null {
-  if (!data.startsWith('E;')) return null;
-  const [value = '', nonce] = data.slice(2).split(';', 2);
-  const line = value.replace(/\\(\\|x([0-9a-f]{2}))/gi, (_match, op: string, hex?: string) => (hex ? String.fromCharCode(parseInt(hex, 16)) : op));
-  return { line, nonce: nonce ?? null };
-}
-
-/** The exit code of an OSC 133 D (`D;<code>`), or null when it carries none. */
-function commandEndCode(data: string): number | null {
-  const code = data.split(';')[1];
-  return code !== undefined && /^-?\d+$/.test(code) ? Number(code) : null;
-}
-
-/** The nonce of an OSC 133 D (`D;<code>;<nonce>`, as Mindal's scripts send it), or null. */
-export function commandEndNonce(data: string): string | null {
-  return data.split(';')[2] ?? null;
-}
-
-/**
  * Where a session's process is: not asked for yet, being started, connected, its connection lost
  * and being made again, or certainly not there (it could not be started, or it is gone).
  */
@@ -244,7 +222,7 @@ export class HostedSession {
   private mapExit: Launch['mapExit'];
   private killRequested = false;
   private ended: Promise<void> | null = null;
-  /** Ends the grace period of a kill (`killNow`). */
+  /** Ends the grace period of a kill, and most of the patience with its process (`killNow`). */
   private hurry: () => void = () => {};
   readonly hurried = new Promise<void>((resolve) => (this.hurry = resolve));
   private readonly exitWaiters: Array<() => void> = [];
@@ -264,14 +242,10 @@ export class HostedSession {
   /** The user typed into the session (`input` with `typed`) after its first prompt mark (see `typedAtPrompt`). */
   private _typedAtPrompt = false;
   private sawOutput = false;
-  /** An OSC 133 C (a command line runs) arrived, and no D (it ended) or A (a prompt) after it. */
-  private commandRunning = false;
-  /** The running command (see `commandRunning`) was reported with a line of the nonce. */
-  private commandHasLine = false;
+  /** The command lines, as the marks reported until now tell them. */
+  private commands: CommandState = NO_COMMAND;
   /** An OSC 133 C arrived at least once: the shell marks its command lines. */
   private sawCommandStart = false;
-  /** The command line of an OSC 633 E, until the C it belongs to (or the next A). */
-  private pendingLine: string | null = null;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
   /**
@@ -301,55 +275,40 @@ export class HostedSession {
   }
 
   /** An OSC of the program. A closed session still gets some during the kill's grace period: nothing is reported then. */
-  private onOsc({ osc, data }: Osc): void {
-    if (osc === 133) this.onPromptMark(data);
-    else if (osc === 633) {
-      const e = parseOsc633Line(data);
-      if (e !== null && e.nonce === this.nonce) this.pendingLine = e.line;
-    } else if (osc === 7) {
-      const cwd = parseOsc7(data, this.host.platform);
+  private onOsc(osc: Osc): void {
+    if (osc.osc === 133 || osc.osc === 633) {
+      this.commandsChanged(followMark(this.commands, osc, this.nonce));
+      if (isPromptMark(osc)) this.promptShown();
+    } else if (osc.osc === 7) {
+      const cwd = parseOsc7(osc.data, this.host.platform);
       if (cwd) this.report('onCwd', cwd);
-    } else this.report('onTitle', data);
+    } else this.report('onTitle', osc.data);
   }
 
   private report<K extends keyof SessionHostEvents>(name: K, ...args: EventArgs<K>): void {
     if (!this.killRequested) this.host.report(name, this.id, ...args);
   }
 
-  /**
-   * OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
-   * prompt has settled (the line editor may turn bracketed paste on after it, in later output).
-   * C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
-   * OSC 633 E with the session's nonce right before the C; an E without it is ignored. A C while
-   * one runs starts nothing, unless it follows such an E and the running command has no line yet:
-   * the user's own shell integration (iTerm2's, Powerlevel10k's) may send its C first, from a hook
-   * that runs before Mindal's, and the shell's line still wins then. A program's output never
-   * has the nonce, so it cannot set or replace a line. A D with the nonce is the shell's own end
-   * of the line (`onLineEnd`), also after a program's mark ended it earlier.
-   */
-  private onPromptMark(data: string): void {
-    const mark = data.split(';', 1)[0];
-    const line = this.pendingLine;
-    if (mark === 'A' || mark === 'C') this.pendingLine = null;
-    if (mark === 'C') {
-      if (!this.commandRunning || (line !== null && !this.commandHasLine)) {
-        this.commandRunning = true;
-        this.commandHasLine = line !== null;
+  private commandsChanged({ state, events }: CommandChange): void {
+    this.commands = state;
+    for (const event of events) {
+      if (event.kind === 'start') {
         this.sawCommandStart = true;
-        this.report('onCommandStart', line);
-      }
-    } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
-      this.commandRunning = false;
-      this.commandHasLine = false;
-      this.report('onCommandEnd', mark === 'D' ? commandEndCode(data) : null);
+        this.report('onCommandStart', event.line);
+      } else this.report(event.kind === 'end' ? 'onCommandEnd' : 'onLineEnd', event.exitCode);
     }
-    if (mark === 'D' && commandEndNonce(data) === this.nonce) this.report('onLineEnd', commandEndCode(data));
-    if (mark === 'A' && !this._promptReady) {
-      this.promptSeen = true;
-      // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.
-      if (this._ready) this.restartPromptTimer();
-      else this.restartQuietTimer();
-    }
+  }
+
+  /**
+   * A prompt starts (OSC 133 A). The first one since the start makes the session ready once the
+   * prompt has settled (the line editor may turn bracketed paste on after it, in later output).
+   */
+  private promptShown(): void {
+    if (this._promptReady) return;
+    this.promptSeen = true;
+    // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.
+    if (this._ready) this.restartPromptTimer();
+    else this.restartQuietTimer();
   }
 
   /** True once the program showed its first prompt (or went quiet, or an exec program printed long enough) since it started. */
@@ -502,7 +461,7 @@ export class HostedSession {
     void this.host.connectionLost(this, process);
   }
 
-  /** The process was still there after its connection was lost. What happened meanwhile is made up for. */
+  /** The process was still there after its connection was lost. What happened meanwhile is made up for, and nothing else is reported. */
   reattach(process: SessionProcess): void {
     this.sentTheme = null;
     this.connect(process);
@@ -510,7 +469,8 @@ export class HostedSession {
     const { title, folder, marks, exit } = process.facts;
     if (title) this.onOsc(title);
     if (folder !== null) this.onOsc({ osc: 7, data: folder });
-    for (const mark of marks) this.onOsc(mark);
+    this.commandsChanged(catchUp(this.commands, marks, this.nonce));
+    if (marks.some(isPromptMark)) this.promptShown();
     if (exit) this.programExited(exit);
     this.outputDropped();
   }
@@ -797,7 +757,7 @@ export class HostedSession {
     if (name !== undefined) return name;
     // The marks of the output so far.
     await process.sync().catch(() => {});
-    return this._state === 'running' && this.commandRunning ? '' : null;
+    return this._state === 'running' && this.commands.running ? '' : null;
   }
 
   /**
@@ -819,7 +779,7 @@ export class HostedSession {
     if (name !== undefined) return name !== null;
     await process.sync().catch(() => {});
     if (this._state !== 'running') return false;
-    return this.commandRunning ? true : null;
+    return this.commands.running ? true : null;
   }
 
   /**
@@ -902,11 +862,6 @@ export class HostedSession {
     this.process?.resize(c, r);
   }
 
-  /** Resolves once everything that the program printed until now was reported. */
-  flush(): Promise<void> {
-    return this.ask((process) => process.sync(), () => {});
-  }
-
   /** Resolves when the process has exited. */
   whenExited(): Promise<void> {
     if (this._state === 'exited') return Promise.resolve();
@@ -966,18 +921,27 @@ export class HostedSession {
   }
 
   private async end(first?: Promise<unknown>): Promise<void> {
-    if (first) await Promise.race([first.catch(() => {}), new Promise((resolve) => setTimeout(resolve, HISTORY_WAIT_MS))]);
-    const process = this.process ?? (await this.whenProcess());
+    // Taken now: its connection may be lost during the wait, and it is to be ended all the same.
+    const present = this.process;
+    if (first) await inTime(first, HISTORY_WAIT_MS);
+    const process = present ?? (await this.whenProcess());
     if (!process) return;
     try {
       if (this._state === 'running') await endProgram(process, this.id, this.host.killGraceMs, this.hurried);
     } finally {
-      await process.end();
+      await process.end(this.hurried);
       this.abort();
     }
   }
 
-  /** Ends the grace period of a kill now (shutdown: the app exits before it would be over). */
+  /** The connection of a closed session was lost: what waits for its process gives up; `end` ends the process. */
+  letGo(): void {
+    this.phase = 'none';
+    this.unsent = [];
+    for (const resolve of this.processWaiters.splice(0)) resolve(null);
+  }
+
+  /** Ends the grace period of a kill now (shutdown: the app exits before it would be over), and leaves its process little time to end. */
   killNow(): void {
     this.hurry();
   }
@@ -1229,7 +1193,7 @@ export class SessionHost {
    * the history that was saved last.
    */
   async connectionLost(session: HostedSession, process: SessionProcess): Promise<void> {
-    if (session.killed) return session.goWithout('', null);
+    if (session.killed) return session.letGo();
     let found: FoundSession | null = null;
     let reason = 'its process ended unexpectedly';
     try {
@@ -1290,6 +1254,13 @@ export class SessionHost {
     for (const id of this.sessions.keys()) void this.close(id);
     await Promise.all([this.endClosed([...this.closing]), ...this.leftovers.values()]);
   }
+}
+
+/** Resolves when `work` is done, failed or not, or after `ms`. */
+export async function inTime(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work.catch(() => {}), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

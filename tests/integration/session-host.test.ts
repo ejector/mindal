@@ -87,6 +87,35 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     expect(events.cwd).toEqual(['/tmp/osc dir']);
   });
 
+  it('reports a running command line once, also when its connection is lost and made again', async () => {
+    const commands: unknown[] = [];
+    makeHost({
+      events: {
+        onCommandStart: (_id, line) => commands.push(['start', line]),
+        onCommandEnd: (_id, code) => commands.push(['end', code]),
+        onLineEnd: (_id, code) => commands.push(['lineEnd', code]),
+      },
+    });
+    const s = host.start(shell());
+    const mark = (data: string): string => `\\033]${data}\\007`;
+    const start = `${mark(`133;D;0;${s.nonce}`)}${mark('133;A')}${mark(`633;E;make;${s.nonce}`)}${mark('133;C')}`;
+    s.input(`printf '${start}'; echo run''ning; read x; printf '${mark(`133;D;3;${s.nonce}`)}'; echo do''ne\r`);
+    await waitForLine(s, (l) => l === 'running');
+    const before = [['lineEnd', 0], ['start', 'make']];
+    expect(commands).toEqual(before);
+    const { process: first } = s as unknown as { process: { socket: { destroy(): void } } };
+    first.socket.destroy();
+    await vi.waitFor(() => {
+      const { process: now } = s as unknown as { process: unknown };
+      expect(now !== null && now !== first).toBe(true);
+    });
+    await s.readText();
+    expect(commands).toEqual(before);
+    s.input('\r');
+    await waitForLine(s, (l) => l === 'done');
+    expect(commands).toEqual([...before, ['end', 3], ['lineEnd', 3]]);
+  });
+
   it('tells the program in the shell\'s foreground: none when idle, sleep while it runs', async () => {
     const s = makeHost().start(shell());
     s.input(`echo ready\r`);
@@ -109,7 +138,7 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     const chunks: string[] = [];
     s.onOutput((d) => chunks.push(d));
     await s.whenExited();
-    await s.flush();
+    await s.readText();
     expect(s.exitCode).toBe(3);
     expect(events.exits).toEqual([[s.id, 3]]);
     expect(await s.readText()).toBe('before\n\n[Session exited (code 3)]');
@@ -119,7 +148,7 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
   it('exits with 127 and a message when the exec program is missing', async () => {
     const s = makeHost().start(exec('definitely-not-a-program-x7 --flag'));
     await s.whenExited();
-    await s.flush();
+    await s.readText();
     expect(s.exitCode).toBe(127);
     const text = await s.readText();
     expect(text).toContain('mindal: command not found: definitely-not-a-program-x7');
@@ -130,7 +159,7 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     const missing = join(root, 'gone');
     const s = makeHost().start(exec('pwd', missing));
     await s.whenExited();
-    await s.flush();
+    await s.readText();
     expect((await s.readText()).split('\n').slice(0, 2)).toEqual([`Folder ${missing} no longer exists; started in ${homedir()}.`, homedir()]);
     expect(events.cwd).toEqual([homedir()]);
   });

@@ -160,6 +160,8 @@ src/
                         when a host counts as gone
     session-host.ts     what Mindal knows of each session and does with its process: readiness,
                         agent input, the marks of the shell, kill and end
+    command-marks.ts    a shell's command lines from its marks (OSC 133, OSC 633 E): followMark as they
+                        come, catchUp for what is new in the ones a process kept (no I/O)
     plain-text.ts       plainText(): a text with escape sequences as plain lines (a session without
                         a process)
     restore.ts          the command lines a restart types again: keptLine (restore.commands,

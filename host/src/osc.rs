@@ -40,8 +40,9 @@ pub struct Facts {
     pub title: Option<Osc>,
     /// The last OSC 7.
     pub folder: Option<Osc>,
-    /// The OSC 133 and 633 since the last prompt began, in order. The end of the command line
-    /// right before that prompt is kept with it, as it holds the exit code.
+    /// The OSC 133 and 633 since the last prompt began, in order. Before them the ends (D) that
+    /// came since the last command line began (C): the shell's own holds its exit code, and a second
+    /// prompt, or an end that somebody else's shell integration adds, must not hide it.
     pub marks: VecDeque<Osc>,
 }
 
@@ -52,9 +53,9 @@ impl Facts {
             7 => self.folder = Some(osc),
             _ => {
                 if osc.is_mark("A") {
-                    let end = self.marks.pop_back().filter(|last| last.is_mark("D"));
-                    self.marks.clear();
-                    self.marks.extend(end);
+                    let ended = self.marks.iter().rposition(|mark| mark.is_mark("C")).map_or(0, |at| at + 1);
+                    self.marks.drain(..ended);
+                    self.marks.retain(|mark| mark.is_mark("D"));
                 }
                 self.marks.push_back(osc);
                 while self.marks.len() > MAX_MARKS || self.marks.iter().map(|mark| mark.data.len()).sum::<usize>() > MAX_MARK_BYTES {

@@ -89,8 +89,9 @@ note, runId, nonce, watching}`.
 - `programPid`: null without a program. `exit`: the content of EXIT, null before it. `failed`: the
   reason of FAILED, or null.
 - `title`: the last OSC 0 or 2 as `{osc, data}`; `folder`: the data of the last OSC 7; `marks`: the
-  OSC 133 and 633 since the last prompt began (a list of `{osc, data}`, with the OSC 133 D right
-  before that prompt; the last 64 of them, up to 1 MiB). `modes`: the content of MODES.
+  OSC 133 and 633 since the last prompt began (a list of `{osc, data}`; before them the OSC 133 D
+  that came since the OSC 133 C before that prompt; the last 64 of them, up to 1 MiB). `modes`: the
+  content of MODES.
 - `watching`: whether OUTPUT is on already. It is for the first client that comes within 10 seconds
   of the start: it gets everything since the start, as if it had been connected all the time, and
   its HELLO says how things were then. A later one gets a HELLO with how things are now.

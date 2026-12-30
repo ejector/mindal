@@ -7,6 +7,7 @@ import {
   closeSessionQuestion,
   closeWorkspaceQuestion,
   corruptStateNotice,
+  leftoversNotice,
   CrashReloads,
   quitConfirmMessage,
   trayIconFile,
@@ -145,6 +146,12 @@ describe('lifecycle', () => {
   it('says where the corrupted state was kept', () => {
     expect(corruptStateNotice('/data/state.json.corrupt-20261207-153012')).toBe(
       'The saved state was corrupted and has been reset. A copy was kept at /data/state.json.corrupt-20261207-153012.',
+    );
+  });
+
+  it('says that programs may still be running when nobody can tell', () => {
+    expect(leftoversNotice('Cannot tell which sessions are still running: EACCES')).toBe(
+      'Cannot tell which sessions are still running: EACCES. Programs that an earlier Mindal started may still be running.',
     );
   });
 });

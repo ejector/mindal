@@ -58,7 +58,7 @@ async function setup(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' |
   const state = (await bridge.invoke('app.state', undefined)) as WindowState;
   const session = state.sessions[0]!;
   const program = backend.started[0]!;
-  await core.host.get(session.id)!.flush();
+  await core.host.get(session.id)!.readText();
   return { core, backend, bridge, events, output, session, program, root };
 }
 
@@ -321,7 +321,7 @@ describe('WindowBridge', () => {
     expect(await bridge.invoke('session.input', { session: session.id, data: 'ls\r' })).toEqual({ ok: true });
     expect(program.written).toEqual(['ls\r']);
     await bridge.invoke('session.resize', { session: session.id, cols: 90, rows: 20 });
-    await core.host.get(session.id)!.flush();
+    await core.host.get(session.id)!.readText();
     expect(program.sizes).toEqual([[90, 20]]);
     expect(core.host.get(session.id)).toMatchObject({ cols: 90, rows: 20 });
     await expect(bridge.invoke('session.resize', { session: session.id, cols: 0, rows: 20 })).rejects.toMatchObject({ code: 'invalid_params' });
@@ -334,7 +334,7 @@ describe('WindowBridge', () => {
     await bridge.invoke('session.input', { session: session.id, data: 'y\r' });
     expect(hosted.typedAtPrompt).toBe(false); // before the first prompt mark
     program.output('\x1b]133;A\x07$ ');
-    await hosted.flush();
+    await hosted.readText();
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[I' });
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[M !!', binary: true });
     expect(hosted.typedAtPrompt).toBe(false);

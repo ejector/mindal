@@ -245,6 +245,10 @@ fn facts_are_the_last_ones_and_the_marks_since_the_prompt() {
     screen.write(b"\x1bc");
     assert_eq!(screen.facts().marks, running);
 
+    // The shell's end of a line stays behind a second prompt and the marks of another integration.
+    screen.write(b"\x1b]133;D;0;n\x07\x1b]133;A\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07\x1b]133;A\x07");
+    assert_eq!(screen.facts().marks, [osc(133, "D;0;n"), osc(133, "D;0"), osc(133, "A")]);
+
     // A program that prints marks without end does not fill the memory.
     screen.write("\x1b]133;C\x07".repeat(10_000).as_bytes());
     assert!(screen.facts().marks.len() <= 64);

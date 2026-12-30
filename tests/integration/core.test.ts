@@ -1,14 +1,14 @@
 // The headless core against real hosts and a clean bash: first launch, dispatch, persistence,
 // restore after a restart, corrupt state, history snapshots, and the bundled run-core runner.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RESTARTED_EXITED_LINE, startCore, type Core, type CoreOptions } from '../../src/core/core';
 import type { Session, Workspace } from '../../src/core/protocol';
-import { hostBackend } from '../host-process';
+import { hostBackend, isAlive, until } from '../host-process';
 import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -418,6 +418,37 @@ describe.runIf(posix)('core (real hosts, clean bash)', () => {
     await waitForText(core, session!.id, /^demand-25$/m);
     await core.saveSnapshots();
     expect(readFileSync(join(dataDir, 'history', `${session!.id}.snap`), 'utf8')).toContain('demand-25');
+  });
+});
+
+describe.runIf(posix)('a host that does not answer', () => {
+  it('holds up neither the saved state and histories nor, for long, the shutdown', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const dataDir = newDataDir();
+    const backend = hostBackend(dataDir);
+    const core = await start(dataDir, { backend, saveDebounceMs: 60_000 });
+    const [silent] = await call<Session[]>(core, 'session.list');
+    const other = await call<Session>(core, 'session.create', { workspace: 'default', name: 'other' });
+    for (const { id } of [silent!, other]) {
+      await run(core, id, 'echo last-$((6*7))');
+      await waitForText(core, id, /^last-42$/m);
+    }
+    const pids = [silent!, other].flatMap(({ id }) => {
+      const { pid, programPid } = backend.connections.get(id)!.facts;
+      return [pid, programPid!];
+    });
+    process.kill(pids[0]!, 'SIGSTOP');
+    const begin = Date.now();
+    const done = stop(core);
+    expect(savedState(dataDir).sessions.map((s) => s.name)).toContain('other');
+    const file = join(dataDir, 'history', `${other.id}.snap`);
+    await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toContain('last-42'), { timeout: 900 });
+    await done;
+    // Not the 15 seconds that an answer may take, nor the 10 for the end of a host.
+    expect(Date.now() - begin).toBeLessThan(8_000);
+    await until('all have ended', () => !pids.some(isAlive));
+    expect(readdirSync(join(dataDir, 'hosts'))).toEqual([]);
+    error.mockRestore();
   });
 });
 
