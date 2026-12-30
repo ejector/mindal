@@ -46,6 +46,8 @@ struct State {
     program: ProgramState,
     /// The program's terminal, while it runs.
     pty: Option<Pty>,
+    /// The terminal is being closed: the host must not end before that is done.
+    hanging_up: bool,
     client: Option<Client>,
     /// How many clients there were; the number of the present one.
     clients: u64,
@@ -102,6 +104,8 @@ pub struct Session {
     to_save: Condvar,
     /// The output that was read is in the screen.
     processed: Condvar,
+    /// The terminal was closed.
+    hung_up: Condvar,
     /// Output was read and is not in the screen yet.
     processing: AtomicBool,
     listener: Listener,
@@ -130,6 +134,7 @@ impl Session {
             screen,
             program: ProgramState::None,
             pty: None,
+            hanging_up: false,
             client: None,
             clients: 0,
             note: request.note,
@@ -143,6 +148,7 @@ impl Session {
             to_send: Condvar::new(),
             to_save: Condvar::new(),
             processed: Condvar::new(),
+            hung_up: Condvar::new(),
             processing: AtomicBool::new(false),
             listener,
             token,
@@ -412,7 +418,7 @@ impl Session {
 
     /// Does what a frame of client `number` asks for. False when it makes no sense or the client
     /// was replaced.
-    fn handle(&self, number: u64, kind: u8, payload: &[u8]) -> bool {
+    fn handle(self: &Arc<Self>, number: u64, kind: u8, payload: &[u8]) -> bool {
         let mut guard = self.lock();
         if matches!(kind, to_host::SCREEN | to_host::HISTORY | to_host::TEXT | to_host::SYNC) {
             // What was read before is a part of the answer.
@@ -424,10 +430,12 @@ impl Session {
             return false;
         }
         if kind == to_host::HANGUP {
-            let pty = guard.pty.take();
             drop(guard);
-            // On Windows this takes a while. Without a thread the terminal is closed all the same.
-            let _ = thread("hangup", move || pty.into_iter().for_each(Pty::hang_up));
+            // On Windows this takes a while.
+            let session = self.clone();
+            if thread("hangup", move || session.hang_up()).is_err() {
+                self.hang_up();
+            }
             return true;
         }
         if kind == to_host::END {
@@ -562,13 +570,26 @@ impl Session {
             }
         }
         state.ending = true;
-        let pty = state.pty.take();
         drop(state);
-        pty.into_iter().for_each(Pty::hang_up);
+        self.hang_up();
         // Nothing else may write a file from here on.
         let _state = self.lock();
         self.remove_files();
         std::process::exit(0)
+    }
+
+    /// Closes the program's terminal and returns when that is done, also by another thread.
+    fn hang_up(&self) {
+        let mut state = self.lock();
+        while state.hanging_up {
+            state = self.hung_up.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        let Some(pty) = state.pty.take() else { return };
+        state.hanging_up = true;
+        drop(state);
+        guarded(|| pty.hang_up());
+        self.lock().hanging_up = false;
+        self.hung_up.notify_all();
     }
 
     fn remove_files(&self) {

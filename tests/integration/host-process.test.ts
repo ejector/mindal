@@ -502,13 +502,16 @@ describe('a host', () => {
     expect(later.hello).toMatchObject({ programPid: hello.programPid, exit: null });
   });
 
-  it('leaves nothing after END, also when its program still runs', async () => {
+  it.each([
+    ['END', [TO.END]],
+    ['a HANGUP and END at once', [TO.HANGUP, TO.END]],
+  ])('leaves nothing after %s, also when its program still runs', async (_, frames) => {
     const { file, client, hello } = await run();
     type(client, 'child');
     const child = Number((await client.printed(/child=(\d+)/))[1]);
     started.push(child);
     expect(isAlive(child)).toBe(true);
-    client.send(TO.END);
+    for (const frame of frames) client.send(frame);
     await client.whenClosed();
     await expectGone(file, hello.programPid, child);
     expect(existsSync(join(dir, 'history'))).toBe(false);
