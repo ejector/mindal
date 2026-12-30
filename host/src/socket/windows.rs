@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects, INFINITE,
+    CreateEventW, GetCurrentProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -175,6 +175,11 @@ impl Stream {
     pub(super) fn read(&self, buffer: &mut [u8], deadline: Option<Instant>) -> io::Result<Option<usize>> {
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             return Err(io::ErrorKind::TimedOut.into());
+        }
+        // A read of what is there is done at once, before `run` looks at the event.
+        // SAFETY: the handle is open.
+        if unsafe { WaitForSingleObject(raw(&self.finished), 0) } == WAIT_OBJECT_0 {
+            return Ok(None);
         }
         let (at, length) = (buffer.as_mut_ptr(), buffer.len().min(BUFFER as usize) as u32);
         // SAFETY: `run` returns only when the operation is over.
