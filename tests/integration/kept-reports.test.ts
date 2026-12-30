@@ -181,17 +181,20 @@ describe.each(shims)('a report through %s', (_name, shell) => {
 
   it('has its message as it was given, and its exit code, whatever is in the message', async () => {
     const { id, env } = await open();
-    const send = (message: string, state = 'working'): Promise<ProcessResult> =>
-      shell.run(`"${shim}${shell.extension}" status set ${id} ${state} --msg ${shell.quote(message)}`, env);
+    const send = (message: string, state = 'working', by = shim): Promise<ProcessResult> =>
+      shell.run(`"${by}${shell.extension}" status set ${id} ${state} --msg ${shell.quote(message)}`, env);
     const messages = ['5" left', 'a "b" c" d', '5" (left) :)', '50% of 100%', 'wow! !PATH! 3^2 & co', '', 'the last'];
     for (const message of messages) {
       expect(await send(message), message).toMatchObject(SILENT);
       expect(core!.model.getSession(id)!.status.msg, message).toBe(message);
       expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
     }
+    const host = await programForShim(hostBackend(dataDir));
     await leave();
+    // The CLI would keep what `mindal-host keep` did not understand: here it is none.
+    const alone = writeCliShim({ binDir: join(dataDir, 'alone'), dataDir, runtime: process.execPath, script: join(at, 'none.js'), host });
     for (const message of messages) {
-      expect(await send(message), message).toMatchObject(SILENT);
+      expect(await send(message, 'working', alone), message).toMatchObject(SILENT);
       expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
     }
     expect(keptMessages(id)).toEqual(messages);
@@ -351,6 +354,30 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
     // Its end takes back what it showed.
     await cli('session', 'write', viewer, 'q\n');
     await until('it is reset', async () => (await shown(viewer))[0] === 'idle');
+  }, 60_000);
+
+  it('are read as the CLI reads them, whatever is in the fields that nobody needs', async () => {
+    const { at, id, env, shim } = await open();
+    const send = (args: string[], input: string, extra: object = {}): Promise<ProcessResult> => run(shim, args, { ...env, ...extra }, input);
+    const hook = (state: string): string[] => ['status', 'set', id, state, '--hook'];
+    /** Half an emoji, as in a text that was cut, a deep value and a number too big. */
+    const rest = `"tool_response":${JSON.stringify('cut \ud83d')},"cut \\ud83d":1,"deep":${'['.repeat(5000)}${']'.repeat(5000)},"big":1e999`;
+    const kept = (name: string): unknown[] => filesIn(join(at, 'data', 'hosts', `${name}.reports`)).sort().map((path) => (JSON.parse(readFileSync(path, 'utf8')) as { input: unknown }).input);
+    await cli('status', 'set', id, 'blocked', '--msg', 'of the last turn');
+    await core!.leave();
+    expect(await send(hook('working'), `{${rest},"session_id":"${UUID}","hook_event_name":"UserPromptSubmit"}`)).toMatchObject(SILENT);
+    expect(await send(hook('done'), `{"transcript_path":null,${rest}}`)).toMatchObject(SILENT);
+    expect(await send(['bar', 'report'], `{${rest},"session_id":"${UUID}","session_name":"cut \\ud83d","cost":{${rest},"total_cost_usd":0.5}}`)).toMatchObject(SILENT);
+    expect(kept(id)).toEqual([{ session_id: UUID, hook_event_name: 'UserPromptSubmit' }, { transcript_path: null }, { session_id: UUID, cost: { total_cost_usd: 0.5 } }]);
+    const background = { CLAUDE_JOB_DIR: '/c/jobs/9cb27d19' };
+    expect(await send(hook('done'), `{"session_id":"${UUID}",${rest}}`, background)).toMatchObject(SILENT);
+    expect(kept('background')).toEqual([{ session_id: UUID }]);
+    // Nobody could tell which session it is about.
+    for (const input of ['', '{"session_id":', 'no json']) expect(await send(hook('done'), input, background)).toMatchObject(CLOSED);
+    for (const input of ['', '{"session_id":', `{"session_id":"${UUID}"} more`]) expect(await send(['bar', 'report'], input)).toMatchObject({ code: 2 });
+    expect([kept(id).length, kept('background').length]).toEqual([3, 1]);
+    await start(at);
+    expect([await shown(id), await barOf(id)]).toEqual([['working', null], expect.stringContaining('$0.50')]);
   }, 60_000);
 
   it('end in time and without a word when stdin never ends', async () => {
