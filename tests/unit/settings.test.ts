@@ -8,6 +8,7 @@ import { Model } from '../../src/core/model';
 import {
   DEFAULT_SETTINGS_TEXT,
   defaultSettings,
+  defaultSettingsText,
   ensureSettingsFile,
   linkTarget,
   parseSettings,
@@ -110,7 +111,9 @@ describe('settings table and default file', () => {
   });
 
   it('writes the default file of the spec, which parses to the defaults', () => {
-    expect(DEFAULT_SETTINGS_TEXT).toBe(
+    expect(DEFAULT_SETTINGS_TEXT).toBe(defaultSettingsText(process.platform));
+    expect(defaultSettingsText('linux')).toBe(defaultSettingsText('darwin').replace('Cmd+G', 'Ctrl+Shift+G'));
+    expect(defaultSettingsText('darwin')).toBe(
       [
         '# Mindal settings. Saved changes apply at once.',
         'bar:',
@@ -128,14 +131,22 @@ describe('settings table and default file', () => {
         '  font-size: 13   # terminal text, 6–48 px',
         '  theme: "dark"   # dark, light or <name> of themes/<name>.json',
         '  shell: "default"  # shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell\'s path or command line',
+        '# Your own commands: programs that open over the selected session, by a key or in the Commands menu.',
+        '# commands:',
+        '#   - name: Lazygit',
+        '#     key: Cmd+G',
+        '#     run: lazygit',
+        '#   - name: Tests',
+        '#     run: npm test',
+        '#     wait: true  # keep the output until a key is pressed',
         '',
       ].join('\n'),
     );
-    expect(parseSettings(DEFAULT_SETTINGS_TEXT)).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+    expect(parseSettings(DEFAULT_SETTINGS_TEXT)).toEqual({ values: DEFAULTS, errors: [], commands: [], terminalTheme: DARK_THEME });
   });
 
   it('reads a 0.1.1 file without the new settings: they are their defaults, without problems', () => {
-    expect(parseSettings(TEXT_0_1_1)).toEqual({ values: withValues({ bar: { height: 30 } }), errors: [], terminalTheme: DARK_THEME });
+    expect(parseSettings(TEXT_0_1_1)).toEqual({ values: withValues({ bar: { height: 30 } }), errors: [], commands: [], terminalTheme: DARK_THEME });
   });
 });
 
@@ -154,13 +165,14 @@ describe('numeric limits', () => {
 
 describe('parseSettings', () => {
   it('gives the defaults for an empty file, a comment or an empty section', () => {
-    for (const text of ['', '\n', '# nothing yet\n', 'bar:\n']) expect(parseSettings(text)).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+    for (const text of ['', '\n', '# nothing yet\n', 'bar:\n']) expect(parseSettings(text)).toEqual({ values: DEFAULTS, errors: [], commands: [], terminalTheme: DARK_THEME });
   });
 
   it('reads the values, a hex colour lower-cased', () => {
     expect(parseSettings('bar:\n  height: 40\n  font-size: 16\n  color: "#FFF"\n')).toEqual({
       values: withValues({ bar: { height: 40, 'font-size': 16, color: '#fff' } }),
       errors: [],
+      commands: [],
       terminalTheme: DARK_THEME,
     });
     expect(parseSettings('bar: {height: 20}\n').values.bar.height).toBe(20);
@@ -253,6 +265,7 @@ describe('parseSettings', () => {
     expect(parseSettings('bar:\n  width: 3\ntheme: dark\n')).toEqual({
       values: DEFAULTS,
       errors: ['settings.yaml: unknown setting bar.width', 'settings.yaml: unknown setting theme'],
+      commands: [],
       terminalTheme: DARK_THEME,
     });
   });
@@ -265,8 +278,8 @@ describe('parseSettings', () => {
   });
 
   it('refuses a root or section that is not a map', () => {
-    expect(parseSettings('- bar\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: the file must be a map of settings (like "bar:"); the defaults are used'], terminalTheme: DARK_THEME });
-    expect(parseSettings('bar: 30\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: bar must be a map of settings; its defaults are used'], terminalTheme: DARK_THEME });
+    expect(parseSettings('- bar\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: the file must be a map of settings (like "bar:"); the defaults are used'], commands: [], terminalTheme: DARK_THEME });
+    expect(parseSettings('bar: 30\n')).toEqual({ values: DEFAULTS, errors: ['settings.yaml: bar must be a map of settings; its defaults are used'], commands: [], terminalTheme: DARK_THEME });
   });
 });
 
@@ -283,6 +296,7 @@ describe('the terminal theme', () => {
     const dir = dataDir();
     writeFileSync(settingsPath(dir), 'terminal:\n  theme: paper\n');
     expect(readSettingsChoice(dir).state).toMatchObject({
+      commands: [],
       terminalTheme: DARK_THEME,
       errors: ['themes/paper.json: not found (terminal.theme is paper); the dark theme is used'],
     });
@@ -291,6 +305,7 @@ describe('the terminal theme', () => {
     expect(readSettingsChoice(dir).state).toEqual({
       values: withValues({ terminal: { theme: 'paper' } }),
       errors: [],
+      commands: [],
       terminalTheme: { ...LIGHT_THEME, background: '#ffffff', foreground: '#000000', cursor: '#000000', red: '#aa0000' },
     });
     writeFileSync(join(dir, 'themes', 'paper.json'), '{"background": "#fff",');
@@ -311,7 +326,7 @@ describe('the terminal theme', () => {
 describe('the file in the data folder', () => {
   it('reads the defaults without a file and creates the default file once', () => {
     const dir = dataDir();
-    expect(readSettingsChoice(dir).state).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+    expect(readSettingsChoice(dir).state).toEqual({ values: DEFAULTS, errors: [], commands: [], terminalTheme: DARK_THEME });
     expect(ensureSettingsFile(dir)).toBe(true);
     expect(readFileSync(settingsPath(dir), 'utf8')).toBe(DEFAULT_SETTINGS_TEXT);
     writeFileSync(settingsPath(dir), 'bar:\n  height: 33\n');
@@ -723,7 +738,7 @@ describe('restoreTurnedOff', () => {
 describe('the Model keeps the settings', () => {
   it('starts with the defaults and sends settings.changed on every read', () => {
     const model = new Model();
-    expect(model.getSettings()).toEqual({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME });
+    expect(model.getSettings()).toEqual({ values: DEFAULTS, errors: [], commands: [], terminalTheme: DARK_THEME });
     const events: EventMessage[] = [];
     model.subscribe((m) => events.push(m));
     const state = parseSettings('bar:\n  height: 1\n');
@@ -752,7 +767,7 @@ describe('the skill', () => {
 
 describe('the window applies the settings', () => {
   it('sets the bar and terminal variables and shows the problems', () => {
-    const state = { values: withValues({ bar: { height: 40, 'font-size': 16, color: '#ffffff' }, terminal: { 'font-family': 'Fira Code' } }), errors: [], terminalTheme: LIGHT_THEME };
+    const state = { values: withValues({ bar: { height: 40, 'font-size': 16, color: '#ffffff' }, terminal: { 'font-family': 'Fira Code' } }), errors: [], commands: [], terminalTheme: LIGHT_THEME };
     expect(settingsProperties(state)).toEqual([
       ['--session-bar-height', '40px'],
       ['--session-bar-font-size', '16px'],
@@ -760,8 +775,8 @@ describe('the window applies the settings', () => {
       ['--terminal-font', 'Fira Code'],
       ['--terminal-bg', '#ffffff'],
     ]);
-    expect(settingsMessage({ values: DEFAULTS, errors: [], terminalTheme: DARK_THEME })).toBeNull();
-    expect(settingsMessage({ values: DEFAULTS, errors: ['a', 'b'], terminalTheme: DARK_THEME })).toBe('a\nb');
+    expect(settingsMessage({ values: DEFAULTS, errors: [], commands: [], terminalTheme: DARK_THEME })).toBeNull();
+    expect(settingsMessage({ values: DEFAULTS, errors: ['a', 'b'], commands: [], terminalTheme: DARK_THEME })).toBe('a\nb');
   });
 
   it('zooms the terminal text within 6–48 px; a new terminal.font-size ends the zoom', () => {

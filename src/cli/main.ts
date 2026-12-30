@@ -15,8 +15,9 @@ import { dataDirFrom } from '../core/config-dirs';
 import { isId } from '../core/ids';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE } from '../core/bar';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, RemoteError, SHUTTING_DOWN, STATUS_STATES, type ErrorPayload, type EventMessage, type OverlayEnd, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, RemoteError, SHUTTING_DOWN, STATUS_STATES, type ErrorPayload, type EventMessage, type OverlayEnd, type Session, type SettingsState, type UserCommand, type Workspace } from '../core/protocol';
 import { hookObject, reportBar, reportStatus } from '../core/reports';
+import { exampleCommandKey } from '../core/user-commands';
 import { parseSettings, readSettingsFileOrThrow, SETTINGS, SETTINGS_FILE, settingsPath, withTerminalTheme, writeSetting } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import type { EnvVars } from '../core/shell-env';
@@ -1005,7 +1006,7 @@ export const COMMANDS: Command[] = [
     summary: 'Print events as JSON lines until interrupted',
     details: [
       'Each line is {"event": "<name>", "data": <the workspace or session after the change>};',
-      'settings.changed (without --workspace) carries {"values", "errors"} of settings.yaml.',
+      'settings.changed (without --workspace) carries {"values", "errors", "commands"} of settings.yaml.',
     ],
     args: [],
     options: [{ name: 'workspace', value: 'W', help: 'only the events of this workspace (ID or name)' }],
@@ -1027,6 +1028,20 @@ export const COMMANDS: Command[] = [
       'file with the defaults and comments at its first start and applies saved changes at once.',
       "Change one with 'mindal settings set <key> <value>'. Works without a running Mindal.",
       '',
+      "Also lists the user's own commands: programs that open over the selected session, by a key",
+      'or in the Commands menu. They are written into the file by hand:',
+      '',
+      '  commands:',
+      '    - name: Lazygit',
+      `      key: ${exampleCommandKey(process.platform)}`,
+      '      run: lazygit',
+      '    - name: Tests',
+      '      run: npm test',
+      '      wait: true',
+      '',
+      '`name` and `run` (a command line) are required. `key` is modifiers (Cmd, on macOS only, Ctrl,',
+      'Alt, Shift) and a key; `wait: true` keeps the output until a key is pressed.',
+      '',
       'Settings:',
       ...SETTINGS.map((spec) => `  ${spec.key.padEnd(KEY_WIDTH)} ${spec.comment} (default ${showValue(spec.default)})`),
     ],
@@ -1036,7 +1051,7 @@ export const COMMANDS: Command[] = [
       const dataDir = dataDirFrom(ctx.env, ctx.cwd);
       const path = settingsPath(dataDir);
       const { text, state } = readSettingsFile(dataDir);
-      return { json: { path, values: state.values, errors: state.errors }, text: settingsReport(path, text === null, state) };
+      return { json: { path, values: state.values, errors: state.errors, commands: state.commands }, text: settingsReport(path, text === null, state) };
     },
   },
   {
@@ -1046,6 +1061,7 @@ export const COMMANDS: Command[] = [
     details: [
       `Writes <value> for <key> into <data folder>/${SETTINGS_FILE} (created from the default when`,
       "missing), keeping the file's comments and other keys; a running Mindal applies it at once.",
+      'The list `commands` is edited by hand and stays as it is.',
       'An unknown key or a wrong value is refused, and so is a file whose YAML does not parse: it',
       'is left as it is. Works without a running Mindal.',
       '',
@@ -1075,7 +1091,7 @@ export const COMMANDS: Command[] = [
         throw error;
       }
       const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
-      return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };
+      return { json: { path, values: state.values, errors: state.errors, commands: state.commands }, text: lines.join('\n') };
     },
   },
   {
@@ -1139,12 +1155,19 @@ function readSettingsFile(dataDir: string): { text: string | null; state: Settin
   return { text, state: withTerminalTheme(dataDir, parseSettings(text ?? '')) };
 }
 
-/** `mindal settings`' text: the path, each setting's value, default and range, the problems. */
+/** One of the user's commands in `mindal settings`' text: `Lazygit: lazygit  (key Cmd+G)`; of several lines the first. */
+function commandReport({ name, key, run, wait }: UserCommand): string {
+  const [first, ...more] = run.split(/\r?\n/);
+  return `  ${name}: ${first}${more.length > 0 ? ' …' : ''}  (${key === null ? 'no key' : `key ${key}`}${wait ? ', wait' : ''})`;
+}
+
+/** `mindal settings`' text: the path, each setting's value, default and range, the user's commands, the problems. */
 function settingsReport(path: string, missing: boolean, state: SettingsState): string {
   const lines = [`Settings: ${path}${missing ? ' (not there yet: the defaults)' : ''}`];
   for (const spec of SETTINGS) {
     lines.push(`  ${`${spec.key}:`.padEnd(KEY_WIDTH + 1)} ${showValue(spec.get(state.values))}  (default ${showValue(spec.default)}, ${spec.range})`);
   }
+  if (state.commands.length > 0) lines.push('Commands:', ...state.commands.map(commandReport));
   if (state.errors.length > 0) lines.push('Problems:', ...state.errors.map((e) => `  ${e}`));
   return lines.join('\n');
 }

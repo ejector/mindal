@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { menuTemplate } from '../../src/main/menu';
 import type { MenuItemConstructorOptions } from 'electron';
-import { appAccelerators, isAppCommand, SHORTCUTS, type AppCommand } from '../../src/preload/commands';
+import { appAccelerators, canonicalAccelerator, isAppCommand, SHORTCUTS, takenAccelerators, type AppCommand } from '../../src/preload/commands';
 import {
   commandFor,
   flashesLockLine,
@@ -45,13 +45,13 @@ describe('parseAccelerator / matchesAccelerator', () => {
   });
 
   it('needs exactly the same modifiers', () => {
-    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true }), 'Ctrl+Shift+T')).toBe(true);
-    expect(matchesAccelerator(key('KeyT', { ctrlKey: true }), 'Ctrl+Shift+T')).toBe(false);
-    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true, altKey: true }), 'Ctrl+Shift+T')).toBe(false);
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true }), 'Ctrl+Shift+T', 'linux')).toBe(true);
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true }), 'Ctrl+Shift+T', 'linux')).toBe(false);
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true, altKey: true }), 'Ctrl+Shift+T', 'linux')).toBe(false);
     // Shift+] types `}`: the physical key still matches.
-    expect(matchesAccelerator(key('BracketRight', { metaKey: true, shiftKey: true }, '}'), 'Cmd+Shift+]')).toBe(true);
+    expect(matchesAccelerator(key('BracketRight', { metaKey: true, shiftKey: true }, '}'), 'Cmd+Shift+]', 'linux')).toBe(true);
     // Shift makes the letter uppercase: still the same letter.
-    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true }, 'T'), 'Ctrl+Shift+T')).toBe(true);
+    expect(matchesAccelerator(key('KeyT', { ctrlKey: true, shiftKey: true }, 'T'), 'Ctrl+Shift+T', 'linux')).toBe(true);
   });
 
   it("matches letters and `,` by the layout's character, and by the physical key only for another script", () => {
@@ -79,6 +79,94 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(commandFor(key('Comma', { ctrlKey: true }, '\u0431'), 'linux')).toEqual({ command: 'settings.open' });
     // Digits, brackets and Tab stay physical keys (AZERTY's 1 key types &).
     expect(commandFor(key('Digit1', { metaKey: true }, '&'), 'darwin')).toEqual({ command: 'session.number', number: 1 });
+  });
+
+  it('matches a letter with Alt by the physical key on macOS, where Alt types another character', () => {
+    const alt = { metaKey: true, altKey: true };
+    for (const [code, typed, accelerator] of [
+      ['KeyG', '©', 'Cmd+Alt+G'],
+      ['KeyS', 'ß', 'Cmd+Alt+S'],
+      ['KeyE', 'Dead', 'Cmd+Alt+E'],
+      ['KeyL', '@', 'Cmd+Alt+L'], // German
+      ['KeyG', 'g', 'Cmd+Alt+G'],
+    ] as const) {
+      expect(matchesAccelerator(key(code, alt, typed), accelerator, 'darwin'), typed).toBe(true);
+    }
+    // A Latin letter is the layout's own: AZERTY's a is on the KeyQ key.
+    expect(matchesAccelerator(key('KeyQ', alt, 'a'), 'Cmd+Alt+Q', 'darwin')).toBe(false);
+    expect(matchesAccelerator(key('KeyQ', alt, 'a'), 'Cmd+Alt+A', 'darwin')).toBe(true);
+    // Without Alt the character counts, and the modifiers count always.
+    expect(matchesAccelerator(key('KeyG', { metaKey: true }, '©'), 'Cmd+G', 'darwin')).toBe(false);
+    expect(matchesAccelerator(key('KeyG', { altKey: true }, '©'), 'Cmd+Alt+G', 'darwin')).toBe(false);
+  });
+
+  it("follows the layout's character off macOS, where Ctrl+Alt is AltGr", () => {
+    const altGr = { ctrlKey: true, altKey: true };
+    for (const platform of ['linux', 'win32']) {
+      // German: AltGr+Q types @, AltGr+E the euro sign.
+      expect(matchesAccelerator(key('KeyQ', altGr, '@'), 'Ctrl+Alt+Q', platform)).toBe(false);
+      expect(matchesAccelerator(key('KeyE', altGr, '€'), 'Ctrl+Alt+E', platform)).toBe(false);
+      expect(matchesAccelerator(key('KeyQ', altGr, 'q'), 'Ctrl+Alt+Q', platform)).toBe(true);
+      // Reopen Closed Session: the key that types T, and no key that types something else there.
+      const reopen = { ...altGr, shiftKey: true };
+      expect(commandFor(key('KeyT', reopen, 'T'), platform)).toEqual({ command: 'session.reopen' });
+      expect(commandFor(key('KeyK', reopen, 'T'), platform)).toEqual({ command: 'session.reopen' }); // Dvorak
+      expect(commandFor(key('KeyT', reopen, 'Y'), platform)).toBeNull();
+      expect(commandFor(key('KeyT', reopen, '™'), platform)).toBeNull();
+      expect(isAppShortcut(key('KeyT', reopen, '™'), platform)).toBe(false);
+    }
+  });
+
+  it('matches punctuation by its character, and by the physical key with Shift, Alt on macOS or a dead key', () => {
+    for (const [code, typed] of [['Period', '.'], ['Slash', '/'], ['Semicolon', ';'], ['Quote', "'"], ['Backquote', '`']] as const) {
+      expect(matchesAccelerator(key(code, { ctrlKey: true }, typed), `Ctrl+${typed}`, 'linux'), typed).toBe(true);
+    }
+    // AZERTY: `;` is on the Comma key, and the Semicolon key types m.
+    expect(matchesAccelerator(key('Comma', { metaKey: true }, ';'), 'Cmd+;', 'darwin')).toBe(true);
+    expect(matchesAccelerator(key('Semicolon', { metaKey: true }, 'm'), 'Cmd+;', 'darwin')).toBe(false);
+    // German: the Semicolon key types a letter that is not Latin's own.
+    expect(matchesAccelerator(key('Semicolon', { metaKey: true }, 'ö'), 'Cmd+;', 'darwin')).toBe(true);
+    // Shift types another character.
+    expect(matchesAccelerator(key('Comma', { metaKey: true, shiftKey: true }, '<'), 'Cmd+Shift+,', 'darwin')).toBe(true);
+    expect(matchesAccelerator(key('Slash', { ctrlKey: true, shiftKey: true }, '?'), 'Ctrl+Shift+/', 'win32')).toBe(true);
+    expect(matchesAccelerator(key('Comma', { metaKey: true, shiftKey: true }, 'W'), 'Cmd+Shift+,', 'darwin')).toBe(false); // Dvorak
+    // Alt on macOS types another one too; one key never matches two accelerators.
+    expect(matchesAccelerator(key('Period', { metaKey: true, altKey: true }, '≥'), 'Cmd+Alt+.', 'darwin')).toBe(true);
+    expect(matchesAccelerator(key('Comma', { metaKey: true, altKey: true }, ';'), 'Cmd+Alt+,', 'darwin')).toBe(false);
+    expect(matchesAccelerator(key('Period', { ctrlKey: true, altKey: true }, '…'), 'Ctrl+Alt+.', 'win32')).toBe(false);
+    // US International: ' and ` wait for a second key.
+    expect(matchesAccelerator(key('Quote', { ctrlKey: true }, 'Dead'), "Ctrl+'", 'win32')).toBe(true);
+  });
+
+  it('matches the arrows, Enter and Space', () => {
+    expect(matchesAccelerator(key('ArrowUp', { ctrlKey: true, altKey: true }), 'Ctrl+Alt+Up', 'linux')).toBe(true);
+    expect(matchesAccelerator(key('ArrowDown', { metaKey: true }), 'Cmd+Down', 'darwin')).toBe(true);
+    expect(matchesAccelerator(key('Enter', { metaKey: true }), 'Cmd+Enter', 'darwin')).toBe(true);
+    expect(matchesAccelerator(key('Space', { ctrlKey: true }, ' '), 'Ctrl+Space', 'linux')).toBe(true);
+  });
+});
+
+describe('canonicalAccelerator', () => {
+  it('gives one form for every way to write a key, and takes its own output', () => {
+    for (const [written, canonical] of [
+      ['Cmd+G', 'Cmd+G'],
+      [' shift + command + g ', 'Cmd+Shift+G'],
+      ['SHIFT+OPTION+CONTROL+CMD+up', 'Cmd+Ctrl+Alt+Shift+Up'],
+      ['opt+5', 'Alt+5'],
+      ['f12', 'F12'],
+      ['f', 'F'],
+      ['Ctrl+\\', 'Ctrl+\\'],
+      ['Ctrl+-', 'Ctrl+-'],
+    ] as const) {
+      expect(canonicalAccelerator(written), written).toBe(canonical);
+      expect(canonicalAccelerator(canonical)).toBe(canonical);
+    }
+  });
+
+  it('is null for what is no key', () => {
+    for (const written of ['', '+', 'Cmd', 'Cmd+', '+G', 'Cmd++G', 'Cmd+Cmd+G', 'Super+G', 'CmdOrCtrl+G', 'Cmd+Esc', 'F0', 'F25', 'Cmd+numadd', 'Cmd+10', 'Cmd+!', 'constructor+G', 'Cmd+ArrowUp']) {
+      expect(canonicalAccelerator(written), written).toBeNull();
+    }
   });
 });
 
@@ -316,6 +404,23 @@ const ROLE_DEFAULTS: Record<string, string> = {
   zoomout: 'CommandOrControl+-',
 };
 
+/** The keys that Electron 45 gives the roles on macOS (`getDefaultRoleAccelerator`), and those of a role's menu. */
+const MAC_ROLE_KEYS: Record<string, string[]> = {
+  about: [],
+  services: [],
+  hide: ['Command+H'],
+  hideothers: ['Command+Alt+H'],
+  unhide: [],
+  quit: ['Command+Q'],
+  undo: ['Command+Z'],
+  redo: ['Shift+Command+Z'],
+  cut: ['Command+X'],
+  selectall: ['Command+A'],
+  togglefullscreen: ['Control+Command+F'],
+  // Minimize, Zoom, Bring All to Front.
+  windowmenu: ['Command+M'],
+};
+
 /** The items Electron puts into the menu roles on Windows and Linux. */
 const ROLE_MENUS: Record<string, string[]> = {
   filemenu: ['quit'],
@@ -381,6 +486,30 @@ describe('menuTemplate', () => {
       expect(accelerators.filter((a) => !appKeys.includes(a) && !/^F\d+$/.test(a))).toEqual([]);
     });
   }
+
+  it('has no key on macOS that takenAccelerators does not list, and takenAccelerators none that is not there', () => {
+    // Every item with a key, as Electron makes it: a role without a known key here fails the test.
+    const keys = flatten(menuTemplate({ platform: 'darwin', send: () => {}, openSettings: () => {} })).flatMap((item) => {
+      if (item.accelerator) return [String(item.accelerator)];
+      if (!item.role) return [];
+      const role = item.role.toLowerCase();
+      expect(MAC_ROLE_KEYS, role).toHaveProperty(role);
+      return MAC_ROLE_KEYS[role]!;
+    });
+    expect(keys.length).toBeGreaterThan(30);
+    const canonical = (list: string[]): string[] => [...new Set(list.map((k) => canonicalAccelerator(k) ?? k))].sort();
+    // The keys the menu does not show: the zoom's alternates.
+    const alternates = SHORTCUTS.flatMap((s) => [...(s.alternates?.mac ?? [])]);
+    expect(canonical([...keys, ...alternates])).toEqual(canonical(takenAccelerators('darwin')));
+  });
+
+  it('has no key on Windows and Linux that takenAccelerators does not list', () => {
+    for (const platform of ['linux', 'win32']) {
+      const keys = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {}, openSettings: () => {} })));
+      const alternates = SHORTCUTS.flatMap((s) => [...(s.alternates?.other ?? [])]);
+      expect([...new Set([...keys, ...alternates])].sort()).toEqual([...new Set(takenAccelerators(platform))].sort());
+    }
+  });
 
   it('catches a role default that takes Ctrl+<letter>', () => {
     expect(effectiveAccelerators([{ role: 'windowMenu' }, { role: 'quit' }])).toEqual(

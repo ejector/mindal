@@ -137,11 +137,11 @@ After this task the branch is pushed and a draft pull request into `live-session
 - [x] README, skill.md, ARCHITECTURE.md and AGENTS.md about overlays and the CLI
 
 ### Task 4: `commands` in `settings.yaml` (user-facing)
-- [ ] Key names, canonical form, matching with Alt, the keys that Mindal takes per OS
-- [ ] `user-commands.ts` and `SettingsState.commands`; every mistake reported by name in the window, `mindal settings` and the settings window; `mindal settings` lists the commands
-- [ ] `settings set` and the settings window leave `commands` byte for byte; the commented-out example in a new file
-- [ ] Unit tests per OS (also that Reopen Closed Session follows the layout's character off macOS); tests of the CLI's output
-- [ ] README about the format of `commands` and its keys, ARCHITECTURE.md and AGENTS.md about this task's changes
+- [x] Key names, canonical form, matching with Alt, the keys that Mindal takes per OS
+- [x] `user-commands.ts` and `SettingsState.commands`; every mistake reported by name in the window, `mindal settings` and the settings window; `mindal settings` lists the commands
+- [x] `settings set` and the settings window leave `commands` byte for byte; the commented-out example in a new file
+- [x] Unit tests per OS (also that Reopen Closed Session follows the layout's character off macOS); tests of the CLI's output
+- [x] README about the format of `commands` and its keys, ARCHITECTURE.md and AGENTS.md about this task's changes
 
 ### Task 5: The Commands menu and keys (user-facing)
 - [ ] `app.runCommand`; keys in the page, in the terminals, in viewer frames and in the native menu, one run per press
@@ -187,3 +187,11 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - The description of the skill that `setup claude` installs names `mindal overlay open`. Why: Claude Code loads the skill by it, as for `view open`.
 - `overlay open --cwd` and `overlay.open` refuse a given folder that does not exist, unlike `session new --cwd`. Why: the command would run in the home folder, unseen with `--block`; a session's own folder that is gone keeps the fallback with its notice.
 - A line that begins with a command of sh itself (`exit`, `eval`, `exec`, `export`) runs without `exec` in front of it, for exec sessions too. Why: `exec` looks for a program of that name, and `exit 7` would end with 127.
+- The place in `commands[2]` is counted from 1. Why: positions of sessions and workspaces in the CLI are, and the list is read by people.
+- A name or a `run` that is not text (`name: 2048`, `run: true`) leaves the entry out with a message to put it in quotes, and so does a name with a line break or control characters. Why: the other settings do not convert types either, and the name is a menu item's label.
+- An entry that is left out holds neither its name nor its key. Why: no command has them then, and a later entry must not suffer from an earlier mistake.
+- The punctuation keys are matched by the layout's character, as letters are, and by the physical key with Shift, with Alt on macOS and on a dead key. Why: some layouts have them on another key or a letter's, and with Shift or Alt the character says nothing about the key.
+- Keys that the system takes for itself (`Cmd+Space`) are not reported. Why: Mindal cannot know them, they can be changed in the system's settings.
+- A setting is changed by replacing only its own text, or by adding a line, in every file, not only in one with `commands`. Why: one way to write is simpler to trust, and the commented-out example of a new file stays as it is too.
+- An edit that cannot be made without rewriting `commands`, or that would change a command through a YAML anchor, is refused with a message. Why: the list must stay as it was written.
+- `mindal settings --json`, `settings set --json` and the event `settings.changed` carry `commands` beside `values`. Why: the commands are no setting that `settings set` takes.

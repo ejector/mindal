@@ -673,11 +673,28 @@ and its line and leaves the file as it is; show that error to the person rather 
 the file. A hand edit with a problem shows a message at the bottom of the window, and
 `mindal settings` lists the problems: a wrong value gives that setting's default, broken YAML
 gives all the defaults, and an unknown key is only reported.
-`mindal settings --json` prints `{"path", "values", "errors"}`, with the values under the file's
+`mindal settings --json` prints `{"path", "values", "errors", "commands"}`, with the values under the file's
 keys: `{"bar": {"height": 28, "font-size": 12, "color": "#d4d4d4"}, "restore": {"enabled": false,
 "commands": ["claude"]}, …}`.
 In the file a colour needs quotes (`color: "#ffffff"`): unquoted, `#` starts a comment. A list is
 a YAML sequence (`statuses: [blocked, done]`), `true`/`false` are written bare.
+
+The user's own commands are the list `commands` in the same file: programs that open as an overlay
+over the selected session, by a key or in the Commands menu. When asked for one, edit the file by hand
+(`settings set` does not write the list), then run `mindal settings`, which lists the commands and
+names each mistake:
+
+```yaml
+commands:
+  - name: Lazygit
+    key: Cmd+G        # may be left out; Cmd on macOS only, elsewhere for example Ctrl+Shift+G
+    run: lazygit      # a command line, in quotes when it has ': ' or ' #' in it
+  - name: Tests
+    run: npm test
+    wait: true        # keeps the output until a key is pressed
+```
+
+A key needs `Cmd`, `Ctrl` or `Alt`, unless it is a function key, and must not be one of Mindal's own.
 
 A theme file (`<data folder>/themes/<name>.json`, used with `terminal.theme <name>`) is a JSON
 object of colours, each `"#rgb"` or `"#rrggbb"`: `background`, `foreground`, `cursor`,

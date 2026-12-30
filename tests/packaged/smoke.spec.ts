@@ -54,6 +54,7 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
         },
       },
       errors: [],
+      commands: [],
     });
 
     const write = await mindal(dataDir, ['session', 'write', session!, 'echo mindal-smoke']);

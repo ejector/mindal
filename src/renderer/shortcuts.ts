@@ -19,7 +19,7 @@ export { commandFor, matchesAccelerator, parseAccelerator, type KeyLike } from '
  */
 export function isAppShortcut(event: KeyLike, platform: string, splitShown = false): boolean {
   if (platform === 'darwin' && event.metaKey) return true;
-  return appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator));
+  return appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator, platform));
 }
 
 /**
@@ -28,7 +28,7 @@ export function isAppShortcut(event: KeyLike, platform: string, splitShown = fal
  * the app's in the menu.
  */
 export function isTypingKey(event: KeyLike, platform: string): boolean {
-  return platform === 'darwin' || !matchesAccelerator(event, FULL_SCREEN_ACCELERATOR);
+  return platform === 'darwin' || !matchesAccelerator(event, FULL_SCREEN_ACCELERATOR, platform);
 }
 
 /** The key that renames the item selected in the sidebar while the sidebar has focus. */

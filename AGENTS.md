@@ -239,6 +239,9 @@ src/
                         parseSettings, the default file, setSettingInText,
                         writeSetting (the CLI's and the settings window's one writer),
                         settingsProblems (problems by setting), themeNames
+    user-commands.ts    the user's own commands (`commands` in the settings file): userCommands
+                        checks the list for a platform, commands and problems (no Node APIs, no
+                        YAML; imports the key table of `src/preload/commands.ts`)
     core.ts             startCore(): wires the pieces together, restore, dispatch, shutdown
     run-core.ts         runs the core and the API without Electron (`--data-dir`, `--shell`)
   main/                 Electron main: index.ts, window.ts, ipc.ts (Electron IPC wiring),
@@ -270,8 +273,9 @@ src/
                         `viewerMessage`, a viewer frame's name `viewerFrameName` and
                         `sessionOfFrameName`), the title
                         bar's constants and the `PageMenu` types, commands.ts the menu commands, the
-                        per-OS shortcut table and the key matcher `commandFor` (shared
-                        with main and renderer)
+                        per-OS shortcut table, the key matcher `commandFor`, a user's key in
+                        its one form (`canonicalAccelerator`) and the keys no user's command may
+                        have (`takenAccelerators`) (shared with main, renderer and core)
   renderer/             index.html, main.ts, state.ts (state + selection, no DOM),
                         settings.html, settings-page.ts (the settings window's page, its
                         DOM), settings-form.ts (its groups and fields, a field's text and
@@ -579,6 +583,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   terminal with `core.host.get(<ov_… ID>)!.readText()`, not with `session.read`. The bridge's side is in
   `tests/unit/bridge.test.ts` ("an overlay"), the window's rules in `tests/unit/renderer-overlay.test.ts`,
   the skill's section in `tests/unit/skill-overlay.test.ts`.
+- The user's commands: `tests/unit/user-commands.test.ts` (reading per platform: `parseSettings(text,
+  platform)`; the problems; edits of other settings that keep every byte), the keys in
+  `tests/unit/shortcuts.test.ts`. A key that is added to the app menu must be one of
+  `takenAccelerators`: a test there compares the two, with the keys of Electron's roles as
+  `MAC_ROLE_KEYS` (a new role needs its key there, from `MenuItem.getDefaultRoleAccelerator()`).
+  A text of `settings.yaml` in a test that runs on every OS uses keys with `Ctrl`.
 - Overlay E2E (`tests/e2e/overlay.spec.ts`): overlays are opened with `mindal overlay open` through the app's shim,
   with Node scripts that say their PID, their size and each line that they get.
   `overlayState(window, session)` reads `mindalDebug.overlay` (its `id`, state, whether it is shown and has

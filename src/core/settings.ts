@@ -2,13 +2,16 @@
 // one table of settings: the default file, the checks, `mindal settings` and the skill's table
 // follow it. The core creates the file with the defaults and comments at its first start, re-reads
 // it when it changes and sends `settings.changed`; `writeSetting` edits it in place for `mindal
-// settings set` and the settings window, keeping its comments and unknown keys.
+// settings set` and the settings window, keeping its comments and unknown keys. The user's own
+// commands (`commands`, a list) are no setting of the table: `user-commands.ts` checks them, and
+// nothing here writes them.
 // Host-free: plain Node and the `yaml` package.
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { isAlias, isMap, isScalar, isSeq, parse, parseDocument, type Document } from 'yaml';
+import { isAlias, isMap, isNode, isScalar, isSeq, parse, parseDocument, type Document, type Pair, type YAMLMap } from 'yaml';
 import { atomicWrite } from './atomic-write';
 import {
+  COMMANDS_KEY,
   defaultSettings,
   fileDefaultsProblem,
   rootRefusal,
@@ -26,6 +29,7 @@ import {
 } from './settings-table';
 import { builtInTheme, DARK_THEME, parseThemeFile } from './terminal-theme';
 import { MindalError, type AppSettings, type SettingsProblem, type SettingsState } from './types';
+import { exampleCommandKey, userCommands, type CommandEntry } from './user-commands';
 
 // `parseSettings` writes a wrong value's problem through `wrongValuePrefix` and `withTerminalTheme`
 // a theme file's through `themeFileShown`; `settingsProblems` tells which setting each is about by
@@ -64,7 +68,22 @@ function listItemSource(item: string): string {
 /** The column the default file's comments start at (at least two spaces after the value). */
 const COMMENT_COLUMN = 18;
 
-function defaultSettingsText(): string {
+/** The end of the default file: an example of `commands`, commented out, whose key is free on `platform`. */
+function commandsExample(platform: string): string[] {
+  return [
+    'Your own commands: programs that open over the selected session, by a key or in the Commands menu.',
+    `${COMMANDS_KEY}:`,
+    '  - name: Lazygit',
+    `    key: ${exampleCommandKey(platform)}`,
+    '    run: lazygit',
+    '  - name: Tests',
+    '    run: npm test',
+    '    wait: true  # keep the output until a key is pressed',
+  ].map((line) => `# ${line}`);
+}
+
+/** The default file's text on `platform`. */
+export function defaultSettingsText(platform: string): string {
   const lines = ['# Mindal settings. Saved changes apply at once.'];
   const sections = [...new Set(SETTINGS.map((s) => s.path[0]))];
   for (const section of sections) {
@@ -74,11 +93,12 @@ function defaultSettingsText(): string {
       lines.push(`${line.padEnd(Math.max(COMMENT_COLUMN, line.length + 2))}# ${spec.comment}`);
     }
   }
+  lines.push(...commandsExample(platform));
   return `${lines.join('\n')}\n`;
 }
 
-/** The file Mindal writes at its first start: every setting with its default and a comment. */
-export const DEFAULT_SETTINGS_TEXT: string = defaultSettingsText();
+/** The file Mindal writes at its first start: every setting with its default and a comment, and an example of `commands`. */
+export const DEFAULT_SETTINGS_TEXT: string = defaultSettingsText(process.platform);
 
 export function settingsPath(dataDir: string): string {
   return join(dataDir, SETTINGS_FILE);
@@ -97,7 +117,7 @@ function themeFileShown(file: string): string {
 /**
  * The state's problems with the setting each is about: a wrong value its key, a theme file's
  * problem `terminal.theme`, the rest (broken YAML, an unknown key, a root or section that is not
- * a map, an unreadable file) null.
+ * a map, a mistake in `commands`, an unreadable file) null.
  */
 export function settingsProblems(state: SettingsState): SettingsProblem[] {
   return state.errors.map((text) => {
@@ -147,30 +167,52 @@ function keyName(key: unknown): string {
  * or a wrong value each give an error naming the file and the problem; a wrong value gives that
  * setting's default, broken YAML all the defaults. An empty file is all defaults. The terminal
  * theme is the built-in one `terminal.theme` names, else `dark` (`withTerminalTheme` reads a theme
- * file).
+ * file). The keys of `commands` are checked for `platform`.
  */
-export function parseSettings(text: string): SettingsState {
-  const state = parseSettingsValues(text);
+export function parseSettings(text: string, platform: string = process.platform): SettingsState {
+  const state = parseSettingsValues(text, platform);
   return { ...state, terminalTheme: { ...(builtInTheme(state.values.terminal.theme) ?? DARK_THEME) } };
 }
 
-function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'> {
+/**
+ * The entries of `commands` as plain values, or null when it is no list; an entry that is no map
+ * is null. An alias is followed one level, as `plainValue` does.
+ */
+function commandEntries(doc: Document.Parsed, node: unknown): CommandEntry[] | null {
+  const resolved = (item: unknown): unknown => (isAlias(item) ? item.resolve(doc) : item);
+  const list = resolved(node);
+  if (list === undefined || list === null || (isScalar(list) && list.value === null)) return [];
+  if (!isSeq(list)) return null;
+  return list.items.map((item) => {
+    const entry = resolved(item);
+    return isMap(entry) ? new Map(entry.items.map((pair) => [keyName(pair.key), plainValue(doc, pair.value)])) : null;
+  });
+}
+
+function parseSettingsValues(text: string, platform: string): Omit<SettingsState, 'terminalTheme'> {
   const values = defaultSettings();
   const errors: string[] = [];
+  let commands: SettingsState['commands'] = [];
   const doc = parseYaml(text);
   if (doc.errors.length > 0) {
     for (const error of doc.errors) errors.push(fileDefaultsProblem(yamlProblem(error.message)));
-    return { values, errors };
+    return { values, errors, commands };
   }
   const root = doc.contents;
-  if (root === null || (isScalar(root) && root.value === null)) return { values, errors };
+  if (root === null || (isScalar(root) && root.value === null)) return { values, errors, commands };
   if (!isMap(root)) {
     errors.push(fileDefaultsProblem('the file must be a map of settings (like "bar:")'));
-    return { values, errors };
+    return { values, errors, commands };
   }
   const sections = new Set(SETTINGS.map((s) => s.path[0]));
   for (const pair of root.items) {
     const section = keyName(pair.key);
+    if (section === COMMANDS_KEY) {
+      const checked = userCommands(commandEntries(doc, pair.value), platform);
+      commands = checked.commands;
+      errors.push(...checked.problems);
+      continue;
+    }
     if (!sections.has(section)) {
       errors.push(`${SETTINGS_FILE}: unknown setting ${section}`);
       continue;
@@ -197,7 +239,7 @@ function parseSettingsValues(text: string): Omit<SettingsState, 'terminalTheme'>
       spec.apply(values, value);
     }
   }
-  return { values, errors };
+  return { values, errors, commands };
 }
 
 /**
@@ -405,58 +447,157 @@ export function settingSpec(key: string): SettingSpec {
 }
 
 /**
- * `text` with one setting changed, its comments, layout and other keys kept. Throws
- * `MindalError('invalid_params')` for an unknown key or a wrong value, and for a file whose YAML
- * does not parse or whose root or section is not a map (naming the file and the problem): such a
- * file is not touched.
+ * `text` with one setting changed, every other byte kept: only the value's own text is replaced, or
+ * a line is added for a missing key or section (`textEdits`). Only a layout for which that does not
+ * work is written anew from the document, which keeps comments and other keys but not their exact
+ * spacing; a file with `commands` is refused then. Throws `MindalError('invalid_params')` for an
+ * unknown key or a wrong value, and for a file whose YAML does not parse or whose root or section is
+ * not a map (naming the file and the problem): such a file is not touched.
  */
 export function setSettingInText(text: string, key: string, valueText: string): string {
   const spec = settingSpec(key);
   const value = spec.fromText(valueText);
   if (value === undefined) throw new MindalError('invalid_params', `${key} must be ${spec.allowedText ?? spec.allowed}: ${valueText}`);
-  const unchanged = SETTINGS_UNCHANGED;
   const doc = parseYaml(text);
   if (doc.errors.length > 0) {
     throw new MindalError('invalid_params', unparsedRefusal(yamlProblem(doc.errors[0]!.message)));
   }
-  const root = doc.contents;
-  const emptyRoot = root === null || (isScalar(root) && root.value === null);
-  if (!emptyRoot && !isMap(root)) throw new MindalError('invalid_params', rootRefusal());
+  const root: unknown = doc.contents;
+  if (!isEmpty(root) && !isMap(root)) throw new MindalError('invalid_params', rootRefusal());
   const [section, name] = spec.path;
   const body: unknown = isMap(root) ? root.get(section, true) : undefined;
-  const emptyBody = body === undefined || body === null || (isScalar(body) && body.value === null);
-  if (!emptyBody && !isMap(body)) throw new MindalError('invalid_params', sectionRefusal(section));
+  if (!isEmpty(body) && !isMap(body)) throw new MindalError('invalid_params', sectionRefusal(section));
 
-  // A value already there (a scalar or a flow sequence): its source is replaced in the text, so
-  // everything around it (the comment's column too) stays as it was.
-  const node: unknown = isMap(body) ? body.get(name, true) : undefined;
-  if ((isScalar(node) || (isSeq(node) && node.flow)) && node.range) {
-    const [start, end] = node.range;
-    const spliced = text.slice(0, start) + keepCommentColumn(yamlSource(value), end - start, text.slice(end));
-    if (readsBack(spliced, spec, value)) return othersKept(text, spliced, spec, unchanged);
+  for (const edited of textEdits(text, isMap(root) ? root : null, spec, value)) {
+    if (readsBack(edited, spec, value)) return othersKept(text, edited, spec);
+  }
+  if (isMap(root) && root.has(COMMANDS_KEY)) {
+    throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${key} cannot be changed without rewriting ${COMMANDS_KEY}; edit the file by hand; ${SETTINGS_UNCHANGED}`);
   }
   // `bar:` without settings: a map takes the empty value's place.
-  if (emptyBody && isMap(root) && root.has(section)) doc.setIn([section], doc.createNode({}));
+  if (isEmpty(body) && isMap(root) && root.has(section)) doc.setIn([section], doc.createNode({}));
   // A list is written as a flow sequence, like the default file's.
   doc.setIn([section, name], Array.isArray(value) ? doc.createNode(value, { flow: true }) : value);
   // No padding inside brackets: `[blocked]`, as the default file and a spliced value write it.
   const edited = doc.toString({ flowCollectionPadding: false });
-  if (!readsBack(edited, spec, value)) throw new MindalError('internal', `${SETTINGS_FILE}: ${key} could not be written; ${unchanged}`);
-  return othersKept(text, edited, spec, unchanged);
+  if (!readsBack(edited, spec, value)) throw new MindalError('internal', `${SETTINGS_FILE}: ${key} could not be written; ${SETTINGS_UNCHANGED}`);
+  return othersKept(text, edited, spec);
+}
+
+/** Whether a node holds nothing: not there, or null. */
+function isEmpty(node: unknown): boolean {
+  return node === undefined || node === null || (isScalar(node) && node.value === null);
+}
+
+/** A node's own text in the file, `[start, end)`; null when it has none (a missing or empty value). */
+function sourceRange(node: unknown): [number, number] | null {
+  if (!isNode(node) || !node.range || node.range[0] === node.range[1]) return null;
+  return [node.range[0], node.range[1]];
 }
 
 /**
- * `edited` when every setting but `spec`'s reads as in `text`; otherwise an `invalid_params`
- * error: the value is shared with another setting (a YAML anchor and its alias), which an edit of
- * one value would change too.
+ * The ways to change a setting by touching nothing but its own text, the best first; the caller
+ * takes the first that reads back. `root`: the file's map, or null for a file without settings.
  */
-function othersKept(text: string, edited: string, spec: SettingSpec, unchanged: string): string {
-  const before = parseSettings(text).values;
-  const after = parseSettings(edited).values;
-  const changed = SETTINGS.filter((other) => other !== spec && !sameValue(other.get(before), other.get(after)));
+function* textEdits(text: string, root: YAMLMap | null, spec: SettingSpec, value: SettingValue): Generator<string> {
+  const [section, name] = spec.path;
+  const source = yamlSource(value);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const find = (map: YAMLMap, key: string): Pair | undefined => map.items.find((pair) => keyName(pair.key) === key);
+  const keyRange = (pair: Pair): [number, number] => sourceRange(pair.key) ?? [0, 0];
+  /** Right after the `:` of a pair; null when it has none (`{a, b}`). */
+  const afterColon = (pair: Pair): number | null => {
+    const colon = /^\s*:/.exec(text.slice(keyRange(pair)[1]));
+    return colon ? keyRange(pair)[1] + colon[0].length : null;
+  };
+  const pairEnd = (pair: Pair): number => (sourceRange(pair.value) ?? keyRange(pair))[1];
+  /** What stands before a pair's key on its line; null when that is more than an indentation. */
+  const indentOf = (pair: Pair): string | null => {
+    const start = keyRange(pair)[0];
+    const before = text.slice(text.lastIndexOf('\n', start - 1) + 1, start);
+    return start === 0 || /^ *$/.test(before) ? before : null;
+  };
+  /** `from` with `lines` added below the line that `at` is in (a block's end is the start of the next line already). */
+  const below = (from: string, at: number, lines: string[]): string => {
+    const added = lines.map((line) => line + eol).join('');
+    if (at > 0 && from[at - 1] === '\n') return from.slice(0, at) + added + from.slice(at);
+    const end = from.indexOf('\n', at);
+    return end < 0 ? from + (from === '' ? '' : eol) + added : from.slice(0, end + 1) + added + from.slice(end + 1);
+  };
+  /** A pair added to a map in braces. */
+  const intoFlow = (map: YAMLMap, added: string): string => {
+    const last = map.items.at(-1);
+    const at = last ? pairEnd(last) : map.range![0] + 1;
+    return text.slice(0, at) + (last ? ', ' : '') + added + text.slice(at);
+  };
+  /** `replacement` in the place of a pair's value. */
+  const replaceValue = (pair: Pair, replacement: string): string | null => {
+    const colon = afterColon(pair);
+    const range = sourceRange(pair.value);
+    if (range === null) return colon === null ? null : text.slice(0, colon) + keepCommentColumn(` ${replacement}`, 0, text.slice(colon));
+    let [start, end] = range;
+    // A block's text ends with its line: the line break stays.
+    const lineEnd = /\r?\n$/.exec(text.slice(start, end));
+    if (lineEnd) end -= lineEnd[0].length;
+    // A block list begins on a line of its own: the value goes beside its key.
+    if (colon !== null && /^\s*\n\s*$/.test(text.slice(colon, start))) {
+      start = colon;
+      replacement = ` ${replacement}`;
+    }
+    const oldLength = text.slice(start, end).includes('\n') ? replacement.length : end - start;
+    return text.slice(0, start) + keepCommentColumn(replacement, oldLength, text.slice(end));
+  };
+
+  const parent = root ? find(root, section) : undefined;
+  if (root && parent) {
+    const body = parent.value;
+    const pair = isMap(body) ? find(body, name) : undefined;
+    if (pair) {
+      const edited = replaceValue(pair, source);
+      if (edited !== null) yield edited;
+    } else if (isMap(body) && body.flow) {
+      yield intoFlow(body, `${name}: ${source}`);
+    } else if (isMap(body)) {
+      const indent = indentOf(body.items[0]!);
+      if (indent !== null) yield below(text, pairEnd(body.items.at(-1)!), [`${indent}${name}: ${source}`]);
+    } else if (root.flow) {
+      const edited = replaceValue(parent, `{${name}: ${source}}`);
+      if (edited !== null) yield edited;
+    } else {
+      // `bar:` without settings, or with `~`, which goes.
+      const colon = afterColon(parent);
+      const indent = indentOf(parent);
+      if (colon === null || indent === null) return;
+      const emptied = text.slice(0, colon) + text.slice(sourceRange(body)?.[1] ?? colon);
+      yield below(emptied, colon, [`${indent}  ${name}: ${source}`]);
+    }
+    return;
+  }
+  if (root?.flow) {
+    yield intoFlow(root, `${section}: {${name}: ${source}}`);
+    return;
+  }
+  const first = root?.items[0];
+  const indent = first ? indentOf(first) : '';
+  if (indent === null) return;
+  const lines = [`${indent}${section}:`, `${indent}  ${name}: ${source}`];
+  yield below(text, text.length, lines);
+  // The end of the file is not the end of the map (`...`).
+  if (root) yield below(text, pairEnd(root.items.at(-1)!), lines);
+}
+
+/**
+ * `edited` when every setting but `spec`'s, and `commands`, read as in `text`; otherwise an
+ * `invalid_params` error: the value is shared with them (a YAML anchor and its alias), so that an
+ * edit of one value would change them too.
+ */
+function othersKept(text: string, edited: string, spec: SettingSpec): string {
+  const before = parseSettings(text);
+  const after = parseSettings(edited);
+  const changed = SETTINGS.filter((other) => other !== spec && !sameValue(other.get(before.values), other.get(after.values))).map((other) => other.key);
+  if (JSON.stringify(before.commands) !== JSON.stringify(after.commands)) changed.push(COMMANDS_KEY);
   if (changed.length > 0) {
-    const keys = changed.map((other) => other.key).join(', ');
-    throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${spec.key} shares its value with ${keys} (a YAML anchor); edit the file by hand; ${unchanged}`);
+    throw new MindalError('invalid_params', `${SETTINGS_FILE}: ${spec.key} shares its value with ${changed.join(', ')} (a YAML anchor); edit the file by hand; ${SETTINGS_UNCHANGED}`);
   }
   return edited;
 }

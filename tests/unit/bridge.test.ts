@@ -89,11 +89,12 @@ describe('WindowBridge', () => {
   it('carries the app settings in the window state and forwards settings.changed when settings.yaml changes', async () => {
     const { bridge, events, core } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
-    expect(state.settings).toEqual({ values: defaultSettings(), errors: [], terminalTheme: DARK_THEME });
+    expect(state.settings).toEqual({ values: defaultSettings(), errors: [], commands: [], terminalTheme: DARK_THEME });
     writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n  font-size: 99\n');
     const expected = {
       values: { ...defaultSettings(), bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
       errors: ['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used'],
+      commands: [],
       terminalTheme: DARK_THEME,
     };
     // The last one: the file's creation at the start may still bring an earlier settings.changed.

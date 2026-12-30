@@ -245,10 +245,24 @@ export interface AppSettings {
   };
 }
 
+/** A command of the user's own (`commands` in the settings file): it opens as an overlay over the selected session. */
+export interface UserCommand {
+  /** Its name in the menu, one of a kind. */
+  name: string;
+  /** Its key in canonical form (`Cmd+Shift+G`, see `canonicalAccelerator`), or null when it has none or a wrong one. */
+  key: string | null;
+  /** The command line. */
+  run: string;
+  /** Whether the overlay stays until a key is pressed once the program has ended. */
+  wait: boolean;
+}
+
 /** The settings in use and the file's problems (each naming the file, the key and the value used). */
 export interface SettingsState {
   values: AppSettings;
   errors: string[];
+  /** The user's own commands in the order of the file, without the entries that cannot be used. */
+  commands: UserCommand[];
   /**
    * The colours `terminal.theme` names: a built-in theme, or its theme file's (`dark` when the
    * file is missing or invalid, with the problem in `errors`).

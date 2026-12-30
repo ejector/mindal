@@ -199,7 +199,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal bar report` | Claude Code's status line command (`mindal setup claude` installs it): draws the plan and the limits or the cost in the session's bar |
 | `mindal bar customize` | copy the default bar template to the data folder (`bar.txt`) for editing, and print its path |
 | `mindal events [--workspace W]` | print one JSON line per change until interrupted |
-| `mindal settings` | print the app settings (`settings.yaml`): its path, each value with its default and range, and the file's problems |
+| `mindal settings` | print the app settings (`settings.yaml`): its path, each value with its default and range, [your own commands](#your-own-commands), and the file's problems |
 | `mindal settings set <key> <value>` | change one setting in `settings.yaml`, keeping its comments (e.g. `bar.height 30`); refuses an unknown key, a wrong value or a file that does not parse |
 | `mindal skill show` | print the instructions for agents |
 | `mindal setup claude` | install the Claude Code skill, status hooks and the status line (session bar) |
@@ -286,6 +286,8 @@ mindal overlay close <s>
 - A session has one overlay. Opening another while its program runs is an error; one that waits for
   a key is replaced. Opening one never changes which session the window shows: over another session
   you see it when you go there.
+- For the programs that you open often, [`commands` in `settings.yaml`](#your-own-commands) gives each
+  a key and an item in the Commands menu.
 - An overlay ends with its session and with Mindal, whatever you answer when Mindal asks before it
   quits. It never comes back after a restart. A Claude Code or Codex in an overlay does not change
   the status and the session bar of the session under it.
@@ -460,7 +462,17 @@ terminal:
   font-size: 13   # terminal text, 6–48 px
   theme: "dark"   # dark, light or <name> of themes/<name>.json
   shell: "default"  # shell of new sessions: default, pwsh, powershell, cmd, git-bash, wsl, or a shell's path or command line
+# Your own commands: programs that open over the selected session, by a key or in the Commands menu.
+# commands:
+#   - name: Lazygit
+#     key: Cmd+G
+#     run: lazygit
+#   - name: Tests
+#     run: npm test
+#     wait: true  # keep the output until a key is pressed
 ```
+
+(On Windows and Linux the key in the example is `Ctrl+Shift+G`.)
 
 A `settings.yaml` of an older Mindal without the newer keys keeps working: they take their
 defaults, and `mindal settings set` adds the key it sets. `bar.color` colours the bar's text that
@@ -486,6 +498,56 @@ background takes the rest from `light`, any other from `dark`. For example
 `{"base": "light", "background": "#fdf6e3", "foreground": "#586e75"}`. A theme file's edits
 apply at once; a missing or broken one shows a message and the terminal uses `dark`. Programs
 that ask the terminal for its colours get the theme's.
+
+### Your own commands
+
+`commands` in `settings.yaml` lists programs that you want at hand. Each opens as an
+[overlay](#running-a-program-over-a-session) over the selected session, in that session's current
+folder, by its key or by its item in the Commands menu:
+
+```yaml
+commands:
+  - name: Lazygit
+    key: Cmd+G            # on Windows and Linux for example Ctrl+Shift+G
+    run: lazygit
+  - name: Tests
+    run: npm test
+    wait: true
+```
+
+- `name` is the item in the menu. Two commands cannot have the same one.
+- `run` is the command line, which runs as that of `mindal overlay open` does: `&&`, pipes and
+  variables work, the aliases of your shell do not. Put it in quotes when it has a `: ` or a ` #`
+  in it, which mean something in YAML: `run: 'echo "done: ok"'`.
+- `key` can be left out. It is one or more of the modifiers `Cmd` (or `Command`; on macOS only),
+  `Ctrl` (`Control`), `Alt` (`Option`, `Opt`) and `Shift`, in any case and order, and one key: a
+  letter, a digit, `F1` to `F24`, `Up`, `Down`, `Left`, `Right`, `Tab`, `Enter`, `Space` or one of
+  `` [ ] = - \ , . / ; ' ` ``. Every key but a function key needs `Cmd`, `Ctrl` or `Alt`.
+- `wait: true` keeps the output on the screen until you press a key, as `--wait` does.
+
+| Example of a key | macOS | Windows and Linux |
+| --- | --- | --- |
+| a letter | `Cmd+G`, `Cmd+Shift+G` | `Ctrl+Shift+G`, `Ctrl+Alt+G` |
+| a function key | `F5`, `Shift+F5` | `F5`, `Shift+F5` |
+
+The keys that Mindal has itself stay Mindal's: those of its menus (on macOS also Hide, Minimize, Undo
+and the like) and those that move between the panes of a split. A key of a command no longer reaches
+the programs in the terminal, so on Windows and Linux `Ctrl` with a letter alone takes that key from
+your shell, and `Ctrl+Alt` is `AltGr`, which types characters in many keyboard layouts. A key that
+the system uses for itself, such as `Cmd+Space`, may never reach Mindal.
+
+A mistake shows a message at the bottom of the window, in `mindal settings` and in the settings
+window. It names the command, or its place in the list, counted from 1, when it has no name
+(`commands[2]`). The other commands and settings keep working:
+
+- a key that is Mindal's, belongs to an earlier command or is no key: the command stays in the menu
+  without a key;
+- a `wait` that is not `true` or `false` counts as `false`, and an unknown field is ignored;
+- an entry without a `name` or a `run`, or with the name of an earlier command, is left out.
+
+Saved changes apply at once; an overlay that is open stays as it is. `mindal settings` lists the
+commands. They are edited in the file only: `mindal settings set` and the settings window change other
+settings and leave the list and its comments exactly as you wrote them.
 
 ### Choosing the shell
 
