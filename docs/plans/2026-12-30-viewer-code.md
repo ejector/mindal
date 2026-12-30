@@ -169,6 +169,7 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - A line past the file's end shows the last line, with nothing marked. Why: the file got shorter since the position was printed; a mark would name the wrong line.
 - All rows have one height, a whole number of pixels (1.4 text sizes), and a tab is 8 cells wide. Why: a row's place is then a product, also in a file of 500,000 lines; the terminal's tabs are 8 wide.
 - The page's height ends at 16,000,000 px; more rows scale the scroll position. Why: Chromium cannot lay out much taller elements, and a large text size reaches that with the 500,000 lines held.
+- With a scaled scroll position the page keeps the exact place it went to, and draws there, until the user scrolls. Why: the scale changes with every appended row, and a place read back from the rounded position would creep by rows within minutes while a paused log grows.
 - A click on the strip's name goes back to the line the page was opened at; without a line it does nothing. Why: a text page has no links to come back from.
 - Colours that arrive while a mouse button is down are drawn after it is released. Why: they replace the text, and setting the selection again ends the drag's selecting in Chromium.
 - A new terminal theme or font does not reach a page while its file is missing. Why: the look comes with the file's info; it is applied once the file is back.

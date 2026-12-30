@@ -81,3 +81,21 @@ export class RowGeometry {
     return Math.max(0, Math.min(this.maxTop, this.rowTop(row) - (this.covered + this.viewHeight - this.rowHeight) / 2));
   }
 }
+
+/**
+ * The top that shows. A scaled scroll position gives a top only roughly (the browser rounds it, and
+ * its scale changes with every row), so the top that the page itself went to is kept beside the
+ * position it left there: text that grows below stays exactly still. Any other position is the user's.
+ */
+export class ShownTop {
+  private went: { top: number; scroll: number } | null = null;
+
+  /** The page went to a top, which left the document at a scroll position. */
+  goneTo(geometry: RowGeometry, top: number, scroll: number): void {
+    this.went = { top: Math.min(geometry.maxTop, Math.max(0, top)), scroll };
+  }
+
+  at(geometry: RowGeometry, scroll: number): number {
+    return geometry.isScaled && scroll === this.went?.scroll ? this.went.top : geometry.topAt(scroll);
+  }
+}

@@ -16,7 +16,8 @@
 // a growing and a rewritten file, a file's first line, a part of a large one and another part in its
 // place, opened again over a followed log, the app's shortcuts from the field.
 // Wrapping: in a split whose divider moves, and a 50 MB log higher than an element may be
-// (screenshots of both). A click on a path is `terminal-links.spec.ts`'s.
+// (screenshots of both). A paused log of that height stays still while it grows.
+// A click on a path is `terminal-links.spec.ts`'s.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, rmSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
@@ -1277,4 +1278,29 @@ test('a wrapped 50 MB log, higher than an element may be, shows both its ends an
   await expect.poll(async () => (await numbers()).at(-1)).toBe(count);
   await window.keyboard.press('w');
   await expect.poll(() => lastLine(window, id)).toBe(count);
+});
+
+test('the text of a paused log higher than an element may be stays still while the log grows', async () => {
+  const count = 400_000;
+  const { window, dataDir, id, dir } = await start({ 'high.log': Array.from({ length: count }, (_, i) => `line ${i + 1}\n`).join('') });
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.font-size', '48'])).code).toBe(0);
+  const file = join(dir, 'high.log');
+  // Near the start one more row moves the scaled scroll position by less than a pixel.
+  await viewOpen(dataDir, id, file, '--line', '4000');
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([4000]);
+  const frame = await textFrame(window, id);
+  const place = (): Promise<{ top: number; row: number; height: number }> =>
+    frame.evaluate(() => {
+      const row = document.querySelector('.row.marked')!;
+      return { top: row.getBoundingClientRect().top, row: row.clientHeight, height: document.documentElement.scrollHeight };
+    });
+  await expect.poll(async () => (await place()).row).toBe(68);
+  const { top, row, height } = await place();
+  expect(height).toBeLessThan(16_100_000);
+  expect(count * row).toBeGreaterThan(17_000_000);
+  for (let n = 1; n <= 12; n++) {
+    appendFileSync(file, `more ${n}\n`);
+    await expect.poll(() => bottom(window, id)).toMatch(new RegExp(`${n} new line`));
+    expect(Math.abs((await place()).top - top)).toBeLessThan(1);
+  }
 });

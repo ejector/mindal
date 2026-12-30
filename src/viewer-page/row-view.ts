@@ -4,7 +4,7 @@
 // `TextRows`. A page without a size (its pane is not shown) draws and scrolls nothing until it has one.
 // Lines run off the right edge, or are wrapped at the page's width.
 import type { HighlightRun } from './text-highlight';
-import { RowGeometry } from './row-geometry';
+import { RowGeometry, ShownTop } from './row-geometry';
 import { TextRows, type TextPlace } from './text-rows';
 import type { TextMatch } from './text-search';
 
@@ -117,6 +117,7 @@ export class RowView {
   private readonly elements = new WeakMap<Element, RowElement>();
   private rowHeight = 18;
   private geometry = new RowGeometry(this.rowHeight, 0, 0);
+  private readonly shown = new ShownTop();
   /** The widest rows drawn so far: the page keeps their width, so scrolling sideways stays put. */
   private width = 0;
 
@@ -266,7 +267,7 @@ export class RowView {
     this.goal = null;
     const { row, offset } = this.rows.rowOf(line, column);
     const { covered, viewHeight } = this.geometry;
-    const top = this.geometry.rowTop(row) - this.geometry.topAt(this.page.scrollTop);
+    const top = this.geometry.rowTop(row) - this.shownTop;
     if (top < covered || top + this.rowHeight > viewHeight) this.drawAt(() => this.geometry.centred(row));
     else this.draw(false);
     this.showSideways(row, offset, length);
@@ -299,14 +300,19 @@ export class RowView {
     if (!this.hasSize || this.rows.length === 0) return this.at.place;
     const { geometry } = this;
     // A row of which the larger part shows counts.
-    const row = geometry.rowAt(geometry.topAt(this.page.scrollTop) + this.rowHeight / 2);
+    const row = geometry.rowAt(this.shownTop + this.rowHeight / 2);
     return this.startOfRow(Math.min(row, this.rows.length - 1));
+  }
+
+  /** The top of the text that shows at the scroll position. */
+  private get shownTop(): number {
+    return this.shown.at(this.geometry, this.page.scrollTop);
   }
 
   /** The view's place now, in rows of which `dropped` have left the top since they were drawn. */
   private whereNow(dropped: number): ViewPlace {
     if (!this.hasSize || this.geometry.rowCount === 0 || this.goal) return this.at;
-    const top = this.geometry.topAt(this.page.scrollTop);
+    const top = this.shownTop;
     const row = this.geometry.rowAt(top);
     const now = Math.max(0, Math.min(this.rows.length - 1, row - dropped));
     return { place: this.startOfRow(now), offset: top - this.geometry.rowTop(row), left: this.page.scrollLeft };
@@ -422,7 +428,7 @@ export class RowView {
     const stays = this.options.staysAtEnd();
     if (!this.hasSize || (this.isMeasured && (!stays || this.isAtEnd))) return;
     const { maxTop } = this.geometry;
-    if (stays || (maxTop > 0 && !this.goal && this.geometry.topAt(this.page.scrollTop) >= maxTop)) {
+    if (stays || (maxTop > 0 && !this.goal && this.shownTop >= maxTop)) {
       this.drawAt(() => this.geometry.maxTop);
       this.at = this.whereNow(0);
     } else this.goBack(this.whereNow(0));
@@ -432,6 +438,7 @@ export class RowView {
     const scroll = this.geometry.scrollAt(top);
     // Chromium keeps scroll positions in device pixels: the same place is not set again.
     if (Math.abs(this.page.scrollTop - scroll) >= 1) this.page.scrollTop = scroll;
+    this.shown.goneTo(this.geometry, top, this.page.scrollTop);
   }
 
   private scrolled(): void {
@@ -453,7 +460,7 @@ export class RowView {
     const { covered, viewHeight } = this.geometry;
     const page = viewHeight - covered - this.rowHeight;
     const up = space ? shiftKey : key === 'PageUp';
-    this.page.scrollTop = this.geometry.scrollAt(this.geometry.topAt(this.page.scrollTop) + (up ? -page : page));
+    this.page.scrollTop = this.geometry.scrollAt(this.shownTop + (up ? -page : page));
   }
 
   /** The page has another size: its first one, or its pane was hidden, shown or resized. */
@@ -511,7 +518,7 @@ export class RowView {
     if (!this.hasSize) return;
     const { geometry, rows } = this;
     const scroll = this.page.scrollTop;
-    const top = geometry.topAt(scroll);
+    const top = this.shownTop;
     const { from, to } = geometry.rowsAt(top);
     const wanted: number[] = [];
     for (let row = from; row < to; row++) wanted.push(row);
