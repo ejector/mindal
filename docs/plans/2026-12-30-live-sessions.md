@@ -120,10 +120,10 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] `ci.yml`: Rust, Zig on Linux, caches, `cargo test`; runs on pushes of `live-sessions` until the last task; push and see the host build and its tests green on all three systems (stop and report if Windows cannot link the library)
 
 ### Task 2: The host's screen gives what Mindal needs
-- [ ] Grapheme mode by default; `window`, `history` and `text` outputs; program-set colours in `window`
-- [ ] Replies equal to xterm.js 6 for every query it answers (theme colours included), nothing for the others; a test compares both over a list of queries
-- [ ] The OSC scanner with kept facts, split sequences and both terminators
-- [ ] `host/check/` becomes a repeatable test over small committed recordings without personal data; the listed differences (resize, wrap marks) are the only ones
+- [x] Grapheme mode by default; `window`, `history` and `text` outputs; program-set colours in `window`
+- [x] Replies equal to xterm.js 6 for every query it answers (theme colours included), nothing for the others; a test compares both over a list of queries
+- [x] The OSC scanner with kept facts, split sequences and both terminators
+- [x] `host/check/` becomes a repeatable test over small committed recordings without personal data; the listed differences (resize, wrap marks) are the only ones
 
 ### Task 3: Emoji widths in the window (user-facing)
 - [ ] `src/core/char-width.ts` follows libghostty-vt's grapheme mode; registered in the window's terminals and, until Task 6, in the core's headless terminal
@@ -180,19 +180,25 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 
 ## Decisions
 
-- The host stays small and keeps raw facts; their meaning stays in TypeScript. Proposed by: main session. Why: an old host may live beside a newer Mindal, so little in it should need changing.
-- Every session has a host, also an exited or restored one. Proposed by: main session. Why: one way for every screen; an empty one takes about 1 MB.
-- Grapheme mode in libghostty-vt and an own width provider in xterm.js. Proposed by: main session. Why: measured: flags, keycaps and families get 2 cells and keep their characters; the ready-made addons give other widths.
-- Reported and shown status, bar, lock and restore line live in a note the host keeps. Proposed by: architect, user agent. Why: they are not saved today and would be lost by a restart or a crash.
-- The host answers only what xterm.js answers today, with the theme's colours. Proposed by: architect. Why: libghostty-vt promises programs a kitty keyboard and graphics that the window does not have.
-- The host writes the history file while Mindal is closed. Proposed by: architect. Why: otherwise a restart of the computer loses what was printed meanwhile.
-- PRINT, FAILED, and answers outside the output limit are in protocol version 1. Proposed by: architect. Why: Mindal's own lines need a way to the screen, and a large history must not loop through RESYNC.
-- Reports made while Mindal is closed go through `mindal-host keep` on every system. Proposed by: user agent. Why: the app's executable is missing or locked during an update and in a closed AppImage; one way instead of two.
-- For the quit question a background or stopped job counts as running; the close question is unchanged. Proposed by: user agent. Why: today quitting asks in that case, so silence would lose programs.
-- SIGTERM, SIGINT and SIGHUP to Mindal leave the programs running; the system's shutdown or sign-out stops them as today. Proposed by: architect. Why: a killed Mindal must not take programs with it.
-- A host whose session is unknown comes back as a session, unless it was marked closing. Proposed by: architect. Why: a lost or late `state.json` must not kill programs.
-- CI and the release workflow run on pushes of `live-sessions` until the last task; publishing stays limited to tags. Proposed by: architect. Why: Linux, Windows and the installers can be checked only there.
-- Not done: uninstalling Mindal does not stop programs that were left running, and they cannot be stopped without starting Mindal. Proposed by: user agent. Why: beyond the task.
+- The host stays small and keeps raw facts; their meaning stays in TypeScript. Why: an old host may live beside a newer Mindal, so little in it should need changing.
+- Every session has a host, also an exited or restored one. Why: one way for every screen; an empty one takes about 1 MB.
+- Grapheme mode in libghostty-vt and an own width provider in xterm.js. Why: measured: flags, keycaps and families get 2 cells and keep their characters; the ready-made addons give other widths.
+- Reported and shown status, bar, lock and restore line live in a note the host keeps. Why: they are not saved today and would be lost by a restart or a crash.
+- The host answers only what xterm.js answers today, with the theme's colours. Why: libghostty-vt promises programs a kitty keyboard and graphics that the window does not have.
+- The host writes the history file while Mindal is closed. Why: otherwise a restart of the computer loses what was printed meanwhile.
+- PRINT, FAILED, and answers outside the output limit are in protocol version 1. Why: Mindal's own lines need a way to the screen, and a large history must not loop through RESYNC.
+- Reports made while Mindal is closed go through `mindal-host keep` on every system. Why: the app's executable is missing or locked during an update and in a closed AppImage; one way instead of two.
+- For the quit question a background or stopped job counts as running; the close question is unchanged. Why: today quitting asks in that case, so silence would lose programs.
+- SIGTERM, SIGINT and SIGHUP to Mindal leave the programs running; the system's shutdown or sign-out stops them as today. Why: a killed Mindal must not take programs with it.
+- A host whose session is unknown comes back as a session, unless it was marked closing. Why: a lost or late `state.json` must not kill programs.
+- CI and the release workflow run on pushes of `live-sessions` until the last task; publishing stays limited to tags. Why: Linux, Windows and the installers can be checked only there.
+- Not done: uninstalling Mindal does not stop programs that were left running, and they cannot be stopped without starting Mindal. Why: beyond the task.
 - On Windows the host is built for the MSVC target and linked by `rust-lld` against the static libghostty-vt, with the C runtime linked in. Why: MSVC's own linker rejects the library's object files, its DLL would be a second file to install and copy, and the MinGW target would need a second compiler; `rust-lld` comes with Rust.
 - `build-host.mjs` takes any Zig 0.17.x from PATH and does not download one; CI pins 0.17.1 by checksum. Why: the library accepts every patch release of 0.17, and a build should not install a compiler unasked.
-- The installers carry the licence notices of what is built into `mindal-host`. Proposed by: main session. Why: found in Task 1; the MIT licence asks for the notice in every copy.
+- The installers carry the licence notices of what is built into `mindal-host`. Why: found in Task 1; the MIT licence asks for the notice in every copy.
+- `mindal-host` splits the output with a parser of its own that follows xterm.js, and libghostty-vt gets only what xterm.js knows. Why: found in Task 2: the library acts on more; OSC 133 alone moves its cursor and clears the prompt on a resize, and the two screens drift apart.
+- The host follows the modes and answers the queries itself; none of libghostty-vt's replies are used. Why: the library knows other modes, resets them differently and answers with other bytes.
+- A string of a program (OSC, DCS) over 1 MiB is ignored. Why: the host must not grow without limit; titles, folders and command lines are far shorter.
+- Where a program erased the text around the place at which a line wraps, the given screen has two lines instead of one. Why: libghostty-vt's formatter puts the rest of such a line into the wrong row; only the mark of the wrap is lost.
+- Not done: these differ from xterm.js after a reconnect: a zero-width space is dropped, the background of the rows that a scroll down (`CSI T`) brings in and of the last cell before a wide character that did not fit, the look of half a wide character that was written over, and the letters of `ESC # 8` in the program's style. Why: libghostty-vt keeps them another way, and no recorded program showed one except the zero-width space.
+- Not done: the cursor that a program saved (`ESC 7`) is not given back to the window. Why: today's snapshots do not hold it either.

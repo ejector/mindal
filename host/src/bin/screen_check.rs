@@ -1,9 +1,11 @@
-//! Drives a `Screen` for `check/compare.mjs`.
+//! Drives a `Screen` for `tests/integration/host-screen.test.ts`.
 //!
 //! `screen-check <cols> <rows> <history>` reads frames from stdin: a type byte, a little-endian
-//! u32 length, the payload. `W` is output of the program, `Z` a resize (two u16), `S` asks for the
-//! screen, `R` for the replies so far; both answer on stdout with a u32 length and the bytes.
-use mindal_host::screen::Screen;
+//! u32 length, the payload. `W` is output of the program, `Z` a resize (two u16), `C` the theme's
+//! colours (foreground, background, cursor and 16 ANSI colours, 3 bytes each). `S` asks for what
+//! the window shows, `H` for the history, `T` for the text, `R` for the replies so far; they
+//! answer on stdout with a u32 length and the bytes.
+use mindal_host::screen::{Event, Screen, Theme};
 use std::io::{self, Read, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,14 +23,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         input.read_exact(&mut data)?;
         let answer = match head[0] {
             b'W' => {
-                replies.extend(screen.write(&data));
+                for (_, event) in screen.write(&data) {
+                    if let Event::Reply(reply) = event {
+                        replies.extend(reply.into_bytes());
+                    }
+                }
                 continue;
             }
             b'Z' => {
                 screen.resize(u16::from_le_bytes([data[0], data[1]]), u16::from_le_bytes([data[2], data[3]]))?;
                 continue;
             }
-            b'S' => screen.restore()?,
+            b'C' => {
+                let color = |i: usize| [data[3 * i], data[3 * i + 1], data[3 * i + 2]];
+                screen.set_theme(Theme {
+                    foreground: color(0),
+                    background: color(1),
+                    cursor: color(2),
+                    ansi: std::array::from_fn(|i| color(3 + i)),
+                });
+                continue;
+            }
+            b'S' => screen.window()?,
+            b'H' => screen.history()?,
+            b'T' => screen.text(None)?.into_bytes(),
             b'R' => std::mem::take(&mut replies),
             other => return Err(format!("unknown frame {other}").into()),
         };

@@ -288,10 +288,15 @@ host/                   `mindal-host` (Rust; in progress, Mindal does not use it
   build.rs              links the static libghostty-vt of vendor/ghostty-vt (git-ignored)
   .cargo/config.toml    linker and C runtime for Windows
   src/                  main.rs (the program), screen.rs (a session's screen and history over
-                        libghostty-vt), ffi.rs (the library's C functions),
-                        bin/screen_check.rs (drives a screen for check/)
+                        libghostty-vt: what the window, the history file and `session read` get),
+                        parser.rs (splits output into text and sequences by xterm.js's rules),
+                        window.rs (the window's modes, the replies to queries), colors.rs (the
+                        theme and the colours a program set), osc.rs (the reported OSC and the
+                        kept facts), ffi.rs (the library's C functions),
+                        bin/screen_check.rs (`screen-check`: drives a screen for the tests)
   tests/                `cargo test`
-  check/                compares restored screens with xterm.js over recordings
+  check/                recordings/ (small synthetic recordings of programs' output) and
+                        record.mjs, which makes them
 .github/actions/        host-toolchain/: the Rust target, the pinned Zig and the caches that
                         scripts/build-host.mjs needs in CI
 .github/workflows/      ci.yml: cargo test, the host build, typecheck, unit, integration, E2E on macOS, Ubuntu
@@ -303,7 +308,7 @@ tests/
   unit/                 vitest, no processes or sockets
   integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
                         (global-setup.ts bundles them with scripts/build-cli.mjs and builds
-                        mindal-host with scripts/build-host.mjs first)
+                        mindal-host and screen-check with scripts/build-host.mjs first)
   scenario/             vitest, a fake agent drives Mindal through the CLI
   real-claude/          vitest project `real-claude`, opt-in (`MINDAL_REAL_CLAUDE=1`): the real
                         `claude` in the background, its reports routed to `claude attach`
@@ -319,6 +324,8 @@ tests/
                         (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
+  screen-check.ts       `HostScreen` (the host's screen in a `screen-check` process), `XtermScreen`
+                        (an xterm.js as the window has it) and `differences()` between two
 ```
 
 The plan says which task implements each module; `ARCHITECTURE.md` marks what is implemented.
@@ -378,6 +385,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   the shell is not exec'd away), with `claudeEnv()`. An agent directly under a native `codex`
   starts a new run: put a fake `codex` directly over another agent only where the test means two
   runs.
+- The screen of `mindal-host` must show what xterm.js shows and answer what it answers:
+  `tests/integration/host-screen.test.ts` compares the two over a list of queries (a new query goes
+  into `ANSWERED` or `NOT_ANSWERED`) and over `host/check/recordings/`, cut at many places. A
+  recording is made by `node host/check/record.mjs <name>` from files made up there, never from
+  real folders or programs that show user names, machine names or conversations: the repository is
+  public.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`

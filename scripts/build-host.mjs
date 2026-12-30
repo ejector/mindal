@@ -1,11 +1,12 @@
-// Builds `mindal-host` (host/, Rust) into `out/host/`; with `--test`, runs its tests instead.
+// Builds `mindal-host` (host/, Rust) into `out/host/`; with `--test`, runs its tests instead; with
+// `--check`, builds `screen-check` as well, which only tests use, into `host/target/`.
 // The first run puts libghostty-vt into host/vendor/ghostty-vt: the prebuilt library on macOS and
 // Windows; on Linux, where none is published, one built from source with Zig.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 
 const VERSION = '1.1.0'; // of libghostty-vt
 const BASE_URL = `https://release.files.ghostty.org/libghostty-vt/${VERSION}`;
@@ -183,16 +184,20 @@ async function main() {
     run(cargo, ['test', '--locked', ...target], { cwd: host, env });
     return;
   }
-  run(cargo, ['build', '--release', '--locked', '--bin', 'mindal-host', ...target], { cwd: host, env });
+  const programs = { 'mindal-host': join(root, 'out', 'host') };
+  if (process.argv.includes('--check')) programs['screen-check'] = join(host, 'target');
+  run(cargo, ['build', '--release', '--locked', ...Object.keys(programs).flatMap((name) => ['--bin', name]), ...target], { cwd: host, env });
+  const built = join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), platform.target ?? '', 'release');
+  for (const [name, folder] of Object.entries(programs)) install(join(built, windows ? `${name}.exe` : name), folder);
+}
 
-  const name = windows ? 'mindal-host.exe' : 'mindal-host';
-  const out = join(root, 'out', 'host');
-  mkdirSync(out, { recursive: true });
-  // A new file each time: macOS kills a program whose signed file was written over in place.
-  const fresh = join(out, `${name}.${process.pid}.new`);
+/** Copies a program as a new file: macOS kills one whose signed file was written over in place. */
+function install(program, folder) {
+  mkdirSync(folder, { recursive: true });
+  const fresh = join(folder, `${basename(program)}.${process.pid}.new`);
   try {
-    copyFileSync(join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), platform.target ?? '', 'release', name), fresh);
-    renameSync(fresh, join(out, name));
+    copyFileSync(program, fresh);
+    renameSync(fresh, join(folder, basename(program)));
   } finally {
     rmSync(fresh, { force: true });
   }
