@@ -117,6 +117,35 @@ describe('TextFinder', () => {
     expect(page.shown).toEqual(['4:5']);
   });
 
+  it('only marks the matches when the reader went elsewhere before closing, unless a match was shown since', () => {
+    const { page, finder } = finderOver(text, { line: 1, column: 0 });
+    const closedAt = { text: 'Error', from: { line: 2, column: 0 } };
+    const goToEnd = (): void => {
+      finder.moved();
+      page.at = 'end';
+    };
+    finder.type('error');
+    goToEnd();
+    finder.close();
+    page.shown = [];
+    finder.open('error', closedAt);
+    expect([page.shown, finder.current]).toEqual([[], null]);
+    finder.close();
+
+    finder.type('error', closedAt.from);
+    goToEnd();
+    finder.close();
+    page.shown = [];
+    finder.open('error', closedAt, 'previous');
+    expect(page.shown).toEqual(['4:5']);
+
+    goToEnd();
+    finder.step('previous');
+    finder.close();
+    finder.open('error', closedAt);
+    expect(finder.current).toEqual({ line: 2, column: 0, length: 5 });
+  });
+
   it('opens with the text selected by hand, also at the place of an earlier match', () => {
     const { page, finder, status } = finderOver(text);
     finder.type('error');

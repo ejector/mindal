@@ -161,9 +161,4 @@ export class PacedWork {
       this.notBefore = end + (end - start);
     }, Math.max(0, this.notBefore - this.now()));
   }
-
-  cancel(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
-  }
 }

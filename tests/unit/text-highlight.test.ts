@@ -115,9 +115,5 @@ describe('PacedWork', () => {
     expect(count).toBe(1);
     vi.advanceTimersByTime(1);
     expect(count).toBe(2);
-    paced.request();
-    paced.cancel();
-    vi.advanceTimersByTime(10_000);
-    expect(count).toBe(2);
   });
 });

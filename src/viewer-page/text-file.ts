@@ -90,6 +90,11 @@ function unitOf(encoding: TextEncodingName): number {
   return encoding === 'utf-8' ? 1 : 2;
 }
 
+/** The file's size in whole character units. */
+function wholeSize({ size, encoding }: FileInfo): number {
+  return size - (size % unitOf(encoding));
+}
+
 /** Whether the character unit at `at` is a line break. */
 function isBreak(raw: Uint8Array, at: number, encoding: TextEncodingName): boolean {
   if (encoding === 'utf-8') return raw[at] === 10;
@@ -196,6 +201,12 @@ function shiftBetween(was: Part, now: Part): number | null {
 interface Limits {
   bytes: number;
   lines: number;
+}
+
+/** A part read anew and the file as it was then: a log may have grown since it was first looked at. */
+interface Read {
+  part: Part;
+  info: FileInfo;
 }
 
 /** How reading ended: at the asked byte, at a limit, or because the file got shorter or went away. */
@@ -393,7 +404,7 @@ export class TextFile {
   /** The file is the held one, longer or not: takes what was appended when the end is held. */
   private async grow(info: FileInfo): Promise<void> {
     const { part } = this;
-    const size = info.size - (info.size % unitOf(part.encoding));
+    const size = wholeSize(info);
     if (this.holdsEnd) {
       if (this.follows && size - part.to > this.limits.bytes) return this.load(info);
       this.info = null;
@@ -414,14 +425,14 @@ export class TextFile {
   private async load(info: FileInfo): Promise<void> {
     const toEnd = this.follows && !this.holdsEnd;
     if (!toEnd) this.info = null;
-    const size = info.size - (info.size % unitOf(info.encoding));
-    const part = await this.read(info, size);
-    if (!part || this.stopped || (toEnd && !this.follows)) return;
+    const read = await this.read(info);
+    if (!read || this.stopped || (toEnd && !this.follows)) return;
+    const { part } = read;
     part.rows.setWrap(this.rows.wrap);
     const shift = shiftBetween(this.part, part);
     this.part = part;
-    this.info = info;
-    this.size = size;
+    this.info = read.info;
+    this.size = wholeSize(read.info);
     this.full = false;
     this.pausedAt = part.rows.nextLine;
     this.changed({ kind: 'replaced', shift });
@@ -429,16 +440,18 @@ export class TextFile {
   }
 
   /** The part to hold of a file; null when it changed under the reading (the next poll reads it). */
-  private async read(info: FileInfo, size: number): Promise<Part | null> {
+  private async read(info: FileInfo): Promise<Read | null> {
     const { encoding } = info;
-    if (this.follows || this.hold === 'end') return this.readEnd(encoding, size);
+    const size = wholeSize(info);
+    const held = (part: Part | null): Read | null => part && { part, info };
+    if (this.follows || this.hold === 'end') return held(await this.readEnd(encoding, size));
     if (this.hold === 'around') {
       // A small file may still have too many lines to be held whole.
       const part = size <= this.limits.bytes ? await this.readStart(encoding, size) : null;
-      if (!part || (part.to < size && part.rows.nextLine < this.line)) return this.readAround(info, size);
-      return part;
+      if (!part || (part.to < size && part.rows.nextLine < this.line)) return this.readAround(info);
+      return held(part);
     }
-    return this.readStart(encoding, size);
+    return held(await this.readStart(encoding, size));
   }
 
   private async readStart(encoding: TextEncodingName, size: number): Promise<Part | null> {
@@ -457,10 +470,15 @@ export class TextFile {
   }
 
   /** The part with the asked line in its middle, or so near it as the file's end lets it. */
-  private async readAround(info: FileInfo, size: number): Promise<Part | null> {
-    const { encoding } = info;
+  private async readAround(was: FileInfo): Promise<Read | null> {
     const target = await this.requests.offsetOf(this.line);
-    if (!target || target.offset > size) return null;
+    if (!target) return null;
+    // The last line of a log that grew since `was` may start past the end it had then.
+    const info = target.offset > wholeSize(was) ? await this.look() : was;
+    if (!info || info.ino !== was.ino || info.encoding !== was.encoding) return null;
+    const { encoding } = info;
+    const size = wholeSize(info);
+    if (target.offset > size) return null;
     const { bytes, lines } = this.limits;
     const from = Math.max(0, Math.min(target.offset - Math.floor(bytes / 2), size - bytes));
     const part = new Part(from - (from % unitOf(encoding)), encoding, this.rows.wrap);
@@ -470,9 +488,10 @@ export class TextFile {
     part.firstNumber = target.line - part.rows.nextLine;
     part.holdNextLine();
     if ((await this.fill(part, size, this.limits, () => false)) === 'short') return null;
-    if (!(await this.stillAt(target, info))) return null;
+    // Against `was`: the line was found before a newer `info`.
+    if (!(await this.stillAt(target, was))) return null;
     this.dropCutLine(part);
-    return part;
+    return { part, info };
   }
 
   /**

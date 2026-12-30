@@ -39,8 +39,10 @@ export class TextFinder {
   private from: SearchOrigin | null = null;
   private match: TextMatch | null = null;
   private wanted: Wanted | null = null;
-  /** The match the search was closed at, and whether the reader went elsewhere since; null while it is open. */
-  private left: { match: TextMatch; away: boolean } | null = null;
+  /** Whether the reader went elsewhere since the view was last taken to a match. */
+  private away = false;
+  /** The match the search was closed at; null while it is open. */
+  private left: TextMatch | null = null;
 
   constructor(private readonly options: TextFinderOptions) {
     const { rows, pause, maxMatches } = options;
@@ -78,12 +80,12 @@ export class TextFinder {
    */
   open(query: string, selected: { text: string; from: TextPlace } | null, to?: 'next' | 'previous'): string {
     const { left } = this;
-    const isLeft = left !== null && selected !== null && samePlace(selected.from, left.match) && selected.text.length === left.match.length;
+    const isLeft = left !== null && selected !== null && samePlace(selected.from, left) && selected.text.length === left.length;
     if (selected && !isLeft) {
       query = selected.text;
       if (to) this.mark(query, selected.from);
       else this.type(query, selected.from);
-    } else this.mark(query, isLeft && !left.away ? left.match : null);
+    } else this.mark(query, isLeft && !this.away ? left : null);
     if (to) this.step(to);
     return query;
   }
@@ -92,7 +94,7 @@ export class TextFinder {
   close(): TextMatch | null {
     const { match } = this;
     this.mark('');
-    this.left = match && { match, away: false };
+    this.left = match;
     return match;
   }
 
@@ -119,7 +121,7 @@ export class TextFinder {
   /** The reader went to another place: what is typed next is looked for from there. */
   moved(): void {
     this.from = null;
-    if (this.left) this.left.away = true;
+    this.away = true;
   }
 
   /** Text was appended or dropped. */
@@ -145,8 +147,8 @@ export class TextFinder {
       this.wanted = from && (match ? { from, to: 'next', why: 'kept' } : { ...wanted!, from });
     }
     this.match = null;
-    const place = left && shifted(left.match);
-    this.left = place && { match: { ...left!.match, ...place }, away: left!.away };
+    const place = left && shifted(left);
+    this.left = place && { ...left!, ...place };
     void this.search.restart();
   }
 
@@ -191,7 +193,10 @@ export class TextFinder {
       if (index !== null) {
         this.match = search.match(index!);
         if (wanted.why === 'step') this.from = this.match;
-        if (wanted.why !== 'kept') this.options.show(this.match);
+        if (wanted.why !== 'kept') {
+          this.away = false;
+          this.options.show(this.match);
+        }
       }
     }
     this.options.changed();

@@ -167,14 +167,18 @@ describe('the held part', () => {
   });
 
   it('is the part around a line, also past the end, of a log that grows with every request', async () => {
-    for (const line of [50, 5000]) {
+    for (const [line, more] of [[50, 1], [50, 5], [5000, 1], [5000, 2], [5000, 5]] as const) {
       const fake = new FakeFile(lines(1, 99));
       const { bytes, offsetOf } = fake.requests;
       let next = 100;
-      const grow = (): void => fake.append(lines(next, next++));
+      const grow = (): void => {
+        fake.append(lines(next, next + more - 1));
+        next += more;
+      };
       fake.requests.bytes = (from, to) => (grow(), bytes(from, to));
       fake.requests.offsetOf = (asked) => (grow(), offsetOf(asked));
-      const { shown } = await open(fake, { ...LOG, line, maxBytes: 200 });
+      const { file, shown } = await open(fake, { ...LOG, line, maxBytes: 200 });
+      expect(file.findLine(line)?.exact).toBe(line === 50);
       const first = parseInt(shown()[0]!);
       expect(shown().length).toBeGreaterThan(10);
       expect(shown()).toEqual(numbered(first, first + shown().length - 1));
