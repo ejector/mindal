@@ -143,7 +143,7 @@ for (const [way, make] of Object.entries(ways)) {
       await installation.install(release);
       await launch();
       const version = await versionIn(launched!);
-      const first = await Agent.start(dataDir, 'first', true);
+      const first = await Agent.start(launched!, dataDir, 'first', true);
       const { hostPid } = first;
       const [old] = copies(dataDir);
       expect(copies(dataDir)).toEqual([old]);
@@ -170,7 +170,7 @@ for (const [way, make] of Object.entries(ways)) {
 
       await launch();
       expect(await versionIn(launched!)).not.toBe(version);
-      const second = await Agent.start(dataDir, 'second');
+      const second = await Agent.start(launched!, dataDir, 'second');
       await first.callsMore(3);
       expect([first.pid, first.hostPid, hostPid].map(isAlive)).toEqual([true, true, true]);
       expect(first.hostPid).toBe(hostPid);

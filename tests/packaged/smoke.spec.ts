@@ -93,7 +93,7 @@ test('a session of the packaged app goes on while the app is closed', async () =
     launched = await launchPackaged(executable, dataDir);
     const resources = await launched.app.evaluate(() => process.resourcesPath);
     expect(readFileSync(join(resources, 'mindal-host-licenses.txt'), 'utf8')).toMatch(/libghostty-vt[^]*Mitchell Hashimoto[^]*serde_json/);
-    const agent = await Agent.start(dataDir, 'counter', true);
+    const agent = await Agent.start(launched, dataDir, 'counter', true);
     await agent.callsMore(2);
     checkCopies(dataDir);
     await leave(launched);

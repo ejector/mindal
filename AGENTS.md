@@ -128,7 +128,8 @@ Tests must never touch the real user setup:
 | `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing against the real `claude` (`tests/real-claude/`, real login, two Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
 | `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
-| `npm run test:packaged` | Playwright smoke test of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable) |
+| `npm run dist:next` | the present sources packaged once more as the next patch version, with a `mindal-host` of its own, into `release/next/`: what the update tests install over `release/`; needs a build first, never released |
+| `npm run test:packaged` | Playwright tests of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable for the smoke tests); the update test needs `npm run dist:next` too and is skipped without it, except in CI |
 | `npm run perf` | build, then the performance check (`tests/perf/perf.spec.ts`): 20 sessions, 10 printing, one shown; prints main's event-loop delay, memory and CPU, writes `test-results/perf/report.{txt,json}` (`MINDAL_PERF_SECONDS`, `MINDAL_PERF_IDLE_SECONDS`, `MINDAL_PERF_COMMAND` change the run) |
 
 ## Source layout
@@ -316,6 +317,8 @@ src/
                         `<codex home>/hooks.json`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), build-host.mjs (libghostty-vt by checksum, cargo),
+                        host-notices.mjs (the licence notices of `mindal-host`), dist-next.mjs
+                        (`npm run dist:next`),
                         make-icons.mjs, make-char-width.mjs (the character table, from
                         libghostty-vt)
 host/                   `mindal-host` (Rust): one process per session with its program and screen
@@ -338,6 +341,8 @@ host/                   `mindal-host` (Rust): one process per session with its p
                         kept facts), ffi.rs (the library's C functions),
                         bin/screen_check.rs (`screen-check`: drives a screen for the tests,
                         measures characters)
+  licenses/             notices that cargo does not know: libghostty-vt-<version>/ (it and what is
+                        built into it), rust.txt (Rust's standard library), musl.txt (Linux)
   tests/                `cargo test`
   check/                recordings/ (small synthetic recordings of programs' output) and
                         record.mjs, which makes them; protocol-1.json (a recorded conversation with
@@ -346,9 +351,9 @@ host/                   `mindal-host` (Rust): one process per session with its p
                         scripts/build-host.mjs needs in CI
 .github/workflows/      ci.yml: cargo test, the host build, typecheck, unit, integration, E2E on macOS, Ubuntu
                         (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
-                        verified by hand); release.yml: installers per OS, packaged smoke
-                        test, on Windows the installer over an installed app; draft GitHub
-                        Release on a tag only
+                        verified by hand); release.yml: installers per OS, the packaged
+                        app's tests, an update with the installers to a second version made
+                        for that; draft GitHub Release on a tag only
 electron-builder.yml    packaging: targets per OS, `mindal-host` in the resources folder, no publishing
 tests/
   unit/                 vitest, no processes or sockets
@@ -362,9 +367,10 @@ tests/
   perf/                 performance check: perf.spec.ts (Playwright `_electron`, reuses
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
-  packaged/             smoke test of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
-                        the Windows installer over an installed app while a host runs
-                        (`installer.spec.ts`, only in CI), its own playwright.config.ts
+  packaged/             smoke tests of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
+                        an update to the next version while programs run (`update.spec.ts`), the
+                        Windows installer over an installed app while a host runs
+                        (`installer.spec.ts`, only in CI), helpers.ts, its own playwright.config.ts
   fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E); session-note.json
                         (a recorded note of a session: later versions must read it, never change it)
   leftovers.ts          global setup of every runner that starts processes: a temp folder per run,
@@ -693,8 +699,21 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   stay enabled. Do not add a top-level `productName` to `package.json`: the app name `mindal`
   keys the data folder, which the CLI computes too (`productName` lives in
   `electron-builder.yml`; the smoke test checks `app.getName()`).
+- Packaged tests (`tests/packaged/helpers.ts`): `launchPackaged()` starts the app with a PATH without
+  the folders that hold Rust or Zig, and with its questions on; `leave()` and `stop()` answer the quit
+  question. `Agent` is a program in a session that prints `tick N` and, when told to, calls `mindal
+  status set` without a pause and notes the exit code and output of every call: a change to the shims,
+  to `keep` or to the start must leave each of them at 0 and silent. The update test installs into a
+  temp folder (the `.dmg` copied out, the AppImage file replaced, the Windows installer with `/D=`);
+  the `.deb` and the Windows installer change the machine and run only in CI. On a developer's Mac only
+  the app's resources get the quarantine mark: starting a marked app may bring up a question of macOS.
+- Licence notices: `scripts/build-host.mjs` writes `out/host/mindal-host-licenses.txt` from what
+  `cargo metadata` says is built in for the target and from `host/licenses/`. A crate without a licence
+  file, or another version of libghostty-vt without a `host/licenses/libghostty-vt-<version>/`, fails
+  the build. After a change of the Rust version compare `rust.txt` with that version's notices
+  (`tests/integration/host-build.test.ts` names a crate of the standard library that it lacks).
 - A change to the packaging is checked by the Release workflow on its pull request: it builds
-  and smoke-tests on every OS without publishing (see `## Releasing`).
+  and tests on every OS without publishing (see `## Releasing`).
 
 ## Releasing
 
@@ -717,7 +736,8 @@ the owner asks for that release.
    `Mindal-<x.y.z>-arm64.dmg`, `Mindal-Setup-<x.y.z>.exe`, `Mindal-<x.y.z>.AppImage` and
    `mindal_<x.y.z>_amd64.deb`. If it fails, fix on the branch, delete the tag
    (`git push origin :refs/tags/v<x.y.z>`, `git tag -d v<x.y.z>`) and tag the fixed commit.
-5. Check the installers by hand: the smoke test runs the unpacked builds, not the installers.
+5. Check the installers by hand: the tests run them without anybody at the screen, so not the
+   installer's own windows, nor what the system asks about an unsigned download.
    At least download the `.dmg`, install it and open it the way the README says (the build is
    unsigned); the `.exe`, `.deb` and AppImage where a machine is at hand.
 6. Edit the draft's notes (generated from the merged pull requests) and publish it.

@@ -5,7 +5,7 @@ import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hookCommand, statusLineCommand } from '../../src/cli/setup-claude';
 import { setupCodex } from '../../src/cli/setup-codex';
 import { atomicWriteAsync } from '../../src/core/atomic-write';
@@ -233,9 +233,9 @@ describe.each(shims)('%s', (_name, shell) => {
   let at = '';
   let shim = '';
   /** A shim whose `mindal-host` waits for the file `go` and ends with `keepCode`, and whose CLI ends with 3. */
-  const prepare = async (keepCode: number, runtime = process.execPath): Promise<void> => {
+  const prepare = async (keepCode: number, runtime = process.execPath, isForWindows = windows): Promise<void> => {
     at = newRoot();
-    const host = join(at, 'host', 'fake', windows ? 'mindal-host.exe' : 'mindal-host');
+    const host = join(at, 'host', 'fake', isForWindows ? 'mindal-host.exe' : 'mindal-host');
     mkdirSync(join(host, '..'), { recursive: true });
     // It is called as `mindal-host keep …`: Node runs keep.js of the current folder then.
     if (windows) copyFileSync(process.execPath, host);
@@ -257,11 +257,28 @@ describe.each(shims)('%s', (_name, shell) => {
     await prepare(keepCode);
     const result = call('status set s_1 working --msg "a (b) c"');
     await until('mindal-host runs', () => existsSync(join(at, 'kept')));
-    // Whatever is read of these ends with 99.
-    await atomicWriteAsync(shim, 'exit 99\n'.repeat(500), 0o755);
+    // Whatever is read of these ends with 99. Git Bash has its file open, and Windows refuses.
+    await atomicWriteAsync(shim, 'exit 99\n'.repeat(500), 0o755).catch((error: unknown) => {
+      if (!windows || shell === cmdExe) throw error;
+    });
     await atomicWriteAsync(`${shim}.cmd`, '@echo junk& exit /b 99\r\n'.repeat(500));
     writeFileSync(join(at, 'go'), '');
     expect(await result).toMatchObject(expected);
+  });
+
+  it('lets Mindal start while it runs, with the old one where the new one cannot be written', async () => {
+    await prepare(1);
+    const before = readFileSync(shim, 'utf8');
+    const result = call('status set s_1 working');
+    await until('mindal-host runs', () => existsSync(join(at, 'kept')));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await writeCliShim({ binDir: join(at, 'bin'), dataDir: at, runtime: 'elsewhere', script: 'other.js' });
+    const isHeld = windows && shell !== cmdExe;
+    expect(readFileSync(shim, 'utf8') === before).toBe(isHeld);
+    expect(vi.mocked(console.error).mock.calls).toHaveLength(isHeld ? 1 : 0);
+    vi.restoreAllMocks();
+    writeFileSync(join(at, 'go'), '');
+    expect(await result).toMatchObject({ code: 3, stdout: expect.stringContaining('cli status set'), stderr: '' });
   });
 
   it('says that Mindal is closed when its program is gone, and still keeps a report', async () => {
@@ -275,9 +292,12 @@ describe.each(shims)('%s', (_name, shell) => {
     expect(await call('status set s_1 working')).toMatchObject(SILENT);
   });
 
-  // Elsewhere the shell is gone by then, and no installer ends the CLI.
-  it.runIf(shell === cmdExe)('keeps a report whose CLI was ended together with Mindal', async () => {
-    await prepare(1);
+  // As the installer does it on Windows; the shim of the other systems makes way for the CLI.
+  it('keeps a report whose CLI was ended together with Mindal, on Windows', async () => {
+    await prepare(1, process.execPath, true);
+    writeFileSync(join(at, 'go'), '');
+    expect(await call('status set s_1 working')).toMatchObject({ code: 3, stdout: expect.stringContaining('cli status set'), stderr: '' });
+    await prepare(1, process.execPath, true);
     writeFileSync(join(at, 'go'), '');
     writeFileSync(join(at, 'cli.js'), "require('fs').writeFileSync('keep.js', 'process.exitCode = 0');\nprocess.kill(process.pid);\n");
     expect(await call('status set s_1 working')).toMatchObject(SILENT);

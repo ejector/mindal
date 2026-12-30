@@ -130,7 +130,8 @@ SIGTERM and SIGINT write it once more, if no client is there, and end the host; 
 ## `mindal-host keep`
 
 `mindal-host keep <data folder> <arguments of the CLI>` holds no session: the `mindal` shims run it
-before the CLI for `status set` and `bar report` inside a session, so that a report made while Mindal
+before the CLI for `status set` and `bar report` inside a session (on Windows once more when the CLI
+failed), so that a report made while Mindal
 is closed waits for its next start. It prints nothing, and ends with
 
 | Code | |

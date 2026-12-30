@@ -4,8 +4,9 @@ import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect } from '@playwright/test';
+import { DEFAULT_ROWS } from '../../src/core/session-host';
 import type { Session } from '../../src/core/types';
-import { launchApp, repoRoot, stubMessageBox, terminalText, sessionRow, windows, type LaunchedApp } from '../e2e/helpers';
+import { launchApp, repoRoot, sessionRow, stubMessageBox, terminalSize, terminalText, windows, type LaunchedApp } from '../e2e/helpers';
 import { until } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
@@ -101,7 +102,12 @@ export class Agent {
     readonly pid: number,
   ) {}
 
-  static async start(dataDir: string, name: string, reports = false): Promise<Agent> {
+  /**
+   * Starts it, and lets it count once the window shows its session: a session starts with fewer rows
+   * than the window has, and on Windows the lines that come back from the history when it grows are
+   * painted over by ConPTY.
+   */
+  static async start({ window }: LaunchedApp, dataDir: string, name: string, reports = false): Promise<Agent> {
     const home = join(dataDir, 'home');
     writeFileSync(
       join(home, 'agent.cjs'),
@@ -111,7 +117,7 @@ const [name, reports] = process.argv.slice(2);
 const found = ${JSON.stringify(BUILD_TOOLS)}.filter((tool) => !spawnSync(tool, ['--version'], { windowsHide: true }).error);
 writeFileSync(name + '.json', JSON.stringify({ pid: process.pid, found }));
 let tick = 0;
-setInterval(() => console.log('tick ' + ++tick), 100);
+setInterval(() => (tick || existsSync(name + '.go')) && console.log('tick ' + ++tick), 100);
 function report(step) {
   if (existsSync('stop')) return writeFileSync('stopped', '');
   const began = Date.now();
@@ -136,6 +142,10 @@ if (reports) report(1);
     const file = join(home, `${name}.json`);
     const { pid, found } = await until(`${name} runs`, () => existsSync(file) && readFileSync(file, 'utf8') !== '' && (JSON.parse(readFileSync(file, 'utf8')) as { pid: number; found: string[] }), 60_000);
     expect(found, 'what builds Mindal is not there').toEqual([]);
+    await sessionRow(window, name).click();
+    await expect(window.locator('.session.selected')).toContainText(name);
+    await expect.poll(async () => (await terminalSize(window, id))?.rows, 'it has the size of the window').not.toBe(DEFAULT_ROWS);
+    writeFileSync(join(home, `${name}.go`), '');
     return new Agent(dataDir, name, id, pid);
   }
 
