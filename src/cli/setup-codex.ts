@@ -28,9 +28,10 @@
 import { constants, copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
+import { claudeHome } from '../core/config-dirs';
 import { isObject } from '../core/protocol';
 import type { EnvVars } from '../core/shell-env';
-import { claudeHome, type HookState, hookCommand, isMindalHandler, readIfExists, SettingsError, shimPath, writeTarget } from './setup-claude';
+import { type HookState, hookCommand, isMindalHandler, readIfExists, SettingsError, shimPath, writeTarget } from './setup-claude';
 
 export interface CodexHookSpec {
   event: string;

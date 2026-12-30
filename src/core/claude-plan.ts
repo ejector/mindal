@@ -15,9 +15,9 @@
 // does not decide the plan.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isObject } from '../core/protocol';
-import type { EnvVars } from '../core/shell-env';
-import { claudeConfigDir, claudeHome } from './setup-claude';
+import { isObject } from './protocol';
+import type { EnvVars } from './shell-env';
+import { claudeConfigDir, claudeHome } from './config-dirs';
 
 export interface ClaudePlan {
   /** Which line of the bar template is used. */

@@ -5,8 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  claudeConfigDir,
-  claudeHome,
   feedingStatusLineCommand,
   HOOKS,
   hookCommand,
@@ -20,6 +18,7 @@ import {
   skillFile,
   statusLineCommand,
 } from '../../src/cli/setup-claude';
+import { claudeConfigDir, claudeHome } from '../../src/core/config-dirs';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-setup-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

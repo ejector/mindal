@@ -2,9 +2,9 @@
 // customize` copies the default there for editing), else the built-in default (`bar-default.txt`).
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { atomicWrite } from '../core/atomic-write';
-import { barErrorItem } from '../core/bar-template';
-import type { BarItem } from '../core/types';
+import { atomicWrite } from './atomic-write';
+import { barErrorItem } from './bar-template';
+import type { BarItem } from './types';
 import defaultTemplate from './bar-default.txt?raw';
 
 /** The built-in template. */

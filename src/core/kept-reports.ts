@@ -1,15 +1,15 @@
 // The status and bar reports that `mindal-host keep` (host/src/keep.rs) kept while Mindal was
 // closed: one file each in `hosts/<session id>.reports/`, named in the order in which they came, and
 // in `hosts/background.reports/` those of Claude sessions under Claude's background supervisor. They
-// are applied as the CLI would have done it (`src/cli/reports.ts`), with the environment, the time
+// are applied as the CLI would have done it (`src/core/reports.ts`), with the environment, the time
 // and the parent processes of then.
 //
 // A report is applied at least once: its file goes when the session's process has the note with its
 // result. One that is applied again after a crash comes to the same status.
 import { readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { hookShouldReport } from '../cli/hook-guard';
-import { reportBar, reportStatus } from '../cli/reports';
+import { hookShouldReport } from './hook-guard';
+import { reportBar, reportStatus } from './reports';
 import { hostsFolder } from './host-files';
 import { isObject, MindalError, STATUS_STATES, type SessionId } from './protocol';
 

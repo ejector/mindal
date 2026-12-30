@@ -160,3 +160,11 @@ export class NdjsonDecoder {
     this.handlers.onError({ kind: 'line_too_long', bytes });
   }
 }
+
+/** The server answered a request with an error. */
+export class RemoteError extends Error {
+  constructor(readonly payload: ErrorPayload) {
+    super(payload.message);
+    this.name = 'RemoteError';
+  }
+}

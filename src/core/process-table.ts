@@ -2,7 +2,7 @@
 // asynchronously on macOS/Linux (`ps`) and Windows (PowerShell's Win32_Process). Host-free: plain
 // Node. Reads are cached for a short time and shared, since Windows' PowerShell read takes 0.5–2 s
 // and Claude Code's status line fires often. The one `ps … pid=,ppid=,<args|comm>=` command and
-// parser: `src/cli/hook-guard.ts` builds on `psTableArgs` and `parsePsOutput` too.
+// parser: `src/core/hook-guard.ts` builds on `psTableArgs` and `parsePsOutput` too.
 import { execFile } from 'node:child_process';
 
 export interface ProcessEntry {

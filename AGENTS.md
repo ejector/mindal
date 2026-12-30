@@ -165,7 +165,18 @@ src/
     session-note.ts     what a session's process keeps for the next Mindal: parseNote (of any version),
                         encodeNote, shortNote
     kept-reports.ts     KeptReports: applies the status and bar reports that `mindal-host keep` kept while
-                        Mindal was closed (through `src/cli/reports.ts`)
+                        Mindal was closed
+    reports.ts          what `status set` and `bar report` do with a report (`reportStatus`,
+                        `reportBar`): the CLI runs it, and KeptReports for the kept ones
+    report-target.ts    which sessions a hook or status line report goes to: background routing,
+                        stale run ids
+    hook-guard.ts       `status set --hook`: the nested-agent check (claude or codex) over `ps`
+    claude-plan.ts      the session bar's Claude plan from the env, `.claude.json`,
+                        `settings.json` and the status line JSON
+    bar-template-file.ts  `<dataDir>/bar.txt` or the built-in bar template, `bar-default.txt`
+                        (bundled with `?raw`); `bar customize` copies it there
+    config-dirs.ts      the folders that the environment names: the data folder (dataDirFrom) and
+                        Claude's config folder (claudeConfigDir)
     command-marks.ts    a shell's command lines from its marks (OSC 133, OSC 633 E): followMark as they
                         come, catchUp for what is new in the ones a process kept (no I/O)
     plain-text.ts       plainText(): a text with escape sequences as plain lines (a session without
@@ -300,18 +311,9 @@ src/
                         sandboxed frame), keyboard-hold.ts (keeps the keyboard in a viewer's
                         frame while its page loads, no DOM), styles.css (own tsconfig with DOM types)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
-                        reports.ts (what `status set` and `bar report` do with a report; the core runs it
-                        too, for kept ones),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
-                        `<codex home>/hooks.json`), hook-guard.ts
-                        (`status set --hook`: the nested-agent check (claude or codex) over `ps`), report-target.ts (which
-                        sessions a hook or status line report goes to: background routing,
-                        stale run ids), claude-plan.ts
-                        (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
-                        and the status line JSON), bar-default.txt (the built-in bar template,
-                        bundled with `?raw`), bar-template-file.ts (`<dataDir>/bar.txt` or the
-                        default; `bar customize` copies the default there)
+                        `<codex home>/hooks.json`)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), build-host.mjs (libghostty-vt by checksum, cargo),
                         make-icons.mjs, make-char-width.mjs (the character table, from

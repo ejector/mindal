@@ -7,23 +7,20 @@
 // A missing `socket-path`, a missing socket or a refused connection means Mindal is not running.
 import { readFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { dataDirFrom } from '../core/config-dirs';
 import {
   encodeMessage,
   isEventMessage,
   isResponse,
   NdjsonDecoder,
+  RemoteError,
   SOCKET_PATH_FILE,
-  type ErrorPayload,
   type EventMessage,
   type Request,
   type Response,
 } from '../core/protocol';
 import type { EnvVars } from '../core/shell-env';
-
-/** The app's name: Electron's default `userData` is `<appData>/<name>`. */
-const APP_NAME = 'mindal';
 
 /** Mindal could not be reached (exit code 4). */
 export class NotRunningError extends Error {
@@ -33,36 +30,12 @@ export class NotRunningError extends Error {
   }
 }
 
-/** The server answered a request with an error. */
-export class RemoteError extends Error {
-  constructor(readonly payload: ErrorPayload) {
-    super(payload.message);
-    this.name = 'RemoteError';
-  }
-}
-
 /** The connection broke after it was made (the app quit or crashed mid-request). */
 export class ConnectionLostError extends Error {
   constructor() {
     super('The connection to Mindal was lost');
     this.name = 'ConnectionLostError';
   }
-}
-
-/**
- * The app's default data folder without Electron: Electron's `appData` per OS plus the app name
- * (macOS `~/Library/Application Support`, Windows `%APPDATA%`, Linux `$XDG_CONFIG_HOME` or
- * `~/.config`).
- */
-export function defaultDataDir(platform: NodeJS.Platform = process.platform, env: EnvVars = process.env, home = homedir()): string {
-  if (platform === 'darwin') return join(home, 'Library', 'Application Support', APP_NAME);
-  if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), APP_NAME);
-  return join(env.XDG_CONFIG_HOME || join(home, '.config'), APP_NAME);
-}
-
-/** The data folder the CLI talks to: `MINDAL_DATA_DIR` (resolved against `cwd`) or the default. */
-export function dataDirFrom(env: EnvVars = process.env, cwd = process.cwd()): string {
-  return env.MINDAL_DATA_DIR ? resolve(cwd, env.MINDAL_DATA_DIR) : defaultDataDir(process.platform, env);
 }
 
 /** The path in `<dataDir>/socket-path`, or null when the file is missing or empty. */

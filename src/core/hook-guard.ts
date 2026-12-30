@@ -18,8 +18,8 @@
 // If the chain cannot be read, the hook reports; on Windows it always reports (unverified there).
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
-import { parsePsOutput, psTableArgs } from '../core/process-table';
-import type { EnvVars } from '../core/shell-env';
+import { parsePsOutput, psTableArgs } from './process-table';
+import type { EnvVars } from './shell-env';
 
 export interface ProcessInfo {
   pid: number;

@@ -75,7 +75,7 @@ function settingsMeter(value: number, settings: BarTemplateSettings): BarItem & 
   return meter;
 }
 
-/** The plan as the template needs it (`ClaudePlan` of `src/cli/claude-plan.ts` is one). */
+/** The plan as the template needs it (`ClaudePlan` of `src/core/claude-plan.ts` is one). */
 export interface BarTemplatePlan {
   kind: 'subscription' | 'free' | 'api' | 'cloud';
   name: string;

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { planFrom, readClaudePlan } from '../../src/cli/claude-plan';
+import { planFrom, readClaudePlan } from '../../src/core/claude-plan';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-plan-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectDiscovered, dataDirFrom, defaultDataDir, discoverSocket, MindalClient, NotRunningError, RemoteError } from '../../src/cli/client';
+import { connectDiscovered, discoverSocket, MindalClient, NotRunningError } from '../../src/cli/client';
+import { dataDirFrom, defaultDataDir } from '../../src/core/config-dirs';
 import {
   COMMANDS,
   commandHelp,
@@ -21,10 +22,10 @@ import {
   viewTarget,
   type Parsed,
 } from '../../src/cli/main';
-import { hookObject, isEphemeralHook, isPromptSubmit, reportedBarItems, reportedLimits, sessionEndKeepsBar } from '../../src/cli/reports';
+import { hookObject, isEphemeralHook, isPromptSubmit, reportedBarItems, reportedLimits, sessionEndKeepsBar } from '../../src/core/reports';
 import { barText, parseBarItems } from '../../src/core/bar';
 import { SHELL_CHOICES } from '../../src/core/shell';
-import type { Session } from '../../src/core/protocol';
+import { RemoteError, type Session } from '../../src/core/protocol';
 import { claudeEnv } from '../test-env';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-cli-unit-'));

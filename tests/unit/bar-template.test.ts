@@ -19,7 +19,7 @@ import {
   type BarTemplatePlan,
 } from '../../src/core/bar-template';
 import type { BarItem } from '../../src/core/types';
-import { DEFAULT_BAR_TEMPLATE } from '../../src/cli/bar-template-file';
+import { DEFAULT_BAR_TEMPLATE } from '../../src/core/bar-template-file';
 
 let savedTz: string | undefined;
 beforeAll(() => {

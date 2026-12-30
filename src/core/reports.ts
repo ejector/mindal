@@ -2,13 +2,13 @@
 // Claude Code. The CLI runs it for a report that is made now, and the core for one that
 // `mindal-host keep` kept while Mindal was closed (`src/core/kept-reports.ts`), with the environment
 // and the time that it had then.
-import { parseBarItems } from '../core/bar';
-import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
-import { isObject, MindalError, type BarItem } from '../core/protocol';
-import type { EnvVars } from '../core/shell-env';
+import { parseBarItems } from './bar';
+import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from './bar-template';
+import { isObject, MindalError, RemoteError, type BarItem } from './protocol';
+import type { EnvVars } from './shell-env';
 import { readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
-import { dataDirFrom, RemoteError } from './client';
+import { dataDirFrom } from './config-dirs';
 import { claudeSessionOf, routeReport, type RouteOptions } from './report-target';
 
 export interface ReportContext extends RouteOptions {

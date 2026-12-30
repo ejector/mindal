@@ -15,9 +15,9 @@
 // - Any other report (no `CLAUDE_JOB_DIR`) keeps today's rules (the guard, `MINDAL_SESSION_ID`), with
 //   no `session.route` round trip: its calls carry `MINDAL_RUN_ID` as the internal param `runId`, and
 //   the core drops them when it is not that of the session's program (a supervisor of an earlier run).
-import { isClaudeJobId } from '../core/claude-sessions';
-import { isObject } from '../core/protocol';
-import type { EnvVars } from '../core/shell-env';
+import { isClaudeJobId } from './claude-sessions';
+import { isObject } from './protocol';
+import type { EnvVars } from './shell-env';
 import { hookShouldReport } from './hook-guard';
 
 /** The Claude session id (`session_id`) of a hook's or status line's JSON; undefined when absent or not JSON. */

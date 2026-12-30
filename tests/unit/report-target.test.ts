@@ -1,7 +1,7 @@
-// Where a Claude Code hook or status line report goes (`src/cli/report-target.ts`), with a fake
+// Where a Claude Code hook or status line report goes (`src/core/report-target.ts`), with a fake
 // core call and nested-claude guard.
 import { describe, expect, it } from 'vitest';
-import { backgroundJobId, claudeSessionOf, routeReport } from '../../src/cli/report-target';
+import { backgroundJobId, claudeSessionOf, routeReport } from '../../src/core/report-target';
 
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
 const JOB_DIR = '/Users/u/.claude/jobs/9cb27d19';

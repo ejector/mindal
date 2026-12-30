@@ -25,13 +25,12 @@
 // in every Claude Code session on the machine; outside Mindal `MINDAL_SESSION_ID` is empty and
 // they do nothing.
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { atomicWrite } from '../core/atomic-write';
+import { claudeConfigDir, dataDirFrom } from '../core/config-dirs';
 import { isObject } from '../core/protocol';
 import { shQuote } from '../core/shell';
 import type { EnvVars } from '../core/shell-env';
-import { dataDirFrom } from './client';
 
 export type HookState = 'working' | 'blocked' | 'done' | 'idle';
 
@@ -193,23 +192,6 @@ export interface SetupClaudeResult {
   /** `kept`: the user's own status line stays. */
   statusLine: StatusLineOutcome;
   message: string;
-}
-
-/**
- * The home folder Claude Code uses, by `os.homedir()`'s rule: `USERPROFILE` on Windows, `HOME`
- * elsewhere, else this process's home.
- */
-export function claudeHome(env: EnvVars = process.env, platform: NodeJS.Platform = process.platform): string {
-  return (platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir();
-}
-
-/**
- * The Claude Code config folder: `CLAUDE_CONFIG_DIR` (resolved against `cwd`, default the
- * process's folder, read only then) or `<home>/.claude`.
- */
-export function claudeConfigDir(env: EnvVars = process.env, cwd?: string, platform: NodeJS.Platform = process.platform): string {
-  if (env.CLAUDE_CONFIG_DIR) return resolve(cwd ?? process.cwd(), env.CLAUDE_CONFIG_DIR);
-  return join(claudeHome(env, platform), '.claude');
 }
 
 /** The shim the hooks call: `$MINDAL_BIN/mindal` in a session, else `<dataDir>/bin/mindal`. */

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { barText } from '../../src/core/bar';
 import { BAR_TEMPLATE_BLOCKS, renderBarTemplate, withBarErrors } from '../../src/core/bar-template';
-import { customizeBar, DEFAULT_BAR_TEMPLATE, MAX_BAR_TEMPLATE_BYTES, readBarTemplate } from '../../src/cli/bar-template-file';
+import { customizeBar, DEFAULT_BAR_TEMPLATE, MAX_BAR_TEMPLATE_BYTES, readBarTemplate } from '../../src/core/bar-template-file';
 
 const root = mkdtempSync(join(tmpdir(), 'mindal-bartpl-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

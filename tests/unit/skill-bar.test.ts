@@ -5,8 +5,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DEFAULT_BAR_TEMPLATE } from '../../src/cli/bar-template-file';
-import { planFrom } from '../../src/cli/claude-plan';
+import { DEFAULT_BAR_TEMPLATE } from '../../src/core/bar-template-file';
+import { planFrom } from '../../src/core/claude-plan';
 import { feedingStatusLineCommand } from '../../src/cli/setup-claude';
 import { barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../../src/core/bar';
 import { BAR_TEMPLATE_BLOCKS, BAR_TEMPLATE_KINDS, renderBarTemplate, type BarTemplatePlan } from '../../src/core/bar-template';

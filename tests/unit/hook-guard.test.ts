@@ -1,6 +1,6 @@
 // `status set --hook`: the nested-agent check (Claude Code or Codex) over a process table.
 import { describe, expect, it } from 'vitest';
-import { countAgentRuns, hookShouldReport, isAgentProcess, isClaudeProcess, isCodexProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
+import { countAgentRuns, hookShouldReport, isAgentProcess, isClaudeProcess, isCodexProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/core/hook-guard';
 
 /** A `ps` table from `[pid, ppid, command]` rows. */
 function ps(rows: Array<[number, number, string]>): string {
