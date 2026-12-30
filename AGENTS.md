@@ -144,6 +144,16 @@ src/
     shell-integration/  zsh, bash, fish, pwsh scripts (OSC 133, OSC 633 E with the command
                         line and the session's nonce, OSC 7), bundled as text; index.ts
                         installs them into a folder
+    process-tree.ts     a program and everything it started (macOS, Linux): signals to its process
+                        groups, the program in the terminal's foreground, read from `ps`
+    session-backend.ts  how a session's program runs apart from Mindal: the interface
+                        (`SessionBackend`, `SessionProcess`) and `HostBackend` over `mindal-host`
+                        (start, find, connect, end, kill; the core does not use it yet)
+    host-client.ts      one connection to a `mindal-host`: requests, events in order, answers
+    host-protocol.ts    the frames of `host/PROTOCOL.md`, their content, the host file, the
+                        request that starts a host
+    host-files.ts       the copy of `mindal-host` in `<dataDir>/host/<hash>/`, the host files, and
+                        when a host counts as gone
     session-host.ts     PTY + headless terminal per session
     restore.ts          the command lines a restart types again: keptLine (restore.commands,
                         chained lines, `claude -p`, `--cloud`, redirections, subcommands), the
@@ -309,7 +319,8 @@ host/                   `mindal-host` (Rust; in progress, Mindal does not use it
                         measures characters)
   tests/                `cargo test`
   check/                recordings/ (small synthetic recordings of programs' output) and
-                        record.mjs, which makes them
+                        record.mjs, which makes them; protocol-1.json (a recorded conversation with
+                        a host of protocol 1, never changed) and record-protocol.mjs
 .github/actions/        host-toolchain/: the Rust target, the pinned Zig and the caches that
                         scripts/build-host.mjs needs in CI
 .github/workflows/      ci.yml: cargo test, the host build, typecheck, unit, integration, E2E on macOS, Ubuntu
@@ -340,7 +351,9 @@ tests/
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
   host-process.ts       `startHost()` / `startHostFrom()`: the real `mindal-host` as a process;
-                        `HostClient`: a client that speaks `host/PROTOCOL.md`
+                        `HostClient`: a client that keeps every frame and sends anything
+  fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
+                        session's program does (`FakeProcess`)
   screen-check.ts       `HostScreen` (the host's screen in a `screen-check` process), `XtermScreen`
                         (an xterm.js as the window has it) and `differences()` between two
 ```
@@ -423,6 +436,17 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   without a client, `MINDAL_TEST_HOST_HELLO_MS` the 5 for a HELLO and
   `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client. A change of the
   protocol goes into `host/PROTOCOL.md` in the same commit.
+- Mindal's side of it: `tests/integration/session-backend.test.ts` runs `HostBackend` with real hosts,
+  and one list of tests (`BACKENDS`) against the real backend and `FakeBackend`: a rule of
+  `SessionProcess` that both must keep goes there. `tests/integration/host-client.test.ts` plays hosts
+  that are not the present one: `host/check/protocol-1.json` replayed, and made-up ones
+  (`MadeUpHost`, a server in the test's process: never `end` or `kill` such a session, its PID is
+  the tests' own). `MINDAL_TEST_HOST_*` variables reach a host through `HostBackend`'s `env`.
+- `FakeBackend` for unit tests: `backend.last()` is the `FakeProcess` of the last start (there before
+  the start's promise resolves), with `output()`, `exit()`, `die()`, `loseConnection()`,
+  `dropOutput()` and what it got (`written`, `sizes`, `signals`, `note`, `printed`). They report
+  before they return; `await` them right after an answer or before somebody listens. The same
+  backend given to a second core has the processes that the first one left.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
 - Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`

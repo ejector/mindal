@@ -236,3 +236,13 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - `mindal-host` waits for the history that it is writing before it ends. Why: a SIGTERM during the write lost that history, and a temporary file stayed.
 - HELLO to the host stays within 4 KiB in every version. Why: a host reads no more from somebody who has not shown the token, and old hosts cannot be changed.
 - The three times of `mindal-host` (HELLO, the first client, writing the history) can be shortened by `MINDAL_TEST_HOST_*` variables. Why: tests check these rules, which cannot be corrected in hosts that already run.
+- A host is accepted only by its answer to the token. It counts as gone only when nobody is at its socket and its PID is free or belongs to a process that is no `mindal-host` of that session by its command line; on Windows when its pipe is gone. Why: PIDs are used again, and a host that is only stopped or busy still holds a program.
+- A session whose host is there but cannot be used (no answer, a newer protocol, a file that cannot be read) gets the reason instead of a process, and no second host is started for it. Why: the second one would take the first one's file, and nobody could find its program again.
+- Such a host is killed only when somebody is at its socket or the process table shows that it is a host of that session. Why: a PID from a file may be somebody else's by now.
+- What waits for an answer of a host runs before the next frame is reported. Why: the window counts the output that is in a screen; without the rule, output that arrives together with the answer would be counted wrongly.
+- `find` gives the sessions and `connect` the process of one. Why: one host that does not answer takes 5 seconds, and the other sessions need not wait for it; a lost connection is made again the same way.
+- `mindal-host` is copied once per run of Mindal, into a folder named after its content. Why: an update may replace the original while Mindal runs, and versions never write over each other.
+- On macOS and Linux an unused copy is removed only when the process table shows no process that runs from it. Why: a host starts nothing from it there today, but a later version may.
+- A conversation with a host of protocol 1 is recorded and kept as it is. Why: such hosts may still run beside a later Mindal, and a test against the present host would not notice when the client stops understanding them.
+- The length of a host's answers is not limited to 64 MiB. Why: 10,000 wide lines with a colour in every cell come near it, and closing the connection would come back with every new try.
+- The process tree over `ps` is a module of its own. Why: the old and the new way of running programs both need it until node-pty is removed.

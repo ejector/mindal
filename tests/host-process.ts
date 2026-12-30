@@ -1,42 +1,21 @@
-// The real `mindal-host` (`out/host/`) as a process, and a client that speaks `host/PROTOCOL.md`
-// with it, for tests. The client knows only the frames: what it sends and gets is what a test says.
+// The real `mindal-host` (`out/host/`) as a process, and a client for tests of the host itself: it
+// keeps every frame that came and sends whatever a test says, also what makes no sense. Mindal's
+// own client is `src/core/host-client.ts`.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { connect, type Socket } from 'node:net';
 import { resolve } from 'node:path';
+import { encodeFrame, FrameDecoder, FROM, TO, type Frame, type HostFile, type HostRequest } from '../src/core/host-protocol';
+import { spawnHost } from '../src/core/session-backend';
 import { sanitizedEnv } from './test-env';
+
+export { FROM, TO, type HostFile };
 
 // From the repository's root, where every test runner starts: Playwright and vitest name the folder
 // of a file in different ways.
 export const HOST_PROGRAM = resolve('out', 'host', process.platform === 'win32' ? 'mindal-host.exe' : 'mindal-host');
 
-/** The types of the frames to the host (`TO`) and from it (`FROM`). */
-export const TO = { HELLO: 1, INPUT: 2, RESIZE: 3, THEME: 4, NOTE: 5, WATCH: 6, SCREEN: 7, HISTORY: 8, TEXT: 9, PRINT: 10, SYNC: 11, HANGUP: 12, END: 13 };
-export const FROM = { HELLO: 64, OUTPUT: 65, OSC: 66, MODES: 67, DIRTY: 68, SCREEN: 69, HISTORY: 70, TEXT: 71, SYNC: 72, RESYNC: 73, EXIT: 74, FAILED: 75, ERROR: 76 };
 /** The answer to each request. */
 const ANSWERS: Record<number, number> = { [TO.SCREEN]: FROM.SCREEN, [TO.HISTORY]: FROM.HISTORY, [TO.TEXT]: FROM.TEXT, [TO.SYNC]: FROM.SYNC };
-
-/** `<data folder>/hosts/<session id>.json`. */
-export interface HostFile {
-  protocol: number;
-  version: string;
-  pid: number;
-  socket: string;
-  token: string;
-}
-
-export interface HostRequest {
-  program?: string | null;
-  args?: string[] | string;
-  cwd?: string;
-  env?: Record<string, string>;
-  cols?: number;
-  rows?: number;
-  text?: string;
-  theme?: unknown;
-  note?: unknown;
-  runId?: string;
-  nonce?: string;
-}
 
 export const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -58,28 +37,9 @@ export async function until<T>(what: string, check: () => T | Promise<T>, timeou
   }
 }
 
-/** Starts a host as Mindal does and returns the content of its file; an error holds what it said. */
-export function startHost(dataDir: string, session: string, request: HostRequest, env: Record<string, string> = {}): Promise<HostFile> {
-  const child: ChildProcess = spawn(HOST_PROGRAM, [dataDir, session], {
-    detached: true,
-    windowsHide: true,
-    stdio: 'pipe',
-    env: { ...sanitizedEnv(), ...env },
-  });
-  child.unref();
-  let output = '';
-  let errors = '';
-  child.stdout!.on('data', (data: Buffer) => (output += data.toString()));
-  child.stderr!.on('data', (data: Buffer) => (errors += data.toString()));
-  child.stdin!.on('error', () => {}); // it ended before it read all: `exit` tells
-  child.stdin!.end(JSON.stringify({ cols: 80, rows: 24, ...request }));
-  return new Promise((resolve, reject) => {
-    child.on('error', reject);
-    child.on('exit', (code) => reject(new Error(`mindal-host ended (${code}): ${errors.trim()}`)));
-    child.stdout!.on('end', () => {
-      if (output !== '') resolve(JSON.parse(output) as HostFile);
-    });
-  });
+/** Starts a host as Mindal does, with only a part of a request, and returns the content of its file. */
+export function startHost(dataDir: string, session: string, request: Partial<HostRequest>, env: Record<string, string> = {}): Promise<HostFile> {
+  return spawnHost(HOST_PROGRAM, dataDir, session, { cols: 80, rows: 24, ...request } as HostRequest, { ...sanitizedEnv(), ...env });
 }
 
 /**
@@ -90,7 +50,7 @@ export async function startHostFrom(
   node: string,
   dataDir: string,
   session: string,
-  request: HostRequest,
+  request: Partial<HostRequest>,
   program = HOST_PROGRAM,
 ): Promise<{ starter: ChildProcess; file: HostFile }> {
   const script = `const child = require('node:child_process').spawn(${JSON.stringify(program)}, ${JSON.stringify([dataDir, session])}, { detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -105,17 +65,11 @@ export async function startHostFrom(
   return { starter, file };
 }
 
-export interface Frame {
-  type: number;
-  payload: Buffer;
-}
-
 export class HostClient {
   /** Every frame that came, in order. */
   readonly frames: Frame[] = [];
   closed = false;
-  private received: Buffer[] = [];
-  private receivedLength = 0;
+  private readonly decoder = new FrameDecoder();
   private changed: (() => void)[] = [];
   private lastId = 0;
 
@@ -146,17 +100,8 @@ export class HostClient {
   }
 
   private take(data: Buffer): void {
-    this.received.push(data);
-    this.receivedLength += data.length;
-    while (this.receivedLength >= 5) {
-      if (this.received[0]!.length < 5) this.received = [Buffer.concat(this.received)];
-      const end = 5 + this.received[0]!.readUInt32LE(1);
-      if (this.receivedLength < end) break;
-      const all = this.received.length === 1 ? this.received[0]! : Buffer.concat(this.received);
-      this.frames.push({ type: all[0]!, payload: all.subarray(5, end) });
-      this.received = [all.subarray(end)];
-      this.receivedLength -= end;
-    }
+    this.decoder.push(data);
+    for (let frame = this.decoder.next(); frame; frame = this.decoder.next()) this.frames.push(frame);
     this.wake();
   }
 
@@ -170,11 +115,7 @@ export class HostClient {
   }
 
   send(type: number, content: unknown = {}): Promise<void> {
-    const payload = typeof content === 'string' || content instanceof Uint8Array ? Buffer.from(content as string) : Buffer.from(JSON.stringify(content));
-    const head = Buffer.alloc(5);
-    head[0] = type;
-    head.writeUInt32LE(payload.length, 1);
-    return this.sendBytes(Buffer.concat([head, payload]));
+    return this.sendBytes(encodeFrame(type, typeof content === 'string' || content instanceof Uint8Array ? content : JSON.stringify(content)));
   }
 
   input(text: string): void {

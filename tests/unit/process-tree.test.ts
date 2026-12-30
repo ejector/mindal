@@ -1,6 +1,6 @@
 // The pure part of the foreground check: which program runs in front of a shell, from `ps` rows.
 import { describe, expect, it } from 'vitest';
-import { cachedReader, foregroundOf, parseForegroundTable } from '../../src/core/pty-backend';
+import { cachedReader, foregroundOf, parseForegroundTable } from '../../src/core/process-tree';
 
 const table = (lines: string[]) => parseForegroundTable(lines.join('\n'));
 

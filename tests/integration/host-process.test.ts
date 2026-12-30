@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FROM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, wait, type HostFile, type HostRequest } from '../host-process';
+import type { HostRequest } from '../../src/core/host-protocol';
+import { FROM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, wait, type HostFile } from '../host-process';
 import { differences, XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -48,7 +49,7 @@ afterEach(async () => {
   });
 });
 
-async function start(request: HostRequest = {}, env: Record<string, string> = {}, dataDir = dir): Promise<HostFile> {
+async function start(request: Partial<HostRequest> = {}, env: Record<string, string> = {}, dataDir = dir): Promise<HostFile> {
   const file = await startHost(dataDir, SESSION, request, env);
   started.push(file.pid);
   hosts.push(file);
@@ -63,7 +64,7 @@ async function connect(file: HostFile): Promise<{ client: HostClient; hello: Rec
 }
 
 /** A host that runs the test program, ready to take commands. */
-async function run(more: HostRequest = {}, env: Record<string, string> = {}): Promise<{ file: HostFile; client: HostClient; hello: Record<string, any> }> {
+async function run(more: Partial<HostRequest> = {}, env: Record<string, string> = {}): Promise<{ file: HostFile; client: HostClient; hello: Record<string, any> }> {
   const file = await start({ program: process.execPath, args: [PROGRAM], cwd: dir, env: sanitizedEnv(), ...more }, env);
   const { client, hello } = await connect(file);
   await client.printed(/size=\S+ ready/);
@@ -611,9 +612,9 @@ describe('a host', () => {
   it('refuses a wrong start and leaves nothing', async () => {
     await expect(startHost(dir, '../evil', {})).rejects.toThrow(/is no session ID/);
     await expect(startHost(dir, SESSION, { cols: 'wide' as never })).rejects.toThrow(/wrong request/);
-    await expect(startHost(join(dir, 'gone'), SESSION, {})).rejects.toThrow(/mindal-host ended \(1\): mindal-host: \S+/);
+    await expect(startHost(join(dir, 'gone'), SESSION, {})).rejects.toThrow(/\(os error \d+\)/);
     writeFileSync(join(dir, 'hosts'), '');
-    await expect(startHost(dir, SESSION, { program: process.execPath })).rejects.toThrow(/mindal-host ended \(1\): mindal-host: \S+/);
+    await expect(startHost(dir, SESSION, { program: process.execPath })).rejects.toThrow(/is not a folder of this user|\(os error \d+\)/);
     expect(readdirSync(dir)).toEqual(['hosts']);
   });
 

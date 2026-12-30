@@ -92,7 +92,7 @@ async function renameAsync(from: string, to: string): Promise<void> {
  * `atomicWrite` without blocking the event loop. Each call writes its own temp file
  * (`<path>.<pid>-<n>.tmp`), so overlapping writes of the same file never mix their data.
  */
-export async function atomicWriteAsync(path: string, content: string, mode = 0o600): Promise<void> {
+export async function atomicWriteAsync(path: string, content: string | Uint8Array, mode = 0o600): Promise<void> {
   const tmp = `${path}.${process.pid}-${++asyncTmpCounter}.tmp`;
   try {
     const handle = await open(tmp, 'w', mode);

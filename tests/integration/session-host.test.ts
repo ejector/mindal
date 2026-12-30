@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { liveTreeGroups, NodePtyBackend, parseProcessTable, readProcessTable, type TreeMember } from '../../src/core/pty-backend';
+import { liveTreeGroups, parseProcessTable, readProcessTable, type TreeMember } from '../../src/core/process-tree';
+import { NodePtyBackend } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
 import { sanitizedEnv } from '../test-env';
 

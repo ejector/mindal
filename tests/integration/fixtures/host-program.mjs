@@ -1,4 +1,4 @@
-// The program that `host-process.test.ts` runs in a `mindal-host`. It says who it is, then does
+// The program that the tests of `mindal-host` run in a `mindal-host`. It says who it is, then does
 // what the lines on its stdin say.
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -37,7 +37,9 @@ const commands = {
     next();
   },
   osc: (...words) => out(`\x1b]${words.join(' ')}\x07`),
-  raw: (text) => out(JSON.parse(text)),
+  raw: (...words) => out(JSON.parse(words.join(' '))),
+  /** From here on nothing that is typed is shown, and lines may be long. */
+  quiet: () => (process.stdin.setRawMode(true), out('echo off\n')),
   /** Starts a process that does nothing and says its pid. */
   child() {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });
@@ -68,7 +70,7 @@ process.stdin.setEncoding('utf8');
 let rest = '';
 process.stdin.on('data', (data) => {
   if (answered) return answered(data);
-  const lines = (rest + data).split(/\r?\n/);
+  const lines = (rest + data).split(/\r\n?|\n/);
   rest = lines.pop();
   for (const line of lines) {
     const [name, ...args] = line.split(' ');

@@ -34,7 +34,8 @@ open. Every host has a new name for it. The host removes both at its end.
 
 A frame is a type (u8), the length of the payload (u32, little-endian) and the payload. A payload is
 JSON unless the tables say bytes. Both sides ignore types and JSON fields that they do not know. A
-frame of a known type with a payload that makes no sense, or over 64 MiB, ends the connection.
+frame of a known type with a payload that makes no sense ends the connection, and so does one to the
+host with over 64 MiB; an answer of the host may be longer.
 
 The first frame is HELLO with the token, with a payload of at most 4 KiB, also in later versions.
 When it is not whole within 5 seconds, too long or wrong, the connection is closed without an answer.
@@ -122,4 +123,6 @@ SIGTERM and SIGINT write it once more, if no client is there, and end the host; 
 
 New frame types and fields need no new number, as long as the other side may ignore them. A change
 that needs more raises the number, and Mindal keeps speaking every number since 1: the host's HELLO
-and its file say which one it speaks.
+and its file say which one it speaks. A Mindal that does not know that number leaves the host alone.
+`check/protocol-<number>.json` holds a conversation in each number, recorded with
+`check/record-protocol.mjs`; it never changes, and a test holds Mindal's client against it.
