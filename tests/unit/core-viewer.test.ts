@@ -256,6 +256,41 @@ describe('view.diff', () => {
     await vi.waitFor(async () => expect(await info()).toEqual({ revision: 2, look: expect.objectContaining({ scheme: 'light', fontSize: 17 }) }), { timeout: 5000 });
   });
 
+  it('makes the diff plain before it checks and keeps it', async () => {
+    const { core, session } = await setup();
+    await core.dispatch('view.diff', { session, diff: `\ufeff${diffOf('first').replaceAll('\n', '\r\n')}` });
+    const plain = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\r\n+first\r\n';
+    expect((await shown(core, core.viewerFrameUrl(session)!)).text).toBe(plain);
+  });
+
+  it('makes one line without control characters of a title, and takes a blank one as none', async () => {
+    const { core, session } = await setup();
+    const titled = async (title: string): Promise<string> =>
+      ((await core.dispatch('view.diff', { session, diff: diffOf('first'), title })) as Session).viewer!.target;
+    expect(await titled('Fix the parser\r\n\n\x1b]0;x\x07Why\tso\x9b\n')).toBe('Fix the parser ]0;x Why so');
+    for (const blank of ['', ' \n\t ', '\x1b\x00']) expect(await titled(blank)).toBe('Changes');
+  });
+
+  it('keeps the text when the viewer changes without a new one, and reports a diff viewer that never had one', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.diff', { session, diff: diffOf('first') });
+    const url = core.viewerFrameUrl(session)!;
+    core.model.bumpViewer(session, 'Changes');
+    expect(core.model.getSession(session)!.viewer).toMatchObject({ revision: 2 });
+    expect(core.viewerFrameUrl(session)).toBe(url);
+    expect((await shown(core, url)).text).toBe(diffOf('first'));
+
+    await core.dispatch('view.open', { session, target: join(docs, 'notes.txt') });
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      core.model.openViewer({ session, kind: 'diff', target: 'Changes' });
+      expect(reported).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: expect.stringContaining('has no text') }));
+    } finally {
+      reported.mockRestore();
+    }
+    expect(core.viewerFrameUrl(session)).toBeNull();
+  });
+
   it('keeps each session its own diff', async () => {
     const { core, session } = await setup();
     const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;

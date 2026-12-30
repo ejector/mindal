@@ -22,7 +22,7 @@ import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOpti
 import { choiceSearchesPath, defaultShellChoice, isWslShell, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
-import { diffProblem } from '../diff-view/diff-text';
+import { diffProblem, plainDiff } from '../diff-view/diff-text';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
 import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
@@ -864,8 +864,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const viewer = session.viewer;
     const record = viewerRecords.get(session.id);
     if (viewer?.kind === 'diff') {
-      const token = record?.entry.kind === 'diff' ? record.entry.token : newViewerToken();
-      const diff = arrivingDiffs.get(session.id) ?? '';
+      const shown = record?.entry.kind === 'diff' ? record.entry : null;
+      const token = shown?.token ?? newViewerToken();
+      // Without a new text the diff viewer keeps the one it has.
+      const diff = arrivingDiffs.get(session.id) ?? shown?.diff;
+      if (diff === undefined) {
+        forgetViewer(session.id);
+        throw new Error(`the diff viewer of ${session.id} has no text`);
+      }
       arrivingDiffs.delete(session.id);
       keepViewer(session.id, { token, kind: 'diff', title: viewer.target, diff, revision: viewer.revision }, () => undefined);
       return;
@@ -936,13 +942,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
 
   /**
    * `view.diff {session, workspace?, diff, title?}`: shows a diff in the session's viewer, in the
-   * open page when that shows a diff already. The text is checked again (the CLI checks it before
-   * it connects) and kept in memory with the viewer, never in the Model. Returns the session.
+   * open page when that shows a diff already. The text is made plain and checked again (the CLI does
+   * both before it connects) and kept in memory with the viewer, never in the Model. Control
+   * characters in the title become spaces: it is one line in the strip, and the CLI prints it raw.
+   * Returns the session.
    */
   const showDiff = (params: Params): Session => {
     const session = model.resolveSession(params);
-    const diff = requiredText(params, 'diff');
-    const title = optionalText(params, 'title')?.trim() || DEFAULT_DIFF_TITLE;
+    const diff = plainDiff(requiredText(params, 'diff'));
+    const title = optionalText(params, 'title')?.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim() || DEFAULT_DIFF_TITLE;
     const problem = diffProblem(diff);
     if (problem !== null) throw new MindalError('invalid_params', problem);
     if (stopping) throw new MindalError('internal', 'Mindal is shutting down');

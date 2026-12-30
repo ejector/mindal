@@ -770,7 +770,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   `npm run dev`; `js` only for an HTML file, a position only for a text file; all `invalid_params`, the message says
   what is wrong with the file), then `Model.openViewer`.
   `view.diff {session, workspace?, diff, title?}` → the session with its viewer (`Changes` without a
-  title), after the text is checked again (`diffProblem`, `invalid_params` with its message). The core
+  title; control characters in it become spaces), after the text is made plain (`plainDiff`) and
+  checked again (`diffProblem`, `invalid_params` with its message). The core
   keeps the text in memory with the viewer's token and revision, in no event, list or saved state;
   another diff in the same session keeps the token, so the open page takes it (`revision + 1`).
   `view.close {session, workspace?}` → the session (`Model.closeViewer`). Following

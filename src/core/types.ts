@@ -135,12 +135,14 @@ export type ViewerKind = (typeof VIEWER_KINDS)[number];
 
 /**
  * A page shown over a session's terminal. `target` is the file's absolute path, the URL, or a
- * diff's title (its text is never part of the viewer). `js`: whether an HTML file page's own scripts run (`--js`; always false for markdown and URLs).
+ * diff's title (its text is never part of the viewer). `js`: whether an HTML file page's own
+ * scripts run (`--js`; always false for markdown and URLs).
  * `revision` grows when the page should be loaded again (its file changed, the same target was
  * opened again); a `text` viewer's grows only when it is opened again (its page follows the file
  * itself) and is loaded again only to go to a line or after a failed load; a `diff` viewer's with
- * every new diff, which its page takes itself. The random token of its URLs is never part of it. `line` and `column` (1-based): the position it was opened at, by
- * `--line` or a click on `src/a.ts:42:7` in a terminal; null without one.
+ * every new diff, which its page takes itself. The random token of its URLs is never part of it.
+ * `line` and `column` (1-based): the position it was opened at, by `--line` or a click on
+ * `src/a.ts:42:7` in a terminal; null without one.
  */
 export interface Viewer {
   kind: ViewerKind;
