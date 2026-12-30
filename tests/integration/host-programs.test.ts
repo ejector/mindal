@@ -1,4 +1,5 @@
-// `mindal-host --programs` on Windows, with real processes: which ones it takes for a session's.
+// `mindal-host --programs` and `--end` on Windows, with real processes: which ones it takes for a
+// session's, and which one it ends.
 // The choice itself, over made-up tables, is tested in `host/src/pty/programs.rs`.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -37,27 +38,31 @@ async function orphan(): Promise<{ pid: number; parent: number }> {
   return { pid, parent: starter.pid! };
 }
 
-describe.runIf(process.platform === 'win32')('mindal-host --programs', () => {
+describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
   it('does not take a program for one of a shell that has the PID of its dead parent', async (test) => {
-    const stranger = await orphan();
-    // The system gives a number out again after a while.
+    // The system gives a number out again after a while, to a process or a thread: many wait for it.
+    const strangers = new Map<number, number>();
+    for (let round = 0; round < 5; round++) {
+      for (const { pid, parent } of await Promise.all(Array.from({ length: 8 }, orphan))) strangers.set(parent, pid);
+    }
     let reused: ChildProcess | undefined;
     let tries = 0;
-    for (const end = Date.now() + 90_000; !reused && Date.now() < end; tries += 8) {
+    for (const end = Date.now() + 120_000; !reused && Date.now() < end; tries += 8) {
       const shells = Array.from({ length: 8 }, shell);
-      reused = shells.find(({ pid }) => pid === stranger.parent);
+      reused = shells.find(({ pid }) => strangers.has(pid!));
       await Promise.all(shells.filter((one) => one !== reused).map((one) => (one.kill(), once(one, 'exit'))));
     }
-    console.log(`The PID ${stranger.parent} was ${reused ? '' : 'not '}used again after ${tries} processes`);
-    if (!reused) return test.skip('the system did not use the PID again');
+    console.log(`One of ${strangers.size} PIDs was ${reused ? '' : 'not '}used again after ${tries} processes`);
+    if (!reused) return test.skip('the system used none of the PIDs again');
     const pid = reused.pid!;
+    const stranger = strangers.get(pid)!;
     started.push(pid);
     // The system names it as the parent of the other one's program.
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${stranger.pid}').ParentProcessId`], { env });
+    const { stdout } = await run('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${stranger}').ParentProcessId`], { env });
     expect(Number(stdout)).toBe(pid);
     reused.stdin!.write('start /b ping -n 600 127.0.0.1\r\n');
-    const own = await until('its own program is found', async () => (await programs(pid)).find((one) => /^ping/i.test(one.name) && one.pid !== stranger.pid));
+    const own = await until('its own program is found', async () => (await programs(pid)).find((one) => /^ping/i.test(one.name) && one.pid !== stranger));
     started.push(own.pid);
-    expect((await programs(pid)).map((one) => one.pid)).not.toContain(stranger.pid);
-  }, 150_000);
+    expect((await programs(pid)).map((one) => one.pid)).not.toContain(stranger);
+  }, 240_000);
 });
