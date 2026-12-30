@@ -1,4 +1,4 @@
-// `terminal.shell` against real shells, over a core with real node-pty: a zsh path (prompt marks and
+// `terminal.shell` against real shells, over a core with real hosts: a zsh path (prompt marks and
 // the OSC 7 folder, with a temp HOME and ZDOTDIR), a clean bash with arguments that keep the
 // integration, `/bin/sh` (not injected: input after the quiet period, a normal exit), a missing
 // path (the default shell and the notice) and fish when it is installed. The default shell is the
@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session } from '../../src/core/protocol';
+import { hostBackend } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -51,6 +52,7 @@ async function start(shell: string): Promise<{ core: Core; id: string }> {
   // Nor the user's fish config (`XDG_CONFIG_HOME`) or bash/sh startup files (`BASH_ENV`, `ENV`).
   for (const key of ['BASH_ENV', 'ENV', 'XDG_CONFIG_HOME']) delete (env as Record<string, string | undefined>)[key];
   const core = await startCore({
+    backend: hostBackend(dataDir),
     dataDir,
     home,
     shellOverride: '/bin/bash --noprofile --norc',

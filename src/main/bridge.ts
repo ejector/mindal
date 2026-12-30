@@ -41,8 +41,8 @@
 //   enough of what it was sent; output after a quiet period goes out after ~2 ms instead, so an
 //   echo or a program's redraw (a TUI scrolled with the wheel) reaches the window at once and not
 //   a random part of a frame later. Output the window cannot keep up with piles up, and past 4 MiB
-//   it is dropped and the window gets `resync` (it fetches a new snapshot). The PTY is never
-//   throttled.
+//   it is dropped and the window gets `resync` (it fetches a new snapshot), as when the session's
+//   process dropped some because Mindal itself could not keep up. The program is never throttled.
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -90,13 +90,16 @@ import { isWebUrl, viewerFramesOf, type OpenSessionViewer, type ViewerFrameLike 
 export const OUTPUT_FLUSH_MS = 16;
 /**
  * Output after a quiet period (no flush for `OUTPUT_FLUSH_MS`) is flushed this soon: long enough
- * for the PTY reads of one program write to go out together, short enough not to delay a frame.
+ * for the reads of one program write to go out together, short enough not to delay a frame.
  */
 export const OUTPUT_QUIET_FLUSH_MS = 2;
 /** A session's pending output above this many characters is dropped and the window resyncs. */
 export const MAX_PENDING_CHARS = 4 * 1024 * 1024;
 /** Output sent but not yet acknowledged (parsed by the window's terminal) above which sending pauses. */
 export const MAX_UNACKED_CHARS = 1024 * 1024;
+
+/** A snapshot that could not be had is tried again after this long. */
+const SNAPSHOT_RETRY_MS = 1000;
 
 export interface BridgeOptions {
   core: Pick<
@@ -166,7 +169,7 @@ interface Attachment {
   pending: Chunk[];
   pendingChars: number;
   unacked: number;
-  /** A resync was sent and no new snapshot was taken since. */
+  /** Output is only counted, not sent: a snapshot that is asked for, or will be, contains it. */
   resyncing: boolean;
   /** Rejects the snapshots still being taken (the session closed or the window reloaded). */
   cancels: Set<() => void>;
@@ -266,7 +269,8 @@ interface OpenQuestion {
 /** Stops an attachment's output and rejects the snapshots it is still taking. */
 function detach(a: Attachment): void {
   a.unsubscribe();
-  for (const cancel of [...a.cancels]) cancel();
+  for (const cancel of a.cancels) cancel();
+  a.cancels.clear();
 }
 
 /**
@@ -427,53 +431,54 @@ export class WindowBridge {
   }
 
   /**
-   * The session's terminal serialized, with the number of the last output chunk it contains.
-   * Starts sending the session's output to the window.
+   * The session's screen as output for an empty terminal, with the number of the last output chunk
+   * it contains. Starts sending the session's output to the window.
    */
-  private snapshot(params: Params): Promise<SnapshotResult> {
+  private async snapshot(params: Params): Promise<SnapshotResult> {
     const session = this.core.model.resolveSession(params);
-    const hosted = this.hostedSession(session);
-    let a = this.attached.get(session.id);
-    if (!a || a.hosted !== hosted) {
-      if (a) detach(a);
-      const attachment: Attachment = {
-        hosted,
-        unsubscribe: () => {},
-        seq: 0,
-        pending: [],
-        pendingChars: 0,
-        unacked: 0,
-        resyncing: false,
-        cancels: new Set(),
-      };
-      attachment.unsubscribe = hosted.onOutput((data) => this.onOutput(attachment, data));
-      this.attached.set(session.id, attachment);
-      a = attachment;
-    }
-    // Everything received so far is in the snapshot: drop it instead of sending it.
-    const seq = a.seq;
+    const a = this.attach(session.id, this.hostedSession(session));
+    // Everything received until the answer is in the snapshot: it is dropped instead of sent.
     a.pending = [];
     a.pendingChars = 0;
     a.unacked = 0;
-    a.resyncing = false;
-    const attachment = a;
-    return new Promise((resolve, reject) => {
-      // A session closed (its terminal disposed) or a window reloaded before the write callback
-      // ran: the callback may never run, so the request fails instead of hanging.
-      const cancel = (): void => {
-        attachment.cancels.delete(cancel);
-        reject(new MindalError('not_found', `Session ${session.id} was closed or detached`));
-      };
-      attachment.cancels.add(cancel);
-      // The write callback runs right after the headless terminal parsed every chunk written
-      // before it, and before it parses any later one: serializing here gives exactly `seq`.
-      hosted.terminal.write('', () => {
-        if (!attachment.cancels.delete(cancel)) return; // cancelled
-        // The colours the program set come first: the serialized terminal does not hold them.
-        resolve({ data: hosted.colorSequences() + hosted.serialize(), seq, cols: hosted.cols, rows: hosted.rows });
-        if (this.attached.get(session.id) === attachment && attachment.pending.length > 0) this.scheduleFlush();
-      });
+    const plain = a.hosted.plainScreen();
+    if (plain) {
+      a.resyncing = a.cancels.size > 0;
+      return { ...plain, seq: a.seq };
+    }
+    a.resyncing = true;
+    // A session closed or a window reloaded before the answer: the request fails at once.
+    let cancel = (): void => {};
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      cancel = () => reject(new MindalError('not_found', `Session ${session.id} was closed or detached`));
     });
+    a.cancels.add(cancel);
+    try {
+      // This goes on before any output after the answer arrives: `seq` is exactly what it contains.
+      const screen = await Promise.race([a.hosted.screen(), cancelled]);
+      a.cancels.delete(cancel);
+      // Another one that is still being taken will contain what comes until then.
+      a.resyncing = a.cancels.size > 0;
+      return { ...screen, seq: a.seq };
+    } catch (error) {
+      // The window waits for a resync then: it tries again, unless it was cancelled.
+      if (a.cancels.delete(cancel)) setTimeout(() => this.attached.get(session.id) === a && this.resync(a), SNAPSHOT_RETRY_MS);
+      throw error;
+    }
+  }
+
+  /** The session's attachment: from here on its output is numbered. */
+  private attach(id: SessionId, hosted: HostedSession): Attachment {
+    const present = this.attached.get(id);
+    if (present?.hosted === hosted) return present;
+    if (present) detach(present);
+    const a: Attachment = { hosted, unsubscribe: () => {}, seq: 0, pending: [], pendingChars: 0, unacked: 0, resyncing: false, cancels: new Set() };
+    a.unsubscribe = hosted.onOutput(
+      (data) => this.onOutput(a, data),
+      () => this.resync(a),
+    );
+    this.attached.set(id, a);
+    return a;
   }
 
   /**
@@ -1000,15 +1005,17 @@ export class WindowBridge {
     if (a.resyncing) return; // the window fetches a new snapshot, which will contain this
     a.pending.push({ seq: a.seq, data });
     a.pendingChars += data.length;
-    if (a.pendingChars > this.maxPendingChars) {
-      a.pending = [];
-      a.pendingChars = 0;
-      a.resyncing = true;
-      const id = a.hosted.id;
-      this.options.sendOutput({ kind: 'resync', session: id });
-      return;
-    }
-    this.scheduleFlush();
+    if (a.pendingChars > this.maxPendingChars) this.resync(a);
+    else this.scheduleFlush();
+  }
+
+  /** Output is missing: the window has to fetch a new snapshot, unless one is on its way. */
+  private resync(a: Attachment): void {
+    a.pending = [];
+    a.pendingChars = 0;
+    if (a.cancels.size > 0) return;
+    a.resyncing = true;
+    this.options.sendOutput({ kind: 'resync', session: a.hosted.id });
   }
 
   private scheduleFlush(): void {

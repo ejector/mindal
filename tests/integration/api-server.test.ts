@@ -1,4 +1,4 @@
-// The agent API over a real unix socket, with the core on real node-pty and a clean bash:
+// The agent API over a real unix socket, with the core on real hosts and a clean bash:
 // request/response, errors, the event stream, waits, the socket's mode, stale and live sockets,
 // shutdown, the shim and the bundled run-core.
 import { spawn, spawnSync } from 'node:child_process';
@@ -12,6 +12,7 @@ import { ApiServer } from '../../src/core/api-server';
 import { startCore, type Core, type CoreOptions } from '../../src/core/core';
 import { Model } from '../../src/core/model';
 import { encodeMessage, NdjsonDecoder, SOCKET_PATH_FILE, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
+import { hostBackend } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -35,6 +36,7 @@ function newDataDir(): string {
 
 async function start(dataDir = newDataDir(), extra: Partial<CoreOptions> = {}): Promise<Core> {
   const core = await startCore({
+    backend: hostBackend(dataDir),
     dataDir,
     home,
     shellOverride: SHELL,
@@ -137,7 +139,7 @@ async function pendingAfter(promise: Promise<unknown>, ms: number): Promise<bool
   return (await Promise.race([promise, new Promise((r) => setTimeout(() => r(marker), ms))])) === marker;
 }
 
-describe.runIf(posix)('API server (real socket, real node-pty)', () => {
+describe.runIf(posix)('API server (real socket, real hosts)', () => {
   it('listens on <dataDir>/mindal.sock with mode 0600 and writes socket-path', async () => {
     const dataDir = newDataDir();
     const core = await start(dataDir);

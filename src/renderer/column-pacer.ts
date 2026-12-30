@@ -1,6 +1,6 @@
 // How often the shown terminals' column counts may change while the sidebar or a divider is
 // dragged (no DOM: unit-tested). Each column change reflows the scrollback in the window and in
-// main's headless terminal and sends SIGWINCH to the program, which a full-screen program answers
+// the session's terminal and sends SIGWINCH to the program, which a full-screen program answers
 // with a redraw. A drag would do that on every animation frame; paced, the columns still follow
 // the drag, at most once per interval, and the final size is applied at once when the drag ends.
 // The shown terminals are fitted together in one pass (`pass`): every column change in a pass

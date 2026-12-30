@@ -108,7 +108,7 @@ fn open(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(both)
 }
 
-/// The settings that node-pty gives a terminal; macOS's own ones lack IUTF8, without which a
+/// The settings of a terminal; macOS's own ones lack IUTF8, without which a
 /// backspace in `cat` leaves a half of a character.
 fn settings() -> libc::termios {
     use libc::*;

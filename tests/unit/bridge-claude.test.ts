@@ -1,5 +1,5 @@
 // The window bridge's Claude resume menu (`app.claudeSessions`, `app.resumeClaude`) over a core
-// with a fake PTY backend and a temp Claude config folder.
+// with a fake backend and a temp Claude config folder.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,68 +7,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearClaudeSessionCache } from '../../src/core/claude-sessions';
 import { startCore, type Core } from '../../src/core/core';
 import type { ProcessEntry } from '../../src/core/process-table';
-import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { fileGate, WindowBridge } from '../../src/main/bridge';
-
-class FakePty implements PtyProcess {
-  static nextPid = 4242;
-  readonly pid = FakePty.nextPid++;
-  readonly written: string[] = [];
-  /** When each write happened (ms). */
-  readonly writtenAt: number[] = [];
-  /** Held back: the prompt is not printed until `print()`. */
-  static holdPrompt = false;
-  foregroundName: string | null | undefined = null;
-  /** Runs inside `foreground()` before it answers. */
-  onForeground: (() => void) | null = null;
-  private dataListeners: Array<(d: string) => void> = [];
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  constructor(readonly options: PtySpawnOptions) {
-    // The first output makes the session ready after the short quiet period.
-    if (!FakePty.holdPrompt) setTimeout(() => this.print(), 0);
-  }
-  print(): void {
-    this.dataListeners.forEach((l) => l('$ '));
-  }
-  write(data: string | Buffer): void {
-    this.written.push(String(data));
-    this.writtenAt.push(Date.now());
-  }
-  resize(): void {}
-  onData(listener: (data: string) => void): Disposable {
-    this.dataListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(): void {
-    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
-  }
-  async foreground(): Promise<string | null | undefined> {
-    this.onForeground?.();
-    return this.foregroundName;
-  }
-}
-
-class FakeBackend implements PtyBackend {
-  readonly spawned: FakePty[] = [];
-  spawn(options: PtySpawnOptions): PtyProcess {
-    const p = new FakePty(options);
-    this.spawned.push(p);
-    return p;
-  }
-}
+import { FakeBackend, type FakeProcess } from '../fake-backend';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
+/** Held back: a new shell prints no prompt until the test does. */
+let holdPrompt = false;
 const roots: string[] = [];
 const cores: Core[] = [];
 const bridges: WindowBridge[] = [];
 
 afterEach(async () => {
-  FakePty.holdPrompt = false;
+  holdPrompt = false;
   for (const b of bridges.splice(0)) b.dispose();
   for (const c of cores.splice(0)) await c.shutdown();
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -89,7 +40,8 @@ async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
   for (const [id, title] of [[A, 'First one'], [B, 'Second one']] as const) {
     writeFileSync(join(dir, `${id}.jsonl`), JSON.stringify({ type: 'custom-title', customTitle: title }) + '\n');
   }
-  const backend = new FakeBackend();
+  // The first output makes the session ready after the short quiet period.
+  const backend = new FakeBackend((process) => holdPrompt || void process.output('$ '));
   /** The process table the core reads (`claude attach` clients); empty until a test fills it. */
   const table: ProcessEntry[] = [];
   /** `unreadable`: the process table cannot be read (`read` and `readFresh` give null). */
@@ -118,9 +70,9 @@ async function setup(shell = '/bin/bash', platform?: NodeJS.Platform) {
   return { core, backend, bridge, workspace, session, cwd, config, table, tableState };
 }
 
-const typed = (pty: FakePty) => pty.written.join('');
+const typed = (program: FakeProcess) => program.written.join('');
 /** The typing runs in the background after `app.resumeClaude` returns. */
-const typedAll = (pty: FakePty, text: string) => vi.waitFor(() => expect(typed(pty)).toBe(text));
+const typedAll = (program: FakeProcess, text: string) => vi.waitFor(() => expect(typed(program)).toBe(text));
 type Rows = { rows: Array<{ id: string; title: string; open: string | null }> };
 
 describe('app.claudeSessions', () => {
@@ -153,7 +105,7 @@ describe('app.claudeSessions', () => {
   it('marks a session open only while a program runs in it', async () => {
     const { core, bridge, backend, workspace, session } = await setup();
     core.model.setBar({ session: session.id, items: [], claudeSession: A });
-    backend.spawned.at(-1)!.foregroundName = 'claude';
+    backend.started.at(-1)!.foreground = 'claude';
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
     expect(rows.find((r) => r.id === B)!.open).toBeNull();
@@ -215,24 +167,24 @@ describe('app.claudeSessions', () => {
 describe('app.resumeClaude', () => {
   it('from a workspace: a new session runs the command', async () => {
     const { core, backend, bridge, workspace } = await setup();
-    const before = backend.spawned.length;
+    const before = backend.started.length;
     const { session } = (await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })) as { session: string };
     expect(core.model.listSessions({ workspace: workspace.id })).toHaveLength(2);
-    expect(backend.spawned).toHaveLength(before + 1);
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    expect(backend.started).toHaveLength(before + 1);
+    await typedAll(backend.started.at(-1)!, `claude --resume ${A}\r`);
     expect(core.model.getSession(session)!.owner).toBe('user');
   });
 
   it('returns at once for a new session whose shell is not ready yet; the typing follows', async () => {
     const { backend, bridge, workspace } = await setup();
-    FakePty.holdPrompt = true;
+    holdPrompt = true;
     const { session } = (await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })) as { session: string };
     expect(session).toMatch(/^s_/);
-    const pty = backend.spawned.at(-1)!;
-    // Resolved while the PTY has written nothing and the shell has printed nothing.
-    expect(pty.written).toEqual([]);
-    pty.print();
-    await typedAll(pty, `claude --resume ${A}\r`);
+    const program = backend.started.at(-1)!;
+    // Resolved while nothing was typed and the shell has printed nothing.
+    expect(program.written).toEqual([]);
+    program.output('$ ');
+    await typedAll(program, `claude --resume ${A}\r`);
   });
 
   it('a typing error is logged, not thrown', async () => {
@@ -251,21 +203,21 @@ describe('app.resumeClaude', () => {
   it('from an idle session: clears the line (bash: Ctrl+E, Ctrl+U), then types into the same shell', async () => {
     const { core, backend, bridge, session } = await setup();
     await core.dispatch('session.write', { session: session.id, text: '' }); // waits until ready
-    const count = backend.spawned.length;
+    const count = backend.started.length;
     const result = await bridge.invoke('app.resumeClaude', { session: session.id, claude: A });
     expect(result).toEqual({ session: session.id });
-    await typedAll(backend.spawned.at(-1)!, `\x05\x15claude --resume ${A}\r`);
-    expect(backend.spawned).toHaveLength(count);
+    await typedAll(backend.started.at(-1)!, `\x05\x15claude --resume ${A}\r`);
+    expect(backend.started).toHaveLength(count);
   });
 
   it('from an idle PowerShell on Windows: Esc first', async () => {
     const { core, backend, bridge, session } = await setup('pwsh', 'win32');
     await core.dispatch('session.write', { session: session.id, text: '' });
     await bridge.invoke('app.resumeClaude', { session: session.id, claude: A });
-    const pty = backend.spawned.at(-1)!;
-    await typedAll(pty, `\x1bclaude --resume ${A}\r`);
+    const program = backend.started.at(-1)!;
+    await typedAll(program, `\x1bclaude --resume ${A}\r`);
     // Esc alone in its write, the text in another, so ConPTY cannot read Alt+C.
-    const writes = pty.written.map((text, i) => ({ text, at: pty.writtenAt[i]! })).filter((w) => w.text);
+    const writes = program.written.map((text, i) => ({ text, at: program.writtenAt[i]! })).filter((w) => w.text);
     expect(writes.map((w) => w.text)).toEqual(['\x1b', `claude --resume ${A}`, '\r']);
     // A pause after Esc (about ESC_PAUSE_MS, 50 ms; timers may fire a little early).
     expect(writes[1]!.at - writes[0]!.at).toBeGreaterThanOrEqual(40);
@@ -276,7 +228,7 @@ describe('app.resumeClaude', () => {
       const { core, backend, bridge, session } = await setup('pwsh', platform);
       await core.dispatch('session.write', { session: session.id, text: '' });
       await bridge.invoke('app.resumeClaude', { session: session.id, claude: A });
-      await typedAll(backend.spawned.at(-1)!, `\x05\x15claude --resume ${A}\r`);
+      await typedAll(backend.started.at(-1)!, `\x05\x15claude --resume ${A}\r`);
     }
   });
 
@@ -284,7 +236,7 @@ describe('app.resumeClaude', () => {
     const { core, backend, bridge, session } = await setup('/bin/sh');
     await core.dispatch('session.write', { session: session.id, text: '' });
     await bridge.invoke('app.resumeClaude', { session: session.id, claude: A });
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    await typedAll(backend.started.at(-1)!, `claude --resume ${A}\r`);
   });
 
   it('from a session where a program runs: a new session with its folder', async () => {
@@ -292,45 +244,45 @@ describe('app.resumeClaude', () => {
     const sub = join(workspace.cwd, 'sub');
     mkdirSync(sub);
     core.model.setCwd(session.id, sub);
-    const first = backend.spawned.at(-1)!;
-    first.foregroundName = 'sleep';
+    const first = backend.started.at(-1)!;
+    first.foreground = 'sleep';
     const result = (await bridge.invoke('app.resumeClaude', { session: session.id, claude: A })) as { session: string };
     expect(result.session).not.toBe(session.id);
     expect(typed(first)).toBe('');
-    const created = backend.spawned.at(-1)!;
+    const created = backend.started.at(-1)!;
     expect(created).not.toBe(first);
-    expect(created.options.cwd).toBe(sub);
+    expect(created.start.cwd).toBe(sub);
     await typedAll(created, `claude --resume ${A}\r`);
   });
 
   it('already open: switches to that session and types nothing; after Claude quits it resumes', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
     core.model.setBar({ session: session.id, items: [], claudeSession: A });
-    const pty = backend.spawned.at(-1)!;
-    pty.foregroundName = 'claude';
+    const program = backend.started.at(-1)!;
+    program.foreground = 'claude';
     for (const target of [{ workspace: workspace.id }, { session: session.id }]) {
       expect(await bridge.invoke('app.resumeClaude', { ...target, claude: A.toUpperCase() })).toEqual({ session: session.id });
     }
-    expect(typed(pty)).toBe('');
-    const count = backend.spawned.length;
-    pty.foregroundName = null;
+    expect(typed(program)).toBe('');
+    const count = backend.started.length;
+    program.foreground = null;
     await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
-    expect(backend.spawned).toHaveLength(count + 1);
+    expect(backend.started).toHaveLength(count + 1);
   });
 
   it('an uppercase id is typed in lowercase', async () => {
     const { backend, bridge, workspace } = await setup();
     await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A.toUpperCase() });
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    await typedAll(backend.started.at(-1)!, `claude --resume ${A}\r`);
   });
 
   it('rejects an id that is not a UUID and a target that is gone', async () => {
     const { core, bridge, workspace, session, backend } = await setup();
-    const count = backend.spawned.length;
+    const count = backend.started.length;
     for (const claude of ['x', `${A}; rm -rf /`, '', undefined, 5]) {
       await expect(bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude })).rejects.toMatchObject({ code: 'invalid_params' });
     }
-    expect(backend.spawned).toHaveLength(count);
+    expect(backend.started).toHaveLength(count);
     await core.dispatch('session.close', { session: session.id });
     await expect(bridge.invoke('app.resumeClaude', { session: session.id, claude: A })).rejects.toMatchObject({ code: 'not_found' });
     await expect(bridge.invoke('app.resumeClaude', { workspace: 'w_gone', claude: A })).rejects.toMatchObject({ code: 'not_found' });
@@ -338,14 +290,14 @@ describe('app.resumeClaude', () => {
 
   it('from a session that has exited: a new session with its folder', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
-    const first = backend.spawned.at(-1)!;
-    first.kill();
+    const first = backend.started.at(-1)!;
+    void first.exit(0);
     await vi.waitFor(() => expect(core.model.getSession(session.id)!.state).toBe('exited'));
     const result = (await bridge.invoke('app.resumeClaude', { session: session.id, claude: A })) as { session: string };
     expect(result.session).not.toBe(session.id);
     expect(typed(first)).toBe('');
-    const created = backend.spawned.at(-1)!;
-    expect(created.options.cwd).toBe(workspace.cwd);
+    const created = backend.started.at(-1)!;
+    expect(created.start.cwd).toBe(workspace.cwd);
     await typedAll(created, `claude --resume ${A}\r`);
   });
 
@@ -354,9 +306,9 @@ describe('app.resumeClaude', () => {
     core.model.setCwd(session.id, '');
     const { rows } = (await bridge.invoke('app.claudeSessions', { session: session.id })) as Rows;
     expect(rows.map((r) => r.id).sort()).toEqual([A, B]);
-    backend.spawned.at(-1)!.foregroundName = 'sleep';
+    backend.started.at(-1)!.foreground = 'sleep';
     await bridge.invoke('app.resumeClaude', { session: session.id, claude: A });
-    expect(backend.spawned.at(-1)!.options.cwd).toBe(workspace.cwd);
+    expect(backend.started.at(-1)!.start.cwd).toBe(workspace.cwd);
   });
 
   it('a session locked by an agent counts as busy: a new session beside it, nothing typed into it', async () => {
@@ -364,41 +316,44 @@ describe('app.resumeClaude', () => {
     const owner = core.model.listSessions({ workspace: workspace.id })[0]!;
     const locked = core.model.createSession({ workspace: workspace.id, owner: owner.id });
     expect(locked.userInput).toBe('locked');
-    const lockedPty = backend.spawned.at(-1)!;
+    const lockedProgram = backend.started.at(-1)!;
     await core.dispatch('session.write', { session: locked.id, text: '' });
-    lockedPty.written.length = 0;
+    lockedProgram.written.length = 0;
     const result = (await bridge.invoke('app.resumeClaude', { session: locked.id, claude: A })) as { session: string };
     expect(result.session).not.toBe(locked.id);
-    expect(typed(lockedPty)).toBe('');
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    expect(typed(lockedProgram)).toBe('');
+    await typedAll(backend.started.at(-1)!, `claude --resume ${A}\r`);
   });
 
   it('a target closed while the programs are looked up: not_found, nothing typed, no session created', async () => {
     const { core, backend, bridge, session } = await setup();
-    const pty = backend.spawned.at(-1)!;
-    pty.onForeground = () => core.model.closeSession({ session: session.id });
-    const count = backend.spawned.length;
+    const program = backend.started.at(-1)!;
+    program.foreground = async () => {
+      core.model.closeSession({ session: session.id });
+      return null;
+    };
+    const count = backend.started.length;
     const sessions = core.model.listSessions({}).length;
     await expect(bridge.invoke('app.resumeClaude', { session: session.id, claude: A })).rejects.toMatchObject({ code: 'not_found' });
-    expect(typed(pty)).toBe('');
-    expect(backend.spawned).toHaveLength(count);
+    expect(typed(program)).toBe('');
+    expect(backend.started).toHaveLength(count);
     expect(core.model.listSessions({}).length).toBe(sessions - 1);
   });
 
   it('two sessions hold the id: the one that still runs it is open, not the newest', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
-    const older = backend.spawned.at(-1)!;
+    const older = backend.started.at(-1)!;
     const newer = core.model.createSession({ workspace: workspace.id });
-    const newerPty = backend.spawned.at(-1)!;
+    const newerProgram = backend.started.at(-1)!;
     core.model.setBar({ session: session.id, items: [], claudeSession: A });
     core.model.setBar({ session: newer.id, items: [], claudeSession: A });
-    older.foregroundName = 'claude';
-    newerPty.foregroundName = null;
+    older.foreground = 'claude';
+    newerProgram.foreground = null;
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
-    const count = backend.spawned.length;
+    const count = backend.started.length;
     expect(await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })).toEqual({ session: session.id });
-    expect(backend.spawned).toHaveLength(count);
+    expect(backend.started).toHaveLength(count);
   });
 });
 
@@ -413,8 +368,8 @@ function backgroundJob(config: string, table: ProcessEntry[], id: string, jobId 
 }
 
 /** A `claude attach <ref>` process under a session's shell (a child of its PTY root). */
-function attachClient(table: ProcessEntry[], pty: FakePty, ref: string): void {
-  table.push({ pid: pty.pid + 100_000, ppid: pty.pid, commandLine: `/usr/local/bin/claude attach ${ref}` });
+function attachClient(table: ProcessEntry[], program: FakeProcess, ref: string): void {
+  table.push({ pid: program.programPid! + 100_000, ppid: program.programPid!, commandLine: `/usr/local/bin/claude attach ${ref}` });
 }
 
 describe('background Claude sessions (AC5)', () => {
@@ -422,25 +377,25 @@ describe('background Claude sessions (AC5)', () => {
     const { core, backend, bridge, workspace, config, table } = await setup();
     backgroundJob(config, table, A);
     const other = core.model.createSession({ workspace: workspace.id });
-    const pty = backend.spawned.at(-1)!;
-    pty.foregroundName = 'claude';
-    attachClient(table, pty, A.slice(0, 8));
+    const program = backend.started.at(-1)!;
+    program.foreground = 'claude';
+    attachClient(table, program, A.slice(0, 8));
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(other.id);
     expect(rows.find((r) => r.id === B)!.open).toBeNull();
-    const count = backend.spawned.length;
+    const count = backend.started.length;
     expect(await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })).toEqual({ session: other.id });
-    expect(backend.spawned).toHaveLength(count);
-    expect(typed(pty)).toBe('');
+    expect(backend.started).toHaveLength(count);
+    expect(typed(program)).toBe('');
   });
 
   it('where a session cannot tell its command (Windows, no marks): one table for all jobs, no fresh read', async () => {
     const { bridge, workspace, session, config, table, tableState, backend } = await setup();
     backgroundJob(config, table, A, 'aaaa1111', BG_PID);
     backgroundJob(config, table, B, 'bbbb2222', BG_PID + 1);
-    const pty = backend.spawned.at(-1)!;
-    pty.foregroundName = undefined;
-    attachClient(table, pty, 'aaaa1111');
+    const program = backend.started.at(-1)!;
+    program.foreground = undefined;
+    attachClient(table, program, 'aaaa1111');
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
     expect(rows.find((r) => r.id === B)!.open).toBeNull();
@@ -450,9 +405,9 @@ describe('background Claude sessions (AC5)', () => {
   it('attached by the full UUID counts too', async () => {
     const { bridge, workspace, session, config, table, backend } = await setup();
     backgroundJob(config, table, A);
-    const pty = backend.spawned.at(-1)!;
-    pty.foregroundName = 'claude';
-    attachClient(table, pty, A.toUpperCase());
+    const program = backend.started.at(-1)!;
+    program.foreground = 'claude';
+    attachClient(table, program, A.toUpperCase());
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(session.id);
   });
@@ -464,24 +419,24 @@ describe('background Claude sessions (AC5)', () => {
     expect(rows.find((r) => r.id === A)!.open).toBeNull();
     const { session } = (await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })) as { session: string };
     expect(core.model.getSession(session)?.workspace).toBe(workspace.id);
-    await typedAll(backend.spawned.at(-1)!, 'claude attach abcd1234\r');
+    await typedAll(backend.started.at(-1)!, 'claude attach abcd1234\r');
   });
 
   it('from an idle session: clears the line and types claude attach into it', async () => {
     const { backend, bridge, session, config, table } = await setup();
     backgroundJob(config, table, A);
-    const pty = backend.spawned.at(-1)!;
+    const program = backend.started.at(-1)!;
     expect(await bridge.invoke('app.resumeClaude', { session: session.id, claude: A })).toEqual({ session: session.id });
-    await typedAll(pty, `\x05\x15claude attach ${A.slice(0, 8)}\r`);
+    await typedAll(program, `\x05\x15claude attach ${A.slice(0, 8)}\r`);
   });
 
   it('an attach client whose command no longer runs, or of another job, does not count', async () => {
     const { backend, bridge, workspace, config, table } = await setup();
     backgroundJob(config, table, A);
-    const pty = backend.spawned.at(-1)!;
-    attachClient(table, pty, A.slice(0, 8)); // stale table: the shell's foreground is empty
-    attachClient(table, pty, B.slice(0, 8));
-    pty.foregroundName = null;
+    const program = backend.started.at(-1)!;
+    attachClient(table, program, A.slice(0, 8)); // stale table: the shell's foreground is empty
+    attachClient(table, program, B.slice(0, 8));
+    program.foreground = null;
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBeNull();
     expect(rows.find((r) => r.id === B)!.open).toBeNull();
@@ -491,7 +446,7 @@ describe('background Claude sessions (AC5)', () => {
     const { core, backend, bridge, workspace, session, config, table } = await setup();
     backgroundJob(config, table, A);
     core.model.setBar({ session: session.id, items: [], claudeSession: A });
-    backend.spawned.at(-1)!.foregroundName = 'claude';
+    backend.started.at(-1)!.foreground = 'claude';
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBeNull();
   });
@@ -499,18 +454,18 @@ describe('background Claude sessions (AC5)', () => {
   it('attached in two sessions: open in the most recently created one', async () => {
     const { core, backend, bridge, workspace, config, table } = await setup();
     backgroundJob(config, table, A);
-    const first = backend.spawned.at(-1)!;
+    const first = backend.started.at(-1)!;
     const second = core.model.createSession({ workspace: workspace.id });
-    const secondPty = backend.spawned.at(-1)!;
+    const secondProgram = backend.started.at(-1)!;
     // The newer session's client started first: the order is the sessions', not the table's.
-    for (const pty of [secondPty, first]) {
-      pty.foregroundName = 'claude';
-      attachClient(table, pty, A.slice(0, 8));
+    for (const program of [secondProgram, first]) {
+      program.foreground = 'claude';
+      attachClient(table, program, A.slice(0, 8));
     }
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBe(second.id);
     expect(await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A })).toEqual({ session: second.id });
-    expect(typed(first) + typed(secondPty)).toBe('');
+    expect(typed(first) + typed(secondProgram)).toBe('');
   });
 
   it('a session file whose live pid is not Claude Code (reused pid): resume with claude --resume', async () => {
@@ -518,7 +473,7 @@ describe('background Claude sessions (AC5)', () => {
     backgroundJob(config, table, A, 'abcd1234');
     table.find((row) => row.pid === BG_PID)!.commandLine = '/usr/bin/python3 server.py';
     await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    await typedAll(backend.started.at(-1)!, `claude --resume ${A}\r`);
   });
 
   it('the process table cannot be read: best effort, a live background session types claude attach', async () => {
@@ -526,14 +481,14 @@ describe('background Claude sessions (AC5)', () => {
     // The session file names this test's process (alive): without a table only liveness is checked.
     mkdirSync(join(config, 'sessions'), { recursive: true });
     writeFileSync(join(config, 'sessions', `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: A, jobId: 'abcd1234', kind: 'bg' }));
-    const pty = backend.spawned.at(-1)!;
-    pty.foregroundName = 'claude';
-    attachClient(table, pty, 'abcd1234');
+    const program = backend.started.at(-1)!;
+    program.foreground = 'claude';
+    attachClient(table, program, 'abcd1234');
     tableState.unreadable = true;
     const { rows } = (await bridge.invoke('app.claudeSessions', { workspace: workspace.id })) as Rows;
     expect(rows.find((r) => r.id === A)!.open).toBeNull();
     await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
-    await typedAll(backend.spawned.at(-1)!, 'claude attach abcd1234\r');
+    await typedAll(backend.started.at(-1)!, 'claude attach abcd1234\r');
   });
 
   it('an interactive session file: resume as before', async () => {
@@ -541,67 +496,67 @@ describe('background Claude sessions (AC5)', () => {
     mkdirSync(join(config, 'sessions'));
     writeFileSync(join(config, 'sessions', '1.json'), JSON.stringify({ pid: process.pid, sessionId: A, jobId: 'aaaa', kind: 'interactive' }));
     await bridge.invoke('app.resumeClaude', { workspace: workspace.id, claude: A });
-    await typedAll(backend.spawned.at(-1)!, `claude --resume ${A}\r`);
+    await typedAll(backend.started.at(-1)!, `claude --resume ${A}\r`);
   });
 });
 
 describe('app.newClaude', () => {
   it('from a workspace: a new session types plain claude', async () => {
     const { core, backend, bridge, workspace } = await setup();
-    const before = backend.spawned.length;
+    const before = backend.started.length;
     await bridge.invoke('app.newClaude', { workspace: workspace.id });
     expect(core.model.listSessions({ workspace: workspace.id })).toHaveLength(2);
-    expect(backend.spawned).toHaveLength(before + 1);
-    await typedAll(backend.spawned.at(-1)!, 'claude\r');
+    expect(backend.started).toHaveLength(before + 1);
+    await typedAll(backend.started.at(-1)!, 'claude\r');
   });
 
   it('from an idle session: clears the line and types into the same shell', async () => {
     const { core, backend, bridge, session } = await setup();
     await core.dispatch('session.write', { session: session.id, text: '' });
-    const count = backend.spawned.length;
+    const count = backend.started.length;
     expect(await bridge.invoke('app.newClaude', { session: session.id })).toEqual({ session: session.id });
-    await typedAll(backend.spawned.at(-1)!, '\x05\x15claude\r');
-    expect(backend.spawned).toHaveLength(count);
+    await typedAll(backend.started.at(-1)!, '\x05\x15claude\r');
+    expect(backend.started).toHaveLength(count);
   });
 
   it('from a session where a program runs or that is locked: a new session with its folder', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
-    const first = backend.spawned.at(-1)!;
-    first.foregroundName = 'sleep';
+    const first = backend.started.at(-1)!;
+    first.foreground = 'sleep';
     const result = (await bridge.invoke('app.newClaude', { session: session.id })) as { session: string };
     expect(result.session).not.toBe(session.id);
     expect(typed(first)).toBe('');
-    const created = backend.spawned.at(-1)!;
-    expect(created.options.cwd).toBe(workspace.cwd);
+    const created = backend.started.at(-1)!;
+    expect(created.start.cwd).toBe(workspace.cwd);
     await typedAll(created, 'claude\r');
 
     const locked = core.model.createSession({ workspace: workspace.id, owner: session.id });
-    const lockedPty = backend.spawned.at(-1)!;
+    const lockedProgram = backend.started.at(-1)!;
     await core.dispatch('session.write', { session: locked.id, text: '' });
-    lockedPty.written.length = 0;
+    lockedProgram.written.length = 0;
     const again = (await bridge.invoke('app.newClaude', { session: locked.id })) as { session: string };
     expect(again.session).not.toBe(locked.id);
-    expect(typed(lockedPty)).toBe('');
-    await typedAll(backend.spawned.at(-1)!, 'claude\r');
+    expect(typed(lockedProgram)).toBe('');
+    await typedAll(backend.started.at(-1)!, 'claude\r');
   });
 
   it('from a session that runs claude: a new session, plain claude', async () => {
     const { core, backend, bridge, session } = await setup();
     core.model.setBar({ session: session.id, items: [], claudeSession: A });
-    backend.spawned.at(-1)!.foregroundName = 'claude';
+    backend.started.at(-1)!.foreground = 'claude';
     const result = (await bridge.invoke('app.newClaude', { session: session.id })) as { session: string };
     expect(result.session).not.toBe(session.id);
-    await typedAll(backend.spawned.at(-1)!, 'claude\r');
+    await typedAll(backend.started.at(-1)!, 'claude\r');
   });
 
   it('a target that is gone is rejected; an open Claude does not switch', async () => {
     const { core, backend, bridge, workspace, session } = await setup();
     core.model.setBar({ session: session.id, items: [], claudeSession: A });
-    backend.spawned.at(-1)!.foregroundName = 'claude';
-    const count = backend.spawned.length;
+    backend.started.at(-1)!.foreground = 'claude';
+    const count = backend.started.length;
     const { session: created } = (await bridge.invoke('app.newClaude', { workspace: workspace.id })) as { session: string };
     expect(created).not.toBe(session.id);
-    expect(backend.spawned).toHaveLength(count + 1);
+    expect(backend.started).toHaveLength(count + 1);
     await core.dispatch('session.close', { session: session.id });
     await expect(bridge.invoke('app.newClaude', { session: session.id })).rejects.toMatchObject({ code: 'not_found' });
     await expect(bridge.invoke('app.newClaude', { workspace: 'w_gone' })).rejects.toMatchObject({ code: 'not_found' });

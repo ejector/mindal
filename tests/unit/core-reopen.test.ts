@@ -2,7 +2,7 @@
 // a listed closed session keeps its history in `history/<id>.snap` (the startup prune keeps it, a
 // dropped entry loses it); `session.reopen` starts it again with that history, the `── reopened ·`
 // separator and, when Claude Code ran in it, its resume line typed at the first prompt (whatever
-// `restore.enabled` says). Over cores with a fake PTY backend, a temp data folder and a temp
+// `restore.enabled` says). Over cores with a fake backend, a temp data folder and a temp
 // Claude config folder.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,63 +10,21 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JOB_STOP_EXIT_CODES, reopenSeparator, startCore, type Core } from '../../src/core/core';
 import type { ClosedEntry } from '../../src/core/model';
-import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
 import type { Session, SessionId } from '../../src/core/protocol';
+import { FakeBackend, type FakeProcess } from '../fake-backend';
 
 const CLAUDE_ID = '11111111-2222-4333-8444-555555555555';
 const OTHER_CLAUDE_ID = '66666666-7777-4888-9999-aaaaaaaaaaaa';
 const NOW = new Date(2026, 11, 19, 9, 5);
 
-class FakePty implements PtyProcess {
-  static nextPid = 6000;
-  /** Whether a new shell shows its first prompt on its own (else the test outputs it). */
-  static autoPrompt = true;
-  readonly pid = FakePty.nextPid++;
-  readonly written: string[] = [];
-  /** The session's nonce, which the shell integration sends after each line. */
-  nonce = '';
-  private dataListeners: Array<(d: string) => void> = [];
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  constructor() {
-    // The first prompt (with its OSC 133 A mark) makes the session ready after the settle period.
-    if (FakePty.autoPrompt) setTimeout(() => this.prompt(), 0);
-  }
-  write(data: string | Buffer): void {
-    this.written.push(String(data));
-  }
-  resize(): void {}
-  onData(listener: (data: string) => void): Disposable {
-    this.dataListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(): void {
-    for (const l of this.exitListeners.splice(0)) l({ exitCode: 129 });
-  }
-  async foreground(): Promise<string | null | undefined> {
-    return null;
-  }
-  output(data: string): void {
-    for (const l of this.dataListeners) l(data);
-  }
-  prompt(): void {
-    this.output('\x1b]133;A\x07$ ');
-  }
-  /** The shell runs a line: its folder and prompt, then the line (OSC 633 E with the nonce) and its start. */
-  run(line: string, cwd: string): void {
-    const escaped = line.replace(/\\/g, '\\\\').replace(/;/g, '\\x3b');
-    this.output(`\x1b]7;file://host${cwd.split('/').map(encodeURIComponent).join('/')}\x07\x1b]133;A\x07$ \x1b]133;B\x07\x1b]633;E;${escaped};${this.nonce}\x07\x1b]133;C\x07`);
-  }
-}
-
 const roots: string[] = [];
 const cores: Core[] = [];
 
+/** Whether a new shell shows its first prompt on its own (else the test outputs it). */
+let autoPrompt = true;
+
 afterEach(async () => {
-  FakePty.autoPrompt = true;
+  autoPrompt = true;
   for (const core of cores.splice(0)) await core.shutdown();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -97,24 +55,15 @@ function conversation(s: Setup, id: string): void {
 
 interface Started {
   core: Core;
-  /** Every PTY spawned, in order. */
-  ptys: FakePty[];
-  /** The PTY of a session (its latest one). */
-  ptyOf: (id: SessionId) => FakePty;
+  /** Every process started, in order. */
+  programs: FakeProcess[];
+  /** The process that holds a session now. */
+  programOf: (id: SessionId) => FakeProcess;
 }
 
-/** A shell Mindal injects (its prompt marks are what the typed lines wait for); the fake PTY plays it. */
+/** A shell Mindal injects (its prompt marks are what the typed lines wait for); the fake backend plays it. */
 async function start(s: Setup, shell = '/bin/bash'): Promise<Started> {
-  const ptys: FakePty[] = [];
-  const byPid = new Map<number, FakePty>();
-  const backend: PtyBackend = {
-    spawn: () => {
-      const pty = new FakePty();
-      ptys.push(pty);
-      byPid.set(pty.pid, pty);
-      return pty;
-    },
-  };
+  const backend = new FakeBackend((process) => autoPrompt && void process.prompt());
   const core = await startCore({
     dataDir: s.dataDir,
     home: s.home,
@@ -129,12 +78,8 @@ async function start(s: Setup, shell = '/bin/bash'): Promise<Started> {
     host: { killGraceMs: 10, readyQuietMs: 5, integratedReadyQuietMs: 5, promptSettleMs: 1 },
   });
   cores.push(core);
-  const ptyOf = (id: SessionId): FakePty => {
-    const pty = byPid.get(core.host.get(id)!.pid!)!;
-    pty.nonce = core.host.get(id)!.nonce;
-    return pty;
-  };
-  return { core, ptys, ptyOf };
+  const programOf = (id: SessionId): FakeProcess => backend.processOf(id)!;
+  return { core, programs: backend.started, programOf };
 }
 
 async function quit(core: Core): Promise<void> {
@@ -181,7 +126,7 @@ describe('closed sessions in the core', () => {
     const historyDir = join(s.dataDir, 'history');
     mkdirSync(historyDir, { recursive: true });
     const kept = snapPath(s, closed.id);
-    const orphan = join(historyDir, 's_zzzz.snap');
+    const orphan = join(historyDir, 's_z.snap');
     writeFileSync(kept, 'closed output\r\n');
     writeFileSync(orphan, 'nobody');
 
@@ -193,9 +138,9 @@ describe('closed sessions in the core', () => {
 
   it('writes the history at the close and shows it on reopen, then the separator and a new shell', async () => {
     const s = dataFolder();
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'x');
-    ptyOf(x.id).output('echo old\r\nold output line\r\n');
+    programOf(x.id).output('echo old\r\nold output line\r\n');
     await core.dispatch('session.close', { session: x.id });
     await vi.waitFor(() => expect(existsSync(snapPath(s, x.id))).toBe(true));
     const saved = readFileSync(snapPath(s, x.id), 'utf8');
@@ -236,11 +181,11 @@ describe('closed sessions in the core', () => {
 
   it("brings back a with-helpers close whole, each session with its own history, and answers the asked helper", async () => {
     const s = dataFolder();
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const parent = await newSession(core, s, 'parent');
     const child = await newSession(core, s, 'child', { parent: parent.id });
-    ptyOf(parent.id).output('parent says hi\r\n');
-    ptyOf(child.id).output('child says hi\r\n');
+    programOf(parent.id).output('parent says hi\r\n');
+    programOf(child.id).output('child says hi\r\n');
     await core.dispatch('session.close', { session: parent.id, withHelpers: true });
     const back = (await core.dispatch('session.reopen', { session: child.id })) as Session;
     expect(back.id).toBe(child.id);
@@ -278,10 +223,10 @@ describe('closed sessions in the core', () => {
   it('types the Claude resume line at the first prompt with restore.enabled false and saves no prompt', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     expect(core.settings().values.restore.enabled).toBe(false);
     const x = await newSession(core, s, 'agent');
-    ptyOf(x.id).run('claude --model opus "fix the secret bug"', s.proj);
+    programOf(x.id).run('claude --model opus "fix the secret bug"', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
@@ -292,16 +237,16 @@ describe('closed sessions in the core', () => {
 
     await core.dispatch('session.reopen', { session: x.id });
     await core.whenReopened();
-    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(programOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
     expect(core.model.claudeSessionOf(x.id)).toBe(CLAUDE_ID);
   });
 
   it('saves a closed claude line without its VAR=value words while restore.enabled is false', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
-    ptyOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden FOO=1 claude --model opus "fix the secret bug"', s.proj);
+    programOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden FOO=1 claude --model opus "fix the secret bug"', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
@@ -313,16 +258,16 @@ describe('closed sessions in the core', () => {
 
     await core.dispatch('session.reopen', { session: x.id });
     await core.whenReopened();
-    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(programOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
   });
 
   it('keeps the VAR=value words of a closed claude line while restore.enabled is true', async () => {
     const s = dataFolder();
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
-    ptyOf(x.id).run('FOO=1 claude', s.proj);
+    programOf(x.id).run('FOO=1 claude', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
@@ -333,9 +278,9 @@ describe('closed sessions in the core', () => {
     const s = dataFolder();
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
     conversation(s, CLAUDE_ID);
-    const { core: first, ptyOf } = await start(s);
+    const { core: first, programOf } = await start(s);
     const x = await newSession(first, s, 'agent');
-    ptyOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
+    programOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
     await first.host.get(x.id)!.flush();
     await first.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await first.dispatch('session.close', { session: x.id });
@@ -343,22 +288,22 @@ describe('closed sessions in the core', () => {
     expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).toContain('sk-ant-hidden');
 
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: false\n');
-    const { core: second, ptyOf: ptyOf2 } = await start(s);
+    const { core: second, programOf: programOf2 } = await start(s);
     expect(readFileSync(join(s.dataDir, 'state.json'), 'utf8')).not.toContain('sk-ant-hidden');
     expect(savedClosed(s)[0]!.sessions[0]!.restoreLine).toEqual({ line: `claude --model opus --resume ${CLAUDE_ID}`, cwd: s.proj });
 
     await second.dispatch('session.reopen', { session: x.id });
     await second.whenReopened();
-    expect(ptyOf2(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(programOf2(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
   });
 
   it("drops the VAR=value words of the closed sessions' lines when restore is turned off while Mindal runs, and still resumes", async () => {
     const s = dataFolder();
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n');
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
-    ptyOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
+    programOf(x.id).run('ANTHROPIC_API_KEY=sk-ant-hidden claude --model opus', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
@@ -374,13 +319,13 @@ describe('closed sessions in the core', () => {
 
     await core.dispatch('session.reopen', { session: x.id });
     await core.whenReopened();
-    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(programOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
   });
 
   it('records the resume line of an exec session whose program is claude, and the reopened shell types it', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent', { exec: 'FOO=1 claude --model opus "fix the secret bug"' });
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
@@ -391,7 +336,7 @@ describe('closed sessions in the core', () => {
     const back = (await core.dispatch('session.reopen', { session: x.id })) as Session;
     expect(back).toMatchObject({ mode: 'shell', exec: null });
     await core.whenReopened();
-    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(programOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
   });
 
   it('records no exec line without a Claude id of this run, nor for another program', async () => {
@@ -409,7 +354,7 @@ describe('closed sessions in the core', () => {
   it('records no line for a claude killed from outside, but keeps one stopped by the job control', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const killed = await newSession(core, s, 'killed');
     const stopped = await newSession(core, s, 'stopped');
     const stopCode = [...JOB_STOP_EXIT_CODES][0]; // undefined on Windows: no job control
@@ -418,11 +363,11 @@ describe('closed sessions in the core', () => {
       [stopped, stopCode],
     ] as const) {
       if (code === undefined) continue;
-      const pty = ptyOf(x.id);
-      pty.run('claude', s.proj);
+      const program = programOf(x.id);
+      program.run('claude', s.proj);
       await core.host.get(x.id)!.flush();
       await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
-      pty.output(`\x1b]133;D;${code};${pty.nonce}\x07\x1b]133;A\x07$ `);
+      program.output(`\x1b]133;D;${code};${program.start.nonce}\x07\x1b]133;A\x07$ `);
       await core.host.get(x.id)!.flush();
       await core.dispatch('session.close', { session: x.id });
     }
@@ -435,15 +380,15 @@ describe('closed sessions in the core', () => {
   it.skipIf(JOB_STOP_EXIT_CODES.size === 0)('keeps the line of a claude stopped by the job control across later commands and an fg, until the resumed job ends', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const stopCode = [...JOB_STOP_EXIT_CODES][0]!;
     const end = async (id: SessionId, code: number): Promise<void> => {
-      const pty = ptyOf(id);
-      pty.output(`\x1b]133;D;${code};${pty.nonce}\x07\x1b]133;A\x07$ `);
+      const program = programOf(id);
+      program.output(`\x1b]133;D;${code};${program.start.nonce}\x07\x1b]133;A\x07$ `);
       await core.host.get(id)!.flush();
     };
     const runLine = async (id: SessionId, line: string): Promise<void> => {
-      ptyOf(id).run(line, s.proj);
+      programOf(id).run(line, s.proj);
       await core.host.get(id)!.flush();
     };
     // Stopped, `ls`, then `fg` (still running at the close), and stopped, then `ls` (closed while stopped).
@@ -472,19 +417,19 @@ describe('closed sessions in the core', () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
     conversation(s, OTHER_CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
-    const pty = ptyOf(x.id);
+    const program = programOf(x.id);
     const end = async (code: number): Promise<void> => {
-      pty.output(`\x1b]133;D;${code};${pty.nonce}\x07\x1b]133;A\x07$ `);
+      program.output(`\x1b]133;D;${code};${program.start.nonce}\x07\x1b]133;A\x07$ `);
       await core.host.get(x.id)!.flush();
     };
     // Claude A stopped by Ctrl+Z, then Claude B runs, reports its id and exits.
-    pty.run('claude --model opus', s.proj);
+    program.run('claude --model opus', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await end([...JOB_STOP_EXIT_CODES][0]!);
-    pty.run('claude', s.proj);
+    program.run('claude', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: OTHER_CLAUDE_ID });
     await end(0);
@@ -496,7 +441,7 @@ describe('closed sessions in the core', () => {
 
     await core.dispatch('session.reopen', { session: x.id });
     await core.whenReopened();
-    expect(ptyOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
+    expect(programOf(x.id).written.join('')).toBe(`claude --model opus --resume ${CLAUDE_ID}\r`);
     expect(core.model.claudeSessionOf(x.id)).toBe(CLAUDE_ID);
   });
 
@@ -504,13 +449,13 @@ describe('closed sessions in the core', () => {
     const s = dataFolder();
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  commands: [npm]\n');
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const x = await newSession(core, s, 'agent');
-    ptyOf(x.id).run('claude', s.proj);
+    programOf(x.id).run('claude', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     // That Claude ended without its SessionEnd hook; a new one starts and has not reported yet.
-    ptyOf(x.id).run('claude', s.proj);
+    programOf(x.id).run('claude', s.proj);
     await core.host.get(x.id)!.flush();
     expect(core.model.claudeSessionOf(x.id)).toBeNull();
     await core.dispatch('session.close', { session: x.id });
@@ -521,50 +466,50 @@ describe('closed sessions in the core', () => {
   it('types no Claude line without its conversation file, nor any other line, and a claude attach line as it was', async () => {
     const s = dataFolder();
     writeFileSync(join(s.dataDir, 'settings.yaml'), 'restore:\n  enabled: true\n  commands: [claude, npm]\n');
-    const { core, ptyOf } = await start(s);
+    const { core, programOf } = await start(s);
     const noFile = await newSession(core, s, 'no-file');
-    ptyOf(noFile.id).run('claude', s.proj);
+    programOf(noFile.id).run('claude', s.proj);
     await core.host.get(noFile.id)!.flush();
     await core.dispatch('session.setBar', { session: noFile.id, items: [], claudeSession: CLAUDE_ID });
     const npm = await newSession(core, s, 'npm');
-    ptyOf(npm.id).run('npm run dev', s.proj);
+    programOf(npm.id).run('npm run dev', s.proj);
     await vi.waitFor(() => expect(core.model.restoreLineOf(npm.id)?.line).toBe('npm run dev'));
     const attach = await newSession(core, s, 'attach');
-    ptyOf(attach.id).run('claude attach 3f2a9c', s.proj);
+    programOf(attach.id).run('claude attach 3f2a9c', s.proj);
     await core.host.get(attach.id)!.flush();
     for (const id of [noFile.id, npm.id, attach.id]) await core.dispatch('session.close', { session: id });
 
     for (const id of [noFile.id, npm.id, attach.id]) await core.dispatch('session.reopen', { session: id });
     await core.whenReopened();
-    expect(ptyOf(noFile.id).written.join('')).toBe('');
-    expect(ptyOf(npm.id).written.join('')).toBe('');
-    expect(ptyOf(attach.id).written.join('')).toBe('claude attach 3f2a9c\r');
+    expect(programOf(noFile.id).written.join('')).toBe('');
+    expect(programOf(npm.id).written.join('')).toBe('');
+    expect(programOf(attach.id).written.join('')).toBe('claude attach 3f2a9c\r');
   });
 
   it('types nothing when the user ran a command in the reopened session first', async () => {
     const s = dataFolder();
     conversation(s, CLAUDE_ID);
-    const { core, ptyOf, ptys } = await start(s);
+    const { core, programOf, programs } = await start(s);
     const x = await newSession(core, s, 'agent');
-    ptyOf(x.id).run('claude', s.proj);
+    programOf(x.id).run('claude', s.proj);
     await core.host.get(x.id)!.flush();
     await core.dispatch('session.setBar', { session: x.id, items: [], claudeSession: CLAUDE_ID });
     await core.dispatch('session.close', { session: x.id });
     // The new shell shows no prompt of its own: the user runs a command at its first one.
-    FakePty.autoPrompt = false;
+    autoPrompt = false;
     await core.dispatch('session.reopen', {});
-    const pty = ptyOf(x.id);
-    expect(ptys.at(-1)).toBe(pty);
-    pty.run('ls', s.proj);
+    const program = programOf(x.id);
+    expect(programs.at(-1)).toBe(program);
+    program.run('ls', s.proj);
     await core.whenReopened();
-    expect(pty.written.join('')).toBe('');
+    expect(program.written.join('')).toBe('');
   });
 
   it('reopens a session closed before a restart with its old output', async () => {
     const s = dataFolder();
-    const { core: first, ptyOf } = await start(s);
+    const { core: first, programOf } = await start(s);
     const x = await newSession(first, s, 'x');
-    ptyOf(x.id).output('from the first run\r\n');
+    programOf(x.id).output('from the first run\r\n');
     await first.dispatch('session.close', { session: x.id });
     await quit(first);
     expect(existsSync(snapPath(s, x.id))).toBe(true);

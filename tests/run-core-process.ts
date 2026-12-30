@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { checkHostsEnded } from './leftovers';
 import { sanitizedEnv } from './test-env';
 
 const repoRoot = join(import.meta.dirname, '..');
@@ -98,6 +99,8 @@ export async function startRunCore(root: string, options: RunCoreOptions = {}): 
       const exited = new Promise((resolve) => child.once('exit', resolve));
       child.kill('SIGTERM');
       await exited;
+      // On Windows the signal ends it at once.
+      if (process.platform !== 'win32') checkHostsEnded(dataDir);
     },
   };
 }

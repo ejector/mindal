@@ -1,6 +1,6 @@
 // Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
 // URL, the scheme's answers through the core, the file watcher and a theme change. Over a core with
-// a fake PTY backend.
+// a fake backend.
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,28 +8,8 @@ import type { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
-import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
 import { viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
-
-class FakePty implements PtyProcess {
-  readonly pid = 4242;
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  write(): void {}
-  resize(): void {}
-  onData(): Disposable {
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(): void {
-    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
-  }
-  async foreground(): Promise<string | null | undefined> {
-    return null;
-  }
-}
+import { FakeBackend } from '../fake-backend';
 
 /** How often the tests' cores poll a viewer's file. */
 const WATCH_INTERVAL_MS = 50;
@@ -64,11 +44,10 @@ async function setup(options: { refusedViewerOrigins?: string[] } = {}): Promise
   writeFileSync(join(docs, 'report.html'), '<!DOCTYPE html><p>Report</p>');
   writeFileSync(join(docs, 'notes.txt'), 'notes');
   writeFileSync(join(docs, 'sub', 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  const backend: PtyBackend = { spawn: () => new FakePty() };
   const core = await startCore({
     dataDir,
     home,
-    backend,
+    backend: new FakeBackend(),
     shellOverride: '/bin/sh',
     shellEnv: {},
     loginEnv: {},

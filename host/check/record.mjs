@@ -2,11 +2,13 @@
 // `node host/check/record.mjs [name…]` writes `host/check/recordings/<name>.json`, {cols, rows,
 // events: [output | [cols, rows]]} with a resize as a pair. The repository is public: a recording
 // holds only what is made up here, no folder, user or machine name; look at it before a commit.
+// The programs run in `out/host/mindal-host` (`npm run build` makes it).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import pty from 'node-pty';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 
 const [COLS, ROWS] = [100, 30];
 const folder = join(import.meta.dirname, 'recordings');
@@ -77,23 +79,42 @@ function agent() {
   return [steps.slice(0, middle).join(''), [80, 24], steps.slice(middle).join(''), '\r\n\x1b[?25h\x1b[?2004l\x1b[?1004l\x1b[<u\x1b]0;\x07'];
 }
 
-function record({ run: [file, args], keys = [], before = '', env: extra }) {
-  return new Promise((done) => {
-    const events = [Buffer.from(before.repeat(40))];
-    const child = pty.spawn(file, args, { cols: COLS, rows: ROWS, cwd: work, env: { ...env, ...extra }, encoding: null });
-    let over = false;
-    child.onData((data) => events.push(Buffer.from(data)));
-    child.onExit(() => setTimeout(() => done(events), 100, (over = true)));
-    void (async () => {
-      for (const key of keys) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        if (over) return;
-        if (Array.isArray(key)) events.push(key), child.resize(...key);
-        else child.write(key);
-      }
-      if (keys.length > 0) setTimeout(() => over || child.kill(), 1500);
-    })();
-  });
+/** The client for tests, `tests/host-process.ts`. */
+async function loadClient() {
+  process.chdir(join(import.meta.dirname, '..', '..'));
+  const outfile = join(temp, 'client.mjs');
+  await build({ entryPoints: ['tests/host-process.ts'], outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'warning' });
+  return import(pathToFileURL(outfile));
+}
+
+async function record({ FROM, HostClient, startHost, TO }, { run: [program, args], keys = [], before = '', env: extra }) {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const request = { program, args, cols: COLS, rows: ROWS, cwd: work, env: { ...env, ...extra } };
+  const { client } = await HostClient.connect(await startHost(temp, 's_record', request));
+  const over = () => client.frames.some(({ type }) => type === FROM.EXIT);
+  // The output up to each resize ends where the host's answer comes.
+  const events = [before.repeat(40)];
+  let from = 0;
+  const take = () => {
+    events.push(client.output(from));
+    from = client.frames.length;
+  };
+  for (const key of keys) {
+    await wait(600);
+    if (over()) break;
+    if (Array.isArray(key)) {
+      await client.ask(TO.SYNC);
+      take();
+      events.push(key);
+      client.send(TO.RESIZE, { cols: key[0], rows: key[1] });
+    } else client.input(key);
+  }
+  if (keys.length > 0) await wait(1500);
+  else await client.next(FROM.EXIT);
+  take();
+  client.send(TO.END);
+  await client.whenClosed();
+  return events;
 }
 
 /** Joins the output between two resizes. */
@@ -101,10 +122,10 @@ function joined(events) {
   const parts = [];
   for (const event of events) {
     if (Array.isArray(event)) parts.push(event);
-    else if (Buffer.isBuffer(parts.at(-1))) parts.push(Buffer.concat([parts.pop(), event]));
+    else if (typeof parts.at(-1) === 'string') parts.push(parts.pop() + event);
     else parts.push(event);
   }
-  return parts.map((part) => (Buffer.isBuffer(part) ? part.toString() : part));
+  return parts;
 }
 
 function git(...args) {
@@ -125,8 +146,9 @@ try {
     git('commit', '--message', `Change number ${i}`);
   }
   const names = process.argv.length > 2 ? process.argv.slice(2) : [...Object.keys(RECORDINGS), 'agent'];
+  const client = await loadClient();
   for (const name of names) {
-    const events = name === 'agent' ? agent() : joined(await record(RECORDINGS[name]));
+    const events = name === 'agent' ? agent() : joined(await record(client, RECORDINGS[name]));
     writeFileSync(join(folder, `${name}.json`), `${JSON.stringify({ cols: COLS, rows: ROWS, events }, null, 1)}\n`);
     console.log(name, events.filter((event) => typeof event === 'string').join('').length, 'characters');
   }

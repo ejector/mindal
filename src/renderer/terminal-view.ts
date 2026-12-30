@@ -2,7 +2,7 @@
 // not). The terminal area shows the selected session's split side by side (or the session alone):
 // each pane holds its session's terminal, lock line and session bar, with a divider between
 // neighbour panes that changes their widths (`split.resize` once released). A view attaches with
-// a snapshot of the session's headless terminal and then applies the live output in order
+// a snapshot of the session's screen and then applies the live output in order
 // (`OutputGate`); `resync` fetches a new snapshot. A session an agent locked shows the lock line
 // below the terminal, which gives up that height (fewer rows) while it is shown; the app's
 // shortcuts pass through to the menu, and Shift+Enter sends ESC CR (a new line in Claude Code's
@@ -115,7 +115,7 @@ export class TerminalView {
   get attaches(): number {
     return this.attachRun;
   }
-  /** Set while the terminal takes a snapshot's size, which main's terminal already has. */
+  /** Set while the terminal takes a snapshot's size, which the session already has. */
   private takingSnapshotSize = false;
   /** A theme change dropped the colours the program set while hidden: a new snapshot brings them back when shown. */
   private colorsDropped = false;
@@ -663,7 +663,7 @@ export class TerminalArea {
     for (const pane of this.shownPanes()) pane.element.hidden = false;
     for (const pane of this.shownPanes()) {
       if (pane.view.visible && !created.has(pane.view.session)) continue;
-      pane.view.show(); // sized before the snapshot, so main's terminal already has the pane's size
+      pane.view.show(); // sized before the snapshot, so the session already has the pane's size
       if (created.has(pane.view.session)) void pane.view.attach();
     }
     this.updateBarClass();

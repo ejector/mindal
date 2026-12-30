@@ -1,6 +1,6 @@
 // Smoke check of the packaged app (`npm run dist`, then `npm run test:packaged`; the release
 // workflow runs it on every OS before publishing). It proves what only a packaged build can
-// break: the window loads from app.asar, node-pty loads from app.asar.unpacked and starts a shell,
+// break: the window loads from app.asar, the `mindal-host` in the resources folder starts a shell,
 // the `mindal` shim runs the CLI from app.asar with the app's executable as Node, and the `yaml`
 // package loads: the app creates `settings.yaml` and `mindal settings` reads it.
 // `MINDAL_PACKAGED_APP` names the executable; the default is the unpacked build in `release/`.
@@ -9,6 +9,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { sanitizedEnv } from '../test-env';
+import { checkHostsEnded } from '../leftovers';
 import { expectTerminalText, isolatedEnv, repoRoot, screenshot, selectedSession, tempDir } from '../e2e/helpers';
 
 function defaultExecutable(): string {
@@ -93,6 +94,8 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
       .toMatch(output);
     await expectTerminalText(window, session!, output, 20_000);
     await screenshot(window, 'packaged-smoke');
+    await app.close();
+    checkHostsEnded(dataDir);
   } finally {
     await app.close().catch(() => {});
     rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });

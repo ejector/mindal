@@ -1,12 +1,12 @@
-// SessionHost against real node-pty with a clean bash (`--noprofile --norc`).
+// SessionHost against real hosts with a clean bash (`--noprofile --norc`).
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { liveTreeGroups, parseProcessTable, readProcessTable, type TreeMember } from '../../src/core/process-tree';
-import { NodePtyBackend } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
+import { hostBackend } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -32,7 +32,7 @@ function makeHost(): SessionHost {
   events.exits = [];
   const leaked = { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', MINDAL_SOCKET: '/parent.sock', ELECTRON_RUN_AS_NODE: '1' };
   host = new SessionHost({
-    backend: new NodePtyBackend(),
+    backend: hostBackend(root),
     shellFor: () => ({ shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] }, notice: null }),
     shellEnv: { ...sanitizedEnv(), ...leaked, PS1: '$ ' },
     loginEnv: { ...sanitizedEnv(), ...leaked, LOGIN_PROBE: 'login' },
@@ -59,16 +59,16 @@ const exec = (command: string, cwd = root): SessionSpec => ({ id: `s_ex${++count
 async function waitForLine(s: HostedSession, predicate: (line: string) => boolean, timeout = 10_000): Promise<string> {
   return vi.waitFor(
     async () => {
-      await s.flush();
-      const line = s.readText().find(predicate);
-      if (line === undefined) throw new Error(`no matching line in:\n${s.readText().join('\n')}`);
+      const text = await s.readText();
+      const line = text.split('\n').find(predicate);
+      if (line === undefined) throw new Error(`no matching line in:\n${text}`);
       return line;
     },
     { timeout, interval: 25 },
   );
 }
 
-describe.runIf(posix)('SessionHost (real node-pty)', () => {
+describe.runIf(posix)('SessionHost (real hosts)', () => {
   it('runs a shell and reads its output', async () => {
     const s = makeHost().start(shell());
     s.input(`echo hel''lo\r`);
@@ -110,7 +110,7 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     await s.flush();
     expect(s.exitCode).toBe(3);
     expect(events.exits).toEqual([[s.id, 3]]);
-    expect(s.readText()).toEqual(['before', '', '[Session exited (code 3)]']);
+    expect(await s.readText()).toBe('before\n\n[Session exited (code 3)]');
     expect(chunks.join('')).toContain('[Session exited (code 3)]');
   });
 
@@ -119,7 +119,7 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     await s.whenExited();
     await s.flush();
     expect(s.exitCode).toBe(127);
-    const text = s.readText();
+    const text = await s.readText();
     expect(text).toContain('mindal: command not found: definitely-not-a-program-x7');
     expect(text).toContain('[Session exited (code 127)]');
   });
@@ -129,17 +129,14 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     const s = makeHost().start(exec('pwd', missing));
     await s.whenExited();
     await s.flush();
-    expect(s.readText().slice(0, 2)).toEqual([`Folder ${missing} no longer exists; started in ${homedir()}.`, homedir()]);
+    expect((await s.readText()).split('\n').slice(0, 2)).toEqual([`Folder ${missing} no longer exists; started in ${homedir()}.`, homedir()]);
     expect(events.cwd).toEqual([homedir()]);
   });
 
   it('gives sessions the Mindal variables and removes inherited Claude Code, Mindal and Electron ones', async () => {
-    // The process stays alive after printing, and the test waits for the end marker, not the
-    // exit: on Linux the last output of a process that exits at once can be lost with the PTY's
-    // hangup (in CI the tail of `env`'s output once went missing).
-    const s = makeHost().start(exec('env; echo env-printed; sleep 5'));
-    await waitForLine(s, (line) => line === 'env-printed');
-    const lines = s.readText();
+    const s = makeHost().start(exec('env'));
+    await s.whenExited();
+    const lines = (await s.readText()).split('\n');
     const env = Object.fromEntries(lines.filter((l) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
     expect(env).toMatchObject({
       MINDAL_SESSION_ID: s.id,
@@ -160,7 +157,7 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
     await waitForLine(s, (l) => l === `id=${s.id} cc=none term=xterm-256color`);
   });
 
-  it('resizes the PTY and the headless terminal', async () => {
+  it('resizes the terminal of the program', async () => {
     const s = makeHost().start(shell());
     s.resize(100, 40);
     expect([s.cols, s.rows]).toEqual([100, 40]);

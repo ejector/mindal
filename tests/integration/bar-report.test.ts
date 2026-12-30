@@ -12,6 +12,7 @@ import { feedingStatusLineCommand, hookCommand, statusLineCommand } from '../../
 import { writeCliShim } from '../../src/core/cli-shim';
 import { startCore } from '../../src/core/core';
 import type { BarItem, Session } from '../../src/core/protocol';
+import { hostBackend } from '../host-process';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
 import { claudeEnv, sanitizedEnv } from '../test-env';
 
@@ -234,6 +235,7 @@ describe.runIf(posix)('the status line command (bar report)', () => {
     mkdirSync(dataDir);
     mkdirSync(home);
     const inProcess = await startCore({
+      backend: hostBackend(dataDir),
       dataDir,
       home,
       shellOverride: '/bin/bash --noprofile --norc',

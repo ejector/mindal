@@ -1,37 +1,33 @@
-// Per session: a PTY plus a headless terminal that receives every chunk of output.
-// The PTY is always drained, whether or not the window shows the session. The headless terminal
-// backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
-// OSC 133 (prompt marks: readiness for `write`; a D with the session's nonce ends a command line
-// for good), OSC 633 E (the command line a C runs, taken only with the session's nonce) and the
-// replies to the program's terminal queries.
+// Per session: the process that holds its program and its screen (`session-backend.ts`), and what
+// Mindal itself has to know of it at any moment: state, size, input modes, command lines. The
+// screen is in that process, which also answers the program's terminal queries; reads and the
+// window's snapshots ask it. Its events bring the output while somebody needs it, OSC 0/2 (title),
+// OSC 7 (cwd), OSC 133 (prompt marks: readiness for `write`; a D with the session's nonce ends a
+// command line for good) and OSC 633 E (the command line a C runs, taken only with the session's
+// nonce). A session whose process cannot be started or is gone shows plain text instead.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import * as headlessModule from '@xterm/headless';
-import * as serializeModule from '@xterm/addon-serialize';
-import type { ISerializeOptions } from '@xterm/addon-serialize';
-import type { Terminal as HeadlessTerminal } from '@xterm/headless';
-import { useCharWidths } from './char-width';
 import { keySequence } from './keys';
+import { plainText } from './plain-text';
 import { MindalError, type Session, type SessionId } from './protocol';
-import type { Env, PtyBackend, PtyProcess } from './pty-backend';
+import {
+  HostError,
+  type FoundSession,
+  type InputModes,
+  type Osc,
+  type ProgramExit,
+  type SessionBackend,
+  type SessionProcess,
+  type SessionScreen,
+} from './session-backend';
 import { execPlan, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
-import { sessionEnv } from './shell-env';
-import { answerColorQueries, type TerminalColors } from './terminal-queries';
+import { sessionEnv, type Env } from './shell-env';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
-
-// Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
-type HeadlessExports = typeof import('@xterm/headless');
-type SerializeExports = typeof import('@xterm/addon-serialize');
-const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;
-const { SerializeAddon } = ((serializeModule as { default?: SerializeExports }).default ?? serializeModule) as SerializeExports;
 
 export const DEFAULT_COLS = 120;
 export const DEFAULT_ROWS = 30;
-export const SCROLLBACK = 10_000;
-/** History snapshots leave out terminal modes and the alternate screen: a restored shell must not inherit them. */
-export const SNAPSHOT_OPTIONS = { excludeModes: true, excludeAltBuffer: true } as const;
 /** Readiness without shell integration: this long without output after the first output. */
 export const READY_QUIET_MS = 1000;
 /** Readiness of a shell with injected integration that never reports a prompt (broken by rc files). */
@@ -46,6 +42,8 @@ export const PROMPT_SETTLE_MS = 150;
 export const EXEC_READY_MAX_MS = 3000;
 /** Default time `write` waits for readiness. */
 export const WRITE_TIMEOUT_MS = 10_000;
+/** A close that keeps the history waits this long for it before the program is ended. */
+const HISTORY_WAIT_MS = 1000;
 
 /** What the SessionHost reports back (the core forwards it to the Model). */
 export interface SessionHostEvents {
@@ -73,20 +71,25 @@ export interface SessionHostEvents {
    * or alone when a program's mark ended the command earlier.
    */
   onLineEnd?(id: SessionId, exitCode: number | null): void;
+  /** Something was shown since the last `history`; said once until the next one. */
+  onUnsaved?(id: SessionId): void;
 }
 
-/** The shell a shell session starts, and Mindal's line written into its terminal before the spawn (null: none). */
+/** What an event says besides the session. */
+type EventArgs<K extends keyof SessionHostEvents> = Parameters<NonNullable<SessionHostEvents[K]>> extends [SessionId, ...infer Rest] ? Rest : never;
+
+/** The shell a shell session starts, and Mindal's line shown before it starts (null: none). */
 export interface ShellStart {
   shell: ShellSpec;
   notice: string | null;
 }
 
 export interface SessionHostOptions {
-  backend: PtyBackend;
+  backend: SessionBackend;
   /**
    * The shell of a shell session, asked when it starts: at once, or a promise (a shell looked up
    * on the login environment's PATH), which the spawn waits for as an exec session waits for
-   * `loginEnv`. Its `notice` is written into the terminal before the spawn.
+   * `loginEnv`. Its `notice` is shown before the shell's output.
    */
   shellFor(spec: SessionSpec): ShellStart | Promise<ShellStart>;
   /** Base environment of shell sessions; defaults to `process.env`. Sanitized before use. */
@@ -115,8 +118,10 @@ export interface SessionHostOptions {
   /** Upper bound of exec readiness after the first output (see `EXEC_READY_MAX_MS`). */
   execReadyMaxMs?: number;
   platform?: NodeJS.Platform;
-  /** The active terminal theme (`terminal.theme`): colour queries are answered from it; default `dark`. */
+  /** The active terminal theme (`terminal.theme`): colour queries are answered from it (`themeChanged` after a change); default `dark`. */
   theme?: () => TerminalTheme;
+  /** The saved history of a session, shown when its process is gone. */
+  savedHistory?: (id: SessionId) => Promise<string | null>;
   events?: SessionHostEvents;
 }
 
@@ -124,6 +129,18 @@ export interface SessionHostOptions {
 export type SessionSpec = Pick<Session, 'id' | 'workspace' | 'cwd' | 'mode' | 'exec' | 'shell'>;
 
 export type OutputListener = (data: string) => void;
+
+/** How a session starts its program. */
+interface Launch {
+  /** What the user knows it by. */
+  name: string;
+  file: string;
+  args: string[] | string;
+  env: Env;
+  readiness: Readiness;
+  /** The exit code to show for the program's, after a line about it if there is one to say. */
+  mapExit?: (exitCode: number) => { code: number; notice?: string };
+}
 
 export interface WriteOptions {
   /** How long to wait for the session to become ready; default 10 s. */
@@ -198,27 +215,38 @@ export function commandEndNonce(data: string): string | null {
   return data.split(';')[2] ?? null;
 }
 
-/** One session: PTY + headless terminal. */
+/**
+ * Where a session's process is: not asked for yet, being started, connected, its connection lost
+ * and being made again, or certainly not there (it could not be started, or it is gone).
+ */
+type Phase = 'preparing' | 'starting' | 'connected' | 'lost' | 'none';
+
+/** One session: its process and what Mindal knows of it. */
 export class HostedSession {
   readonly id: SessionId;
-  readonly terminal: HeadlessTerminal;
-  private readonly serializer: InstanceType<typeof SerializeAddon>;
-  /** The colours the program set (OSC 4/10/11/12), which the serializer does not write. */
-  private readonly colors: TerminalColors;
-  private readonly listeners = new Set<OutputListener>();
-  private pty: PtyProcess | null = null;
+  private phase: Phase = 'preparing';
+  private process: SessionProcess | null = null;
+  /** What the terminal shows while the process is not there: the text before the program starts, or why there is none. */
+  private text = '';
+  /** What is to be sent to the process once it is there. */
+  private unsent: Array<(process: SessionProcess) => void> = [];
+  private readonly processWaiters: Array<(process: SessionProcess | null) => void> = [];
+  private _cols: number;
+  private _rows: number;
+  private sentTheme: TerminalTheme | null = null;
+  private modes: InputModes = { bracketedPaste: false, applicationCursor: false };
+  /** Output is reported (`updateWatch`). */
+  private watching = true;
+  /** Who gets the output, each with what it does when some was dropped. */
+  private readonly listeners = new Map<OutputListener, () => void>();
   private _state: 'starting' | 'running' | 'exited' = 'starting';
   private _exitCode: number | null = null;
+  private mapExit: Launch['mapExit'];
   private killRequested = false;
-  private disposed = false;
-  private killTimer: NodeJS.Timeout | null = null;
-  /** The process a kill was sent to; still escalated to SIGKILL after it exits (jobs left behind). */
-  private killTarget: PtyProcess | null = null;
-  /** The SIGKILL round of the kill, once sent: settles when its signals are out. */
-  private sigkillSent: Promise<void> | null = null;
-  /** Settles when the kill's SIGKILL round is out (created with the kill). */
-  private killDone: Promise<void> | null = null;
-  private resolveKillDone: (() => void) | null = null;
+  private ended: Promise<void> | null = null;
+  /** Ends the grace period of a kill (`killNow`). */
+  private hurry: () => void = () => {};
+  readonly hurried = new Promise<void>((resolve) => (this.hurry = resolve));
   private readonly exitWaiters: Array<() => void> = [];
   private readonly startWaiters: Array<() => void> = [];
   private _ready = false;
@@ -268,62 +296,60 @@ export class HostedSession {
   ) {
     this.id = spec.id;
     this.isExec = spec.mode === 'exec' && spec.exec !== null;
-    this.terminal = new Terminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
-    useCharWidths(this.terminal);
-    this.serializer = new SerializeAddon();
-    this.terminal.loadAddon(this.serializer);
-    // Replies to the program's queries (cursor position, device attributes, colours) come from here,
-    // locked or not, shown or not; the window's xterm.js answers none (terminal-queries.ts).
-    this.terminal.onData((data) => this.input(data));
-    this.colors = answerColorQueries(this.terminal.parser, (data) => this.input(data), () => host.theme());
-    // A closed session still parses output during the kill grace period: report nothing then.
-    this.terminal.onTitleChange((title) => {
-      if (!this.killRequested) host.report('onTitle', this.id, title);
-    });
-    this.terminal.parser.registerOscHandler(7, (data) => {
-      const cwd = parseOsc7(data, host.platform);
-      if (cwd && !this.killRequested) host.report('onCwd', this.id, cwd);
-      return true;
-    });
-    // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
-    // prompt has settled (the line editor may turn bracketed paste on after it, in a later chunk).
-    // C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
-    // OSC 633 E with the session's nonce right before the C; an E without it is ignored. A C while
-    // one runs starts nothing, unless it follows such an E and the running command has no line yet:
-    // the user's own shell integration (iTerm2's, Powerlevel10k's) may send its C first, from a hook
-    // that runs before Mindal's, and the shell's line still wins then. A program's output never
-    // has the nonce, so it cannot set or replace a line. A D with the nonce is the shell's own end
-    // of the line (`onLineEnd`), also after a program's mark ended it earlier.
-    this.terminal.parser.registerOscHandler(633, (data) => {
+    this._cols = cols;
+    this._rows = rows;
+  }
+
+  /** An OSC of the program. A closed session still gets some during the kill's grace period: nothing is reported then. */
+  private onOsc({ osc, data }: Osc): void {
+    if (osc === 133) this.onPromptMark(data);
+    else if (osc === 633) {
       const e = parseOsc633Line(data);
       if (e !== null && e.nonce === this.nonce) this.pendingLine = e.line;
-      return true;
-    });
-    this.terminal.parser.registerOscHandler(133, (data) => {
-      const mark = data.split(';', 1)[0];
-      const line = this.pendingLine;
-      if (mark === 'A' || mark === 'C') this.pendingLine = null;
-      if (mark === 'C') {
-        if (!this.commandRunning || (line !== null && !this.commandHasLine)) {
-          this.commandRunning = true;
-          this.commandHasLine = line !== null;
-          this.sawCommandStart = true;
-          if (!this.killRequested) host.report('onCommandStart', this.id, line);
-        }
-      } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
-        this.commandRunning = false;
-        this.commandHasLine = false;
-        if (!this.killRequested) host.report('onCommandEnd', this.id, mark === 'D' ? commandEndCode(data) : null);
+    } else if (osc === 7) {
+      const cwd = parseOsc7(data, this.host.platform);
+      if (cwd) this.report('onCwd', cwd);
+    } else this.report('onTitle', data);
+  }
+
+  private report<K extends keyof SessionHostEvents>(name: K, ...args: EventArgs<K>): void {
+    if (!this.killRequested) this.host.report(name, this.id, ...args);
+  }
+
+  /**
+   * OSC 133 A: the prompt starts. The first one since the start makes the session ready once the
+   * prompt has settled (the line editor may turn bracketed paste on after it, in later output).
+   * C: a command line runs, until D (it ended) or the next A. The shell sends the line in an
+   * OSC 633 E with the session's nonce right before the C; an E without it is ignored. A C while
+   * one runs starts nothing, unless it follows such an E and the running command has no line yet:
+   * the user's own shell integration (iTerm2's, Powerlevel10k's) may send its C first, from a hook
+   * that runs before Mindal's, and the shell's line still wins then. A program's output never
+   * has the nonce, so it cannot set or replace a line. A D with the nonce is the shell's own end
+   * of the line (`onLineEnd`), also after a program's mark ended it earlier.
+   */
+  private onPromptMark(data: string): void {
+    const mark = data.split(';', 1)[0];
+    const line = this.pendingLine;
+    if (mark === 'A' || mark === 'C') this.pendingLine = null;
+    if (mark === 'C') {
+      if (!this.commandRunning || (line !== null && !this.commandHasLine)) {
+        this.commandRunning = true;
+        this.commandHasLine = line !== null;
+        this.sawCommandStart = true;
+        this.report('onCommandStart', line);
       }
-      if (mark === 'D' && commandEndNonce(data) === this.nonce && !this.killRequested) host.report('onLineEnd', this.id, commandEndCode(data));
-      if (mark === 'A' && !this._promptReady) {
-        this.promptSeen = true;
-        // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.
-        if (this._ready) this.restartPromptTimer();
-        else this.restartQuietTimer();
-      }
-      return true;
-    });
+    } else if ((mark === 'D' || mark === 'A') && this.commandRunning) {
+      this.commandRunning = false;
+      this.commandHasLine = false;
+      this.report('onCommandEnd', mark === 'D' ? commandEndCode(data) : null);
+    }
+    if (mark === 'D' && commandEndNonce(data) === this.nonce) this.report('onLineEnd', commandEndCode(data));
+    if (mark === 'A' && !this._promptReady) {
+      this.promptSeen = true;
+      // Ready without a mark (the quiet fallback): the prompt now settles on its own timer.
+      if (this._ready) this.restartPromptTimer();
+      else this.restartQuietTimer();
+    }
   }
 
   /** True once the program showed its first prompt (or went quiet, or an exec program printed long enough) since it started. */
@@ -339,30 +365,36 @@ export class HostedSession {
     return this._exitCode;
   }
 
+  /** The PID of the program that the session started; null before that, and without one. */
   get pid(): number | null {
-    return this.pty?.pid ?? null;
+    return this.process?.facts.programPid ?? null;
   }
 
   get cols(): number {
-    return this.terminal.cols;
+    return this._cols;
   }
 
   get rows(): number {
-    return this.terminal.rows;
+    return this._rows;
   }
 
-  /** Subscribes to raw output chunks (including Mindal's own lines); returns the unsubscribe function. */
-  onOutput(listener: OutputListener): () => void {
-    this.listeners.add(listener);
+  /**
+   * Subscribes to the output (Mindal's own lines included); returns the unsubscribe function. What
+   * comes after an answer of `screen` goes on where that ends. `dropped`: output is missing, and
+   * none comes until `screen` is asked again.
+   */
+  onOutput(listener: OutputListener, dropped: () => void = () => {}): () => void {
+    this.listeners.set(listener, dropped);
+    this.updateWatch();
     return () => {
       this.listeners.delete(listener);
+      this.updateWatch();
     };
   }
 
-  /** Feeds output to the headless terminal and the listeners. */
+  /** Gives output to the listeners. */
   private emit(data: string): void {
-    this.terminal.write(data);
-    for (const listener of [...this.listeners]) {
+    for (const listener of [...this.listeners.keys()]) {
       try {
         listener(data);
       } catch (error) {
@@ -372,16 +404,71 @@ export class HostedSession {
   }
 
   /**
-   * Called by the host once the process is spawned. A process killed by a signal exits with
-   * 128 + the signal number, as shells report it; `mapExit` may rewrite the code first.
+   * Has output reported only while somebody needs it: a listener, or the timers that tell when the
+   * session is ready and its prompt has settled.
    */
-  attach(pty: PtyProcess, readiness: Readiness, mapExit: (exitCode: number) => number = (code) => code): void {
-    this.pty = pty;
+  private updateWatch(): void {
+    if (!this.process) return;
+    const isNeeded = this.listeners.size > 0 || (this._state === 'running' && (!this._ready || this.promptTimer !== null));
+    if (isNeeded === this.watching) return;
+    this.watching = isNeeded;
+    this.process.watch(isNeeded);
+  }
+
+  // The process ------------------------------------------------------------------------------
+
+  /** What the process starts with; from here on what is shown goes through it. */
+  startRequest(): { id: SessionId; cols: number; rows: number; text: string; theme: TerminalTheme; nonce: string } {
+    this.phase = 'starting';
+    this.sentTheme = this.host.theme();
+    return { id: this.id, cols: this._cols, rows: this._rows, text: this.text, theme: this.sentTheme, nonce: this.nonce };
+  }
+
+  /** The process is there. Called with `launch` once it was started with a program. */
+  attach(process: SessionProcess, launch: Launch | null): void {
+    this.connect(process);
+    if (!launch) return this.updateWatch();
+    this.mapExit = launch.mapExit;
+    const { failed } = process.facts;
+    if (failed !== null) {
+      // The reason may begin with the file, which the line names already.
+      const reason = failed.startsWith(`${launch.file}: `) ? failed.slice(launch.file.length + 2) : failed;
+      this.notice(`mindal: failed to start ${launch.name}: ${reason}\r\n`);
+      this.finish(1);
+      return;
+    }
     this._state = 'running';
-    this.readiness = readiness;
+    this.readiness = launch.readiness;
+    this.updateWatch();
     for (const resolve of this.startWaiters.splice(0)) resolve();
-    if (readiness.fromStart) this.restartQuietTimer();
-    pty.onData((data) => {
+    if (this.readiness.fromStart) this.restartQuietTimer();
+  }
+
+  private connect(process: SessionProcess): void {
+    this.phase = 'connected';
+    this.process = process;
+    this.text = '';
+    const { facts } = process;
+    this.modes = facts.modes;
+    this.watching = facts.watching;
+    process.listen({
+      onOutput: (text) => this.takeOutput(text),
+      onOsc: (osc) => this.onOsc(osc),
+      onModes: (modes) => (this.modes = modes),
+      onDirty: () => this.report('onUnsaved'),
+      onResync: () => this.outputDropped(),
+      onExit: (exit) => this.programExited(exit),
+      onClosed: () => this.connectionLost(process),
+    });
+    if (facts.cols !== this._cols || facts.rows !== this._rows) process.resize(this._cols, this._rows);
+    this.setTheme(this.host.theme());
+    for (const send of this.unsent.splice(0)) send(process);
+    for (const resolve of this.processWaiters.splice(0)) resolve(process);
+  }
+
+  private takeOutput(data: string): void {
+    const { readiness } = this;
+    if (readiness && this._state === 'running') {
       if (!this._ready) {
         if (!this.sawOutput) {
           this.sawOutput = true;
@@ -391,9 +478,99 @@ export class HostedSession {
       } else if (this.promptTimer) {
         this.restartPromptTimer();
       }
-      this.emit(data);
-    });
-    pty.onExit((exit) => this.finish(mapExit(exit.signal ? 128 + exit.signal : exit.exitCode)));
+    }
+    this.emit(data);
+  }
+
+  /** Output was dropped: whoever shows it asks for the screen, after which it goes on. */
+  private outputDropped(): void {
+    if (this.listeners.size > 0) for (const dropped of [...this.listeners.values()]) dropped();
+    else this.process?.screen().catch(() => {});
+  }
+
+  /** A program killed by a signal exits with 128 + the signal's number, as shells report it. */
+  private programExited({ code, signal }: ProgramExit): void {
+    const exitCode = signal ? 128 + signal : code;
+    const mapped = this.mapExit?.(exitCode);
+    if (mapped?.notice !== undefined && this._state !== 'exited') this.notice(mapped.notice);
+    this.finish(mapped?.code ?? exitCode);
+  }
+
+  private connectionLost(process: SessionProcess): void {
+    this.phase = 'lost';
+    this.process = null;
+    void this.host.connectionLost(this, process);
+  }
+
+  /** The process was still there after its connection was lost. What happened meanwhile is made up for. */
+  reattach(process: SessionProcess): void {
+    this.sentTheme = null;
+    this.connect(process);
+    this.updateWatch();
+    const { title, folder, marks, exit } = process.facts;
+    if (title) this.onOsc(title);
+    if (folder !== null) this.onOsc({ osc: 7, data: folder });
+    for (const mark of marks) this.onOsc(mark);
+    if (exit) this.programExited(exit);
+    this.outputDropped();
+  }
+
+  /**
+   * There is no process: the session has exited and shows `text`, followed by `reason`, a line of
+   * Mindal's. With a null `reason` nothing is said (the session was closed first).
+   */
+  goWithout(text: string, reason: string | null): void {
+    this.phase = 'none';
+    this.process = null;
+    this.unsent = [];
+    if (text !== this.text) {
+      // The window shows something else until it asks again.
+      this.text = text;
+      for (const dropped of [...this.listeners.values()]) dropped();
+    }
+    if (reason === null) this.abort();
+    else {
+      this.notice(`${reason}\r\n`);
+      this.finish(1);
+    }
+    for (const resolve of this.processWaiters.splice(0)) resolve(null);
+  }
+
+  /** The text shown while there is no process. */
+  get shownText(): string {
+    return this.text;
+  }
+
+  /** The process, once it is there or its start or its connection was given up (null). */
+  private whenProcess(): Promise<SessionProcess | null> {
+    if (this.process || this.phase === 'none') return Promise.resolve(this.process);
+    return new Promise((resolve) => this.processWaiters.push(resolve));
+  }
+
+  /** Does something with the process, now or once it is there. */
+  private send(action: (process: SessionProcess) => void): void {
+    if (this.process) action(this.process);
+    else if (this.phase !== 'none') this.unsent.push(action);
+  }
+
+  /** Asks the process; an error of it becomes one that the caller can show. */
+  private async ask<T>(question: (process: SessionProcess) => Promise<T>, without: () => T): Promise<T> {
+    const process = await this.whenProcess();
+    if (!process) return without();
+    try {
+      return await question(process);
+    } catch (error) {
+      if (this.killRequested) throw this.exitedError();
+      if (error instanceof HostError) throw new MindalError('internal', `Session ${this.id} cannot be read: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /** The colours for the program's colour queries. */
+  setTheme(theme: TerminalTheme): void {
+    if (!this.process || theme === this.sentTheme) return;
+    this.sentTheme = theme;
+    this.process.setTheme(theme);
   }
 
   private restartQuietTimer(): void {
@@ -414,6 +591,7 @@ export class HostedSession {
     this.clearQuietTimer();
     // After a prompt mark the quiet timer ran for the prompt's settle period.
     if (this.promptSeen) this._promptReady = true;
+    this.updateWatch();
     this.resolveWaiters();
   }
 
@@ -423,10 +601,12 @@ export class HostedSession {
     if (this.promptTimer) clearTimeout(this.promptTimer);
     this.promptTimer = setTimeout(() => {
       this.promptTimer = null;
+      this.updateWatch();
       if (this._promptReady || this._state === 'exited') return;
       this._promptReady = true;
       this.resolveWaiters();
     }, this.host.promptSettleMs);
+    this.updateWatch();
   }
 
   /** Resolves the waiters whose condition holds now. */
@@ -524,13 +704,19 @@ export class HostedSession {
     return run;
   }
 
-  /** The running process (an exec session may still wait for the login env), after the headless
-   * terminal has parsed all output so its modes are current. */
-  private async runningPty(): Promise<PtyProcess> {
-    if (this._state === 'starting') await new Promise<void>((resolve) => this.startWaiters.push(resolve));
-    await this.flush();
-    if (this._state !== 'running' || !this.pty) throw this.exitedError();
-    return this.pty;
+  /**
+   * The process while its program runs (it may still have to start), after everything that the
+   * program printed until now was reported, so its modes are current. What the caller sends right
+   * away is sent before anything else happens.
+   */
+  private async runningProcess(): Promise<SessionProcess> {
+    await this.whenSpawned();
+    const process = await this.ask((present) => present.sync().then(() => present), () => null).catch((error: unknown) => {
+      if (this._state === 'exited') return null;
+      throw error;
+    });
+    if (this._state !== 'running' || !process || this.process !== process) throw this.exitedError();
+    return process;
   }
 
   /**
@@ -542,8 +728,8 @@ export class HostedSession {
   write(text: string, options: WriteOptions = {}): Promise<void> {
     return this.enqueue(async () => {
       await this.whenReady(options.timeoutMs ?? WRITE_TIMEOUT_MS);
-      const pty = await this.runningPty();
-      pty.write(this.textData(text));
+      const process = await this.runningProcess();
+      process.input(this.textData(text));
     });
   }
 
@@ -561,16 +747,17 @@ export class HostedSession {
     return this.enqueue(async () => {
       await this.whenReady(timeoutMs);
       if (options.cancelled?.()) return;
-      const pty = await this.runningPty();
-      pty.write(this.textData(text));
-      pty.write(keySequence('enter', { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
+      const process = await this.runningProcess();
+      if (options.cancelled?.()) return;
+      process.input(this.textData(text));
+      process.input(keySequence('enter', { applicationCursorKeys: this.modes.applicationCursor }));
       typed = true;
     }).then(() => typed);
   }
 
   /** What `write` sends for a text: a bracketed paste when it has a line break and the program enabled that mode. */
   private textData(text: string): string {
-    if (!/[\r\n]/.test(text) || !this.terminal.modes.bracketedPasteMode) return text;
+    if (!/[\r\n]/.test(text) || !this.modes.bracketedPaste) return text;
     // Like a terminal's paste: line breaks as CR, and no paste markers inside the text.
     const body = text.split(PASTE_START).join('').split(PASTE_END).join('').replace(/\r?\n/g, '\r');
     return PASTE_START + body + PASTE_END;
@@ -589,8 +776,8 @@ export class HostedSession {
       return Promise.reject(error);
     }
     const send = async (): Promise<void> => {
-      const pty = await this.runningPty();
-      pty.write(keySequence(key, { applicationCursorKeys: this.terminal.modes.applicationCursorKeysMode }));
+      const process = await this.runningProcess();
+      process.input(keySequence(key, { applicationCursorKeys: this.modes.applicationCursor }));
     };
     return key.trim().toLowerCase() === 'ctrl+c' ? send() : this.enqueue(send);
   }
@@ -598,48 +785,39 @@ export class HostedSession {
   /**
    * What would be lost if the session were closed now: the name of the program running in the
    * shell's foreground (`''` when a program runs but its name is unknown), or `null` when the
-   * shell is idle, the session has exited or its process has not started. Where the PTY cannot
-   * tell its foreground (Windows, `ps` failed), a command line between OSC 133 C and the next
+   * shell is idle, the session has exited or its process has not started. Where nobody can tell
+   * the foreground (Windows, `ps` failed), a command line between OSC 133 C and the next
    * D or A counts as a running program.
    */
   async runningProgram(): Promise<string | null> {
-    const pty = this.pty;
-    if (this._state !== 'running' || !pty) return null;
-    let name: string | null | undefined;
-    try {
-      name = await pty.foreground?.();
-    } catch {
-      name = undefined;
-    }
-    if (this._state !== 'running' || this.pty !== pty) return null;
+    const { process } = this;
+    if (this._state !== 'running' || !process) return null;
+    const name = await process.foreground().catch(() => undefined);
+    if (this._state !== 'running') return null;
     if (name !== undefined) return name;
-    await this.flushUntilExit();
+    // The marks of the output so far.
+    await process.sync().catch(() => {});
     return this._state === 'running' && this.commandRunning ? '' : null;
   }
 
   /**
    * Whether a command runs in the session now: an exec session's program while it runs; in a shell,
-   * a program in the PTY's foreground (read with the backend's short cache, `{ cached: true }`), or
-   * where the PTY cannot tell, a command line between OSC 133 C and the next D or A. Shells that send
-   * A and D but no C for a line (PowerShell without PSReadLine, bash for a compound-only line) are
-   * decided by the foreground. False once the session has exited; null when the session cannot
-   * tell: the PTY cannot tell its foreground (Windows' ConPTY, `ps` failed) and no OSC 133 C is
-   * pending (a shell without the marks, cmd.exe, PowerShell without PSReadLine sends no C). The
-   * caller then decides from a fresh process table.
+   * a program in the terminal's foreground (read with the backend's short cache, `{ cached: true }`),
+   * or where nobody can tell that, a command line between OSC 133 C and the next D or A. Shells that
+   * send A and D but no C for a line (PowerShell without PSReadLine, bash for a compound-only line)
+   * are decided by the foreground. False once the session has exited; null when nobody can tell: its
+   * foreground is not known (Windows, `ps` failed) and no OSC 133 C is pending (a shell without the
+   * marks, cmd.exe, PowerShell without PSReadLine sends no C). The caller then decides from a fresh
+   * process table.
    */
   async commandActivity(): Promise<boolean | null> {
-    if (this._state !== 'running' || !this.pty) return false;
+    const { process } = this;
+    if (this._state !== 'running' || !process) return false;
     if (this.isExec) return true;
-    const pty = this.pty;
-    let name: string | null | undefined;
-    try {
-      name = await pty.foreground?.({ cached: true });
-    } catch {
-      name = undefined;
-    }
-    if (this._state !== 'running' || this.pty !== pty) return false;
+    const name = await process.foreground({ cached: true }).catch(() => undefined);
+    if (this._state !== 'running') return false;
     if (name !== undefined) return name !== null;
-    await this.flushUntilExit();
+    await process.sync().catch(() => {});
     if (this._state !== 'running') return false;
     return this.commandRunning ? true : null;
   }
@@ -653,8 +831,10 @@ export class HostedSession {
     return this.sawCommandStart;
   }
 
-  /** Writes Mindal's own text (notices) into the session, as if the program printed it. */
+  /** Shows Mindal's own text (notices) in the session, as if the program printed it. */
   notice(text: string): void {
+    if (this.phase !== 'preparing' && this.phase !== 'none') return this.send((process) => process.print(text));
+    this.text += text;
     this.emit(text);
   }
 
@@ -663,13 +843,13 @@ export class HostedSession {
     if (this._state === 'exited') return;
     this._state = 'exited';
     this._exitCode = exitCode;
-    this.pty = null;
     this.clearQuietTimer();
+    this.updateWatch();
     for (const waiter of this.readyWaiters.splice(0)) waiter.reject(this.exitedError());
     for (const resolve of this.startWaiters.splice(0)) resolve();
-    this.emit(`\r\n[Session exited (code ${exitCode})]\r\n`);
+    if (!this.killRequested) this.notice(`\r\n[Session exited (code ${exitCode})]\r\n`);
     for (const resolve of this.exitWaiters.splice(0)) resolve();
-    if (!this.killRequested) this.host.report('onExit', this.id, exitCode);
+    this.report('onExit', exitCode);
   }
 
   /**
@@ -694,14 +874,14 @@ export class HostedSession {
 
   /**
    * Raw input to the program (user keystrokes; a Buffer for bytes that are not UTF-8, such as X10
-   * mouse reports); ignored unless the process is running. `typed`: the user typed it in the
-   * window (not a focus or mouse report, nor a reply to a terminal query), which `typedAtPrompt`
-   * counts once the shell showed a prompt mark.
+   * mouse reports); it waits for a program that is still being started, and is ignored after its
+   * exit. `typed`: the user typed it in the window (not a focus or mouse report), which
+   * `typedAtPrompt` counts once the shell showed a prompt mark.
    */
   input(data: string | Buffer, typed = false): void {
-    if (this._state !== 'running' || !this.pty) return;
+    if (this._state === 'exited') return;
     if (typed && this.promptSeen) this._typedAtPrompt = true;
-    this.pty.write(data);
+    this.send((process) => process.input(data));
   }
 
   /**
@@ -715,31 +895,16 @@ export class HostedSession {
   resize(cols: number, rows: number): void {
     const c = Math.max(1, Math.floor(cols));
     const r = Math.max(1, Math.floor(rows));
-    if (c === this.terminal.cols && r === this.terminal.rows) return;
-    this.terminal.resize(c, r);
-    if (this._state === 'running') this.pty?.resize(c, r);
+    if (c === this._cols && r === this._rows) return;
+    this._cols = c;
+    this._rows = r;
+    // One that is not there yet gets it when it is (`connect`).
+    this.process?.resize(c, r);
   }
 
-  /** Resolves once the headless terminal has parsed everything written so far. */
+  /** Resolves once everything that the program printed until now was reported. */
   flush(): Promise<void> {
-    return new Promise((resolve) => this.terminal.write('', resolve));
-  }
-
-  /**
-   * Resolves once the marks of the output so far are parsed, or at the exit (the terminal disposed);
-   * its exit waiter is removed when the flush resolves first, so repeated calls leave nothing behind.
-   */
-  private flushUntilExit(): Promise<void> {
-    if (this._state === 'exited') return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = (): void => {
-        const i = this.exitWaiters.indexOf(done);
-        if (i >= 0) this.exitWaiters.splice(i, 1);
-        resolve();
-      };
-      this.exitWaiters.push(done);
-      this.terminal.write('', done);
-    });
+    return this.ask((process) => process.sync(), () => {});
   }
 
   /** Resolves when the process has exited. */
@@ -748,150 +913,97 @@ export class HostedSession {
     return new Promise((resolve) => this.exitWaiters.push(resolve));
   }
 
-  /**
-   * The text of the active buffer (scrollback + screen): wrapped rows joined into one line,
-   * trailing spaces and trailing blank lines removed; the last `lines` lines when given.
-   */
-  readText(lines?: number): string[] {
-    const buffer = this.terminal.buffer.active;
-    const limit = lines !== undefined && lines >= 0 ? lines : Infinity;
-    // Walk backward one logical line (a row plus the wrapped rows after it) at a time, so asking
-    // for the last few lines does not translate the whole scrollback.
-    const out: string[] = [];
-    let end = buffer.length - 1;
-    while (end >= 0 && out.length < limit) {
-      let start = end;
-      while (start > 0 && buffer.getLine(start)?.isWrapped) start--;
-      let text = '';
-      for (let y = start; y <= end; y++) {
-        const line = buffer.getLine(y);
-        const last = (line?.length ?? 0) - 1;
-        // The last cell stays empty when the next character is too wide for it.
-        const gap = y < end && line?.getCell(last)?.getChars() === '' && buffer.getLine(y + 1)?.getCell(0)?.getWidth() === 2;
-        text += line?.translateToString(false, 0, gap ? last : undefined) ?? '';
-      }
-      end = start - 1;
-      text = text.replace(/\s+$/, '');
-      if (text === '' && out.length === 0) continue; // trailing blank lines
-      out.push(text);
-    }
-    return out.reverse();
-  }
-
-  /** The serialized headless terminal (for window attach and history snapshots). */
-  serialize(options?: ISerializeOptions): string {
-    return this.serializer.serialize(options);
+  /** Whether the terminal shows only `text`: the process is not there yet, or will not be. */
+  private get isPlain(): boolean {
+    return this.phase === 'preparing' || this.phase === 'starting' || this.phase === 'none';
   }
 
   /**
-   * The session's history as a snapshot keeps it (`history/<id>.snap`): the terminal serialized
-   * without modes and the alternate screen, the cursor moved below the last row with text, so a
-   * separator written after it goes below all the old output.
+   * The text of the screen with its history: wrapped rows joined into one line, trailing spaces
+   * and trailing blank lines removed; the last `lines` lines when given.
    */
-  snapshot(): string {
-    return this.serialize(SNAPSHOT_OPTIONS) + this.cursorBelowContent();
+  readText(lines?: number): Promise<string> {
+    const plain = (): string => plainText(this.text, lines);
+    return this.phase === 'preparing' ? Promise.resolve(plain()) : this.ask((process) => process.readText(lines), plain);
+  }
+
+  /** What the window shows now, when that is known without asking the process (see `screen`). */
+  plainScreen(): SessionScreen | null {
+    return this.isPlain ? { data: this.text, cols: this._cols, rows: this._rows } : null;
   }
 
   /**
-   * The snapshot (`snapshot`) of the output written so far, taken once the terminal has parsed it:
-   * output that arrives after this call (the kill's, the exit line) is not in it. Rejects when the
-   * terminal is disposed first.
+   * What the window gets: the screen as output for an empty terminal. What waits for the answer
+   * runs before a listener gets the output after it. Before that, `plainScreen` is to be asked.
    */
-  snapshotNow(): Promise<string> {
-    if (this.disposed) return Promise.reject(new Error(`Session ${this.id} is disposed`));
-    // A write's callback runs right after its own chunk is parsed, before any later chunk.
-    return new Promise((resolve) => this.terminal.write('', () => resolve(this.snapshot())));
+  screen(): Promise<SessionScreen> {
+    return this.ask((process) => process.screen(), () => this.plainScreen()!);
   }
 
   /**
-   * The sequences that give the window's terminal the colours the program set (see
-   * `TerminalColors.windowSequences`); the window's snapshot starts with them, history snapshots don't.
+   * The history as `history/<id>.snap` keeps it: without modes and the alternate screen, the
+   * cursor below the last row with text, so a separator written after it goes below all the old
+   * output. Null when there is no process: what is saved already is the better one.
    */
-  colorSequences(): string {
-    return this.colors.windowSequences();
+  history(): Promise<string | null> {
+    if (this.phase === 'preparing') return Promise.resolve(this.text);
+    // Of one whose process is being started: at least what it shows already.
+    const shown = this.phase === 'starting' ? this.text : null;
+    return this.ask<string | null>((process) => process.history(), () => shown);
   }
 
   /**
-   * Moves the normal buffer's cursor down to the last row with text below it, as an escape
-   * sequence; empty when no text is below the cursor. A full-screen program (Claude Code) may
-   * leave the cursor mid-screen: a history snapshot ends with this, so the restart separator is
-   * written below all the old output instead of over its last rows.
+   * Ends the program with everything it started, and the process: SIGHUP, then SIGKILL after the
+   * grace period, even when the program itself has exited by then (jobs that ignore SIGHUP are
+   * left behind). A program that has not been started yet never starts. `first`: what still needs
+   * the program as it is; it is waited for, but not for long.
    */
-  cursorBelowContent(): string {
-    const buffer = this.terminal.buffer.normal;
-    const cursorRow = buffer.baseY + buffer.cursorY;
-    for (let y = buffer.length - 1; y > cursorRow; y--) {
-      if (buffer.getLine(y)?.translateToString(true)) return `\x1b[${y - cursorRow}B`;
-    }
-    return '';
-  }
-
-  /**
-   * Kills the process tree: SIGHUP, then SIGKILL after the grace period, even when the process
-   * itself has exited by then (jobs that ignore SIGHUP are left behind). A session whose process
-   * has not been spawned yet never starts.
-   */
-  kill(): void {
+  kill(first?: Promise<unknown>): void {
+    if (this.killRequested) return;
     this.killRequested = true;
-    if (this._state === 'exited' || !this.pty || this.killTarget) return;
-    const target = this.pty;
-    this.killTarget = target;
-    this.killDone = new Promise((resolve) => (this.resolveKillDone = resolve));
-    void signalProcess(target, 'SIGHUP').catch((error: unknown) => {
-      console.error(`SessionHost: killing ${this.id} failed:`, error);
-    });
-    this.killTimer = setTimeout(() => {
-      this.killTimer = null;
-      void this.sendSigkill();
-    }, this.host.killGraceMs);
+    if (this.phase === 'preparing') return this.goWithout(this.text, null);
+    this.ended = this.end(first).catch((error: unknown) => console.error(`SessionHost: ending ${this.id} failed:`, error));
   }
 
-  /**
-   * Sends the SIGKILL round of a kill now instead of after the grace period (shutdown: the app
-   * exits before the timer would fire); resolves once it is signalled. Nothing to do without a kill.
-   */
-  killNow(): Promise<void> {
-    return this.killTarget ? this.sendSigkill() : Promise.resolve();
+  private async end(first?: Promise<unknown>): Promise<void> {
+    if (first) await Promise.race([first.catch(() => {}), new Promise((resolve) => setTimeout(resolve, HISTORY_WAIT_MS))]);
+    const process = this.process ?? (await this.whenProcess());
+    if (!process) return;
+    try {
+      if (this._state === 'running') await endProgram(process, this.id, this.host.killGraceMs, this.hurried);
+    } finally {
+      await process.end();
+      this.abort();
+    }
   }
 
-  /** Settles once the kill's SIGKILL round is out; at once when the kill had no process to signal. */
-  whenKillDone(): Promise<void> {
-    return this.killDone ?? Promise.resolve();
+  /** Ends the grace period of a kill now (shutdown: the app exits before it would be over). */
+  killNow(): void {
+    this.hurry();
   }
 
-  private sendSigkill(): Promise<void> {
-    if (this.killTimer) clearTimeout(this.killTimer);
-    this.killTimer = null;
-    const target = this.killTarget;
-    this.sigkillSent ??= (target ? signalProcess(target, 'SIGKILL') : Promise.resolve()).catch((error: unknown) => {
-      console.error(`SessionHost: killing ${this.id} failed:`, error);
-    }).finally(() => this.resolveKillDone?.());
-    return this.sigkillSent;
+  /** Resolves when a kill is done and the process is gone, or could not be ended. */
+  whenEnded(): Promise<void> {
+    return this.ended ?? Promise.resolve();
   }
 
   get killed(): boolean {
     return this.killRequested;
   }
-
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.clearQuietTimer();
-    this.listeners.clear();
-    this.terminal.dispose();
-  }
 }
 
-/** Signals a PTY's process; a synchronous throw from `kill` becomes a rejected promise. */
-function signalProcess(target: PtyProcess, signal: NodeJS.Signals): Promise<void> {
-  try {
-    return Promise.resolve(target.kill(signal));
-  } catch (error) {
-    return Promise.reject(error);
-  }
+/** Signals a program and everything it started: SIGHUP, then SIGKILL after `graceMs`, or once `hurried` resolves. */
+async function endProgram(process: SessionProcess, id: SessionId, graceMs: number, hurried: Promise<unknown>): Promise<void> {
+  const signal = (name: NodeJS.Signals): Promise<void> =>
+    process.kill(name).catch((error: unknown) => console.error(`SessionHost: killing ${id} failed:`, error));
+  void signal('SIGHUP');
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([hurried, new Promise((resolve) => (timer = setTimeout(resolve, graceMs)))]);
+  clearTimeout(timer);
+  await signal('SIGKILL');
 }
 
-/** Starts and tracks the sessions' processes and headless terminals. */
+/** Starts and tracks the sessions' processes. */
 export class SessionHost {
   readonly events: SessionHostEvents;
   readonly platform: NodeJS.Platform;
@@ -901,8 +1013,10 @@ export class SessionHost {
   readonly promptSettleMs: number;
   readonly execReadyMaxMs: number;
   private readonly sessions = new Map<SessionId, HostedSession>();
-  /** Closed sessions whose SIGKILL round is not sent yet. */
+  /** Closed sessions whose process is not gone yet. */
   private readonly closing = new Set<HostedSession>();
+  /** The processes that an earlier Mindal left, until they are gone. */
+  private readonly leftovers = new Map<SessionId, Promise<void>>();
   private readonly home: string;
 
   constructor(private readonly options: SessionHostOptions) {
@@ -921,12 +1035,17 @@ export class SessionHost {
     return this.options.theme?.() ?? DARK_THEME;
   }
 
+  /** Every session answers colour queries from the active theme from here on. */
+  themeChanged(): void {
+    for (const session of this.sessions.values()) session.setTheme(this.theme());
+  }
+
   /** Calls an event callback; an error it throws is reported and does not fail the caller. */
-  report<K extends keyof SessionHostEvents>(name: K, ...args: Parameters<NonNullable<SessionHostEvents[K]>>): void {
-    const callback = this.events[name] as ((...a: typeof args) => void) | undefined;
+  report<K extends keyof SessionHostEvents>(name: K, id: SessionId, ...args: EventArgs<K>): void {
+    const callback = this.events[name] as ((id: SessionId, ...rest: EventArgs<K>) => void) | undefined;
     if (!callback) return;
     try {
-      callback.apply(this.events, args);
+      callback.call(this.events, id, ...args);
     } catch (error) {
       console.error(`SessionHost: the ${name} callback failed:`, error);
     }
@@ -940,7 +1059,7 @@ export class SessionHost {
     return [...this.sessions.keys()];
   }
 
-  /** The PID of the PTY's root process (the shell or the exec program) of every running session. */
+  /** The PID of the root process (the shell or the exec program) of every running session. */
   rootPids(): Map<SessionId, number> {
     const pids = new Map<SessionId, number>();
     for (const [id, session] of this.sessions) {
@@ -948,6 +1067,54 @@ export class SessionHost {
       if (pid !== null) pids.set(id, pid);
     }
     return pids;
+  }
+
+  /**
+   * Ends the processes that an earlier Mindal left behind (it crashed or was killed). Resolves when
+   * they are known; a session with the ID of one starts when that one is gone. Rejects, with a
+   * message for the user, when nobody can tell whether there are any.
+   */
+  async endLeftovers(): Promise<void> {
+    for (const id of await this.options.backend.find()) {
+      const gone = this.endLeftover(id)
+        .catch((error: unknown) => console.error(`SessionHost: ending the process left by session ${id} failed:`, error))
+        .finally(() => this.leftovers.delete(id));
+      this.leftovers.set(id, gone);
+    }
+  }
+
+  private async endLeftover(id: SessionId): Promise<void> {
+    const found = await this.options.backend.connect(id);
+    if (!found?.process) return found?.kill();
+    const { process } = found;
+    const { programPid, exit } = process.facts;
+    try {
+      const exited = new Promise<void>((onExit) => process.listen({ onExit: () => onExit() }));
+      if (programPid !== null && exit === null) await endProgram(process, id, this.killGraceMs, exited);
+    } finally {
+      await process.end();
+    }
+  }
+
+  /** Whether a process still has this session's ID: one that was closed just now (and is reopened), or a leftover. */
+  private isTaken(id: SessionId): boolean {
+    return this.leftovers.has(id) || [...this.closing].some((session) => session.id === id);
+  }
+
+  /** Resolves when no process has this session's ID any more. A closed one gets its grace period for as long as its program runs. */
+  private async whenFree(id: SessionId): Promise<void> {
+    await this.leftovers.get(id);
+    await this.endClosed([...this.closing].filter((session) => session.id === id));
+  }
+
+  /** Waits until the programs of closed sessions have exited, or for the grace period, and ends what is left of them at once. */
+  private async endClosed(sessions: HostedSession[]): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, this.killGraceMs + 500)));
+    await Promise.race([Promise.all(sessions.map((session) => session.whenExited())), late]);
+    clearTimeout(timer);
+    for (const session of sessions) session.killNow();
+    await Promise.all(sessions.map((session) => session.whenEnded()));
   }
 
   private create(spec: SessionSpec): HostedSession {
@@ -960,83 +1127,47 @@ export class SessionHost {
   /**
    * Starts a session: a shell (`shellFor`'s, with the process environment) or an exec command
    * (with the captured login environment). A missing cwd falls back to the home folder with a
-   * notice. `options.prelude` (a restored session's history and separator) is written into the
-   * terminal before anything else.
+   * notice. `options.prelude` (a restored session's history and separator) is shown before
+   * anything else.
    */
   start(spec: SessionSpec, options: { prelude?: string } = {}): HostedSession {
     const session = this.create(spec);
-    // Text in the terminal before the process starts, which ConPTY must not clear (Windows).
-    let shown = false;
-    if (options.prelude) {
-      session.notice(options.prelude);
-      shown = true;
-    }
-
+    if (options.prelude) session.notice(options.prelude);
     let cwd = spec.cwd;
     if (!isDirectory(cwd)) {
       session.notice(`Folder ${cwd} no longer exists; started in ${this.home}.\r\n`);
-      shown = true;
       cwd = this.home;
       this.report('onCwd', spec.id, cwd);
     }
-
-    if (spec.mode === 'exec' && spec.exec !== null) {
-      const command = spec.exec;
-      void Promise.resolve(this.options.loginEnv)
-        .catch(() => process.env)
-        .then((base) => this.spawn(session, spec, cwd, base, command, shown))
-        .catch((error: unknown) => console.error(`SessionHost: starting ${spec.id} failed:`, error));
-    } else {
-      const base = this.options.shellEnv ?? process.env;
-      const failed = (error: unknown): void => {
-        if (session.killed || this.sessions.get(spec.id) !== session) {
-          session.abort();
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        session.notice(`mindal: failed to start the shell: ${message}\r\n`);
-        session.finish(1);
-      };
-      let start: ShellStart | Promise<ShellStart>;
-      try {
-        start = this.options.shellFor(spec);
-      } catch (error) {
-        failed(error);
-        return session;
-      }
-      if (start instanceof Promise) {
-        // A throw in spawn itself ends the session too: nothing else would leave `starting`.
-        void start
-          .then((s) => this.spawn(session, spec, cwd, base, null, shown, s))
-          .catch(failed)
-          .catch((error: unknown) => {
-            console.error(`SessionHost: starting ${spec.id} failed:`, error);
-          });
-      } else {
-        this.spawn(session, spec, cwd, base, null, shown, start);
-      }
-    }
+    void this.run(session, spec, cwd);
     return session;
   }
 
-  private spawn(
-    session: HostedSession,
-    spec: SessionSpec,
-    cwd: string,
-    base: Record<string, string | undefined>,
-    command: string | null,
-    inheritCursor: boolean,
-    start: ShellStart | null = null,
-  ): void {
-    if (session.killed || this.sessions.get(spec.id) !== session) {
-      session.abort();
+  /** Starts the program of a session, without a wait where nothing has to be waited for. */
+  private async run(session: HostedSession, spec: SessionSpec, cwd: string): Promise<void> {
+    let launch: Launch;
+    try {
+      if (spec.mode === 'exec' && spec.exec !== null) {
+        const base = await Promise.resolve(this.options.loginEnv).catch(() => process.env);
+        launch = this.execLaunch(spec, base, spec.exec);
+      } else {
+        const start = this.options.shellFor(spec);
+        const { shell, notice } = (start instanceof Promise ? await start : start) ?? { shell: null, notice: null };
+        if (session.killed) return;
+        if (!shell) throw new Error(`No shell for ${spec.id}`);
+        if (notice) session.notice(notice);
+        launch = this.shellLaunch(session, spec, shell);
+      }
+    } catch (error) {
+      if (!session.killed) session.goWithout(session.shownText, `mindal: failed to start the shell: ${messageOf(error)}`);
       return;
     }
-    if (start?.notice) {
-      session.notice(start.notice);
-      inheritCursor = true;
-    }
-    const env = sessionEnv({
+    const { name, file: program, args, env } = launch;
+    await this.hold(session, launch, { program, args, env, cwd }, (reason) => `mindal: failed to start ${name}: ${reason}`);
+  }
+
+  private env(spec: SessionSpec, base: Record<string, string | undefined>): Env {
+    return sessionEnv({
       base,
       sessionId: spec.id,
       workspaceId: spec.workspace,
@@ -1045,94 +1176,120 @@ export class SessionHost {
       runId: this.options.runId,
       platform: this.platform,
     });
-    const plan = command === null ? null : execPlan(command, this.platform, env);
-    let file: string;
-    let args: string[] | string;
-    let spawnEnv = env;
-    let readiness: Readiness;
-    if (plan) {
-      ({ file, args } = plan);
-      readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
-    } else if (start === null) {
-      throw new Error(`No shell for ${spec.id}`);
-    } else if (this.options.shellIntegrationDir) {
-      // The scripts send the nonce with each command line (OSC 633 E).
-      const integrated = shellIntegration(start.shell, env, this.options.shellIntegrationDir, this.platform, session.nonce);
-      ({ file, args, env: spawnEnv } = integrated);
-      session.setShell(start.shell, integrated.injected);
-      readiness = { quietMs: integrated.injected ? this.integratedReadyQuietMs : this.readyQuietMs, fromStart: false };
-    } else {
-      ({ file, args } = start.shell);
-      session.setShell(start.shell, false);
-      readiness = { quietMs: this.readyQuietMs, fromStart: false };
-    }
-    let pty: PtyProcess;
-    try {
-      pty = this.options.backend.spawn({ file, args, cwd, env: spawnEnv, cols: session.cols, rows: session.rows, inheritCursor });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      session.notice(`mindal: failed to start ${command ?? file}: ${message}\r\n`);
-      session.finish(1);
-      return;
-    }
-    if (plan && this.platform === 'win32') {
-      // cmd.exe reports a missing program with 9009: report it like the POSIX shells do (127).
-      session.attach(pty, readiness, (code) => {
-        if (code !== 9009) return code;
-        if (plan.program) session.notice(`mindal: command not found: ${plan.program}\r\n`);
-        return 127;
-      });
-    } else {
-      session.attach(pty, readiness);
-    }
+  }
+
+  private execLaunch(spec: SessionSpec, base: Record<string, string | undefined>, command: string): Launch {
+    const env = this.env(spec, base);
+    const { file, args, program } = execPlan(command, this.platform, env);
+    const readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
+    // cmd.exe reports a missing program with 9009: report it like the POSIX shells do (127).
+    const missing = { code: 127, notice: program ? `mindal: command not found: ${program}\r\n` : undefined };
+    const mapExit = this.platform === 'win32' ? (code: number) => (code === 9009 ? missing : { code }) : undefined;
+    return { name: command, file, args, env, readiness, mapExit };
+  }
+
+  private shellLaunch(session: HostedSession, spec: SessionSpec, shell: ShellSpec): Launch {
+    const env = this.env(spec, this.options.shellEnv ?? process.env);
+    const { shellIntegrationDir } = this.options;
+    // The scripts send the nonce with each command line (OSC 633 E).
+    const start = shellIntegrationDir
+      ? shellIntegration(shell, env, shellIntegrationDir, this.platform, session.nonce)
+      : { ...shell, env, injected: false };
+    session.setShell(shell, start.injected);
+    const quietMs = start.injected ? this.integratedReadyQuietMs : this.readyQuietMs;
+    return { name: start.file, file: start.file, args: start.args, env: start.env, readiness: { quietMs, fromStart: false } };
   }
 
   /**
-   * Adds a restored session that gets no process (exec sessions and sessions that had already
+   * Starts the process that holds a session, with its program (`launch`) or only to show its text.
+   * Without a process the session shows that text itself, and why there is none.
+   */
+  private async hold(
+    session: HostedSession,
+    launch: Launch | null,
+    start: { program: string | null; args?: string[] | string; env?: Env; cwd: string },
+    failure: (reason: string) => string,
+  ): Promise<void> {
+    if (this.isTaken(session.id)) await this.whenFree(session.id);
+    // Closed meanwhile: it never starts.
+    if (session.killed) return;
+    let process: SessionProcess;
+    try {
+      process = await this.options.backend.start({ ...start, ...session.startRequest(), runId: this.options.runId });
+    } catch (error) {
+      session.goWithout(session.shownText, session.killed ? null : failure(messageOf(error)));
+      return;
+    }
+    session.attach(process, launch);
+  }
+
+  /**
+   * The connection to a session's process was lost: it is made again if the process is still
+   * there. Otherwise what is left of its programs is ended, and the session has exited and shows
+   * the history that was saved last.
+   */
+  async connectionLost(session: HostedSession, process: SessionProcess): Promise<void> {
+    if (session.killed) return session.goWithout('', null);
+    let found: FoundSession | null = null;
+    let reason = 'its process ended unexpectedly';
+    try {
+      found = await this.options.backend.connect(session.id);
+    } catch (error) {
+      reason = messageOf(error);
+    }
+    if (found?.process) return session.reattach(found.process);
+    if (found) reason = found.reason;
+    try {
+      if (found) await found.kill();
+      else await endProgram(process, session.id, this.killGraceMs, session.hurried);
+    } catch (error) {
+      console.error(`SessionHost: ending what is left of ${session.id} failed:`, error);
+    }
+    const history = (await this.options.savedHistory?.(session.id).catch(() => null)) ?? '';
+    session.goWithout(history, session.killed ? null : `\x1b[0m\r\nmindal: the session was lost: ${reason}`);
+  }
+
+  /**
+   * Adds a restored session that runs no program (exec sessions and sessions that had already
    * exited): its terminal shows `text`, and it is exited with the saved exit code.
    */
   restoreExited(spec: SessionSpec, text: string, exitCode: number | null): HostedSession {
     const session = this.create(spec);
     session.notice(text);
     session.markRestoredExited(exitCode);
+    void this.hold(session, null, { program: null, cwd: spec.cwd }, (reason) => `mindal: ${reason}`);
     return session;
   }
 
   /**
-   * Kills a session's process tree and forgets it; its exit is not reported. With `history`, it
-   * resolves the session's history as a snapshot keeps it (`HostedSession.snapshot`), of the
-   * output received before the kill (the exit line and anything printed after the kill are left
-   * out); the terminal is disposed only after it is taken. Without it (or for an unknown
-   * session), it resolves null.
+   * Ends a session's program with everything it started and its process, and forgets it; its exit
+   * is not reported. With `history`, it resolves the session's history as a snapshot keeps it
+   * (`HostedSession.history`), of the output before the kill (the exit line and anything printed
+   * after the kill are left out). Without it, for an unknown session and for one whose process is
+   * gone, it resolves null.
    */
   close(id: SessionId, options: { history?: boolean } = {}): Promise<string | null> {
     const session = this.sessions.get(id);
     if (!session) return Promise.resolve(null);
     this.sessions.delete(id);
-    const history: Promise<string | null> = options.history ? session.snapshotNow() : Promise.resolve(null);
-    session.kill();
-    // Kept until its SIGKILL round is out: a shutdown meanwhile sends it at once.
+    const history = options.history ? session.history() : null;
+    session.kill(history ?? undefined);
+    // Kept until its process is gone: a shutdown meanwhile ends it at once, a reopen waits for it.
     this.closing.add(session);
-    void Promise.all([session.whenExited(), history.catch(() => null)]).then(() => session.dispose());
-    void session.whenKillDone().then(() => this.closing.delete(session));
-    return history;
+    void session.whenEnded().then(() => this.closing.delete(session));
+    return history ?? Promise.resolve(null);
   }
 
   /**
-   * Kills every session (shutdown): SIGHUP, then, once all have exited or after the grace period,
+   * Ends every session (shutdown): SIGHUP, then, once all have exited or after the grace period,
    * SIGKILL to their process trees at once, so jobs that ignore SIGHUP (`nohup`) do not outlive
-   * the app, which exits before a closed session's SIGKILL timer would fire. Sessions closed just
-   * before get their SIGKILL then too. Resolves when the SIGKILL signals are out.
+   * the app, which exits before a closed session's grace period would be over. Sessions closed
+   * just before are ended then too. Resolves when their processes are gone.
    */
   async dispose(): Promise<void> {
-    const all = [...this.sessions.values()];
-    this.sessions.clear();
-    for (const session of all) session.kill();
-    await Promise.race([
-      Promise.all(all.map((s) => s.whenExited())),
-      new Promise((resolve) => setTimeout(resolve, this.killGraceMs + 500).unref()),
-    ]);
-    await Promise.all([...all, ...this.closing].map((s) => s.killNow()));
-    for (const session of all) session.dispose();
+    for (const id of this.sessions.keys()) void this.close(id);
+    await Promise.all([this.endClosed([...this.closing]), ...this.leftovers.values()]);
   }
 }
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

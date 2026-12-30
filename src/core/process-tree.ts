@@ -4,17 +4,32 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
 /**
- * A reader of the process table with `ps -A -o <columns>`, run without blocking the event loop.
- * Calls made while a run is in flight share its answer, parsed once (shutdown kills every session
- * at once; a close checks the foreground of several sessions); undefined when `ps` fails.
+ * A reader of the process table with `ps -A -o <columns>`, run without blocking the event loop. The
+ * answer is never older than the call: calls made while a run is in flight share the next one,
+ * parsed once (shutdown kills every session at once; a close checks the foreground of several
+ * sessions); undefined when `ps` fails.
  */
 function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
-  let run: Promise<T | undefined> | null = null;
-  const read = psReader(columns, parse);
-  return () =>
-    (run ??= read().finally(() => {
-      run = null;
-    }));
+  return shareNext(psReader(columns, parse));
+}
+
+/**
+ * `read` with one run at a time. What is asked for during a run gets the answer of the next, and
+ * what is asked for at once shares one: a run starts after everything that is due now.
+ */
+export function shareNext<T>(read: () => Promise<T>): () => Promise<T> {
+  let running: Promise<unknown> = Promise.resolve();
+  let next: Promise<T> | null = null;
+  return () => {
+    if (next) return next;
+    const due = running.then(() => new Promise((resolve) => setImmediate(resolve)));
+    next = due.then(() => {
+      next = null;
+      return read();
+    });
+    running = next.catch(() => {});
+    return next;
+  };
 }
 
 /** One run of `ps -A -o <columns>` per call, parsed; undefined when `ps` fails. */
@@ -241,8 +256,8 @@ export class ProcessTree {
 
   /** Finds the program in the process table while its parent is there. */
   private async recognize(): Promise<void> {
-    // A program that has just started is not in a recent table, nor in one that is being read.
-    for (const read of [recentProcessRows.read, readProcessRows, readProcessRows]) {
+    // A program that has just started is not in a recent table.
+    for (const read of [recentProcessRows.read, readProcessRows]) {
       const rows = await read();
       if (rows === undefined || this.exited || this.isShown(rows)) return;
     }

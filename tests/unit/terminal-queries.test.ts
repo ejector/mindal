@@ -1,15 +1,16 @@
-// Terminal query replies: main's headless terminal answers each query once (colours included),
-// and a terminal with `swallowQueries` (the window's xterm.js) answers none; the colours a program
-// set, as sequences for the window's snapshot.
+// Terminal query replies: a terminal with `swallowQueries` (the window's xterm.js) answers none; one
+// with `answerColorQueries`, which the tests compare `mindal-host` with, answers each query once
+// (colours included) and knows the colours a program set.
 import * as headlessModule from '@xterm/headless';
 import { describe, expect, it } from 'vitest';
-import { answerColorQueries, parseColorSpec, rgbReply, swallowQueries } from '../../src/core/terminal-queries';
+import { swallowQueries } from '../../src/core/terminal-queries';
 import { DARK_THEME, LIGHT_THEME, type TerminalTheme } from '../../src/core/terminal-theme';
+import { answerColorQueries, parseColorSpec, rgbReply } from '../xterm-colors';
 
 type HeadlessExports = typeof import('@xterm/headless');
 const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;
 
-/** The queries xterm.js answers on its own (the headless terminal too). */
+/** The queries xterm.js answers on its own (without a window too). */
 const CSI_DCS_QUERIES = [
   '\x1b[c', // DA1
   '\x1b[>c', // DA2
@@ -37,7 +38,7 @@ function terminal(): { term: InstanceType<typeof Terminal>; replies: string[]; w
 }
 
 describe('terminal queries', () => {
-  it("main's terminal answers every query exactly once", async () => {
+  it("a terminal answers every query exactly once", async () => {
     const t = terminal();
     answerColorQueries(t.term.parser, (data) => t.replies.push(data));
     for (const query of QUERIES) await t.write(query);
@@ -76,7 +77,7 @@ describe('terminal queries', () => {
     ]);
   });
 
-  // The headless terminal never answers colour queries itself, so the OSC side of `swallowQueries`
+  // xterm.js never answers colour queries itself, so the OSC side of `swallowQueries`
   // is checked on its handlers (the next test).
   it("the window's terminal answers no CSI or DCS query", async () => {
     const t = terminal();

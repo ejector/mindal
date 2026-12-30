@@ -5,8 +5,9 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { basename } from 'node:path';
-import type { Env } from './pty-backend';
 import { pathKey, userShell } from './shell';
+
+export type Env = Record<string, string>;
 
 /** A process environment as given (`process.env`, a test's env): values may be undefined. */
 export type EnvVars = Record<string, string | undefined>;
@@ -42,8 +43,6 @@ export interface SessionEnvOptions {
   socket: string;
   /** The folder with the `mindal` shim; put first on PATH. */
   binDir: string;
-  /** The PID of the process that spawns sessions (`MINDAL_APP_PID`); defaults to this process. */
-  appPid?: number;
   /** The core's run id (`MINDAL_RUN_ID`, random per core start); left out when not given. */
   runId?: string;
   platform?: NodeJS.Platform;
@@ -51,10 +50,11 @@ export interface SessionEnvOptions {
 
 /**
  * The environment of a session: the sanitized base plus `MINDAL_SOCKET`, `MINDAL_SESSION_ID`,
- * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `MINDAL_APP_PID`, `MINDAL_RUN_ID` (when `runId` is given),
- * `TERM`, `COLORTERM` and PATH with the bin folder first. `MINDAL_APP_PID` is where
- * `mindal status set --hook` stops walking up the process tree (the session's root process is its
- * child). `MINDAL_RUN_ID` tells a report from this core run from one of an earlier run.
+ * `MINDAL_WORKSPACE_ID`, `MINDAL_BIN`, `MINDAL_RUN_ID` (when `runId` is given), `TERM`,
+ * `COLORTERM` and PATH with the bin folder first. The process that holds the session adds its own
+ * PID as `MINDAL_APP_PID`: there `mindal status set --hook` stops walking up the process tree (the
+ * session's root process is its child). `MINDAL_RUN_ID` tells a report from this core run from
+ * one of an earlier run.
  */
 export function sessionEnv(options: SessionEnvOptions): Env {
   const platform = options.platform ?? process.platform;
@@ -67,7 +67,6 @@ export function sessionEnv(options: SessionEnvOptions): Env {
   env.MINDAL_SESSION_ID = options.sessionId;
   env.MINDAL_WORKSPACE_ID = options.workspaceId;
   env.MINDAL_BIN = options.binDir;
-  env.MINDAL_APP_PID = String(options.appPid ?? process.pid);
   if (options.runId !== undefined) env.MINDAL_RUN_ID = options.runId;
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';

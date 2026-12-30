@@ -8,5 +8,7 @@ export default defineConfig({
   outputDir: '../../test-results/perf-artifacts',
   timeout: 300_000,
   workers: 1,
+  // Fails when something that a test started still runs at the end.
+  globalSetup: '../leftovers',
   reporter: [['list']],
 });

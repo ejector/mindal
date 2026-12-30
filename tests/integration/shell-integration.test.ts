@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { MindalError } from '../../src/core/protocol';
-import { NodePtyBackend } from '../../src/core/pty-backend';
 import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
 import { defaultShell, type ShellSpec } from '../../src/core/shell';
 import { installShellIntegration } from '../../src/core/shell-integration';
+import { hostBackend } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -52,7 +52,7 @@ function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): Se
   commandLines.length = 0;
   lineEnds.length = 0;
   host = new SessionHost({
-    backend: new NodePtyBackend(),
+    backend: hostBackend(root),
     shellFor: () => ({ shell, notice: null }),
     shellEnv: env,
     loginEnv: sanitizedEnv(),
@@ -86,9 +86,9 @@ function recorder(s: HostedSession): { text: () => string } {
 async function waitForLine(s: HostedSession, predicate: (line: string) => boolean, timeout = 10_000): Promise<string> {
   return vi.waitFor(
     async () => {
-      await s.flush();
-      const line = s.readText().find(predicate);
-      if (line === undefined) throw new Error(`no matching line in:\n${s.readText().join('\n')}`);
+      const text = await s.readText();
+      const line = text.split('\n').find(predicate);
+      if (line === undefined) throw new Error(`no matching line in:\n${text}`);
       return line;
     },
     { timeout, interval: 25 },
@@ -103,10 +103,13 @@ async function run(s: HostedSession, command: string): Promise<void> {
 /**
  * Types `echo 'a<newline>b<tab>c'` as keys: Enter inside the open quote continues the line and
  * Ctrl+V inserts the tab itself (no completion), so the shell's line holds both control characters.
+ * `continued`: the prompt of the continued line, when the shell starts its line editor anew for it;
+ * until then the terminal itself would take the Ctrl+V.
  */
-async function typeControlLine(s: HostedSession): Promise<void> {
+async function typeControlLine(s: HostedSession, continued?: string): Promise<void> {
   await s.write("echo 'a");
   await s.press('enter');
+  if (continued) await waitForLine(s, (line) => line === continued);
   await s.write('b');
   await s.press('ctrl+v');
   await s.press('tab');
@@ -168,7 +171,7 @@ describe.runIf(posix)('bash with shell integration', () => {
   it('reports a line with a newline and a tab unescaped (OSC 633 E \\xNN)', async () => {
     const s = makeHost(cleanBash, env()).start(shellSession());
     await s.whenReady();
-    await typeControlLine(s);
+    await typeControlLine(s, '>');
     await vi.waitFor(() => expect(commandLines.at(-1)).toBe("echo 'a\nb\tc'"));
   });
 
@@ -212,8 +215,7 @@ describe.runIf(posix)('bash with shell integration', () => {
     expect(Date.now() - started).toBeLessThan(500);
     await s.press('enter');
     await vi.waitFor(async () => {
-      await s.flush();
-      expect(s.readText().filter((l) => l === 'meow')).toHaveLength(2); // the tty echo and cat's copy
+      expect((await s.readText()).split('\n').filter((l) => l === 'meow')).toHaveLength(2); // the tty echo and cat's copy
     });
     await s.press('ctrl+d');
     await vi.waitFor(() => expect(out.text()).toContain(`\x1b]133;D;0;${s.nonce}\x07`));
@@ -238,7 +240,7 @@ describe.runIf(posix)('bash with shell integration', () => {
     await s.write('echo one\necho two');
     // The line editor shows the whole paste, and nothing has run.
     await waitForLine(s, (l) => l.endsWith('echo two'));
-    expect(s.readText()).not.toContain('one');
+    expect((await s.readText()).split('\n')).not.toContain('one');
     await s.press('enter');
     await waitForLine(s, (l) => l === 'two');
   });
@@ -343,10 +345,10 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
     await s.write('echo one\necho two');
     // The line editor shows the whole paste, and nothing has run.
     await waitForLine(s, (l) => l.endsWith('echo two'));
-    expect(s.readText()).not.toContain('one');
+    expect((await s.readText()).split('\n')).not.toContain('one');
     await s.press('enter');
     await waitForLine(s, (l) => l === 'two');
-    expect(s.readText()).toContain('one');
+    expect((await s.readText()).split('\n')).toContain('one');
   });
 
   it('reports the cwd with OSC 7 (encoded) and the command marks C and D with the exit code', async () => {
@@ -372,7 +374,7 @@ describe.runIf(hasZsh)('zsh with shell integration', () => {
     const { env } = zshEnv('zsh-control', { '.zshrc': "PS1='%# '\nbindkey -e\n" });
     const s = makeHost({ file: 'zsh', args: [] }, env).start(shellSession());
     await s.whenReady();
-    await typeControlLine(s);
+    await typeControlLine(s, 'quote>');
     await vi.waitFor(() => expect(commandLines.at(-1)).toBe("echo 'a\nb\tc'"));
   });
 });

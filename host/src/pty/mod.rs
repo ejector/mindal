@@ -1,4 +1,4 @@
-//! The program of a session in a pseudo terminal, started and ended as node-pty did it.
+//! The program of a session in a pseudo terminal: how it is started and ended.
 //!
 //! `Pty::start` runs a program; its output and its end come in threads of their own. Dropping a
 //! `Pty` closes the terminal, which tells the program to end.
@@ -92,7 +92,7 @@ fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String>
 }
 
 /// The command line of a Windows program, quoted as `CommandLineToArgvW` reads it. An argument
-/// that is in quotes already stays as it is, as in node-pty.
+/// that is in quotes already stays as it is.
 #[cfg_attr(unix, allow(dead_code))]
 fn command_line(file: &str, args: &Args) -> String {
     let mut line = String::new();
@@ -147,7 +147,6 @@ mod tests {
     #[test]
     fn a_command_line_is_quoted_as_windows_programs_read_it() {
         let list = |args: &[&str]| Args::List(args.iter().map(|arg| arg.to_string()).collect());
-        // The expected ones are what node-pty's `argsToCommandLine` gives.
         for (file, args, expected) in [
             ("cmd.exe", list(&[]), r"cmd.exe"),
             (r"C:\Program Files\a.exe", list(&["one", "two words", ""]), r#""C:\Program Files\a.exe" one "two words" """#),

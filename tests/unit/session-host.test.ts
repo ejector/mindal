@@ -1,63 +1,12 @@
-// SessionHost with a fake PTY backend: the bookkeeping around the process (output, OSC, exit,
-// kill, environment). The same behaviour against real node-pty is in tests/integration.
+// SessionHost over a fake backend: the bookkeeping around the process of a session (output, OSC,
+// exit, kill, environment). The same behaviour against `mindal-host` is in tests/integration.
 import { homedir, tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Disposable, Env, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError } from '../../src/core/protocol';
-import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
+import { commandEndNonce, parseOsc633Line, parseOsc7, SessionHost, type HostedSession, type SessionHostEvents, type SessionHostOptions, type SessionSpec, type ShellStart } from '../../src/core/session-host';
 import type { ShellSpec } from '../../src/core/shell';
-
-class FakePty implements PtyProcess {
-  readonly pid = 4242;
-  readonly written: Array<string | Buffer> = [];
-  readonly signals: string[] = [];
-  readonly sizes: Array<[number, number]> = [];
-  /** When set, `kill` records the signal and then throws it synchronously. */
-  killError: Error | null = null;
-  /** Set by a test to tell the foreground program (absent: the PTY cannot tell, like a fake without it). */
-  foreground?: () => Promise<string | null | undefined>;
-  private dataListeners: Array<(d: string) => void> = [];
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  constructor(readonly options: PtySpawnOptions) {}
-  write(data: string | Buffer): void {
-    this.written.push(data);
-  }
-  resize(cols: number, rows: number): void {
-    this.sizes.push([cols, rows]);
-  }
-  onData(listener: (data: string) => void): Disposable {
-    this.dataListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(signal?: NodeJS.Signals): void {
-    this.signals.push(signal ?? 'SIGHUP');
-    if (this.killError) throw this.killError;
-  }
-  output(data: string): void {
-    for (const l of this.dataListeners) l(data);
-  }
-  exit(exit: PtyExit): void {
-    for (const l of this.exitListeners) l(exit);
-  }
-}
-
-class FakeBackend implements PtyBackend {
-  readonly spawned: FakePty[] = [];
-  fail: Error | null = null;
-  spawn(options: PtySpawnOptions): PtyProcess {
-    if (this.fail) throw this.fail;
-    const p = new FakePty(options);
-    this.spawned.push(p);
-    return p;
-  }
-  last(): FakePty {
-    return this.spawned[this.spawned.length - 1]!;
-  }
-}
+import type { Env } from '../../src/core/shell-env';
+import { FakeBackend, type FakeProcess } from '../fake-backend';
 
 /** A `shellFor` that starts every shell session with this shell, without a notice. */
 const fixedShell = (shell: ShellSpec) => (): ShellStart => ({ shell, notice: null });
@@ -98,21 +47,22 @@ function makeHost(
 
 const shellSpec = (id = 's_aaaa', cwd = tmpdir()): SessionSpec => ({ id, workspace: 'ws_bbbb', cwd, mode: 'shell', exec: null, shell: null });
 
-describe('SessionHost (fake PTY)', () => {
+describe('SessionHost (fake backend)', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it('spawns the shell with the session environment and default size', () => {
+  it('starts the shell with the session environment and default size', async () => {
     const { backend, host } = makeHost({ platform: 'linux' });
     const s = host.start(shellSpec());
     const p = backend.last();
-    expect(p.options.file).toBe('/bin/bash');
-    expect(p.options.args).toEqual(['--noprofile', '--norc']);
-    expect(p.options.cwd).toBe(tmpdir());
-    expect([p.options.cols, p.options.rows]).toEqual([120, 30]);
-    expect(p.options.env).toMatchObject({
+    expect(p.start.program).toBe('/bin/bash');
+    expect(p.start.args).toEqual(['--noprofile', '--norc']);
+    expect(p.start.cwd).toBe(tmpdir());
+    expect([p.start.cols, p.start.rows]).toEqual([120, 30]);
+    expect(p.start).toMatchObject({ id: 's_aaaa', nonce: s.nonce });
+    expect(p.start.env!).toMatchObject({
       MINDAL_SESSION_ID: 's_aaaa',
       MINDAL_WORKSPACE_ID: 'ws_bbbb',
       MINDAL_SOCKET: '/data/mindal.sock',
@@ -121,31 +71,36 @@ describe('SessionHost (fake PTY)', () => {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
     });
-    expect(p.options.env.CLAUDECODE).toBeUndefined();
-    expect(s.state).toBe('running');
+    expect(p.start.env!.CLAUDECODE).toBeUndefined();
+    expect([s.state, s.pid]).toEqual(['starting', null]);
+    await s.whenSpawned();
+    expect([s.state, s.pid]).toEqual(['running', p.programPid]);
     expect(() => host.start(shellSpec())).toThrow(/already started/);
   });
 
   it('gives every session MINDAL_RUN_ID when the host has a run id, and none without one', () => {
     const { backend, host } = makeHost({ platform: 'linux', extra: { runId: 'run123' } });
     host.start(shellSpec());
-    expect(backend.last().options.env.MINDAL_RUN_ID).toBe('run123');
+    expect(backend.last().start.env!.MINDAL_RUN_ID).toBe('run123');
+    expect(backend.last().start.runId).toBe('run123');
     const plain = makeHost({ platform: 'linux' });
     plain.host.start(shellSpec());
-    expect(plain.backend.last().options.env.MINDAL_RUN_ID).toBeUndefined();
+    expect(plain.backend.last().start.env!.MINDAL_RUN_ID).toBeUndefined();
   });
 
-  it('rootPids gives the PTY root PID of running sessions only', () => {
+  it('rootPids gives the PID of the program of running sessions only', async () => {
     const { backend, host } = makeHost({ platform: 'linux' });
-    host.start(shellSpec('s_aaaa'));
+    const a = host.start(shellSpec('s_aaaa'));
     const first = backend.last();
-    host.start(shellSpec('s_cccc'));
-    expect(host.rootPids()).toEqual(new Map([['s_aaaa', first.pid], ['s_cccc', backend.last().pid]]));
-    first.exit({ exitCode: 0 });
+    expect(host.rootPids()).toEqual(new Map()); // not started yet
+    const c = host.start(shellSpec('s_cccc'));
+    await Promise.all([a.whenSpawned(), c.whenSpawned()]);
+    expect(host.rootPids()).toEqual(new Map([['s_aaaa', first.programPid], ['s_cccc', backend.last().programPid]]));
+    await first.exit(0);
     expect([...host.rootPids().keys()]).toEqual(['s_cccc']);
   });
 
-  it('feeds output to the headless terminal and listeners; reports OSC 0/2 title and OSC 7 cwd', async () => {
+  it('shows output and gives it to listeners; reports OSC 0/2 title and OSC 7 cwd', async () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec());
     const chunks: string[] = [];
@@ -153,12 +108,12 @@ describe('SessionHost (fake PTY)', () => {
     backend.last().output('hello\r\n\x1b]0;first\x07\x1b]2;second\x07\x1b]7;file://host/c/tmp/a%20b\x07world\r\n');
     await s.flush();
     expect(chunks.join('')).toContain('hello');
-    expect(s.readText()).toEqual(['hello', 'world']);
+    expect(await s.readText()).toBe(['hello', 'world'].join('\n'));
     expect(events.onTitle).toHaveBeenNthCalledWith(1, 's_aaaa', 'first');
     expect(events.onTitle).toHaveBeenNthCalledWith(2, 's_aaaa', 'second');
     // On Windows a Git Bash path becomes a Windows one.
     expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', process.platform === 'win32' ? 'C:/tmp/a b' : '/c/tmp/a b');
-    expect(s.serialize()).toContain('hello');
+    expect((await s.screen()).data).toContain('hello');
   });
 
   it('reports the start (OSC 133 C) and the end of a command line: OSC 133 D or A after a C, once', async () => {
@@ -179,9 +134,9 @@ describe('SessionHost (fake PTY)', () => {
     expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
     p.output('\x1b]133;C\x07');
     await s.flush();
+    p.ignoresSignals = true;
     host.close('s_aaaa');
-    p.output('\x1b]133;C\x07\x1b]133;D;0\x07');
-    await s.flush();
+    await p.output('\x1b]133;C\x07\x1b]133;D;0\x07');
     expect(events.onCommandEnd).toHaveBeenCalledTimes(2);
     expect(events.onCommandStart).toHaveBeenCalledTimes(3);
   });
@@ -305,59 +260,18 @@ describe('SessionHost (fake PTY)', () => {
     expect(parseOsc633Line('P;Cwd=/x')).toBeNull();
   });
 
-  it("answers the program's terminal queries itself, once each, by writing to the PTY", async () => {
-    const { backend, host } = makeHost();
-    const s = host.start(shellSpec());
-    const p = backend.last();
-    p.output('abc\x1b[6n\x1b[c\x1b[>c\x1b[5n\x1b[?2004$p\x1b]11;?\x07\x1b]10;?\x1b\\');
-    await s.flush();
-    expect(p.written).toEqual([
-      '\x1b[1;4R',
-      '\x1b[?1;2c',
-      '\x1b[>0;276;0c',
-      '\x1b[0n',
-      '\x1b[?2004;2$y',
-      '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\',
-      '\x1b]10;rgb:cccc/cccc/cccc\x1b\\',
-    ]);
-    // Not after the process has exited.
-    p.exit({ exitCode: 0 });
-    p.written.length = 0;
-    s.notice('\x1b[6n');
-    await s.flush();
-    expect(p.written).toEqual([]);
-  });
-
-  it('answers a query split across PTY chunks exactly once', async () => {
-    const { backend, host } = makeHost();
-    const s = host.start(shellSpec());
-    const p = backend.last();
-    for (const chunk of ['\x1b[6', 'n', '\x1b]11;', '?\x07']) {
-      p.output(chunk);
-      await s.flush();
-    }
-    expect(p.written).toEqual(['\x1b[1;1R', '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\']);
-  });
-
-  it('keeps the colours the program set for the window, not in the serialized terminal', async () => {
-    const { backend, host } = makeHost();
-    const s = host.start(shellSpec());
-    backend.last().output('\x1b]11;#102030\x07hi');
-    await s.flush();
-    expect(s.colorSequences()).toContain('\x1b]11;rgb:1010/2020/3030\x1b\\');
-    expect(s.serialize()).not.toContain('\x1b]11');
-  });
-
   it('readText joins wrapped rows, trims trailing blanks and returns the last N lines', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    // It has its process with the size it was asked with: the new one follows.
     s.resize(10, 5);
+    await s.flush();
     expect(backend.last().sizes).toEqual([[10, 5]]);
     backend.last().output('one\r\n0123456789abcdef\r\nthree   \r\n\r\n');
     await s.flush();
-    expect(s.readText()).toEqual(['one', '0123456789abcdef', 'three']);
-    expect(s.readText(2)).toEqual(['0123456789abcdef', 'three']);
-    expect(s.readText(0)).toEqual([]);
+    expect(await s.readText()).toBe(['one', '0123456789abcdef', 'three'].join('\n'));
+    expect(await s.readText(2)).toBe(['0123456789abcdef', 'three'].join('\n'));
+    expect(await s.readText(0)).toBe('');
   });
 
   it('readText leaves out the empty cell before a wide character that wrapped', async () => {
@@ -369,18 +283,22 @@ describe('SessionHost (fake PTY)', () => {
     lines.push(`${'x'.repeat(9)} ✅yz`, `${'x'.repeat(9)} yz`);
     backend.last().output(lines.map((line) => `${line}\r\n`).join(''));
     await s.flush();
-    expect(s.readText()).toEqual(lines);
-    expect(s.readText(2)).toEqual(lines.slice(-2));
+    expect(await s.readText()).toBe(lines.join('\n'));
+    expect(await s.readText(2)).toBe(lines.slice(-2).join('\n'));
   });
 
-  it('passes user input to a running process only', () => {
+  it('passes user input to the program, also what was typed while it started, until it has exited', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    s.input('typed ahead\r');
+    await s.whenSpawned();
     s.input('ls\r');
-    expect(backend.last().written).toEqual(['ls\r']);
-    backend.last().exit({ exitCode: 0 });
+    await s.flush();
+    expect(backend.last().written).toEqual(['typed ahead\r', 'ls\r']);
+    await backend.last().exit(0);
     s.input('more');
-    expect(backend.last().written).toEqual(['ls\r']);
+    await s.flush();
+    expect(backend.last().written).toEqual(['typed ahead\r', 'ls\r']);
   });
 
   it('writes the exit line and reports the exit code (signals as 128 + n)', async () => {
@@ -388,16 +306,16 @@ describe('SessionHost (fake PTY)', () => {
     const a = host.start(shellSpec('s_a001'));
     const chunks: string[] = [];
     a.onOutput((d) => chunks.push(d));
-    backend.last().exit({ exitCode: 3 });
+    await backend.last().exit(3);
     await a.flush();
     expect(a.state).toBe('exited');
     expect(a.exitCode).toBe(3);
     expect(chunks.join('')).toContain('[Session exited (code 3)]');
-    expect(a.readText()).toContain('[Session exited (code 3)]');
+    expect(await a.readText()).toContain('[Session exited (code 3)]');
     expect(events.onExit).toHaveBeenCalledWith('s_a001', 3);
 
     const b = host.start(shellSpec('s_a002'));
-    backend.last().exit({ exitCode: 0, signal: 9 });
+    await backend.last().exit(0, 9);
     expect(b.exitCode).toBe(137);
     expect(events.onExit).toHaveBeenCalledWith('s_a002', 137);
   });
@@ -406,8 +324,8 @@ describe('SessionHost (fake PTY)', () => {
     const { backend, host, events } = makeHost();
     const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
     await s.flush();
-    expect(backend.last().options.cwd).toBe(homedir());
-    expect(s.readText()[0]).toBe(`Folder /no/such/folder no longer exists; started in ${homedir()}.`);
+    expect(backend.last().start.cwd).toBe(homedir());
+    expect((await s.readText()).split('\n')[0]).toBe(`Folder /no/such/folder no longer exists; started in ${homedir()}.`);
     expect(events.onCwd).toHaveBeenCalledWith('s_aaaa', homedir());
   });
 
@@ -416,13 +334,14 @@ describe('SessionHost (fake PTY)', () => {
     const { backend, host } = makeHost({ loginEnv: new Promise<Env>((r) => (resolveEnv = r)), platform: 'linux' });
     const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: `sh -c 'exit 3'` });
     expect(s.state).toBe('starting');
-    expect(backend.spawned).toHaveLength(0);
+    expect(backend.started).toHaveLength(0);
     resolveEnv({ PATH: '/login/bin', LOGIN: 'yes', CLAUDECODE: '1' });
-    await vi.waitFor(() => expect(backend.spawned).toHaveLength(1));
+    await vi.waitFor(() => expect(backend.started).toHaveLength(1));
     const p = backend.last();
-    expect(p.options.file).toBe('/bin/sh');
-    expect(p.options.env).toMatchObject({ LOGIN: 'yes', PATH: '/data/bin:/login/bin', MINDAL_SESSION_ID: 's_eeee' });
-    expect(p.options.env.CLAUDECODE).toBeUndefined();
+    expect(p.start.program).toBe('/bin/sh');
+    expect(p.start.env!).toMatchObject({ LOGIN: 'yes', PATH: '/data/bin:/login/bin', MINDAL_SESSION_ID: 's_eeee' });
+    expect(p.start.env!.CLAUDECODE).toBeUndefined();
+    await s.whenSpawned();
     expect(s.state).toBe('running');
   });
 
@@ -434,7 +353,7 @@ describe('SessionHost (fake PTY)', () => {
     resolveEnv({});
     await s.whenExited();
     expect(s.state).toBe('exited');
-    expect(backend.spawned).toHaveLength(0);
+    expect(backend.started).toHaveLength(0);
     expect(host.get('s_eeee')).toBeUndefined();
     expect(events.onExit).not.toHaveBeenCalled();
   });
@@ -452,13 +371,12 @@ describe('SessionHost (fake PTY)', () => {
   it('maps cmd.exe exit 9009 to 127 with a notice on Windows', async () => {
     const { backend, host, events } = makeHost({ platform: 'win32', loginEnv: { Path: 'C:\\Windows', ComSpec: 'C:\\Windows\\cmd.exe' } });
     const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'nosuchprog --flag' });
-    await vi.waitFor(() => expect(backend.spawned).toHaveLength(1));
-    expect(backend.last().options.file).toBe('C:\\Windows\\cmd.exe');
-    backend.last().exit({ exitCode: 9009 });
-    await s.flush();
+    await vi.waitFor(() => expect(backend.started).toHaveLength(1));
+    expect(backend.last().start.program).toBe('C:\\Windows\\cmd.exe');
+    await backend.last().exit(9009);
     expect(s.exitCode).toBe(127);
     expect(events.onExit).toHaveBeenCalledWith('s_eeee', 127);
-    const text = s.readText();
+    const text = (await s.readText()).split('\n');
     const notice = text.indexOf('mindal: command not found: nosuchprog');
     expect(notice).toBeGreaterThanOrEqual(0);
     expect(text.indexOf('[Session exited (code 127)]')).toBeGreaterThan(notice);
@@ -473,8 +391,8 @@ describe('SessionHost (fake PTY)', () => {
     const s = host.start(shellSpec('s_aaaa', '/no/such/folder'));
     backend.last().output('\x1b]0;title\x07\x1b]7;file:///c/tmp\x07after\r\n');
     await s.flush();
-    expect(s.readText()).toContain('after');
-    backend.last().exit({ exitCode: 0 });
+    expect(await s.readText()).toContain('after');
+    await backend.last().exit(0);
     expect(s.state).toBe('exited');
     expect(error).toHaveBeenCalledTimes(4);
   });
@@ -489,7 +407,7 @@ describe('SessionHost (fake PTY)', () => {
         },
       },
     });
-    backend.fail = new Error('posix_spawn failed');
+    backend.programError = 'posix_spawn failed';
     const s = host.start({ id: 's_eeee', workspace: 'ws_bbbb', cwd: tmpdir(), mode: 'exec', shell: null, exec: 'sleep 10' });
     await s.whenExited();
     expect(s.exitCode).toBe(1);
@@ -498,64 +416,71 @@ describe('SessionHost (fake PTY)', () => {
 
   it('a closed session no longer reports title or cwd', async () => {
     const { backend, host, events } = makeHost();
-    const s = host.start(shellSpec());
+    host.start(shellSpec());
+    backend.last().ignoresSignals = true;
     host.close('s_aaaa');
-    backend.last().output('\x1b]0;late\x07\x1b]7;file:///tmp\x07');
-    await s.flush();
+    await backend.last().output('\x1b]0;late\x07\x1b]7;file:///tmp\x07');
     expect(events.onTitle).not.toHaveBeenCalled();
     expect(events.onCwd).not.toHaveBeenCalled();
   });
 
   it('reports a failed spawn as an exit with code 1 and a notice', async () => {
     const { backend, host, events } = makeHost();
-    backend.fail = new Error('posix_spawn failed');
+    backend.programError = 'posix_spawn failed';
     const s = host.start(shellSpec());
     await s.flush();
     expect(s.state).toBe('exited');
-    expect(s.readText().join('\n')).toContain('mindal: failed to start /bin/bash: posix_spawn failed');
+    expect(await s.readText()).toContain('mindal: failed to start /bin/bash: posix_spawn failed');
     expect(events.onExit).toHaveBeenCalledWith('s_aaaa', 1);
   });
 
-  it('close sends SIGHUP, then SIGKILL after the grace period, and does not report the exit', async () => {
+  /** A session whose program runs. */
+  async function running(host: SessionHost, id = 's_aaaa'): Promise<HostedSession> {
+    const s = host.start(shellSpec(id));
+    await s.whenSpawned();
+    return s;
+  }
+
+  it('close sends SIGHUP at once, then SIGKILL after the grace period, ends the process and does not report the exit', async () => {
     const { backend, host, events } = makeHost({ killGraceMs: 30 });
-    host.start(shellSpec());
+    await running(host);
     const p = backend.last();
+    p.ignoresSignals = true;
     host.close('s_aaaa');
     expect(host.get('s_aaaa')).toBeUndefined();
     expect(p.signals).toEqual(['SIGHUP']);
     await vi.waitFor(() => expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']));
-    p.exit({ exitCode: 0, signal: 9 });
+    await vi.waitFor(() => expect(p.ended).toBe(true));
     expect(events.onExit).not.toHaveBeenCalled();
   });
 
   it('close still sends SIGKILL to the tree after the grace period when the process exited after SIGHUP', async () => {
-    vi.useFakeTimers();
     const { backend, host, events } = makeHost({ killGraceMs: 30 });
-    const s = host.start(shellSpec());
+    const s = await running(host);
     const p = backend.last();
+    vi.useFakeTimers();
     host.close('s_aaaa');
-    p.exit({ exitCode: 0, signal: 1 });
+    await s.whenExited();
     expect(s.state).toBe('exited');
-    vi.advanceTimersByTime(29);
-    expect(p.signals).toEqual(['SIGHUP']);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(29);
+    expect([p.signals, p.ended]).toEqual([['SIGHUP'], false]);
+    await vi.advanceTimersByTimeAsync(1);
     // Jobs that ignored SIGHUP may outlive the shell; the backend skips groups that are gone.
-    expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect([p.signals, p.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
     expect(events.onExit).not.toHaveBeenCalled();
   });
 
-  it('close with history resolves the snapshot of the output before the kill, without the exit line or later output', async () => {
-    const { backend, host } = makeHost({ killGraceMs: 30 });
-    const s = host.start(shellSpec());
+  it('close with history resolves the history before the kill, without the exit line or later output', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 300 });
+    const s = await running(host);
     const p = backend.last();
     p.output('\x1b[?1049hfull screen\x1b[?1049l$ echo before\r\nbefore\r\n$ ');
     const history = host.close('s_aaaa', { history: true });
-    // Printed after the kill (a SIGHUP handler), then the exit line: neither is in the history.
-    p.output('after the kill\r\n');
-    p.exit({ exitCode: 0, signal: 1 });
+    // Not before the history is there: a SIGHUP handler may print something or clear the screen.
+    expect(p.signals).toEqual([]);
+    await vi.waitFor(() => expect(p.signals).toEqual(['SIGHUP']));
     const text = await history;
     expect(text).toContain('before');
-    expect(text).not.toContain('after the kill');
     expect(text).not.toContain('Session exited');
     // Modes and the alternate screen stay out, as in a history snapshot.
     expect(text).not.toContain('full screen');
@@ -567,46 +492,203 @@ describe('SessionHost (fake PTY)', () => {
     expect(await host.close('s_unknown', { history: true })).toBeNull();
   });
 
-  it('dispose kills all sessions, sends SIGKILL to their trees once they are gone and resolves', async () => {
+  it('a session closed while its process starts has the text it showed as history, and its process is ended', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 10 });
+    host.start(shellSpec(), { prelude: 'old output\r\n' });
+    expect(await host.close('s_aaaa', { history: true })).toContain('old output');
+    await vi.waitFor(() => expect(backend.last().ended).toBe(true));
+    expect(backend.last().signals).toEqual(['SIGHUP', 'SIGKILL']);
+  });
+
+  it('a session started again under the ID of one that was just closed waits until that one is gone, but not for its grace period', async () => {
     const { backend, host } = makeHost({ killGraceMs: 10_000 });
-    host.start(shellSpec('s_a001'));
-    host.start(shellSpec('s_a002'));
+    await running(host);
+    const p = backend.last();
+    host.close('s_aaaa');
+    const again = host.start(shellSpec(), { prelude: 'old output\r\n' });
+    expect(again.plainScreen()).toMatchObject({ data: 'old output\r\n' });
+    expect(backend.started).toHaveLength(1);
+    await again.whenSpawned();
+    expect([p.signals, p.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
+    expect(backend.started).toHaveLength(2);
+    expect(await again.readText()).toBe('old output');
+    // Closed while it waits: it never starts.
+    host.close('s_aaaa');
+    const third = host.start(shellSpec());
+    host.close('s_aaaa');
+    await third.whenExited();
+    await host.dispose();
+    expect(backend.started).toHaveLength(2);
+  });
+
+  it('dispose kills all sessions, sends SIGKILL to their trees once they are gone and resolves when their processes are', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 10_000 });
+    await running(host, 's_a001');
+    await running(host, 's_a002');
+    host.start(shellSpec('s_a003')); // its process is still starting
     const done = host.dispose();
-    for (const p of backend.spawned) {
-      expect(p.signals).toEqual(['SIGHUP']);
-      p.exit({ exitCode: 0, signal: 1 });
-    }
+    for (const p of backend.started.slice(0, 2)) expect(p.signals).toEqual(['SIGHUP']);
     await done;
     // The app exits next: jobs left behind get SIGKILL now, not after the 10 s grace period.
-    for (const p of backend.spawned) expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect(backend.started).toHaveLength(3);
+    for (const p of backend.started) expect([p.signals, p.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
     expect(host.ids()).toEqual([]);
   });
 
   it('dispose also sends the pending SIGKILL of a session closed just before', async () => {
     const { backend, host } = makeHost({ killGraceMs: 10_000 });
-    host.start(shellSpec('s_a001'));
+    await running(host, 's_a001');
     const p = backend.last();
     host.close('s_a001');
-    p.exit({ exitCode: 0, signal: 1 });
     expect(p.signals).toEqual(['SIGHUP']);
     await host.dispose();
-    expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect([p.signals, p.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
   });
 
-  it('a kill that throws synchronously is logged and does not stop dispose from killing the other sessions', async () => {
+  it('a kill that fails is logged and does not stop dispose from killing the other sessions', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { backend, host } = makeHost({ killGraceMs: 10_000 });
-    host.start(shellSpec('s_a001'));
-    host.start(shellSpec('s_a002'));
-    const [first, second] = backend.spawned as [FakePty, FakePty];
-    first.killError = new Error('pty gone');
-    const done = host.dispose();
-    expect(second.signals).toEqual(['SIGHUP']);
-    for (const p of backend.spawned) p.exit({ exitCode: 0, signal: 1 });
-    await done;
-    expect(first.signals).toEqual(['SIGHUP', 'SIGKILL']);
-    expect(second.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    const { backend, host } = makeHost({ killGraceMs: 20 });
+    await running(host, 's_a001');
+    await running(host, 's_a002');
+    const [first, second] = backend.started as [FakeProcess, FakeProcess];
+    first.signalError = new Error('no ps');
+    await host.dispose();
+    expect([first.signals, first.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
+    expect([second.signals, second.ended]).toEqual([['SIGHUP', 'SIGKILL'], true]);
     expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the text and the reason, and answers reads from it, when a session gets no process', async () => {
+    const { backend, host, events } = makeHost();
+    backend.startError = new Error('mindal-host is missing');
+    const s = host.start(shellSpec(), { prelude: '\x1b[1mold\x1b[0m\x1b[3Coutput\r\n' });
+    const chunks: string[] = [];
+    s.onOutput((d) => chunks.push(d));
+    const written = s.write('ls').then(null, (e: MindalError) => e.code);
+    await s.whenExited();
+    const lines = ['mindal: failed to start /bin/bash: mindal-host is missing', '', '[Session exited (code 1)]'];
+    expect(await s.readText()).toBe(['old   output', ...lines].join('\n'));
+    expect(await s.readText(1)).toBe(lines[2]);
+    expect(s.plainScreen()!.data).toBe(`\x1b[1mold\x1b[0m\x1b[3Coutput\r\n${lines.join('\r\n')}\r\n`);
+    expect(await s.screen()).toEqual(s.plainScreen());
+    expect(chunks.join('')).toBe(`${lines.join('\r\n')}\r\n`);
+    expect(await written).toBe('exited');
+    // The history that is saved already stays.
+    expect(await s.history()).toBeNull();
+    expect([s.exitCode, s.pid]).toEqual([1, null]);
+    expect(events.onExit).toHaveBeenCalledWith('s_aaaa', 1);
+    // Neither a restored session: it shows its history and why it is only that.
+    const r = host.restoreExited(shellSpec('s_bbbb'), 'old\r\n', 3);
+    await r.flush();
+    expect(await r.readText()).toBe('old\nmindal: mindal-host is missing');
+    expect(r.exitCode).toBe(3);
+    await host.dispose();
+  });
+
+  it('reports output only while somebody needs it, and says once that something is not saved', async () => {
+    const onUnsaved = vi.fn();
+    const { backend, host } = makeHost({ events: { onUnsaved } });
+    const s = await running(host);
+    const p = backend.last();
+    p.output('\x1b]133;A\x07$ ');
+    expect(p.watched).toBe(true); // it is not ready yet
+    await vi.waitFor(() => expect(s.ready).toBe(true));
+    await s.flush();
+    expect(p.watched).toBe(false);
+    const stop = s.onOutput(() => {});
+    await s.flush();
+    expect(p.watched).toBe(true);
+    stop();
+    await s.flush();
+    expect(p.watched).toBe(false);
+    await p.output('more');
+    expect(onUnsaved.mock.calls).toEqual([['s_aaaa']]);
+    expect(await s.history()).toContain('more');
+    await p.output('and more');
+    expect(onUnsaved).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the screen after output was dropped, or tells who shows the output', async () => {
+    const { backend, host } = makeHost({ extra: { readyQuietMs: 40 } });
+    const s = await running(host);
+    const p = backend.last();
+    p.output('one');
+    await p.dropOutput();
+    // Nobody shows it: the session itself asks, or it would never see a prompt.
+    await p.output('\x1b]133;A\x07$ ');
+    await vi.waitFor(() => expect(s.ready).toBe(true));
+    const dropped = vi.fn();
+    const chunks: string[] = [];
+    s.onOutput((d) => chunks.push(d), dropped);
+    await s.flush();
+    await p.dropOutput();
+    expect(dropped).toHaveBeenCalledTimes(1);
+    await p.output('two');
+    expect(chunks).toEqual([]);
+    expect((await s.screen()).data).toContain('two');
+    await p.output('three');
+    expect(chunks).toEqual(['three']);
+  });
+
+  it('goes on with the process when only the connection was lost', async () => {
+    const { backend, host, events } = makeHost();
+    const s = await running(host);
+    const p = backend.last();
+    const dropped = vi.fn();
+    s.onOutput(() => {}, dropped);
+    await p.loseConnection();
+    s.resize(50, 10);
+    s.input('typed meanwhile');
+    await p.output('\x1b]0;a title\x07meanwhile');
+    await vi.waitFor(() => expect(dropped).toHaveBeenCalled());
+    expect(await s.readText()).toBe('meanwhile');
+    expect([s.state, p.written, p.sizes]).toEqual(['running', ['typed meanwhile'], [[50, 10]]]);
+    expect(events.onTitle).toHaveBeenCalledWith('s_aaaa', 'a title');
+    await p.loseConnection();
+    await p.exit(4);
+    await vi.waitFor(() => expect(s.exitCode).toBe(4));
+    expect(await s.readText()).toContain('[Session exited (code 4)]');
+    await host.dispose();
+    expect(p.ended).toBe(true);
+  });
+
+  it('shows the saved history and the reason when the process of a session is gone, and ends what is left', async () => {
+    const { backend, host, events } = makeHost({ killGraceMs: 10, extra: { savedHistory: async () => 'saved\r\n' } });
+    const s = await running(host);
+    const p = backend.last();
+    const dropped = vi.fn();
+    s.onOutput(() => {}, dropped);
+    p.output('not saved');
+    await p.die();
+    await s.whenExited();
+    expect(dropped).toHaveBeenCalled();
+    expect(await s.readText()).toBe('saved\n\nmindal: the session was lost: its process ended unexpectedly\n\n[Session exited (code 1)]');
+    expect(p.signals).toEqual(['SIGHUP', 'SIGKILL']);
+    expect(events.onExit).toHaveBeenCalledWith('s_aaaa', 1);
+    expect(await s.history()).toBeNull();
+    host.close('s_aaaa');
+    await host.dispose();
+  });
+
+  it('ends the processes that an earlier Mindal left; a session with the ID of one starts when it is gone', async () => {
+    const { backend, host } = makeHost({ killGraceMs: 10_000 });
+    for (const id of ['s_aaaa', 's_bbbb', 's_cccc']) {
+      const connection = await backend.start({ id, program: '/bin/bash', cols: 80, rows: 24 });
+      await connection.leave();
+    }
+    const [a, b, c] = backend.started as [FakeProcess, FakeProcess, FakeProcess];
+    b.exit(0);
+    backend.silent.add('s_cccc');
+    await host.endLeftovers();
+    const s = host.start(shellSpec());
+    await s.whenSpawned();
+    expect([a.ended, a.signals]).toEqual([true, ['SIGHUP', 'SIGKILL']]);
+    await vi.waitFor(() => expect([b.ended, c.ended]).toEqual([true, true]));
+    expect(b.signals).toEqual([]);
+    expect(backend.started).toHaveLength(4);
+    backend.findError = new Error('the folder cannot be read');
+    await expect(host.endLeftovers()).rejects.toThrow('the folder cannot be read');
+    await host.dispose();
   });
 });
 
@@ -638,10 +720,10 @@ describe('parseOsc7', () => {
   });
 });
 
-describe('SessionHost readiness, write and press (fake PTY)', () => {
+describe('SessionHost readiness, write and press (fake backend)', () => {
   const quick = { readyQuietMs: 60, integratedReadyQuietMs: 200, promptSettleMs: 30, execReadyMaxMs: 300 };
   const prompt = '\x1b]133;A\x07$ ';
-  // Timing tests run on fake timers: `tick` also runs the headless terminal's parser.
+  // Timing tests run on fake timers: `tick` also runs what waits for an answer.
   const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
   const settled = async <T>(p: Promise<T>): Promise<T> => {
     await tick(1);
@@ -709,9 +791,9 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: dir, shellFor: fixedShell({ file: '/bin/zsh', args: ['-l'] }) }, platform: 'linux' });
     const s = host.start(shellSpec());
     const p = backend.last();
-    expect(p.options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
+    expect(p.start.env!.ZDOTDIR).toBe('/data/shell-integration/zsh');
     // The scripts send the session's nonce with each command line.
-    expect(p.options.env.MINDAL_NONCE).toBe(s.nonce);
+    expect(p.start.env!.MINDAL_NONCE).toBe(s.nonce);
     p.output('loading rc files');
     await tick(100);
     expect(s.ready).toBe(false); // past readyQuietMs, before integratedReadyQuietMs
@@ -723,8 +805,8 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     vi.useFakeTimers();
     const { backend, host } = makeHost({ extra: { ...quick, shellIntegrationDir: '/data/si', shellFor: fixedShell({ file: '/bin/dash', args: [] }) } });
     const s = host.start(shellSpec());
-    expect(backend.last().options.file).toBe('/bin/dash');
-    expect(backend.last().options.env.MINDAL_NONCE).toBeUndefined();
+    expect(backend.last().start.program).toBe('/bin/dash');
+    expect(backend.last().start.env!.MINDAL_NONCE).toBeUndefined();
     backend.last().output('$ ');
     await tick(70);
     expect(s.ready).toBe(true);
@@ -899,7 +981,7 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
     const s = host.start(shellSpec());
     const waiting = s.write('never');
     const pressed = s.press('enter');
-    backend.last().exit({ exitCode: 0 });
+    backend.last().exit(0);
     expect(await codeOf(waiting)).toBe('exited');
     expect(await codeOf(pressed)).toBe('exited');
     expect(await codeOf(s.write('x'))).toBe('exited');
@@ -919,26 +1001,28 @@ describe('SessionHost readiness, write and press (fake PTY)', () => {
   });
 });
 
-describe('HostedSession.runningProgram (fake PTY)', () => {
-  it('reports the foreground program the PTY names, null when the shell is in front', async () => {
+describe('HostedSession.runningProgram (fake backend)', () => {
+  it('reports the foreground program the backend names, null when the shell is in front', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    await s.whenSpawned();
     const p = backend.last();
-    p.foreground = async () => 'claude';
+    p.foreground = 'claude';
     expect(await s.runningProgram()).toBe('claude');
-    p.foreground = async () => null;
-    // The PTY's answer wins over the OSC 133 marks.
+    p.foreground = null;
+    // That answer wins over the OSC 133 marks.
     p.output('\x1b]133;C\x07');
     expect(await s.runningProgram()).toBeNull();
-    p.foreground = async () => '';
+    p.foreground = '';
     expect(await s.runningProgram()).toBe('');
   });
 
   it('without a foreground answer, a command runs between OSC 133 C and the next D or A', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    await s.whenSpawned();
     const p = backend.last();
-    p.foreground = async () => undefined;
+    p.foreground = undefined;
     p.output('\x1b]133;A\x07$ \x1b]133;B\x07');
     expect(await s.runningProgram()).toBeNull();
     p.output('sleep 100\r\n\x1b]133;C\x07');
@@ -949,10 +1033,8 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
     expect(await s.runningProgram()).toBe('');
     p.output('\x1b]133;A\x07$ ');
     expect(await s.runningProgram()).toBeNull();
-    // A PTY without `foreground` (and one whose check fails) is decided by the marks too.
-    delete p.foreground;
+    // One whose check fails is decided by the marks too.
     p.output('\x1b]133;C\x07');
-    expect(await s.runningProgram()).toBe('');
     p.foreground = () => Promise.reject(new Error('ps failed'));
     expect(await s.runningProgram()).toBe('');
   });
@@ -960,10 +1042,11 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
   it('is null once the session has exited, and before its process started', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    await s.whenSpawned();
     const p = backend.last();
-    p.foreground = async () => 'sleep';
+    p.foreground = 'sleep';
     p.output('\x1b]133;C\x07');
-    p.exit({ exitCode: 0 });
+    await p.exit(0);
     expect(await s.runningProgram()).toBeNull();
 
     // An exec session waits for the login environment before it spawns.
@@ -978,20 +1061,22 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
   it('is null when the session exits while the foreground check runs', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    await s.whenSpawned();
     const p = backend.last();
     let answer!: (name: string) => void;
     p.foreground = () => new Promise((resolve) => (answer = resolve));
     const check = s.runningProgram();
-    p.exit({ exitCode: 0 });
+    await p.exit(0);
     answer('sleep');
     expect(await check).toBeNull();
   });
 
-  it('repeated checks by the marks leave no exit waiter behind, and an exit still ends a pending one', async () => {
+  it('repeated checks by the marks leave no exit waiter behind, and see an exit', async () => {
     const { backend, host } = makeHost();
     const s = host.start(shellSpec());
+    await s.whenSpawned();
     const p = backend.last();
-    p.foreground = async () => undefined;
+    p.foreground = undefined;
     const waiters = (): number => (s as unknown as { exitWaiters: unknown[] }).exitWaiters.length;
     p.output('\x1b]133;C\x07');
     for (let i = 0; i < 5; i++) {
@@ -999,9 +1084,8 @@ describe('HostedSession.runningProgram (fake PTY)', () => {
       expect(await s.commandActivity()).toBe(true);
     }
     expect(waiters()).toBe(0);
-    const pending = s.commandActivity();
-    p.exit({ exitCode: 0 });
-    expect(await pending).toBe(false);
+    await p.exit(0);
+    expect(await s.commandActivity()).toBe(false);
     expect(waiters()).toBe(0);
   });
 });
@@ -1014,13 +1098,11 @@ describe('SessionHost restore', () => {
     // 12 columns each: whole rows of 120, rows that wrap at every column of the last ones, a blue background.
     backend.last().output(Array.from({ length: 40 }, (_, i) => `${i} ${'.'.repeat(i % 5)}${emoji.repeat(8 + (i % 4))}\x1b[44m${emoji}|\x1b[0m\r\n`).join(''));
     backend.last().output(`${emoji.repeat(10)}\r\n${emoji.repeat(10)}wrapped\r\n${emoji} $ \x1b[3A`);
-    await session.flush();
-    const history = await session.snapshotNow();
+    const history = (await session.history())!;
     const again = host.start(shellSpec('s_new1'), { prelude: history });
-    await again.flush();
-    expect(again.readText()).toEqual(session.readText());
-    expect(again.readText().at(-1)).toBe(`${emoji} $`);
-    expect(again.snapshot().replace(/(\x1b\[\d+[A-D])+$/, '')).toBe(history.replace(/(\x1b\[\d+[A-D])+$/, ''));
+    expect(await again.readText()).toBe(await session.readText());
+    expect((await again.readText()).split('\n').at(-1)).toBe(`${emoji} $`);
+    expect((await again.history())!.replace(/(\x1b\[\d+[A-D])+$/, '')).toBe(history.replace(/(\x1b\[\d+[A-D])+$/, ''));
   });
 
   it('keeps all text of a history saved when an emoji took one column', async () => {
@@ -1030,7 +1112,7 @@ describe('SessionHost restore', () => {
     const history = `first\r\n${row}wrapped\r\n${row}\r\n🚀 last\x1b[4D`;
     const session = host.start(shellSpec('s_old2'), { prelude: `${history}\x1b[0m\r\n── restarted ──\r\n` });
     await session.flush();
-    expect(session.readText()).toEqual(['first', `${row}wrapped`, row, '🚀 last', '── restarted ──']);
+    expect(await session.readText()).toBe(['first', `${row}wrapped`, row, '🚀 last', '── restarted ──'].join('\n'));
   });
 
   it('writes the prelude before the program output', async () => {
@@ -1038,29 +1120,29 @@ describe('SessionHost restore', () => {
     const s = host.start(shellSpec('s_pre1'), { prelude: 'old output\r\n── restarted ──\r\n' });
     backend.last().output('$ ');
     await s.flush();
-    expect(s.readText()).toEqual(['old output', '── restarted ──', '$']);
+    expect(await s.readText()).toBe(['old output', '── restarted ──', '$'].join('\n'));
     await host.dispose();
   });
 
-  it('asks the PTY to keep the text the terminal shows (ConPTY would clear it) only when there is some', async () => {
+  it('starts the process with the text it shows, below which the program goes on', async () => {
     const { backend, host } = makeHost();
     host.start(shellSpec('s_pre2'), { prelude: 'old output\r\n' });
-    expect(backend.last().options.inheritCursor).toBe(true);
+    expect(backend.last().start.text).toBe('old output\r\n');
     host.start(shellSpec('s_pre3'));
-    expect(backend.last().options.inheritCursor).toBe(false);
+    expect(backend.last().start.text).toBe('');
     host.start(shellSpec('s_pre4', '/no/such/folder'));
-    expect(backend.last().options.inheritCursor).toBe(true);
+    expect(backend.last().start.text).toMatch(/^Folder \/no\/such\/folder no longer exists/);
     await host.dispose();
   });
 
-  it('adds an exited session without a process that shows its text and rejects agent input', async () => {
+  it('adds an exited session without a program that shows its text and rejects agent input', async () => {
     const { backend, host, events } = makeHost();
     const s = host.restoreExited(shellSpec('s_ex1'), 'old\r\nSession exited: the app was restarted\r\n', 3);
     await s.flush();
-    expect(backend.spawned).toHaveLength(0);
+    expect(backend.last().start.program).toBeNull();
     expect(s.state).toBe('exited');
     expect(s.exitCode).toBe(3);
-    expect(s.readText()).toEqual(['old', 'Session exited: the app was restarted']);
+    expect(await s.readText()).toBe(['old', 'Session exited: the app was restarted'].join('\n'));
     await expect(s.write('x')).rejects.toMatchObject({ code: 'exited' });
     await expect(s.press('enter')).rejects.toMatchObject({ code: 'exited' });
     expect(events.onExit).not.toHaveBeenCalled();
@@ -1083,11 +1165,11 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     };
     const { backend, host } = makeHost({ platform: 'linux', extra: { shellIntegrationDir: dir, shellFor } });
     const a = host.start(ownSpec('s_sha1', null));
-    expect(backend.last().options.file).toBe('/bin/zsh');
-    expect(backend.last().options.env.ZDOTDIR).toBe('/data/shell-integration/zsh');
+    expect(backend.last().start.program).toBe('/bin/zsh');
+    expect(backend.last().start.env!.ZDOTDIR).toBe('/data/shell-integration/zsh');
     const b = host.start(ownSpec('s_sha2', 'dash'));
-    expect(backend.last().options.file).toBe('/bin/dash');
-    expect(backend.last().options.env.ZDOTDIR).toBeUndefined();
+    expect(backend.last().start.program).toBe('/bin/dash');
+    expect(backend.last().start.env!.ZDOTDIR).toBeUndefined();
     expect(asked.map((s) => [s.id, s.shell])).toEqual([
       ['s_sha1', null],
       ['s_sha2', 'dash'],
@@ -1105,7 +1187,7 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
   it('a shell without the integration folder is started as given and counts as not integrated', async () => {
     const { backend, host } = makeHost({ platform: 'linux', extra: { shellFor: fixedShell(zsh) } });
     const s = host.start(shellSpec('s_shb1'));
-    expect(backend.last().options.args).toEqual(['-l']);
+    expect(backend.last().start.args).toEqual(['-l']);
     expect([s.shellKind, s.integrated]).toEqual(['zsh', false]);
     await host.dispose();
   });
@@ -1116,23 +1198,22 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const shellFor = (spec: SessionSpec): ShellStart => ({ shell: spec.shell === 'wsl' ? wsl : gitBash, notice: null });
     const { backend, host } = makeHost({ platform: 'win32', extra: { shellIntegrationDir: 'C:\\data\\si', shellFor } });
     const w = host.start(ownSpec('s_shc1', 'wsl'));
-    expect(backend.last().options.args).toEqual([]);
+    expect(backend.last().start.args).toEqual([]);
     expect([w.shellKind, w.integrated]).toEqual([null, false]);
     const g = host.start(ownSpec('s_shc2', 'git-bash'));
-    expect(backend.last().options.args).toEqual(['--rcfile', 'C:/data/si/bash/mindal.bash']);
+    expect(backend.last().start.args).toEqual(['--rcfile', 'C:/data/si/bash/mindal.bash']);
     expect([g.shellKind, g.integrated]).toEqual(['bash', true]);
     await host.dispose();
   });
 
-  it("writes shellFor's notice into the terminal before the shell's output", async () => {
+  it("shows shellFor's notice before the shell's output", async () => {
     const notice = 'mindal: shell not found: /no/fish; started the default shell\r\n';
     const { backend, host } = makeHost({ extra: { shellFor: () => ({ shell: dash, notice }) } });
     const s = host.start(shellSpec('s_shd1'));
-    // Text shown before the spawn: the PTY keeps it (ConPTY would clear it).
-    expect(backend.last().options.inheritCursor).toBe(true);
+    expect(backend.last().start.text).toBe(notice);
     backend.last().output('$ ');
     await s.flush();
-    expect(s.readText()).toEqual(['mindal: shell not found: /no/fish; started the default shell', '$']);
+    expect(await s.readText()).toBe(['mindal: shell not found: /no/fish; started the default shell', '$'].join('\n'));
     await host.dispose();
   });
 
@@ -1145,11 +1226,12 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const written = s.write('echo hi');
     // A whole turn of the event loop: nothing spawns before the promise resolves.
     await new Promise((r) => setImmediate(r));
-    expect(backend.spawned).toHaveLength(0);
+    expect(backend.started).toHaveLength(0);
     expect([s.state, s.shell, s.shellKind, spawned]).toEqual(['starting', null, null, false]);
     resolve({ shell: zsh, notice: null });
-    await vi.waitFor(() => expect(spawned).toBe(true));
-    expect(backend.last().options.file).toBe('/bin/zsh');
+    await s.whenSpawned();
+    expect(spawned).toBe(true);
+    expect(backend.last().start.program).toBe('/bin/zsh');
     expect([s.state, s.shellKind]).toEqual(['running', 'zsh']);
     backend.last().output('% ');
     await written;
@@ -1167,7 +1249,7 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     await spawned;
     // The resolved shellFor's own continuation runs within this turn of the event loop.
     await new Promise((r) => setImmediate(r));
-    expect(backend.spawned).toHaveLength(0);
+    expect(backend.started).toHaveLength(0);
     expect(s.state).toBe('exited');
     expect(events.onExit).not.toHaveBeenCalled();
     await host.dispose();
@@ -1186,23 +1268,22 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const b = host.start(shellSpec('s_shg2'));
     await b.whenSpawned();
     await Promise.all([a.flush(), b.flush()]);
-    expect(backend.spawned).toHaveLength(0);
-    expect(a.readText()[0]).toBe('mindal: failed to start the shell: no shell');
-    expect(b.readText()[0]).toBe('mindal: failed to start the shell: no shell later');
+    expect(backend.started).toHaveLength(0);
+    expect((await a.readText()).split('\n')[0]).toBe('mindal: failed to start the shell: no shell');
+    expect((await b.readText()).split('\n')[0]).toBe('mindal: failed to start the shell: no shell later');
     expect(events.onExit).toHaveBeenCalledWith('s_shg1', 1);
     expect(events.onExit).toHaveBeenCalledWith('s_shg2', 1);
     await host.dispose();
   });
 
   it('a spawn that throws after shellFor resolved ends the session with a line saying so', async () => {
-    // A null start makes spawn throw before the PTY is asked for one.
     const { backend, host, events } = makeHost({ extra: { shellFor: () => Promise.resolve(null as unknown as ShellStart) } });
     const s = host.start(shellSpec('s_shi1'));
     await s.whenSpawned();
     await s.flush();
-    expect(backend.spawned).toHaveLength(0);
+    expect(backend.started).toHaveLength(0);
     expect(s.state).toBe('exited');
-    expect(s.readText()[0]).toBe('mindal: failed to start the shell: No shell for s_shi1');
+    expect((await s.readText()).split('\n')[0]).toBe('mindal: failed to start the shell: No shell for s_shi1');
     expect(events.onExit).toHaveBeenCalledWith('s_shi1', 1);
     await host.dispose();
   });

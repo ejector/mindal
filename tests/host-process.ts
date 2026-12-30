@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { connect, type Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { encodeFrame, FrameDecoder, FROM, TO, type Frame, type HostFile, type HostRequest } from '../src/core/host-protocol';
-import { spawnHost } from '../src/core/session-backend';
+import { HostBackend, spawnHost } from '../src/core/session-backend';
 import { sanitizedEnv } from './test-env';
 
 export { FROM, TO, type HostFile };
@@ -35,6 +35,11 @@ export async function until<T>(what: string, check: () => T | Promise<T>, timeou
     if (value !== false && value !== undefined && value !== null) return value as NonNullable<Exclude<T, false>>;
     if (Date.now() > end) throw new Error(`Timed out waiting until ${what}`);
   }
+}
+
+/** The backend of a core or a `SessionHost` that a test runs itself. */
+export function hostBackend(dataDir: string): HostBackend {
+  return new HostBackend({ dataDir, program: HOST_PROGRAM });
 }
 
 /** Starts a host as Mindal does, with only a part of a request, and returns the content of its file. */

@@ -307,7 +307,7 @@ test('a crashed window reloads; sessions keep running with their output', async 
 
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer());
   // The reloaded window selects the same session and shows its earlier output again (from a
-  // snapshot of main's terminal, which kept running).
+  // snapshot of the session's screen, which kept running).
   await expect.poll(() => reloadedTerminalText(app, shell), { timeout: 15_000 }).toMatch(/^before-crash$/m);
   expect(await inWindow<string | null>(app, 'window.mindalDebug.selected()')).toBe(shell);
   await expect.poll(() => reloadedTerminalText(app, shell)).toMatch(PROMPT_AT_END);

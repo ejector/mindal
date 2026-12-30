@@ -1,5 +1,5 @@
 // Bundles the `mindal` CLI and the headless core runner into single files.
-// Native and runtime dependencies stay external and load from node_modules.
+// Nothing else is needed at run time.
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
@@ -20,7 +20,7 @@ const common = {
   format: 'cjs',
   sourcemap: true,
   logLevel: 'warning',
-  external: ['electron', 'node-pty', '@xterm/headless', '@xterm/addon-serialize'],
+  external: ['electron'],
   plugins: [rawPlugin],
 };
 

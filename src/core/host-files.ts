@@ -10,7 +10,7 @@ import { parseHostFile, type HostFile } from './host-protocol';
 import { createProcessTableReader } from './process-table';
 
 const windows = process.platform === 'win32';
-const PROGRAM = windows ? 'mindal-host.exe' : 'mindal-host';
+export const HOST_PROGRAM_NAME = windows ? 'mindal-host.exe' : 'mindal-host';
 
 const programsFolder = (dataDir: string): string => join(dataDir, 'host');
 export const hostsFolder = (dataDir: string): string => join(dataDir, 'hosts');
@@ -40,7 +40,7 @@ const namesIn = async (folder: string): Promise<string[]> => (await ifThere(read
 export async function copyHostProgram(program: string, dataDir: string): Promise<string> {
   const content = await readFile(program);
   const folder = join(programsFolder(dataDir), createHash('sha256').update(content).digest('hex').slice(0, 32));
-  const copy = join(folder, PROGRAM);
+  const copy = join(folder, HOST_PROGRAM_NAME);
   const isThere = async (): Promise<boolean> => (await readIfThere(copy))?.equals(content) ?? false;
   if (await isThere()) return copy;
   await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -60,13 +60,13 @@ export async function copyHostProgram(program: string, dataDir: string): Promise
  */
 export async function removeUnusedHostPrograms(dataDir: string, copy: string): Promise<void> {
   const folder = programsFolder(dataDir);
-  const others = (await namesIn(folder)).map((name) => join(folder, name)).filter((path) => join(path, PROGRAM) !== copy);
+  const others = (await namesIn(folder)).map((name) => join(folder, name)).filter((path) => join(path, HOST_PROGRAM_NAME) !== copy);
   if (others.length > 0) {
     const table = windows ? [] : await createProcessTableReader().read();
     if (table === null) return;
     for (const path of others) {
       // Only the end of the path: `ps` may show other characters of a data folder in its own way.
-      const program = join(path, PROGRAM).slice(folder.length);
+      const program = join(path, HOST_PROGRAM_NAME).slice(folder.length);
       if (table.some((entry) => entry.commandLine.includes(program))) continue;
       await rm(path, { recursive: true, force: true }).catch(() => {});
     }
@@ -122,7 +122,7 @@ export async function isHostProcess(file: HostFile, id: string): Promise<boolean
   if (!processExists(file.pid)) return false;
   if (windows) return null;
   const line = await commandLine(file.pid);
-  return line === null ? null : line.includes(PROGRAM) && line.split(/\s/).includes(id);
+  return line === null ? null : line.includes(HOST_PROGRAM_NAME) && line.split(/\s/).includes(id);
 }
 
 /**

@@ -10,7 +10,7 @@ import { Model } from '../../src/core/model';
 import { normalizeSizes } from '../../src/core/types';
 import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type ErrorCode, type EventMessage, type Session, type Split, type Workspace } from '../../src/core/protocol';
-import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
+import { FakeBackend } from '../fake-backend';
 
 function setup() {
   const model = new Model({ defaultCwd: '/home/u', now: () => 1000 });
@@ -552,29 +552,8 @@ describe('splits in the saved state', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// Over a core with a fake PTY backend: the dispatch and a restart on the same data folder.
+// Over a core with a fake backend: the dispatch and a restart on the same data folder.
 
-class FakePty implements PtyProcess {
-  readonly pid = 4242;
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  write(): void {}
-  resize(): void {}
-  onData(): Disposable {
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(): void {
-    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
-  }
-  async foreground(): Promise<string | null | undefined> {
-    return null;
-  }
-}
-
-const fakeBackend: PtyBackend = { spawn: () => new FakePty() };
 const roots: string[] = [];
 const cores: Core[] = [];
 
@@ -587,7 +566,7 @@ async function startIn(root: string): Promise<Core> {
   const core = await startCore({
     dataDir: join(root, 'data'),
     home: join(root, 'home'),
-    backend: fakeBackend,
+    backend: new FakeBackend(),
     shellOverride: '/bin/sh',
     shellEnv: {},
     loginEnv: {},

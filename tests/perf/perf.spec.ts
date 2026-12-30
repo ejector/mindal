@@ -1,12 +1,12 @@
 // Performance check (`npm run perf`): the Electron app with 20 sessions (the default shell plus
 // 19 created through the CLI), 10 of them printing heavy output, one of those shown in the
 // window. Main's event-loop delay (`monitorEventLoopDelay`), RSS and CPU are measured in main
-// while the sessions are idle and while they print, and printed as a table. The numbers decide
-// whether the SessionHost (PTYs + headless terminals) can stay in Electron main or should move to
-// a utility process.
+// while the sessions are idle and while they print, and printed as a table. The numbers tell
+// whether the SessionHost can stay in Electron main or should move to a utility process.
 //
 // Environment: MINDAL_PERF_SECONDS (the heavy phase, default 30), MINDAL_PERF_IDLE_SECONDS
 // (default 10), MINDAL_PERF_COMMAND (the heavy output loop typed into each heavy session).
+import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
@@ -24,7 +24,7 @@ import {
   terminalText,
   type LaunchedApp,
 } from '../e2e/helpers';
-import { HEADER, formatTable, phaseRow, summarize, type PhaseSample } from './report';
+import { HEADER, cpuSeconds, formatTable, phaseRow, summarize, type PhaseSample } from './report';
 
 const SESSIONS = 20;
 const HEAVY = 10;
@@ -49,8 +49,27 @@ test.afterEach(async () => {
   launched = null;
 });
 
-/** Measures main for `seconds`: event-loop delay, RSS every second, CPU time, all processes' memory at the end. */
-function measurePhase(app: ElectronApplication, seconds: number): Promise<PhaseSample> {
+/** What the `mindal-host` processes of a data folder have used until now. */
+function hostsUsage(dataDir: string): { cpuMicros: number; rssKiB: number } {
+  const usage = { cpuMicros: 0, rssKiB: 0 };
+  for (const line of execFileSync('ps', ['-A', '-ww', '-o', 'rss=,time=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n')) {
+    const [, rss, time, args = ''] = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line) ?? [];
+    if (!args.startsWith(join(dataDir, 'host') + '/')) continue;
+    usage.cpuMicros += cpuSeconds(time!) * 1e6;
+    usage.rssKiB += Number(rss);
+  }
+  return usage;
+}
+
+/** Measures main for `seconds`: event-loop delay, RSS every second, CPU time, all processes' memory at the end; and the hosts. */
+async function measurePhase({ app, dataDir }: LaunchedApp, seconds: number): Promise<PhaseSample> {
+  const before = hostsUsage(dataDir);
+  const sample = await measureMain(app, seconds);
+  const after = hostsUsage(dataDir);
+  return { ...sample, hosts: { cpuMicros: after.cpuMicros - before.cpuMicros, rssKiB: after.rssKiB } };
+}
+
+function measureMain(app: ElectronApplication, seconds: number): Promise<Omit<PhaseSample, 'hosts'>> {
   return app.evaluate(async ({ app: electronApp }, ms) => {
     const { monitorEventLoopDelay } = process.getBuiltinModule('node:perf_hooks');
     const resolutionMs = 1;
@@ -80,7 +99,7 @@ function measurePhase(app: ElectronApplication, seconds: number): Promise<PhaseS
 test('20 sessions, 10 with heavy output, one shown in the window', async () => {
   test.setTimeout((IDLE_SECONDS + HEAVY_SECONDS) * 1000 + 180_000);
   launched = await launchApp();
-  const { app, window, dataDir } = launched;
+  const { window, dataDir } = launched;
   await readySelectedSession(launched);
 
   // The default workspace's shell is session 1; the CLI creates the other 19.
@@ -106,7 +125,7 @@ test('20 sessions, 10 with heavy output, one shown in the window', async () => {
       .toMatch(/\$$/);
   }
 
-  const idle = summarize(`idle, ${SESSIONS} sessions`, await measurePhase(app, IDLE_SECONDS));
+  const idle = summarize(`idle, ${SESSIONS} sessions`, await measurePhase(launched, IDLE_SECONDS));
 
   for (const session of heavy) {
     const written = await mindal(dataDir, ['session', 'write', session.id, HEAVY_COMMAND]);
@@ -115,7 +134,7 @@ test('20 sessions, 10 with heavy output, one shown in the window', async () => {
   }
   // The shown session is printing in the window.
   await expectTerminalText(window, shown.id, /^\d+$/m);
-  const busy = summarize(`${HEAVY} printing, 1 shown`, await measurePhase(app, HEAVY_SECONDS));
+  const busy = summarize(`${HEAVY} printing, 1 shown`, await measurePhase(launched, HEAVY_SECONDS));
   await screenshot(window, 'perf-heavy-output');
 
   // Stop the output: every heavy session gets its prompt back and the window follows.

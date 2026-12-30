@@ -822,7 +822,9 @@ describe('the copy of mindal-host', () => {
   });
 
   it('is what goes on when another version comes, until nobody runs it', async () => {
-    const old = backend();
+    // A version of its own: other tests run the program at the same time, and the copy of a program
+    // that runs somewhere is kept.
+    const old = backend({ program: otherVersion('old') });
     const { session } = await run(old);
     const [first] = copies();
     writeFileSync(join(dataDir, 'host', first!, 'mindal-host.1-1.tmp'), 'half');

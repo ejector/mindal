@@ -1,35 +1,13 @@
 // `session.select` (`mindal session select`): the core resolves the session and hands its ID to
 // the window (`CoreOptions.onSelect`); without a window it fails with `Mindal has no window`.
-// Over a core with a fake PTY backend.
+// Over a core with a fake backend.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session, SessionId, Workspace } from '../../src/core/protocol';
-import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
-
-class FakePty implements PtyProcess {
-  readonly pid = 4242;
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  write(): void {}
-  resize(): void {}
-  onData(): Disposable {
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(): void {
-    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
-  }
-  async foreground(): Promise<string | null | undefined> {
-    return null;
-  }
-}
-
-const fakeBackend: PtyBackend = { spawn: (_options: PtySpawnOptions) => new FakePty() };
+import { FakeBackend } from '../fake-backend';
 
 const roots: string[] = [];
 const cores: Core[] = [];
@@ -47,7 +25,7 @@ async function setup(onSelect?: (session: SessionId) => void): Promise<Core> {
   const core = await startCore({
     dataDir: join(root, 'data'),
     home,
-    backend: fakeBackend,
+    backend: new FakeBackend(),
     shellOverride: '/bin/sh',
     shellEnv: {},
     loginEnv: {},

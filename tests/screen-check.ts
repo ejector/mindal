@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import * as headlessModule from '@xterm/headless';
 import type { IBuffer, IBufferCell, Terminal as HeadlessTerminal } from '@xterm/headless';
 import { useCharWidths } from '../src/core/char-width';
-import { answerColorQueries } from '../src/core/terminal-queries';
 import { ANSI_COLOR_KEYS, ansiColor, type TerminalTheme } from '../src/core/terminal-theme';
 import { sanitizedEnv } from './test-env';
+import { answerColorQueries } from './xterm-colors';
 
 type HeadlessExports = typeof import('@xterm/headless');
 const { Terminal } = ((headlessModule as { default?: HeadlessExports }).default ?? headlessModule) as HeadlessExports;

@@ -1,4 +1,4 @@
-// The headless core against real node-pty and a clean bash: first launch, dispatch, persistence,
+// The headless core against real hosts and a clean bash: first launch, dispatch, persistence,
 // restore after a restart, corrupt state, history snapshots, and the bundled run-core runner.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,8 @@ import { createInterface } from 'node:readline';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RESTARTED_EXITED_LINE, startCore, type Core, type CoreOptions } from '../../src/core/core';
 import type { Session, Workspace } from '../../src/core/protocol';
+import { hostBackend } from '../host-process';
+import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -31,6 +33,7 @@ function newDataDir(): string {
 
 async function start(dataDir: string, extra: Partial<CoreOptions> = {}): Promise<Core> {
   const core = await startCore({
+    backend: hostBackend(dataDir),
     dataDir,
     home,
     shellOverride: SHELL,
@@ -94,7 +97,7 @@ function savedState(dataDir: string): { workspaces: Workspace[]; sessions: Sessi
   return JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'));
 }
 
-describe.runIf(posix)('core (real node-pty, clean bash)', () => {
+describe.runIf(posix)('core (real hosts, clean bash)', () => {
   it('starts like a first launch: workspace default in the home folder with a working shell, saved at once', async () => {
     const dataDir = newDataDir();
     const core = await start(dataDir);
@@ -259,8 +262,9 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await run(first, id, `printf 'normal-%s\\n\\033[?2004h\\033[?1049halt-%s\\n' line line`);
     await waitForText(first, id, /^alt-line$/m);
     const hosted = first.host.get(id)!;
-    expect(hosted.terminal.buffer.active.type).toBe('alternate');
-    expect(hosted.terminal.modes.bracketedPasteMode).toBe(true);
+    const { data } = await hosted.screen();
+    expect(data).toContain('\x1b[?1049h');
+    expect(data).toContain('\x1b[?2004h');
     await stop(first);
 
     const snapshot = readFileSync(join(dataDir, 'history', `${id}.snap`), 'utf8');
@@ -273,7 +277,7 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     const text = await waitForText(second, id, '── restarted ·');
     expect(text).toContain('normal-line');
     expect(text).not.toContain('alt-line');
-    expect(second.host.get(id)!.terminal.buffer.active.type).toBe('normal');
+    expect((await second.host.get(id)!.screen()).data).not.toContain('\x1b[?1049h');
     await run(second, id, 'echo $((6*7))');
     await waitForText(second, id, /^42$/m);
   });
@@ -287,7 +291,10 @@ describe.runIf(posix)('core (real node-pty, clean bash)', () => {
     await run(first, id, `printf 'top\\nmid\\nbottom-%s\\nbottom-%s\\033[2A' 1 2; sleep 30`);
     await waitForText(first, id, /^bottom-2$/m);
     const hosted = first.host.get(id)!;
-    const buffer = hosted.terminal.buffer.normal;
+    const { data, cols, rows } = await hosted.screen();
+    const screen = new XtermScreen(cols, rows);
+    await screen.write(data);
+    const buffer = screen.terminal.buffer.normal;
     expect(buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true)).toBe('mid');
     await stop(first);
 

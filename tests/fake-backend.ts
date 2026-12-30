@@ -27,6 +27,8 @@ const { SerializeAddon } = ((serializeModule as { default?: SerializeExports }).
 /** What may end in an event: the end of an OSC (of `ESC \` the ESC), a mode, a reset. */
 const CAUSES = /(?<=\x07|\x1b(?=\\)|\x1b\[\?[\d;]*[hl]|\x1bc)/;
 
+type Foreground = string | null | undefined;
+
 /** Not the PIDs of real processes: a test may end what is left of the processes that it started. */
 let lastPid = 2 ** 30;
 
@@ -36,8 +38,10 @@ export class FakeProcess {
   readonly pid = ++lastPid;
   readonly programPid: number | null;
   readonly screen: XtermScreen;
-  /** What Mindal sent, in order. */
+  /** The input that Mindal sent; it is here at once, before what waits. */
   readonly written: Array<string | Uint8Array> = [];
+  /** When each input came (ms). */
+  readonly writtenAt: number[] = [];
   readonly sizes: Array<[number, number]> = [];
   readonly signals: NodeJS.Signals[] = [];
   readonly printed: string[] = [];
@@ -46,10 +50,16 @@ export class FakeProcess {
   watched = true;
   /** `end` was called, or the process died. */
   ended = false;
-  /** What `foreground` answers. */
-  foreground: string | null | undefined = null;
+  /** What `foreground` answers, or how. */
+  foreground: Foreground | (() => Promise<Foreground>) = null;
+  /** The options of each question for it. */
+  readonly foregroundAsked: Array<{ cached?: boolean }> = [];
+  /** Printed when a signal comes, before the program ends. */
+  lastWords = '';
   /** A signal does not end the program. */
   ignoresSignals = false;
+  /** `kill` rejects with it. */
+  signalError: Error | null = null;
   private readonly serializer = new SerializeAddon();
   private readonly failed: string | null;
   private exited: ProgramExit | null = null;
@@ -98,6 +108,31 @@ export class FakeProcess {
     return this.happens(() => {
       if (this.isRunning) this.show(data);
     });
+  }
+
+  // What a shell with Mindal's integration prints
+
+  /** A prompt with its mark (OSC 133 A). */
+  prompt(): Promise<void> {
+    return this.output('\x1b]133;A\x07$ ');
+  }
+
+  /** The shell runs a line in a folder: its folder (OSC 7) and prompt, the line and its start. */
+  run(line: string, cwd: string): Promise<void> {
+    // `/`-separated, each part percent-encoded, a Windows drive after a `/` (`file://host/C:/Users/x`).
+    const path = cwd.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+    const folder = `file://host${path.startsWith('/') ? '' : '/'}${path}`;
+    return this.output(`\x1b]7;${folder}\x07\x1b]133;A\x07$ \x1b]133;B\x07${this.lineMark(line)}\x1b]133;C\x07`);
+  }
+
+  /** The OSC 633 E of a line, with the session's nonce or another one. */
+  lineMark(line: string, nonce = this.start.nonce): string {
+    return `\x1b]633;E;${line.replace(/\\/g, '\\\\').replace(/;/g, '\\x3b')};${nonce}\x07`;
+  }
+
+  /** The line ends and the prompt comes back. */
+  endLine(exitCode = 0): Promise<void> {
+    return this.output(`\x1b]133;D;${exitCode};${this.start.nonce}\x07\x1b]133;A\x07$ `);
   }
 
   /** The program ends. */
@@ -206,7 +241,9 @@ export class FakeProcess {
   }
 
   input(data: string | Uint8Array): void {
-    if (this.isRunning) this.written.push(data);
+    if (!this.isRunning) return;
+    this.written.push(data);
+    this.writtenAt.push(Date.now());
   }
 
   resize(cols: number, rows: number): void {
@@ -221,6 +258,8 @@ export class FakeProcess {
 
   async signal(signal: NodeJS.Signals): Promise<void> {
     this.signals.push(signal);
+    if (this.signalError) throw this.signalError;
+    if (this.lastWords !== '') void this.output(this.lastWords);
     if (this.ignoresSignals && signal !== 'SIGKILL') return;
     await this.exit(0, signal === 'SIGKILL' ? 9 : 1);
   }
@@ -302,8 +341,9 @@ class Connection implements SessionProcess {
   }
 
   lose(): void {
-    this.report('onClosed');
+    if (!this.isOpen) return;
     this.close();
+    this.events.onClosed?.();
   }
 
   listen(events: SessionProcessEvents): void {
@@ -312,7 +352,7 @@ class Connection implements SessionProcess {
   }
 
   input(data: string | Uint8Array): void {
-    this.send(() => this.process.input(data));
+    if (this.isOpen) this.process.input(data);
   }
 
   resize(cols: number, rows: number): void {
@@ -363,8 +403,11 @@ class Connection implements SessionProcess {
     return this.process.signal(signal);
   }
 
-  async foreground(): Promise<string | null | undefined> {
-    return this.process.isRunning ? this.process.foreground : null;
+  async foreground(options: { cached?: boolean } = {}): Promise<Foreground> {
+    this.process.foregroundAsked.push(options);
+    const { foreground, isRunning } = this.process;
+    if (!isRunning) return null;
+    return typeof foreground === 'function' ? foreground() : foreground;
   }
 
   async end(): Promise<void> {
@@ -395,6 +438,9 @@ export class FakeBackend implements SessionBackend {
   readonly silent = new Set<string>();
   foregroundCacheClears = 0;
 
+  /** `onStart`: what a program does first. */
+  constructor(private readonly onStart: (process: FakeProcess) => void = () => {}) {}
+
   last(): FakeProcess {
     return this.started.at(-1)!;
   }
@@ -410,7 +456,9 @@ export class FakeBackend implements SessionBackend {
     if (this.processOf(start.id)) return Promise.reject(new Error(`Session ${start.id} has a process already`));
     const process = new FakeProcess(start, start.program === null ? null : this.programError);
     this.started.push(process);
-    return Promise.resolve(process.connect(true));
+    const connection = process.connect(true);
+    this.onStart(process);
+    return Promise.resolve(connection);
   }
 
   find(): Promise<string[]> {

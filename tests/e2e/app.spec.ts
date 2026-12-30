@@ -63,7 +63,7 @@ test('first launch shows the default workspace with its shell selected; typing r
 
   await typeCommand(launched, 'echo hi');
   await expectTerminalText(window, id, /^hi$/m);
-  // The same text is in main's terminal, which agents read.
+  // The same text is in the session's screen, which agents read.
   const { text } = await mindalJson<{ text: string }>(launched.dataDir, ['session', 'read', id]);
   expect(text).toMatch(/^hi$/m);
   // The default workspace is in the test's temp home folder, never the real one.

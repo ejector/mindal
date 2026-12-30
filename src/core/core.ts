@@ -15,10 +15,10 @@ import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
-import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
+import type { SessionBackend } from './session-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
 import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
-import { captureLoginEnv } from './shell-env';
+import { captureLoginEnv, type Env } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
@@ -102,7 +102,8 @@ export interface CoreOptions {
   loginEnv?: Env | Promise<Env>;
   /** Claude Code's config folder (its session files); default `CLAUDE_CONFIG_DIR` of the login-shell environment, or `<home>/.claude`. */
   claudeConfigDir?: string;
-  backend?: PtyBackend;
+  /** Starts and finds the processes that hold the sessions (`HostBackend`, or a test's fake). */
+  backend: SessionBackend;
   /** The process table (`session.route` of background Claude reports); default a cached `ps`/PowerShell reader. */
   processTable?: ProcessTableReader;
   /** Period of history snapshots for sessions with new output; default 30 s. */
@@ -149,6 +150,8 @@ export interface Core {
   readonly api: ApiServer | null;
   /** The kept copy of a corrupted `state.json` (the app says so in the window), else null. */
   readonly corruptStateCopy: string | null;
+  /** Why nobody can tell whether an earlier Mindal left programs running (the app says so in the window), else null. */
+  readonly leftoversError: string | null;
   /** The app settings in use (`<dataDir>/settings.yaml`) and the file's problems. */
   settings(): SettingsState;
   /** Runs a protocol method; rejects with a `MindalError` (`invalid_params` for an unknown method). */
@@ -391,7 +394,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     model.setStatus({ session: id, state: 'idle' });
     model.setBar({ session: id, items: [] });
   };
-  const backend = options.backend ?? new NodePtyBackend();
+  const { backend } = options;
   /**
    * Any session's command start or end (OSC 133 C, D/A after C) forgets the cached process table
    * and the backend's cached foreground table: a `claude attach` started or ended there shows in
@@ -416,7 +419,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const commandStarted = (id: SessionId, line: string | null): void => {
     commandStarts.set(id, (commandStarts.get(id) ?? 0) + 1);
     processTable.clear();
-    backend.clearForegroundCache?.();
+    backend.clearForegroundCache();
     const session = model.getSession(id);
     if (!session || stopping || line === null) return;
     const syntax = syntaxOf(id);
@@ -439,7 +442,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const commandEnded = (id: SessionId, exitCode: number | null): void => {
     commandEnds.set(id, (commandEnds.get(id) ?? 0) + 1);
     processTable.clear();
-    backend.clearForegroundCache?.();
+    backend.clearForegroundCache();
     endRouted(id);
   };
   const lineEnded = (id: SessionId, exitCode: number | null): void => {
@@ -477,7 +480,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /** True while the Model applies a title reported by the host (see `onEvent`). */
   let titleChange = false;
-  /** The active terminal theme (`terminal.theme`), which main's terminals answer colour queries from. */
+  /** The active terminal theme (`terminal.theme`), which the sessions' processes answer colour queries from. */
   let terminalTheme: TerminalTheme = DARK_THEME;
   /** Whether the last read of `settings.yaml` turns restore off (`restoreTurnedOff`). */
   let restoreOff = false;
@@ -542,6 +545,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     runId,
     home,
     shellIntegrationDir,
+    savedHistory: (id) => persistence.loadSnapshotAsync(id),
     events: {
       onCwd: (id, cwd) => model.setCwd(id, cwd),
       onTitle: (id, title) => {
@@ -559,6 +563,9 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       onCommandStart: commandStarted,
       onCommandEnd: commandEnded,
       onLineEnd: lineEnded,
+      onUnsaved: (id) => {
+        if (tracked.has(id)) dirty.add(id);
+      },
     },
   });
   /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
@@ -709,18 +716,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     );
   };
 
-  /** Sessions with output since their last snapshot. */
+  /** Sessions whose history is not saved as it is now. */
   const dirty = new Set<SessionId>();
   /**
-   * Sessions started in this run. The others were restored without a process: their terminal
+   * Sessions started in this run. The others were restored without a program: their terminal
    * never changes, and their saved snapshot (without the restart separator and the exit line
    * shown under it) stays as it is, so each restart shows one such pair, not one more each time.
    */
   const tracked = new Set<SessionId>();
-  const track = (session: HostedSession): void => {
-    tracked.add(session.id);
-    session.onOutput(() => dirty.add(session.id));
-  };
 
   /** The history and separator of each session a reopen is about to start (`session.reopen`). */
   const preludes = new Map<SessionId, string>();
@@ -832,7 +835,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       case 'session.created': {
         const prelude = preludes.get(message.data.id);
         preludes.delete(message.data.id);
-        track(host.start(message.data, prelude === undefined ? {} : { prelude }));
+        tracked.add(message.data.id);
+        host.start(message.data, { prelude });
         break;
       }
       case 'session.viewer':
@@ -888,6 +892,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Rendered markdown and the helper pages are drawn in it: the window reloads the viewer
     // frames that show them on the `settings.changed` event (`bridge.ts`).
     terminalTheme = state.terminalTheme;
+    host.themeChanged();
     model.setSettings(state, { restoreOff });
     // Restore turned off while Mindal runs: the closed sessions' lines lose their `VAR=value` words
     // as at a startup with restore off (see `closedWithoutAssignments`), so state.json holds no
@@ -900,7 +905,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const unsubscribe = model.subscribe(onEvent);
   /** The lines the last run saved, taken at startup (see `takeSavedLines`). */
   let savedLines: SavedLine[] = [];
+  let leftoversError: string | null = null;
   try {
+    // A Mindal that crashed left its sessions' processes behind: they end before those sessions start again.
+    await host.endLeftovers().catch((error: unknown) => {
+      console.error('Mindal: looking for programs left running failed:', error);
+      leftoversError = error instanceof Error ? error.message : String(error);
+    });
     if (loaded.kind === 'loaded') {
       const restored = restoreState(loaded.state);
       const mode = model.getSettings().values.restore.enabled ? 'type' : restoreOff ? 'drop' : 'keep';
@@ -915,7 +926,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       for (const s of restored.state.sessions) {
         const prelude = (persistence.loadSnapshot(s.id) ?? '') + separator;
         if (restored.newShell.has(s.id)) {
-          track(host.start(s, { prelude }));
+          tracked.add(s.id);
+          host.start(s, { prelude });
         } else {
           host.restoreExited(s, `${prelude}${RESTARTED_EXITED_LINE}\r\n`, s.exitCode);
         }
@@ -942,14 +954,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const restoring = savedLines.length > 0 ? typeSavedLines(savedLines) : Promise.resolve();
 
   const saveSnapshot = async (id: SessionId): Promise<void> => {
-    // A closed session's exit line marks it dirty again after `session.closed`: drop it here too.
-    dirty.delete(id);
     const session = host.get(id);
     if (!session) return;
-    await session.flush();
-    if (host.get(id) !== session) return; // closed meanwhile
-    // The cursor ends on the last row with text: the separator after a restart goes below it.
-    await persistence.saveSnapshot(id, session.snapshot());
+    dirty.delete(id);
+    try {
+      // The cursor ends on the last row with text: the separator after a restart goes below it.
+      const history = await session.history();
+      // Without a process what is saved already stays.
+      if (history === null || host.get(id) !== session) return; // or closed meanwhile
+      await persistence.saveSnapshot(id, history);
+    } catch (error) {
+      // Tried again in the next round: the session does not say again that something is not saved.
+      if (host.get(id) === session) dirty.add(id);
+      throw error;
+    }
     // Closed while the file was being written: `session.closed` deleted it before it existed. A
     // listed closed session's history is written after this (`keepHistory`), and a reopened one's
     // file is its own.
@@ -1152,6 +1170,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     runId,
     api,
     corruptStateCopy,
+    leftoversError,
     settings: () => model.getSettings(),
     dispatch,
     runningPrograms,
@@ -1688,8 +1707,7 @@ function createDispatch(
       const lines = optionalNumber(p, 'lines');
       const hosted = host.get(session.id);
       if (!hosted) return { text: '' };
-      await hosted.flush();
-      return { text: hosted.readText(lines === undefined ? undefined : Math.floor(lines)).join('\n') };
+      return { text: await hosted.readText(lines === undefined ? undefined : Math.floor(lines)) };
     },
     'session.write': async (p) => {
       const session = model.resolveSession(p);

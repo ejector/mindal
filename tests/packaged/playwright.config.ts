@@ -8,6 +8,8 @@ export default defineConfig({
   outputDir: '../../test-results/packaged-artifacts',
   timeout: 90_000,
   workers: 1,
+  // Fails when something that a test started still runs at the end.
+  globalSetup: '../leftovers',
   reporter: [['list']],
   use: {
     trace: 'retain-on-failure',

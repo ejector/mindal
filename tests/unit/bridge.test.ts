@@ -1,4 +1,4 @@
-// The window bridge (`src/main/bridge.ts`) over a core with a fake PTY backend: requests, events,
+// The window bridge (`src/main/bridge.ts`) over a core with a fake backend: requests, events,
 // snapshots with sequence numbers, output batching, flow control and resync, input and resize,
 // new workspaces from the folder picker, the page menu, the window state and the close confirmation.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -11,54 +11,11 @@ import { DEFAULT_SETTINGS_TEXT, parseSettings } from '../../src/core/settings';
 import { defaultSettings } from '../../src/core/settings-table';
 import { DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import { viewerFileUrl } from '../../src/core/viewer';
-import type { Disposable, PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from '../../src/core/pty-backend';
 import { MindalError, type EventMessage, type Session, type Workspace } from '../../src/core/protocol';
 import { WindowBridge, workspaceNameFor, type BridgeOptions } from '../../src/main/bridge';
 import type { CloseQuestion } from '../../src/main/lifecycle';
 import type { OutputMessage, PageMenu, SettingsPageState, SnapshotResult, WindowState } from '../../src/preload/messages';
-
-class FakePty implements PtyProcess {
-  readonly pid = 4242;
-  readonly written: Array<string | Buffer> = [];
-  readonly sizes: Array<[number, number]> = [];
-  /** What `foreground()` answers: the program in front of the shell, null (the shell), undefined (unknown). */
-  foregroundName: string | null | undefined = null;
-  private dataListeners: Array<(d: string) => void> = [];
-  private exitListeners: Array<(e: PtyExit) => void> = [];
-  constructor(readonly options: PtySpawnOptions) {}
-  write(data: string | Buffer): void {
-    this.written.push(data);
-  }
-  resize(cols: number, rows: number): void {
-    this.sizes.push([cols, rows]);
-  }
-  onData(listener: (data: string) => void): Disposable {
-    this.dataListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  onExit(listener: (exit: PtyExit) => void): Disposable {
-    this.exitListeners.push(listener);
-    return { dispose: () => {} };
-  }
-  kill(): void {
-    for (const l of this.exitListeners.splice(0)) l({ exitCode: 0 });
-  }
-  async foreground(): Promise<string | null | undefined> {
-    return this.foregroundName;
-  }
-  output(data: string): void {
-    for (const l of this.dataListeners) l(data);
-  }
-}
-
-class FakeBackend implements PtyBackend {
-  readonly spawned: FakePty[] = [];
-  spawn(options: PtySpawnOptions): PtyProcess {
-    const p = new FakePty(options);
-    this.spawned.push(p);
-    return p;
-  }
-}
+import { FakeBackend } from '../fake-backend';
 
 const roots: string[] = [];
 const cores: Core[] = [];
@@ -100,8 +57,9 @@ async function setup(options: Partial<Omit<BridgeOptions, 'core' | 'sendEvent' |
   bridges.push(bridge);
   const state = (await bridge.invoke('app.state', undefined)) as WindowState;
   const session = state.sessions[0]!;
-  const pty = backend.spawned[0]!;
-  return { core, backend, bridge, events, output, session, pty, root };
+  const program = backend.started[0]!;
+  await core.host.get(session.id)!.flush();
+  return { core, backend, bridge, events, output, session, program, root };
 }
 
 const dataMessages = (output: OutputMessage[]) => output.filter((m): m is Extract<OutputMessage, { kind: 'data' }> => m.kind === 'data');
@@ -235,43 +193,43 @@ describe('WindowBridge', () => {
   });
 
   it('attaches with a snapshot numbered by output chunk and sends later output in batches', async () => {
-    const { bridge, output, session, pty } = await setup();
-    pty.output('before-1\r\n');
-    pty.output('before-2\r\n');
+    const { bridge, output, session, program } = await setup();
+    await program.output('before-1\r\n');
+    await program.output('before-2\r\n');
     // Nothing is sent for a session the window has not attached; numbering starts at the attach.
     bridge.flush();
     expect(output).toEqual([]);
 
     const pending = bridge.invoke('session.snapshot', { session: session.id }) as Promise<SnapshotResult>;
-    // Arrives after the snapshot was requested but before it was taken: not in it, sent instead.
-    pty.output('after-1\r\n');
+    // Arrives after the snapshot was requested but before it was taken: in it, and not sent as well.
+    program.output('during-1\r\n');
+    void pending.then(() => program.output('after-1\r\n'));
     const snapshot = await pending;
-    expect(snapshot.seq).toBe(0);
+    expect(snapshot.seq).toBe(1);
     expect(snapshot.data).toContain('before-2');
+    expect(snapshot.data).toContain('during-1');
     expect(snapshot.data).not.toContain('after-1');
     expect(snapshot).toMatchObject({ cols: 120, rows: 30 });
-    // Colour restores come first (the window may hold colours of an earlier snapshot).
-    expect(snapshot.data.startsWith('\x1b]104\x1b\\')).toBe(true);
 
-    pty.output('after-2\r\n');
-    pty.output('after-3\r\n');
-    await vi.waitFor(() => expect(dataMessages(output).at(-1)?.lastSeq).toBe(3));
+    program.output('after-2\r\n');
+    program.output('after-3\r\n');
+    await vi.waitFor(() => expect(dataMessages(output).at(-1)?.lastSeq).toBe(4));
     const batches = dataMessages(output);
     expect(batches.map((b) => b.data).join('')).toBe('after-1\r\nafter-2\r\nafter-3\r\n');
-    expect(batches[0]!.firstSeq).toBe(1);
+    expect(batches[0]!.firstSeq).toBe(2);
     // Chunks within one flush period go out together.
     expect(batches.length).toBeLessThan(3);
     expect(bridge.attachedSessions()).toEqual([session.id]);
   });
 
   it('sends output after a quiet period at once and output right after a flush with the period', async () => {
-    const { bridge, output, session, pty } = await setup({ flushMs: 60_000, quietFlushMs: 1 });
+    const { bridge, output, session, program } = await setup({ flushMs: 60_000, quietFlushMs: 1 });
     await bridge.invoke('session.snapshot', { session: session.id });
     // Nothing was sent lately: an echo or a redraw goes out without waiting for the period.
-    pty.output('echo');
+    program.output('echo');
     await vi.waitFor(() => expect(dataMessages(output).map((m) => m.data)).toEqual(['echo']));
     // Right after a flush: it waits for the rest of the period, so busy output still goes in batches.
-    pty.output('more');
+    program.output('more');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(dataMessages(output)).toHaveLength(1);
     bridge.flush();
@@ -279,10 +237,10 @@ describe('WindowBridge', () => {
   });
 
   it('a second snapshot drops what is pending and continues the numbering', async () => {
-    const { bridge, output, session, pty } = await setup({ flushMs: 1000 });
+    const { bridge, output, session, program } = await setup({ flushMs: 1000 });
     await bridge.invoke('session.snapshot', { session: session.id });
-    pty.output('x');
-    pty.output('y');
+    program.output('x');
+    program.output('y');
     const snapshot = (await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult;
     expect(snapshot.seq).toBe(2);
     expect(snapshot.data).toContain('xy');
@@ -290,22 +248,47 @@ describe('WindowBridge', () => {
     expect(output).toEqual([]);
   });
 
-  it('starts a snapshot with the colours the program set before the window attached', async () => {
-    const { bridge, session, pty } = await setup();
-    pty.output('\x1b]11;#102030\x07\x1b]4;1;#00ff00\x07colourful');
-    const snapshot = (await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult;
-    const content = snapshot.data.indexOf('colourful');
-    expect(snapshot.data.indexOf('\x1b]11;rgb:1010/2020/3030\x1b\\')).toBeGreaterThan(-1);
-    expect(snapshot.data.indexOf('\x1b]11;rgb:1010/2020/3030\x1b\\')).toBeLessThan(content);
-    expect(snapshot.data.indexOf('\x1b]4;1;rgb:0000/ffff/0000\x1b\\')).toBeLessThan(content);
+  it('shows a session whose process is still being started, and goes on with its output', async () => {
+    const { core, backend, bridge, output, session } = await setup();
+    const made = core.model.createSession({ workspace: session.workspace, cwd: '/no/such/folder' });
+    // Asked at once: what it shows is known without its process, which takes its size over.
+    await bridge.invoke('session.resize', { session: made.id, cols: 90, rows: 20 });
+    const snapshot = (await bridge.invoke('session.snapshot', { session: made.id })) as SnapshotResult;
+    expect(snapshot).toMatchObject({ seq: 0, cols: 90, rows: 20, data: expect.stringMatching(/^Folder \/no\/such\/folder no longer exists/) });
+    backend.last().output('$ ');
+    await vi.waitFor(() => expect(dataMessages(output).map((m) => m.data)).toEqual(['$ ']));
+    expect(backend.last().sizes).toEqual([[90, 20]]);
+    expect(backend.last().text()).toMatch(/started in .*\n\$/);
+  });
+
+  it('sends a resync when the process dropped output, and tries again when the screen cannot be had', async () => {
+    const { bridge, output, session, program } = await setup();
+    await bridge.invoke('session.snapshot', { session: session.id });
+    await program.dropOutput();
+    expect(output).toEqual([{ kind: 'resync', session: session.id }]);
+    await program.output('dropped');
+    // While a snapshot is asked for, there is no second resync: it contains everything.
+    const asked = bridge.invoke('session.snapshot', { session: session.id }) as Promise<SnapshotResult>;
+    void program.dropOutput();
+    expect((await asked).data).toContain('dropped');
+    expect(output).toHaveLength(1);
+    // The connection is lost before the answer: the window gets a resync later, and a snapshot then.
+    const failing = expect(bridge.invoke('session.snapshot', { session: session.id })).rejects.toMatchObject({ code: 'internal' });
+    void program.loseConnection();
+    await failing;
+    await vi.waitFor(() => expect(output.length).toBeGreaterThan(1), { timeout: 3000 });
+    expect(output.at(-1)).toEqual({ kind: 'resync', session: session.id });
+    expect(((await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult).data).toContain('dropped');
+    await program.output('after');
+    await vi.waitFor(() => expect(dataMessages(output).map((m) => m.data)).toEqual(['after']));
   });
 
   it('pauses sending while too much output is unacknowledged and resumes on ack', async () => {
-    const { bridge, output, session, pty } = await setup({ maxUnackedChars: 10 });
+    const { bridge, output, session, program } = await setup({ maxUnackedChars: 10 });
     await bridge.invoke('session.snapshot', { session: session.id });
-    pty.output('0123456789AB'); // 12 chars: over the window once sent
+    program.output('0123456789AB'); // 12 chars: over the window once sent
     await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(1));
-    pty.output('next');
+    program.output('next');
     bridge.flush();
     expect(dataMessages(output)).toHaveLength(1);
     bridge.ack(session.id, 12);
@@ -314,14 +297,14 @@ describe('WindowBridge', () => {
   });
 
   it('drops pending output over the limit with a resync, and a new snapshot resumes sending', async () => {
-    const { bridge, output, session, pty } = await setup({ maxUnackedChars: 4, maxPendingChars: 20 });
+    const { bridge, output, session, program } = await setup({ maxUnackedChars: 4, maxPendingChars: 20 });
     await bridge.invoke('session.snapshot', { session: session.id });
-    pty.output('aaaa');
+    program.output('aaaa');
     await vi.waitFor(() => expect(dataMessages(output)).toHaveLength(1));
     // Not acknowledged: the rest piles up until it passes the limit.
-    for (let i = 0; i < 6; i++) pty.output('bbbb');
+    for (let i = 0; i < 6; i++) program.output('bbbb');
     expect(output.at(-1)).toEqual({ kind: 'resync', session: session.id });
-    pty.output('cccc'); // dropped too: the next snapshot contains it
+    program.output('cccc'); // dropped too: the next snapshot contains it
     bridge.flush();
     expect(output.filter((m) => m.kind === 'resync')).toHaveLength(1);
     expect(dataMessages(output)).toHaveLength(1);
@@ -329,27 +312,28 @@ describe('WindowBridge', () => {
     const snapshot = (await bridge.invoke('session.snapshot', { session: session.id })) as SnapshotResult;
     expect(snapshot.seq).toBe(8);
     expect(snapshot.data).toContain('cccc');
-    pty.output('dddd');
+    program.output('dddd');
     await vi.waitFor(() => expect(dataMessages(output).at(-1)).toMatchObject({ data: 'dddd', firstSeq: 9 }));
   });
 
   it('sends user input and window sizes to the session', async () => {
-    const { core, bridge, session, pty } = await setup();
+    const { core, bridge, session, program } = await setup();
     expect(await bridge.invoke('session.input', { session: session.id, data: 'ls\r' })).toEqual({ ok: true });
-    expect(pty.written).toEqual(['ls\r']);
+    expect(program.written).toEqual(['ls\r']);
     await bridge.invoke('session.resize', { session: session.id, cols: 90, rows: 20 });
-    expect(pty.sizes).toEqual([[90, 20]]);
+    await core.host.get(session.id)!.flush();
+    expect(program.sizes).toEqual([[90, 20]]);
     expect(core.host.get(session.id)).toMatchObject({ cols: 90, rows: 20 });
     await expect(bridge.invoke('session.resize', { session: session.id, cols: 0, rows: 20 })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(bridge.invoke('session.input', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
   it('counts typing after the first prompt mark, not focus or binary mouse reports (a saved line is not typed onto it)', async () => {
-    const { core, bridge, session, pty } = await setup();
+    const { core, bridge, session, program } = await setup();
     const hosted = core.host.get(session.id)!;
     await bridge.invoke('session.input', { session: session.id, data: 'y\r' });
     expect(hosted.typedAtPrompt).toBe(false); // before the first prompt mark
-    pty.output('\x1b]133;A\x07$ ');
+    program.output('\x1b]133;A\x07$ ');
     await hosted.flush();
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[I' });
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[M !!', binary: true });
@@ -359,9 +343,9 @@ describe('WindowBridge', () => {
   });
 
   it('writes binary input (X10 mouse reports) byte for byte', async () => {
-    const { bridge, session, pty } = await setup();
+    const { bridge, session, program } = await setup();
     await bridge.invoke('session.input', { session: session.id, data: '\x1b[M \xa1\xff', binary: true });
-    expect(pty.written).toEqual([Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0xa1, 0xff])]);
+    expect(program.written).toEqual([Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0xa1, 0xff])]);
     await expect(bridge.invoke('session.input', { session: session.id, data: 'x', binary: 1 })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
@@ -625,11 +609,11 @@ describe('WindowBridge', () => {
   });
 
   it('drops input to a locked session; Enter unlocks it without being sent', async () => {
-    const { core, backend, bridge, events, session, pty } = await setup();
+    const { core, backend, bridge, events, session, program } = await setup();
     const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;
     expect(worker.userInput).toBe('locked');
-    const workerPty = await vi.waitFor(() => {
-      const found = backend.spawned.find((p) => p.options.env?.MINDAL_SESSION_ID === worker.id);
+    const workerProgram = await vi.waitFor(() => {
+      const found = backend.processOf(worker.id);
       if (!found) throw new Error('not spawned yet');
       return found;
     });
@@ -638,27 +622,27 @@ describe('WindowBridge', () => {
     expect(await bridge.invoke('session.input', { session: worker.id, data: 'ls\r' })).toEqual({ ok: true });
     expect(await bridge.invoke('session.input', { session: worker.id, data: '\x1b[M !!', binary: true })).toEqual({ ok: true });
     expect(core.model.getSession(worker.id)?.userInput).toBe('locked');
-    expect(workerPty.written).toEqual([]);
+    expect(workerProgram.written).toEqual([]);
     // Focus reports still reach the program (it tracks focus with mode 1004).
     await bridge.invoke('session.input', { session: worker.id, data: '\x1b[I' });
     await bridge.invoke('session.input', { session: worker.id, data: '\x1b[O' });
-    expect(workerPty.written).toEqual(['\x1b[I', '\x1b[O']);
-    workerPty.written.length = 0;
+    expect(workerProgram.written).toEqual(['\x1b[I', '\x1b[O']);
+    workerProgram.written.length = 0;
 
     events.length = 0;
     expect(await bridge.invoke('session.input', { session: worker.id, data: '\r' })).toEqual({ ok: true });
-    expect(workerPty.written).toEqual([]);
+    expect(workerProgram.written).toEqual([]);
     expect(core.model.getSession(worker.id)?.userInput).toBe('unlocked');
     expect(events).toContainEqual({ event: 'session.updated', data: expect.objectContaining({ id: worker.id, userInput: 'unlocked' }) });
 
     // Unlocked: input goes through, Enter included.
     expect(await bridge.invoke('session.input', { session: worker.id, data: 'y\r' })).toEqual({ ok: true });
-    expect(workerPty.written).toEqual(['y\r']);
-    expect(pty.written).toEqual([]);
+    expect(workerProgram.written).toEqual(['y\r']);
+    expect(program.written).toEqual([]);
   });
 
   it('forgets a closed session and everything on reset', async () => {
-    const { bridge, output, session, pty } = await setup();
+    const { bridge, output, session, program } = await setup();
     const other = (await bridge.invoke('session.create', { workspace: 'default' })) as Session;
     await bridge.invoke('session.snapshot', { session: session.id });
     await bridge.invoke('session.snapshot', { session: other.id });
@@ -667,7 +651,7 @@ describe('WindowBridge', () => {
 
     bridge.reset();
     expect(bridge.attachedSessions()).toEqual([]);
-    pty.output('after reset');
+    program.output('after reset');
     bridge.flush();
     expect(output).toEqual([]);
   });
@@ -774,15 +758,15 @@ describe('WindowBridge', () => {
     it('asks before closing a session a program runs in: Cancel keeps it, Close closes it', async () => {
       let answer = CANCEL;
       const confirmClose = vi.fn(async () => answer);
-      const { core, bridge, session, pty } = await setup({ confirmClose });
-      pty.foregroundName = 'claude';
+      const { core, bridge, session, program } = await setup({ confirmClose });
+      program.foreground = 'claude';
       expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: false });
       expect(confirmClose).toHaveBeenCalledWith(
         { message: 'Close session "shell"?', detail: '"claude" is still running.', buttons },
         expect.any(AbortSignal),
       );
       expect(ids(core)).toEqual([session.id]);
-      expect(pty.written).toEqual([]);
+      expect(program.written).toEqual([]);
 
       answer = CLOSE;
       expect(await bridge.invoke('app.closeSession', { session: 'shell', workspace: 'default' })).toEqual({ closed: true });
@@ -791,19 +775,19 @@ describe('WindowBridge', () => {
 
     it('asks for a running exec session and a program found only by the OSC 133 marks', async () => {
       const { asked, confirmClose } = asker(CANCEL);
-      const { core, backend, bridge, pty, session } = await setup({ confirmClose });
+      const { core, backend, bridge, program, session } = await setup({ confirmClose });
       const exec = (await core.dispatch('session.create', { workspace: 'default', exec: 'sleep 100' })) as Session;
       expect(await bridge.invoke('app.closeSession', { session: exec.id })).toEqual({ closed: false });
       expect(asked[0]!.question).toEqual({ message: 'Close session "sleep"?', detail: '"sleep" is still running.', buttons });
 
       // The foreground is unknown (Windows): a command line between C and D counts, name unknown.
-      pty.foregroundName = undefined;
-      pty.output('\x1b]133;C\x07');
+      program.foreground = undefined;
+      program.output('\x1b]133;C\x07');
       expect(await bridge.invoke('app.closeSession', { session: session.id })).toEqual({ closed: false });
       expect(asked[1]!.question.detail).toBe('A program is still running.');
 
       // The exec program exited: no question.
-      backend.spawned[1]!.kill();
+      void backend.started[1]!.exit(0);
       await vi.waitFor(() => expect(core.model.getSession(exec.id)?.state).toBe('exited'));
       expect(await bridge.invoke('app.closeSession', { session: exec.id })).toEqual({ closed: true });
       expect(asked).toHaveLength(2);
@@ -811,12 +795,12 @@ describe('WindowBridge', () => {
 
     it('asks before closing a workspace, naming what runs in it', async () => {
       const { asked, confirmClose } = asker(CANCEL);
-      const { core, backend, bridge, pty } = await setup({ confirmClose });
+      const { core, backend, bridge, program } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       const agent = (await core.dispatch('session.create', { workspace: ws.id, name: 'agent' })) as Session;
       await core.dispatch('session.create', { workspace: ws.id, name: 'idle' });
-      backend.spawned.at(-2)!.foregroundName = 'claude';
-      pty.foregroundName = 'vim'; // in another workspace: not asked about
+      backend.started.at(-2)!.foreground = 'claude';
+      program.foreground = 'vim'; // in another workspace: not asked about
 
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: false });
       expect(asked.map((a) => a.question)).toEqual([
@@ -825,7 +809,7 @@ describe('WindowBridge', () => {
       expect(core.model.getWorkspace(ws.id)).toBeDefined();
 
       // Idle shells only: asks too, without saying a program runs.
-      backend.spawned.at(-2)!.foregroundName = null;
+      backend.started.at(-2)!.foreground = null;
       expect(await bridge.invoke('app.closeWorkspace', { workspace: ws.id })).toEqual({ closed: false });
       expect(asked.at(-1)!.question).toEqual({
         message: 'Close workspace "main"?',
@@ -863,8 +847,8 @@ describe('WindowBridge', () => {
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
       await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
-      backend.spawned.at(-2)!.foregroundName = 'claude';
-      backend.spawned.at(-1)!.foregroundName = 'npm';
+      backend.started.at(-2)!.foreground = 'claude';
+      backend.started.at(-1)!.foreground = 'npm';
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
       expect(asked[0]!.question.detail).toBe('Programs are still running in 2 sessions: "agent" (claude), "build" (npm).');
       expect(core.model.getWorkspace(ws.id)).toBeUndefined();
@@ -880,13 +864,13 @@ describe('WindowBridge', () => {
       const { core, backend, bridge } = await setup({ confirmClose });
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       await core.dispatch('session.create', { workspace: ws.id, name: 'agent' });
-      backend.spawned.at(-1)!.foregroundName = 'claude';
+      backend.started.at(-1)!.foreground = 'claude';
 
       // While the question is open, an agent adds a session that runs a build: asked again with
       // both; Cancel keeps the workspace.
       answers.push(async () => {
         await core.dispatch('session.create', { workspace: ws.id, name: 'build' });
-        backend.spawned.at(-1)!.foregroundName = 'npm';
+        backend.started.at(-1)!.foreground = 'npm';
         return CLOSE;
       });
       answers.push(async () => CANCEL);
@@ -899,7 +883,7 @@ describe('WindowBridge', () => {
 
       // A named program that ended meanwhile, or the same programs again, ask no more: closed.
       answers.push(async () => {
-        backend.spawned.at(-1)!.foregroundName = null;
+        backend.started.at(-1)!.foreground = null;
         return CLOSE;
       });
       expect(await bridge.invoke('app.closeWorkspace', { workspace: 'main' })).toEqual({ closed: true });
@@ -909,8 +893,8 @@ describe('WindowBridge', () => {
 
     it('takes the question away when an agent closes the target, and counts that as closed', async () => {
       const { asked, confirmClose } = asker('pending');
-      const { core, backend, bridge, session, pty } = await setup({ confirmClose });
-      pty.foregroundName = 'claude';
+      const { core, backend, bridge, session, program } = await setup({ confirmClose });
+      program.foreground = 'claude';
       const dispatch = vi.spyOn(core, 'dispatch');
       const closing = bridge.invoke('app.closeSession', { session: session.id });
       await vi.waitFor(() => expect(asked).toHaveLength(1));
@@ -922,7 +906,7 @@ describe('WindowBridge', () => {
       // A workspace: its own close by an agent takes its question away.
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       await core.dispatch('session.create', { workspace: ws.id });
-      backend.spawned.at(-1)!.foregroundName = 'npm';
+      backend.started.at(-1)!.foreground = 'npm';
       const closingWs = bridge.invoke('app.closeWorkspace', { workspace: ws.id });
       await vi.waitFor(() => expect(asked).toHaveLength(2));
       await core.dispatch('workspace.close', { workspace: ws.id });
@@ -931,8 +915,8 @@ describe('WindowBridge', () => {
 
     it('counts a session that vanished during the check or the close as closed', async () => {
       const { asked, confirmClose } = asker(CLOSE);
-      const { core, bridge, session, pty } = await setup({ confirmClose });
-      pty.foregroundName = 'claude';
+      const { core, bridge, session, program } = await setup({ confirmClose });
+      program.foreground = 'claude';
       // Closed by an agent while the programs were being checked: no question.
       const check = core.runningPrograms.bind(core);
       vi.spyOn(core, 'runningPrograms').mockImplementationOnce(async (sessionIds) => {
@@ -960,10 +944,10 @@ describe('WindowBridge', () => {
 
     it('refuses another close while a question is open', async () => {
       const { asked, confirmClose } = asker('pending');
-      const { core, backend, bridge, session, pty } = await setup({ confirmClose });
-      pty.foregroundName = 'claude';
+      const { core, backend, bridge, session, program } = await setup({ confirmClose });
+      program.foreground = 'claude';
       const other = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
-      backend.spawned.at(-1)!.foregroundName = 'npm';
+      backend.started.at(-1)!.foreground = 'npm';
       const first = bridge.invoke('app.closeSession', { session: session.id });
       await vi.waitFor(() => expect(asked).toHaveLength(1));
       expect(await bridge.invoke('app.closeSession', { session: other.id })).toEqual({ closed: false });
@@ -1030,15 +1014,15 @@ describe('WindowBridge', () => {
         const { asked, confirmClose } = asker(CANCEL_HELPERS);
         const { core, backend, bridge, lead, other } = await tree({ confirmClose });
         // Spawned in order: lead, child, grand, other.
-        backend.spawned[0]!.foregroundName = 'claude';
-        backend.spawned[2]!.foregroundName = 'npm';
-        backend.spawned[3]!.foregroundName = 'vim'; // outside the subtree: not named
+        backend.started[0]!.foreground = 'claude';
+        backend.started[2]!.foreground = 'npm';
+        backend.started[3]!.foreground = 'vim'; // outside the subtree: not named
         expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
         expect(asked[0]!.question.detail).toBe(
           'This session has 2 helper sessions. Close them too?\n\n' +
             'Programs are still running in 2 sessions: "lead" (claude), "grand" (npm).',
         );
-        backend.spawned[0]!.foregroundName = null;
+        backend.started[0]!.foreground = null;
         expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
         expect(asked[1]!.question.detail).toBe(
           'This session has 2 helper sessions. Close them too?\n\n"npm" is still running in session "grand".',
@@ -1054,7 +1038,7 @@ describe('WindowBridge', () => {
         expect(asked).toEqual([]);
         expect(ids(core)).toEqual([lead.id, child.id]);
         // A program runs in it: the Close / Cancel question.
-        backend.spawned[1]!.foregroundName = 'claude';
+        backend.started[1]!.foreground = 'claude';
         const closing = bridge.invoke('app.closeSession', { session: child.id });
         await vi.waitFor(() => expect(asked).toHaveLength(1));
         expect(asked[0]!.question).toEqual({ message: 'Close session "child"?', detail: '"claude" is still running.', buttons });
@@ -1093,7 +1077,7 @@ describe('WindowBridge', () => {
           });
         };
         // A program runs in the session: the Close / Cancel question; Cancel keeps it.
-        backend.spawned[0]!.foregroundName = 'claude';
+        backend.started[0]!.foreground = 'claude';
         closeDuringCheck(child.id);
         expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: false });
         expect(asked.map((a) => a.question)).toEqual([
@@ -1103,7 +1087,7 @@ describe('WindowBridge', () => {
 
         // Nothing runs: it closes without asking.
         const second = core.model.createSession({ workspace: lead.workspace, parent: lead.id, name: 'child' });
-        backend.spawned[0]!.foregroundName = null;
+        backend.started[0]!.foreground = null;
         closeDuringCheck(second.id);
         expect(await bridge.invoke('app.closeSession', { session: lead.id })).toEqual({ closed: true });
         expect(asked).toHaveLength(1);
@@ -1139,19 +1123,19 @@ describe('WindowBridge', () => {
 
     it('closes without asking when there is no confirmation, and through the agent methods', async () => {
       const { asked, confirmClose } = asker(CANCEL);
-      const { core, backend, bridge, pty } = await setup({ confirmClose });
-      pty.foregroundName = 'claude';
+      const { core, backend, bridge, program } = await setup({ confirmClose });
+      program.foreground = 'claude';
       // `session.close` / `workspace.close` (the agent API's methods) never ask.
       const ws = (await core.dispatch('workspace.create', { name: 'main' })) as Workspace;
       await core.dispatch('session.create', { workspace: ws.id });
-      backend.spawned.at(-1)!.foregroundName = 'npm';
+      backend.started.at(-1)!.foreground = 'npm';
       await bridge.invoke('session.close', { session: core.model.listSessions()[0]!.id });
       await bridge.invoke('workspace.close', { workspace: ws.id });
       expect(asked).toEqual([]);
       expect(ids(core)).toEqual([]);
 
       const plain = await setup();
-      plain.pty.foregroundName = 'claude';
+      plain.program.foreground = 'claude';
       expect(await plain.bridge.invoke('app.closeSession', { session: plain.session.id })).toEqual({ closed: true });
       expect(ids(plain.core)).toEqual([]);
     });

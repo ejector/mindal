@@ -16,7 +16,7 @@ import {
   resetClaudeSessionBytesRead,
 } from '../../src/core/claude-sessions';
 import { startCore } from '../../src/core/core';
-import type { PtyBackend } from '../../src/core/pty-backend';
+import { FakeBackend } from '../fake-backend';
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-cs-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -480,12 +480,7 @@ describe('Core.claudeSessions', () => {
     const dir = await claudeProjectDir(config, cwd);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${uuid(7)}.jsonl`), j({ type: 'ai-title', aiTitle: 'Hi' }));
-    const backend: PtyBackend = {
-      spawn: () => {
-        throw new Error('no spawn');
-      },
-    };
-    const core = await startCore({ dataDir: join(root, 'data'), home: join(root, 'home'), claudeConfigDir: config, backend, shellOverride: '/bin/bash', loginEnv: {} });
+    const core = await startCore({ dataDir: join(root, 'data'), home: join(root, 'home'), claudeConfigDir: config, backend: new FakeBackend(), shellOverride: '/bin/bash', loginEnv: {} });
     try {
       const rows = await core.claudeSessions(cwd);
       expect(rows.map((r) => r.title)).toEqual(['Hi']);
@@ -499,11 +494,6 @@ describe('Core.claudeSessions', () => {
     const home = join(root, 'home2');
     const cwd = join(root, 'proj2');
     mkdirSync(cwd, { recursive: true });
-    const backend: PtyBackend = {
-      spawn: () => {
-        throw new Error('no spawn');
-      },
-    };
     const seed = async (config: string, title: string) => {
       const dir = await claudeProjectDir(config, cwd);
       mkdirSync(dir, { recursive: true });
@@ -512,7 +502,7 @@ describe('Core.claudeSessions', () => {
     await seed(join(home, '.claude'), 'Home');
     await seed(join(root, 'cfg-login'), 'Login');
     for (const [loginEnv, title] of [[{}, 'Home'], [{ CLAUDE_CONFIG_DIR: join(root, 'cfg-login') }, 'Login']] as const) {
-      const core = await startCore({ dataDir: join(root, `data-${title}`), home, backend, shellOverride: '/bin/bash', loginEnv });
+      const core = await startCore({ dataDir: join(root, `data-${title}`), home, backend: new FakeBackend(), shellOverride: '/bin/bash', loginEnv });
       try {
         expect((await core.claudeSessions(cwd)).map((r) => r.title)).toEqual([title]);
       } finally {

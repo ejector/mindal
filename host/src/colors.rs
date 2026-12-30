@@ -1,6 +1,6 @@
 //! A session's colours as its program sees them: the theme's, changed by the program's own
 //! OSC 4/10/11/12 and brought back by OSC 104/110/111/112. Colours a program did not set follow
-//! the theme. The same as `TerminalColors` in Mindal's `terminal-queries.ts`.
+//! the theme. The same as `TerminalColors` in `tests/xterm-colors.ts`.
 use std::collections::BTreeMap;
 
 pub type Rgb = [u8; 3];

@@ -3,10 +3,10 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node-pty';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useCharWidths } from '../../src/core/char-width';
 import { differences, HostScreen, XtermScreen } from '../screen-check';
+import { FROM, HostClient, startHost, TO } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const hosts: HostScreen[] = [];
@@ -281,19 +281,19 @@ describe('a cursor in the middle of a character', () => {
       const file = join(folder, 'notes.md');
       writeFileSync(file, VIM_FILE);
       const env = { ...sanitizedEnv(), HOME: folder, TERM: 'xterm-256color', LANG: 'C.UTF-8', LC_ALL: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8' };
-      const program = spawn(vim, ['-u', 'NONE', '-i', 'NONE', '-n', file], { cols: 60, rows: 12, cwd: folder, env });
-      let output = '';
-      program.onData((data) => (output += data));
-      const ended = new Promise((resolve) => program.onExit(resolve));
+      const args = ['-u', 'NONE', '-i', 'NONE', '-n', file];
+      const { client: program } = await HostClient.connect(await startHost(folder, 's_vim', { program: vim, args, cols: 60, rows: 12, cwd: folder, env }));
       const window = new XtermScreen(60, 12);
       // The last line of the file, and then the line numbers in front of all of them.
       for (const [keys, sign] of [['', /this twice/], [':set nu\r', /6 (?:\x1b\[\d*m)*⚠[^]*this twice/]] as const) {
-        const from = output.length;
-        program.write(keys);
-        await expect.poll(() => output.slice(from), { timeout: 10_000 }).toMatch(sign);
+        const from = program.output().length;
+        program.input(keys);
+        await expect.poll(() => program.output().slice(from), { timeout: 10_000 }).toMatch(sign);
       }
-      program.write(':q!\r');
-      await ended;
+      program.input(':q!\r');
+      await program.next(FROM.EXIT);
+      const output = program.output();
+      program.send(TO.END);
       // Up to the end of the alternate screen.
       const shown = output.slice(0, output.lastIndexOf('\x1b[?1049l'));
       await window.write(shown);

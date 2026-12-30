@@ -46,7 +46,7 @@ test('font size, font and theme from the settings apply at once', async () => {
   const size = await mindal(dataDir, ['settings', 'set', 'terminal.font-size', '16']);
   expect(size, size.stderr).toMatchObject({ code: 0 });
   await expect.poll(() => terminalLook(window, session)).toMatchObject({ fontSize: 16 });
-  // Larger cells: fewer columns and rows, which main's terminal gets too.
+  // Larger cells: fewer columns and rows, which the program is told too.
   await expect.poll(() => cols(launched!, session)).toBeLessThan(colsBefore);
   await expect.poll(() => terminalRows(window, session)).toBeLessThan(rowsBefore);
 
@@ -62,8 +62,9 @@ test('font size, font and theme from the settings apply at once', async () => {
   // The terminal area's inset shows the theme's background.
   expect(await window.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(255, 255, 255)');
   if (!windows) {
-    // A program asking for the background colour (OSC 11) gets the light one from main.
-    await typeCommand(launched, "printf '\\033]11;?\\033\\\\'; IFS= read -rs -t 3 -d '\\' r; echo \"BG=${r:5:18}\"");
+    // A program asking for the background colour (OSC 11) gets the light one. It turns the echo off
+    // before it asks: the answer may come before `read` does so.
+    await typeCommand(launched, "stty -echo; printf '\\033]11;?\\033\\\\'; IFS= read -r -t 3 -d '\\' r; stty echo; echo \"BG=${r:5:18}\"");
     await expectTerminalText(window, session, /^BG=rgb:ffff\/ffff\/ffff$/m);
   } else {
     await typeCommand(launched, 'echo light-theme');

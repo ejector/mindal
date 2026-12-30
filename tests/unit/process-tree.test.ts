@@ -1,7 +1,7 @@
 // Which program runs in front of a shell, and who gets the signals to a program, from `ps` rows that
 // the tests write.
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { cachedReader, foregroundOf, parseForegroundTable } from '../../src/core/process-tree';
+import { cachedReader, foregroundOf, parseForegroundTable, shareNext } from '../../src/core/process-tree';
 
 /** What `ps` prints, null: it fails; and how often it ran. */
 const ps = vi.hoisted(() => ({ rows: null as string[] | null, runs: 0 }));
@@ -70,6 +70,30 @@ describe('foregroundOf', () => {
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 npm start']), 100, exists)).toBe('npm');
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 node ./server/index.js']), 100, exists)).toBe('node');
     expect(foregroundOf(table(['100 100 300 zsh', '300 300 300 /usr/bin/node ./server/index.js']), 100, () => false)).toBe('node');
+  });
+});
+
+describe('shareNext', () => {
+  it('shares a run between what is asked for at once, and gives the next one to what comes during it', async () => {
+    const runs: Array<{ resolve: (n: number) => void; reject: (error: Error) => void }> = [];
+    const started = (count: number) => vi.waitFor(() => expect(runs).toHaveLength(count));
+    const read = shareNext(() => new Promise<number>((resolve, reject) => runs.push({ resolve, reject })));
+    const first = Promise.all([read(), Promise.resolve().then(read)]);
+    await started(1);
+    const second = Promise.all([read(), read()]);
+    runs[0]!.resolve(1);
+    expect(await first).toEqual([1, 1]);
+    await started(2);
+    const third = read();
+    runs[1]!.reject(new Error('no'));
+    await expect(second).rejects.toThrow('no');
+    await started(3);
+    runs[2]!.resolve(3);
+    expect(await third).toBe(3);
+    const fourth = read();
+    await started(4);
+    runs[3]!.resolve(4);
+    expect(await fourth).toBe(4);
   });
 });
 

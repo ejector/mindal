@@ -13,21 +13,20 @@ directories:
 
 files:
   - out/**/*
-  # Nothing uses mindal-host yet, and a program inside app.asar could not be started anyway.
   - "!out/host/**"
   - resources/**/*
   - package.json
-  # node-pty's sources and build intermediates are not needed at run time.
-  - "!node_modules/node-pty/{src,deps,third_party,scripts,typings}/**"
-  - "!node_modules/node-pty/binding.gyp"
-  - "!node_modules/node-pty/build/{Makefile,*.mk,config.gypi,node_gyp_bins,obj.target,.deps}/**"
 
-# node-pty loads a native module and starts helper executables (spawn-helper, conpty): they must
-# be real files, not entries of app.asar.
-asarUnpack:
-  - node_modules/node-pty/**
+# The program that holds each session: a real file beside app.asar, as a program inside it could not
+# be started. On macOS it is signed with the app.
+extraResources:
+  - from: out/host
+    to: .
+    filter:
+      - mindal-host
+      - mindal-host.exe
 
-# node-pty 1.x is N-API: the binary `npm ci` installed loads in Electron as is.
+# No dependency has native code.
 npmRebuild: false
 
 # Electron fuses stay at their defaults: the `mindal` shim runs the CLI with

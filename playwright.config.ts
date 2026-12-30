@@ -6,6 +6,8 @@ export default defineConfig({
   outputDir: 'test-results/e2e-artifacts',
   timeout: 60_000,
   workers: 1,
+  // Fails when something that a test started still runs at the end.
+  globalSetup: './tests/leftovers',
   reporter: [['list']],
   use: {
     trace: 'retain-on-failure',

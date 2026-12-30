@@ -114,7 +114,7 @@ function charProperties(character: number, preceding: number): number {
   return flags | (look << 3) | (width << 1) | JOINED;
 }
 
-/** The part of an xterm.js (or @xterm/headless) terminal this module uses. */
+/** The part of an xterm.js terminal this module uses. */
 interface WidthTerminal {
   readonly unicode: {
     register(provider: { version: string; wcwidth(character: number): Width; charProperties(character: number, preceding: number): number }): void;

@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerMonitor, protocol, session, type Tray, type WebContents } from 'electron';
 import { startCore, type Core } from '../core/core';
 import { MindalError } from '../core/protocol';
+import { HostBackend } from '../core/session-backend';
 import { DARK_THEME } from '../core/terminal-theme';
 import type { SessionId } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
@@ -20,9 +21,9 @@ import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notic
 import { fileGate, type AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
-import { corruptStateNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
+import { corruptStateNotice, leftoversNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
-import { resourcePath } from './resources';
+import { hostProgram, resourcePath } from './resources';
 import { createSettingsWindow } from './settings-window';
 import { pageDrawsMenu } from './title-bar';
 import { createTray } from './tray';
@@ -415,6 +416,7 @@ async function start(): Promise<void> {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     core = await startCore({
       dataDir,
+      backend: new HostBackend({ dataDir, program: hostProgram() }),
       api: true,
       // The tests' shell (a command line used as is); the user's login shell otherwise.
       shellOverride: process.env.MINDAL_TEST_SHELL || undefined,
@@ -428,8 +430,12 @@ async function start(): Promise<void> {
     });
     handleViewerScheme(core);
     denyPermissions();
-    // A corrupted state file was reset: the window says so until the user dismisses it.
-    let noticeText = core.corruptStateCopy ? corruptStateNotice(core.corruptStateCopy) : null;
+    // What went wrong at the start: the window says so until the user dismisses it.
+    const { corruptStateCopy, leftoversError } = core;
+    let noticeText: string | null = [
+      ...(corruptStateCopy === null ? [] : [corruptStateNotice(corruptStateCopy)]),
+      ...(leftoversError === null ? [] : [leftoversNotice(leftoversError)]),
+    ].join(' ') || null;
     const notice: AppNotice = { text: () => noticeText, dismiss: () => (noticeText = null) };
     stopIpc = setupIpc({
       core,

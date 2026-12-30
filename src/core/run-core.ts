@@ -9,6 +9,8 @@
 import { join, resolve } from 'node:path';
 import { writeCliShim } from './cli-shim';
 import { startCore } from './core';
+import { HOST_PROGRAM_NAME } from './host-files';
+import { HostBackend } from './session-backend';
 
 export interface RunCoreArgs {
   dataDir: string;
@@ -47,7 +49,9 @@ async function main(): Promise<void> {
   const writeShim = (): void => {
     writeCliShim({ binDir: join(args.dataDir, 'bin'), dataDir: args.dataDir, runtime: process.execPath, script: join(__dirname, '..', 'cli', 'mindal.js') });
   };
-  const core = await startCore({ dataDir: args.dataDir, shellOverride: args.shell, api: true, beforeStart: writeShim });
+  // `mindal-host` lies in out/host.
+  const backend = new HostBackend({ dataDir: args.dataDir, program: join(__dirname, '..', 'host', HOST_PROGRAM_NAME) });
+  const core = await startCore({ backend, dataDir: args.dataDir, shellOverride: args.shell, api: true, beforeStart: writeShim });
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;

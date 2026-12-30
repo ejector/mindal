@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
+import { checkHostsEnded } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
@@ -143,7 +144,10 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
     window,
     dataDir,
     async close() {
+      const child = app.process();
       await app.close();
+      // One that was killed could not end them: the next start on its data folder does.
+      if (child.signalCode === null) checkHostsEnded(dataDir);
       removeDataDir();
     },
   };

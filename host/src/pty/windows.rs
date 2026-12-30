@@ -185,7 +185,7 @@ fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     Ok((own(read), own(write)))
 }
 
-/// The program's file, as `node-pty` finds it: by the exact name, in the folders of PATH.
+/// The program's file: found by the exact name, in the folders of PATH.
 fn find(file: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
     let path = Path::new(file);
     if path.is_absolute() || path.has_root() {

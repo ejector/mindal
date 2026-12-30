@@ -5,7 +5,7 @@ Instructions for agents (and humans) working on this repository.
 ## What Mindal is
 
 Mindal is an open, cross-platform terminal (macOS, Linux, Windows) for working with agents,
-built on Electron + node-pty + xterm.js. A sidebar on the left lists workspaces and their
+built on Electron + xterm.js; a Rust program, `mindal-host`, runs each session. A sidebar on the left lists workspaces and their
 sessions; the terminal of the selected session is on the right. Agents running in sessions
 (primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
 read them and wait for their statuses, which the sidebar shows, and to show the user a page
@@ -56,8 +56,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - **English only**: code, comments, docs, UI text, CLI messages and commit messages.
 - TypeScript in strict mode (`noUncheckedIndexedAccess` on). Renderer UI is plain TypeScript +
   DOM, no framework.
-- `src/core/` is host-free: plain Node, never imports `electron`. Only
-  `src/core/pty-backend.ts` imports `node-pty` (the node-pty smoke test is the one exception).
+- `src/core/` is host-free: plain Node, never imports `electron`. A session's program runs in
+  `mindal-host`, reached only through `SessionBackend` (`src/core/session-backend.ts`); no npm
+  package with native code.
 - The Model in main is the single source of truth; the window and the CLI call the same
   operations.
 - Open questions that the design doc does not answer: decide them the way agterm
@@ -82,6 +83,10 @@ Tests must never touch the real user setup:
   `ZDOTDIR`/`BASH_ENV`/`ENV` (`startRunCore()`, `isolatedEnv()`).
 - Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
   environment of anything a test starts.
+- No test leaves a process behind: a run of integration, E2E, perf or packaged tests has a temp
+  folder of its own (`tests/leftovers.ts`, `TMPDIR`/`TEMP`), and at its end whatever still runs with
+  that folder in its command line is ended, by PID, and the run fails. So everything a test starts
+  gets its folders from `tmpdir()`.
 - Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE`, `CLAUDE_CODE_*` and `CLAUDE_JOB_DIR` from
   the environment of launched apps and child processes: use `sanitizedEnv()` from
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).
@@ -112,9 +117,9 @@ Tests must never touch the real user setup:
 
 | Command | What it does |
 | --- | --- |
-| `npm install` | install dependencies (postinstall makes node-pty's `spawn-helper` executable) |
+| `npm install` | install dependencies |
 | `npm start` | build everything and launch the app |
-| `npm run dev` | `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
+| `npm run dev` | `mindal-host` built, then `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
 | `npm run build` | `scripts/build-host.mjs` (`mindal-host` → `out/host/`; needs Rust, on Linux also its `x86_64-unknown-linux-musl` target and Zig 0.17) + `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
 | `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
@@ -136,7 +141,6 @@ src/
     protocol.ts         NDJSON framing, request/response/event types; re-exports types.ts
     types.ts            wire shapes, event names, error codes (no Node APIs: the
                         renderer imports its types from here)
-    pty-backend.ts      PtyBackend interface + NodePtyBackend (the only node-pty import)
     shell.ts            default shell per OS, login args, the shell choices of
                         `terminal.shell` / `--shell` (resolveShellChoice, gitBashPath),
                         integration injection (KEEPS_INTEGRATION)
@@ -148,13 +152,16 @@ src/
                         groups, the program in the terminal's foreground, read from `ps`
     session-backend.ts  how a session's program runs apart from Mindal: the interface
                         (`SessionBackend`, `SessionProcess`) and `HostBackend` over `mindal-host`
-                        (start, find, connect, end, kill; the core does not use it yet)
+                        (start, find, connect, end, kill)
     host-client.ts      one connection to a `mindal-host`: requests, events in order, answers
     host-protocol.ts    the frames of `host/PROTOCOL.md`, their content, the host file, the
                         request that starts a host
     host-files.ts       the copy of `mindal-host` in `<dataDir>/host/<hash>/`, the host files, and
                         when a host counts as gone
-    session-host.ts     PTY + headless terminal per session
+    session-host.ts     what Mindal knows of each session and does with its process: readiness,
+                        agent input, the marks of the shell, kill and end
+    plain-text.ts       plainText(): a text with escape sequences as plain lines (a session without
+                        a process)
     restore.ts          the command lines a restart types again: keptLine (restore.commands,
                         chained lines, `claude -p`, `--cloud`, redirections, subcommands), the
                         Claude id a `claude` line names, claudeResumeLine (prompt out,
@@ -167,9 +174,8 @@ src/
     bar-template.ts     renderBarTemplate(): bar items from a template's line for the plan
                         (`{blocks}` from the status line JSON, `|colour`, empty parts
                         dropped, `{spacer}` segments, mistakes as red items; no Node APIs)
-    terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
-                        terminal, colours from the active theme; the window's xterm.js
-                        swallows them (no Node APIs: the renderer imports it)
+    terminal-queries.ts swallowQueries(): the window's xterm.js answers no terminal query (DA,
+                        DSR, colours), `mindal-host` does (no Node APIs: the renderer imports it)
     char-width.ts       useCharWidths(): the columns of characters in an xterm.js, and which share
                         a cell (flags, keycaps, skin tones, families), as in libghostty-vt's
                         grapheme mode; char-width-table.ts (written by
@@ -297,9 +303,9 @@ src/
                         default; `bar customize` copies the default there)
 resources/              tray and app icons (drawn by scripts/make-icons.mjs; the PNGs are committed)
 scripts/                build-cli.mjs (esbuild), build-host.mjs (libghostty-vt by checksum, cargo),
-                        postinstall.mjs, make-icons.mjs, make-char-width.mjs (the character
-                        table, from libghostty-vt)
-host/                   `mindal-host` (Rust; in progress, Mindal does not use it yet)
+                        make-icons.mjs, make-char-width.mjs (the character table, from
+                        libghostty-vt)
+host/                   `mindal-host` (Rust): one process per session with its program and screen
   build.rs              links the static libghostty-vt of vendor/ghostty-vt (git-ignored)
   .cargo/config.toml    linker and C runtime for Windows
   PROTOCOL.md           how Mindal starts a host and talks to it: the request, the host file, the
@@ -328,10 +334,10 @@ host/                   `mindal-host` (Rust; in progress, Mindal does not use it
                         verified by hand); release.yml: installers per OS, packaged smoke
                         test, on Windows the installer over an installed app; draft GitHub
                         Release on a tag only
-electron-builder.yml    packaging: targets per OS, node-pty unpacked from app.asar, no publishing
+electron-builder.yml    packaging: targets per OS, `mindal-host` in the resources folder, no publishing
 tests/
   unit/                 vitest, no processes or sockets
-  integration/          vitest, real node-pty, sockets, the bundled CLI and run-core
+  integration/          vitest, real mindal-host, sockets, the bundled CLI and run-core
                         (global-setup.ts bundles them with scripts/build-cli.mjs and builds
                         mindal-host and screen-check with scripts/build-host.mjs first)
   scenario/             vitest, a fake agent drives Mindal through the CLI
@@ -345,6 +351,8 @@ tests/
                         the Windows installer over an installed app while a host runs
                         (`installer.spec.ts`, only in CI), its own playwright.config.ts
   fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E)
+  leftovers.ts          global setup of every runner that starts processes: a temp folder per run,
+                        and a failure when something still runs at the end
   test-env.ts           `sanitizedEnv()`: the environment for anything a test starts;
                         `claudeEnv()`: the same for Claude Code's hook and status line commands
                         (temp Claude config and home, no API key)
@@ -355,7 +363,8 @@ tests/
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
                         session's program does (`FakeProcess`)
   screen-check.ts       `HostScreen` (the host's screen in a `screen-check` process), `XtermScreen`
-                        (an xterm.js as the window has it) and `differences()` between two
+                        (an xterm.js as the window has it) and `differences()` between two;
+                        xterm-colors.ts: the colour replies of such an xterm.js
 ```
 
 The plan says which task implements each module; `ARCHITECTURE.md` marks what is implemented.
@@ -372,10 +381,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `char-width.ts` with the library over all characters and over emoji sequences at every column (a
   new kind of sequence goes into its `SEQUENCES`). Every xterm.js that stands for a session's screen
   calls `useCharWidths()`, in tests too.
-- node-pty 1.x is N-API: the same binary loads in Node (vitest, `run-core`) and in Electron.
-- `@xterm/headless` and `@xterm/addon-serialize` are CommonJS bundles: under vitest (Node ESM)
-  only their `default` export exists, so `session-host.ts` imports them as namespaces and picks
-  `default` when present. Keep that pattern for any other xterm import in `src/core/`.
+- `@xterm/headless` and `@xterm/addon-serialize` are only for tests (`tests/screen-check.ts`), as
+  what the screen of `mindal-host` is compared with. They are CommonJS bundles: under vitest (Node
+  ESM) only their `default` export exists.
 - The shell-integration scripts are imported with `?raw` (Vite, vitest, and a plugin in
   `scripts/build-cli.mjs`); `src/core/shell-integration/raw.d.ts` types them. Check script
   syntax with `bash -n` / `zsh -n` after editing; the bash script must keep working with
@@ -394,7 +402,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `skip_global_compinit=1` (Ubuntu's `/etc/zsh/zshrc`), bash `--noprofile --norc`, and no
   `BASH_ENV`, `ENV` or `XDG_CONFIG_HOME` (fish's config) in `shellEnv`/`loginEnv`
   (`tests/integration/shell-choice.test.ts`); a bare name is looked up on `loginEnv`'s PATH, then
-  `shellEnv`'s. Over a fake PTY the shells are empty executable files in a temp folder
+  `shellEnv`'s. Over a `FakeBackend` the shells are empty executable files in a temp folder
   (`tests/unit/core-shell.test.ts`). Tests that need fish (or zsh) skip when it is not installed
   (`it.runIf`, `test.skip`).
 - CLI commands are entries of `COMMANDS` in `src/cli/main.ts` (arguments, options, help text,
@@ -442,17 +450,17 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   that are not the present one: `host/check/protocol-1.json` replayed, and made-up ones
   (`MadeUpHost`, a server in the test's process: never `end` or `kill` such a session, its PID is
   the tests' own). `MINDAL_TEST_HOST_*` variables reach a host through `HostBackend`'s `env`.
-- `FakeBackend` for unit tests: `backend.last()` is the `FakeProcess` of the last start (there before
+- `FakeBackend` (`tests/fake-backend.ts`) for unit tests: `backend.last()` is the `FakeProcess` of the last start (there before
   the start's promise resolves), with `output()`, `exit()`, `die()`, `loseConnection()`,
-  `dropOutput()` and what it got (`written`, `sizes`, `signals`, `note`, `printed`). They report
+  `dropOutput()`, a shell's marks (`prompt()`, `run()`) and what it got (`written`, `sizes`, `signals`, `note`, `printed`). They report
   before they return; `await` them right after an answer or before somebody listens. The same
   backend given to a second core has the processes that the first one left.
 - Tests that need a Mindal process without Electron use `startRunCore()` from
   `tests/run-core-process.ts` (the scenario test, the hook tests).
-- Session-level tests use `SessionHost` with a fake `PtyBackend` (unit) or `NodePtyBackend`
-  with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
-- Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with a fake
-  `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
+- Session-level tests use `SessionHost` with `FakeBackend` (unit) or `hostBackend(dataDir)` of
+  `tests/host-process.ts` with `/bin/bash --noprofile --norc` (integration); login-env tests use a temp `HOME`.
+- Window logic is tested without Electron: `src/main/bridge.ts` over `startCore` with
+  `FakeBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
   `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
@@ -545,14 +553,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   not depend on timing) and a fake `claude`, a shell script first on `PATH` that echoes
   `FAKE-CLAUDE resumed <id>`; the tests wait for that marker. Tests that run the script skip
   themselves on Windows (a Windows fake `claude` is not done: PowerShell's Esc line clearing is
-  covered by unit tests over a fake PTY); the menu's own tests (keys, hover, scrolling) run
+  covered by unit tests over a `FakeBackend`); the menu's own tests (keys, hover, scrolling) run
   everywhere. An already open Claude session is made by `mindal bar report` fed a status line
   JSON with `session_id` under `claudeEnv()` while a program runs in that session. The menu's
   `Loading…` is seen with `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<file>` (honoured only when the app is
   not packaged): `app.claudeSessions` answers once the test creates that file. `openByHover()`
   waits until `Loading…` is gone, so tests that read the rows do not race the listing. Unit tests:
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
-  (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases
+  (`app.claudeSessions` with its gate / `app.resumeClaude` over a `FakeBackend`), and the submenu cases
   of `context-menu.test.ts` (`Loading…`, `setSubmenuItems`, `fillClaudeSubmenu`) and
   `menu-model.test.ts`.
 - Codex E2E (`tests/e2e/codex-status.spec.ts`, skipped on Windows): a data folder of the test's
@@ -585,7 +593,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   and the id reported by `mindal bar report` under `claudeEnv()`. Wait for `state.json` to hold the
   line (saves are debounced) before quitting or killing (`app.process().kill('SIGKILL')`), and
   match what the terminal shows below the last `── restarted` separator (the snapshot above it
-  holds the first run). Unit tests over a fake PTY: `tests/unit/core-restore.test.ts` (the saved
+  holds the first run). Unit tests over a `FakeBackend`: `tests/unit/core-restore.test.ts` (the saved
   line) and `tests/unit/restore-typing.test.ts` (what a restart types).
 - Reopen E2E (`tests/e2e/reopen.spec.ts`): closes by the window's shortcut (`MINDAL_TEST_AUTO_CONFIRM=1`
   answers the helpers question with Close All), reopens by ⌘⇧T / Ctrl+Alt+Shift+T (the page's own
@@ -636,12 +644,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   focused through `app.evaluate`, then destroyed) is seen by the page only with Playwright's focus
   emulation off (`Emulation.setFocusEmulationEnabled` through `newCDPSession`). A check that
   typed keys never reached the covered terminal types a command into the terminal afterwards
-  and waits for its echo before reading (keys reach the PTY in order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
+  and waits for its echo before reading (keys reach the program in order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
   (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
   with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
   spaces and non-ASCII characters check the viewer URL's encoding.
-- Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
-  rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
+- Packaging: `electron-builder.yml` puts `mindal-host` beside `app.asar` (`extraResources`), where
+  `hostProgram()` (`src/main/resources.ts`) finds it; on macOS it is signed with the app. The
+  `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must
   stay enabled. Do not add a top-level `productName` to `package.json`: the app name `mindal`
   keys the data folder, which the CLI computes too (`productName` lives in

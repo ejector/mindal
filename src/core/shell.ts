@@ -3,7 +3,7 @@
 import { accessSync, constants, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { delimiter, join, posix, win32 } from 'node:path';
-import type { Env } from './pty-backend';
+import type { Env } from './shell-env';
 
 /** A program and its arguments. */
 export interface ShellSpec {
@@ -465,7 +465,7 @@ function hasControlOperator(command: string): boolean {
 
 export interface ExecPlan {
   file: string;
-  /** A string is a raw Windows command line (node-pty would re-quote an array). */
+  /** A string is a raw Windows command line (an array would be quoted again). */
   args: string[] | string;
   /** The program the command starts, when it could be told; checked before running. */
   program: string | null;

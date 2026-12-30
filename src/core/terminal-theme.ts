@@ -1,8 +1,8 @@
 // The terminal's colour themes: the built-in `dark` (Mindal's colours before themes were a
 // setting) and `light`, and theme files (`<data folder>/themes/<name>.json`, xterm.js theme keys).
-// The core resolves `terminal.theme` into a `TerminalTheme` (`settings.ts`); main answers colour
-// queries from it (`terminal-queries.ts`) and the window gives it to xterm.js. No Node APIs: the
-// renderer imports this module too.
+// The core resolves `terminal.theme` into a `TerminalTheme` (`settings.ts`); the processes that
+// hold the sessions answer colour queries from it, and the window gives it to xterm.js. No Node
+// APIs: the renderer imports this module too.
 
 /** The 16 ANSI colours' keys, in palette order (xterm.js's `ITheme` names). */
 export const ANSI_COLOR_KEYS = [

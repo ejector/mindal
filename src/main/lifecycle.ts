@@ -74,6 +74,11 @@ export function corruptStateNotice(copy: string): string {
   return `The saved state was corrupted and has been reset. A copy was kept at ${copy}.`;
 }
 
+/** The window's message when nobody can tell whether programs of an earlier Mindal still run (`Core.leftoversError`). */
+export function leftoversNotice(reason: string): string {
+  return `${reason}. Programs that an earlier Mindal started may still be running.`;
+}
+
 /**
  * A close confirmation: the message box's message, its detail line and its buttons. The first
  * button is the default (Enter), the last one is Cancel (Esc).
