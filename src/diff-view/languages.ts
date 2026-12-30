@@ -80,10 +80,12 @@ const BY_LIBRARY_NAME = names({
 
 /** Languages by file extension that the library does not know or takes for a rarer language. */
 const BY_EXTENSION = names({
-  cpp: 'h hxx ino',
+  cpp: 'c++ h h++ hxx inl ino ipp',
+  csharp: 'csx',
   groovy: 'gradle',
   ini: 'conf',
-  json: 'geojson ipynb map webmanifest',
+  json: 'geojson ipynb map ndjson webmanifest',
+  make: 'mak make',
   'objective-c': 'm',
   perl: 'pl',
   scala: 'sbt',
@@ -93,14 +95,18 @@ const BY_EXTENSION = names({
 
 /** Languages by whole file name, lower-case. */
 const BY_NAME = names({
+  cmake: 'cmakelists.txt',
   docker: 'containerfile dockerfile',
   groovy: 'jenkinsfile',
-  ini: '.editorconfig .gitconfig .gitmodules .npmrc',
-  json: 'composer.lock',
-  make: 'gnumakefile makefile',
+  ini: '.editorconfig .flake8 .gitconfig .gitmodules .npmrc .pylintrc',
+  json: 'composer.lock pipfile.lock',
+  jsonc: '.babelrc .eslintrc .prettierrc .swcrc',
+  make: 'bsdmakefile gnumakefile makefile',
   nginx: 'nginx.conf',
-  shellscript: '.bash_profile .bashrc .envrc .profile .zprofile .zshenv .zshrc',
-  toml: 'cargo.lock poetry.lock uv.lock',
+  ruby: 'brewfile fastfile gemfile podfile rakefile vagrantfile',
+  shellscript: '.bash_aliases .bash_login .bash_logout .bash_profile .bashrc .envrc .profile .zlogin .zprofile .zshenv .zshrc pkgbuild',
+  toml: 'cargo.lock pipfile poetry.lock uv.lock',
+  yaml: '.clang-format .clang-tidy',
 });
 
 /** `{language: 'name name'}` as name → language. */
@@ -117,9 +123,12 @@ export function languageOf(path: string): SupportedLanguages {
   const lower = base.toLowerCase();
   const own = BY_NAME.get(lower) ?? BY_EXTENSION.get(lower.slice(lower.lastIndexOf('.') + 1));
   if (own) return own;
-  // `Dockerfile.dev`, `.env.local`.
-  if (lower.startsWith('dockerfile.')) return 'docker';
+  // `Dockerfile.dev`, `Makefile.am`, `.env.local`.
+  if (/^(?:dockerfile|containerfile)\./.test(lower)) return 'docker';
+  if (lower.startsWith('makefile.')) return 'make';
   if (/^\.env(?:\.|$)/.test(lower)) return 'ini';
-  const name = getFiletypeFromFileName(base);
+  // The library knows some names only as typed (`x.R`), most only in lower case.
+  const typed = getFiletypeFromFileName(base);
+  const name = typed === 'text' ? getFiletypeFromFileName(lower) : typed;
   return BY_LIBRARY_NAME.get(name) ?? (Object.hasOwn(bundledLanguages, name) ? (name as BundledLanguage) : 'text');
 }

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diffFiles } from '../../src/diff-view/diff-files';
 import { bundledLanguages, languageOf } from '../../src/diff-view/languages';
+import { BY_EXTENSION, BY_NAME } from '../../src/viewer-page/text-names';
 
 const HUNK = '@@ -1 +1 @@\n-a\n+b\n';
 
@@ -94,6 +95,18 @@ describe('diffFiles: names', () => {
     expect(file('diff --git i/gone w/gone\ndeleted file mode 100644\n--- i/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n')).toEqual(like('gone', { kind: 'deleted', added: 0 }));
   });
 
+  it('reads folders as prefixes (diff.srcPrefix, diff.dstPrefix), of different lengths too', () => {
+    for (const now of ['new', 'changed']) {
+      expect(file(`diff --git old/x y.ts ${now}/x y.ts\nindex 1..2 100644\n--- old/x y.ts\t\n+++ ${now}/x y.ts\t\n${HUNK}`)).toEqual(like('x y.ts'));
+      expect(file(`diff --git old/s/n o ${now}/s/n o\nnew file mode 100644\n--- /dev/null\n+++ ${now}/s/n o\t\n@@ -0,0 +1 @@\n+x\n`)).toEqual(like('s/n o', { kind: 'new', removed: 0 }));
+      expect(file(`diff --git old/r u.sh ${now}/r u.sh\nold mode 100644\nnew mode 100755\n`).path).toBe('r u.sh');
+      expect(file(`diff --git old/p.png ${now}/p.png\nindex 1..2 100644\nBinary files old/p.png and ${now}/p.png differ\n`)).toMatchObject({ path: 'p.png', oldPath: null });
+    }
+    // Under git's own prefixes the folders are a part of the names (`git diff --no-index`).
+    expect(file(`diff --git a/v1/x b/v2/x\n--- a/v1/x\n+++ b/v2/x\n${HUNK}`)).toEqual(like('v2/x', { oldPath: 'v1/x' }));
+    expect(file(`diff --git /tmp/x /var/x\n--- /tmp/x\n+++ /var/x\n${HUNK}`)).toEqual(like('/var/x', { oldPath: '/tmp/x' }));
+  });
+
   it('reads git diff --no-index: a new file, two files, two binary ones', () => {
     expect(file('diff --git a/tmp/un tracked.txt b/tmp/un tracked.txt\nnew file mode 100644\nindex 0000000..49fd79f\n--- /dev/null\n+++ b/tmp/un tracked.txt\t\n@@ -0,0 +1 @@\n+un\n')).toEqual(like('tmp/un tracked.txt', { kind: 'new', removed: 0 }));
     expect(file(`diff --git a/old.ts b/new.ts\nindex 1..2 100644\n--- a/old.ts\n+++ b/new.ts\n${HUNK}`)).toEqual(like('new.ts', { oldPath: 'old.ts' }));
@@ -150,9 +163,23 @@ describe('languages', () => {
       'src/a.ts': 'typescript', 'a.tsx': 'tsx', 'a.vue': 'vue', 'a.svelte': 'svelte', 'Cargo.toml': 'toml', 'Cargo.lock': 'toml',
       'run.sh': 'shellscript', '.zshrc': 'shellscript', 'a.h': 'cpp', 'a.m': 'objective-c', 'a.pl': 'perl', 'a.yml': 'yaml',
       'build.gradle.kts': 'kotlin', Dockerfile: 'docker', 'x/Dockerfile.dev': 'docker', '.env.local': 'ini', Makefile: 'make',
+      'x.TS': 'typescript', 'CMakeLists.txt': 'cmake', 'Makefile.am': 'make', 'Containerfile.dev': 'docker', Pipfile: 'toml',
       'a.sol': 'text', 'a.txt': 'text', LICENSE: 'text', constructor: 'text',
     };
     expect(Object.fromEntries(Object.keys(cases).map((name) => [name, languageOf(name)]))).toEqual(cases);
+  });
+
+  it('highlights every name that the text page highlights, in the same language', () => {
+    // The text page's languages (highlight.js) that have another name here, or that it does not tell apart.
+    const same: Record<string, string[]> = {
+      bash: ['shellscript'], dockerfile: ['docker'], dos: ['bat'], ini: ['ini', 'toml'], javascript: ['javascript', 'jsx'], json: ['json', 'jsonc'],
+      makefile: ['make'], markdown: ['markdown', 'mdx'], objectivec: ['objective-c'], protobuf: ['proto'], typescript: ['typescript', 'tsx'],
+      vbnet: ['vb'], xml: ['xml', 'html', 'vue', 'svelte'],
+    };
+    const names = [...Object.entries(BY_EXTENSION).map(([extension, language]) => [`x.${extension}`, language] as const), ...Object.entries(BY_NAME)];
+    for (const [name, language] of names) {
+      for (const typed of [name, name.toUpperCase()]) expect(same[language] ?? [language], typed).toContain(languageOf(typed));
+    }
   });
 
   it('has a grammar under each of its names, as the library asks for it', async () => {

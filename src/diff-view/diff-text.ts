@@ -10,13 +10,22 @@ const HUNK = /@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/y;
 /**
  * Goes through the lines of a diff. A hunk's `@@` line says how many lines it has, so a line inside
  * a hunk is never taken for a header, whatever its text looks like. `end` is the place of the
- * line's `\n`, or the text's length.
+ * line's `\n`, or the text's length. `hunkEnd` is called after a hunk's last line: `whole` is false
+ * when the hunk has other lines than its `@@` line counts, or no changed one.
  */
-export function walkDiff(text: string, visit: (start: number, end: number, kind: DiffLineKind) => void): void {
+export function walkDiff(
+  text: string,
+  visit: (start: number, end: number, kind: DiffLineKind) => void,
+  hunkEnd?: (whole: boolean) => void,
+): void {
   // The lines still to come in this hunk, of the old and of the new file.
   let oldLines = 0;
   let newLines = 0;
   let inHunk = false;
+  let changed = false;
+  const endHunk = () => {
+    if (inHunk) hunkEnd?.(changed && oldLines === 0 && newLines === 0);
+  };
   for (let start = 0; start < text.length; ) {
     const newline = text.indexOf('\n', start);
     const end = newline === -1 ? text.length : newline;
@@ -32,14 +41,17 @@ export function walkDiff(text: string, visit: (start: number, end: number, kind:
         if (removed || added || unchanged) kind = 'body';
         if (removed || unchanged) oldLines--;
         if (added || unchanged) newLines--;
+        changed ||= removed || added;
       }
     }
     if (kind === 'outside') {
+      endHunk();
       HUNK.lastIndex = start;
       const hunk = HUNK.exec(text);
       inHunk = hunk !== null;
       if (hunk) {
         kind = 'hunk';
+        changed = false;
         oldLines = Number(hunk[1] ?? 1);
         newLines = Number(hunk[2] ?? 1);
       }
@@ -47,6 +59,7 @@ export function walkDiff(text: string, visit: (start: number, end: number, kind:
     visit(start, end, kind);
     start = end + 1;
   }
+  endHunk();
 }
 
 /** Whether a line is empty, but for a `\r`. */
@@ -97,16 +110,45 @@ const COMBINED =
   'the input has a combined diff (of a merge), which cannot be shown. Compare with one parent: ' +
   'git diff <merge>^1 <merge>. During an unfinished merge: git diff HEAD.';
 
+const SUBMODULE =
+  'the input names a changed submodule without a diff of it (the git setting diff.submodule), which cannot be shown. ' +
+  'Run git diff with --submodule=short.';
+
+const UNMERGED =
+  'the input names a file of an unfinished merge without its changes ("* Unmerged path"), which cannot be shown. ' +
+  'Compare the working tree with the last commit: git diff HEAD.';
+
+const UNREADABLE =
+  'a hunk of the diff does not have the removed and added lines that its "@@" line counts, so it cannot be shown. ' +
+  'Pass the whole output of git diff, without --word-diff or --color-words, and do not cut or edit it.';
+
+/** What git writes for a submodule under `diff.submodule=log` or `diff`, in place of a file's header. */
+const SUBMODULE_LINE = /Submodule .+ (?:contains (?:untracked|modified) content|[0-9a-f]{4,}\.{2,3}[0-9a-f]{4,}(?: \([^)\n]*\))?:?)\r?(?:\n|$)/y;
+
+/** What an `outside` line shows to be left out of the page; null for any other line. */
+function lineProblem(text: string, start: number): string | null {
+  if (text.startsWith('diff --cc ', start) || text.startsWith('diff --combined ', start) || text.startsWith('@@@', start)) return COMBINED;
+  if (text.startsWith('* Unmerged path ', start)) return UNMERGED;
+  SUBMODULE_LINE.lastIndex = start;
+  return SUBMODULE_LINE.test(text) ? SUBMODULE : null;
+}
+
 /** Why the page cannot show this text; null when it can. */
 export function diffProblem(text: string): string | null {
   if (text.trim() === '') return EMPTY;
   let files = false;
-  let combined = false;
-  walkDiff(text, (start, _end, kind) => {
-    if (kind !== 'outside' || combined) return;
-    combined = text.startsWith('diff --cc ', start) || text.startsWith('diff --combined ', start) || text.startsWith('@@@', start);
-    files ||= text.startsWith('diff --git ', start) || plainFileAt(text, start);
-  });
-  if (combined) return COMBINED;
-  return files ? null : NO_DIFF;
+  let problem: string | null = null;
+  walkDiff(
+    text,
+    (start, _end, kind) => {
+      if (kind !== 'outside' || problem) return;
+      problem = lineProblem(text, start);
+      files ||= text.startsWith('diff --git ', start) || plainFileAt(text, start);
+    },
+    (whole) => {
+      // A hunk before the first file is a part of a message around the diff.
+      if (files && !whole) problem ??= UNREADABLE;
+    },
+  );
+  return problem ?? (files ? null : NO_DIFF);
 }

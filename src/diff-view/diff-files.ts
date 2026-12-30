@@ -120,7 +120,7 @@ function readHeader(lines: readonly string[]): Pick<DiffFile, 'path' | 'oldPath'
 /** A file's old and new name; null for a side without the file. */
 type Names = readonly [oldName: string | null, newName: string | null];
 
-/** The names in a file's header, without git's prefixes (`a/` and `b/`, others or none by its settings). */
+/** The names in a file's header, without git's prefixes (`withoutPrefixes` says which). */
 function readNames(after: (words: string) => string | undefined): Names {
   const from = after('rename from ') ?? after('copy from ');
   const to = after('rename to ') ?? after('copy to ');
@@ -143,22 +143,37 @@ function readNames(after: (words: string) => string | undefined): Names {
 
 /** The name in `<name> <name>`, where the two differ at most in their prefixes; null when they do not match. */
 function nameTwice(text: string): [string, string] | null {
+  const split = (space: number): [string, string] | null => {
+    const names = withoutPrefixes(fileName(text.slice(0, space)), fileName(text.slice(space + 1)));
+    return names[0] === names[1] ? names : null;
+  };
+  // The middle, but for prefixes of different lengths.
   const middle = (text.length - 1) / 2;
-  if (text[middle] !== ' ') return null;
-  const names = withoutPrefixes(fileName(text.slice(0, middle)), fileName(text.slice(middle + 1)));
-  return names[0] === names[1] ? names : null;
+  const names = text[middle] === ' ' ? split(middle) : null;
+  if (names) return names;
+  for (let space = text.indexOf(' '); space !== -1; space = text.indexOf(' ', space + 1)) {
+    const uneven = split(space);
+    if (uneven) return uneven;
+  }
+  return null;
 }
 
 /** One of git's prefixes. */
 const PREFIX = /^[a-z0-9]\//;
 
 /**
- * Names without git's prefixes: `a/` and `b/`, or other letters under `diff.mnemonicPrefix`. The two
- * prefixes always differ, so equal names have none (`diff.noprefix`).
+ * Names without git's prefixes: `a/` and `b/`, other letters under `diff.mnemonicPrefix`, or any two
+ * different folder names (`diff.srcPrefix` and `diff.dstPrefix`, `diff -u old/x new/x`) before the
+ * same name. Equal names have none (`diff.noprefix`). A prefix of several folders, or one that does
+ * not end in `/`, stays in the name.
  */
 function withoutPrefixes(oldName: string, newName: string): [string, string] {
-  if (oldName === newName || !PREFIX.test(oldName) || !PREFIX.test(newName)) return [oldName, newName];
-  return [oldName.slice(2), newName.slice(2)];
+  if (oldName === newName) return [oldName, newName];
+  if (PREFIX.test(oldName) && PREFIX.test(newName)) return [oldName.slice(2), newName.slice(2)];
+  const oldSlash = oldName.indexOf('/');
+  const newSlash = newName.indexOf('/');
+  const [oldRest, newRest] = [oldName.slice(oldSlash + 1), newName.slice(newSlash + 1)];
+  return oldSlash > 0 && newSlash > 0 && oldRest === newRest ? [oldRest, newRest] : [oldName, newName];
 }
 
 /** The name in a `---` or `+++` line; null for a side without the file. */

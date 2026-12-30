@@ -43,6 +43,21 @@ describe('walkDiff', () => {
   });
 });
 
+describe('walkDiff: hunkEnd', () => {
+  it('tells whether each hunk has the lines it counts and a change', () => {
+    const ends = (text: string) => {
+      const whole: boolean[] = [];
+      walkDiff(text, () => {}, (is) => whole.push(is));
+      return whole;
+    };
+    expect(ends(DIFF)).toEqual([true]);
+    expect(ends('@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n@@ -9 +9,0 @@\n-c')).toEqual([true, true]);
+    expect(ends('@@ -1,2 +1,2 @@\n-a\n+b\n@@ -9 +9,0 @@\n-c\n')).toEqual([false, true]);
+    expect(ends('@@ -1,2 +1,2 @@\n a\n b\n')).toEqual([false]);
+    expect(ends('no hunk\n')).toEqual([]);
+  });
+});
+
 describe('plainDiff', () => {
   it('leaves a plain diff as it is', () => {
     expect(plainDiff(DIFF)).toBe(DIFF);
@@ -100,6 +115,44 @@ describe('diffProblem', () => {
       expect(diffProblem(`${DIFF}${header}\n${body}`)).toMatch(/combined diff/);
     }
     expect(diffProblem(`${DIFF}@@@ -1,1 -1,1 +1,1 @@@\n++M\n`)).toMatch(/combined diff/);
+  });
+
+  it('refuses a submodule named without a diff (diff.submodule), alone and between files', () => {
+    for (const line of [
+      'Submodule my sub 5decbb3..c399ae0:\n  > s4',
+      'Submodule sub 21493e2..e662dc3 (rewind):\n  < q',
+      'Submodule sub 0000000...c399ae0 (new submodule)',
+      'Submodule sub 5decbb3...0000000 (submodule deleted)',
+      'Submodule sub contains modified content',
+      'Submodule sub contains untracked content',
+    ]) {
+      for (const text of [line, `${line}\r\n`, `${DIFF}${line}\n${DIFF}`]) expect(diffProblem(text), text).toMatch(/submodule.*--submodule=short/);
+    }
+    // As `--submodule=short` writes it, and in a commit's message.
+    const short = 'diff --git a/sub b/sub\nindex 5decbb3..c399ae0 160000\n--- a/sub\n+++ b/sub\n@@ -1 +1 @@\n-Subproject commit 5decbb3\n+Subproject commit c399ae0\n';
+    expect(diffProblem(`commit 1\n\n    Submodule sub 5decbb3..c399ae0:\n\n${short}`)).toBeNull();
+    expect(diffProblem(`Submodule sub is updated\n\n${short}`)).toBeNull();
+  });
+
+  it('refuses files of an unfinished merge named without their changes', () => {
+    for (const text of ['* Unmerged path x.ts\n', `${DIFF}* Unmerged path my x.ts\n`]) {
+      expect(diffProblem(text)).toMatch(/unfinished merge.*git diff HEAD/);
+    }
+  });
+
+  it('refuses hunks without the lines they count: --word-diff, --color-words, a cut diff', () => {
+    const header = (name: string) => `diff --git a/${name} b/${name}\nindex 1..2 100644\n--- a/${name}\n+++ b/${name}\n`;
+    const words = `${header('x.txt')}@@ -1,4 +1,4 @@\none\ntwo [-words-]{+WORDS+} here\nthree\nfour\n`;
+    // Every line begins with a space, so all of them look unchanged.
+    const indented = `${header('i.txt')}@@ -1,2 +1,2 @@\n  a [-b-]{+B+}\n  c\n`;
+    const porcelain = `${header('x.txt')}@@ -1,4 +1,4 @@\n one\n~\n two \n-words\n+WORDS\n  here\n~\n three\n~\n four\n~\n`;
+    const coloured = `\x1b[1mdiff --git a/x b/x\x1b[m\n\x1b[1m--- a/x\x1b[m\n\x1b[1m+++ b/x\x1b[m\n\x1b[36m@@ -1 +1 @@\x1b[m\ntwo \x1b[31mwords\x1b[m\x1b[32mWORDS\x1b[m\n`;
+    for (const text of [words, indented, porcelain, plainDiff(coloured), `${DIFF}${words}${DIFF}`, DIFF.slice(0, DIFF.indexOf('+TWO'))]) {
+      expect(diffProblem(text), text).toMatch(/does not have the removed and added lines.*--word-diff.*--color-words/);
+    }
+    expect(diffProblem(DIFF.trimEnd())).toBeNull();
+    // Part of a hunk quoted in a message before the diff.
+    expect(diffProblem(`@@ -1,3 +1,3 @@\n-x\n\n${DIFF}`)).toBeNull();
   });
 
   it('is not misled by changed lines that look like a combined diff', () => {
