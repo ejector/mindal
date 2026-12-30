@@ -131,10 +131,10 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] E2E: a line with emoji and a bar at its end shows the bar in the right column
 
 ### Task 4: The mindal-host process
-- [ ] `host/PROTOCOL.md` and the frames; server with token, one client, bounded queue, RESYNC
-- [ ] PTY with program, args, cwd, env, size, `MINDAL_APP_PID`; exit code; PRINT and FAILED; a host without a program that shows saved text; host file; NOTE; history written while no client is connected
-- [ ] Integration tests in Node on the three systems: input, Ctrl+C, resize, screen exact at its place in the output, exit while nobody is connected, reconnect, a coloured history larger than the output limit, a client that stops reading, wrong token, the starter killed, nothing left after END
-- [ ] Before anything old is removed: on GitHub's Windows a throwaway NSIS installer run from `release.yml` (which gets a push trigger for `live-sessions`; publishing stays limited to tags) replaces an installed app while a host runs from the data folder, and the host goes on (stop and report if this cannot work)
+- [x] `host/PROTOCOL.md` and the frames; server with token, one client, bounded queue, RESYNC
+- [x] PTY with program, args, cwd, env, size, `MINDAL_APP_PID`; exit code; PRINT and FAILED; a host without a program that shows saved text; host file; NOTE; history written while no client is connected
+- [x] Integration tests in Node on the three systems: input, Ctrl+C, resize, screen exact at its place in the output, exit while nobody is connected, reconnect, a coloured history larger than the output limit, a client that stops reading, wrong token, the starter killed, nothing left after END
+- [x] Before anything old is removed: on GitHub's Windows a throwaway NSIS installer run from `release.yml` (which gets a push trigger for `live-sessions`; publishing stays limited to tags) replaces an installed app while a host runs from the data folder, and the host goes on (stop and report if this cannot work)
 
 ### Task 5: Mindal's side of the protocol
 - [ ] `host-protocol.ts`, `host-client.ts`, `host-files.ts`, `session-backend.ts` with its real implementation: start, find, adopt, stop, the copied binary, stale files, a host that does not answer

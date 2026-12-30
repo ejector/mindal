@@ -315,7 +315,8 @@ host/                   `mindal-host` (Rust; in progress, Mindal does not use it
 .github/workflows/      ci.yml: cargo test, the host build, typecheck, unit, integration, E2E on macOS, Ubuntu
                         (xvfb-run + openbox), Windows (E2E in PowerShell 7; only macOS
                         verified by hand); release.yml: installers per OS, packaged smoke
-                        test, draft GitHub Release on a tag
+                        test, on Windows the installer over an installed app; draft GitHub
+                        Release on a tag only
 electron-builder.yml    packaging: targets per OS, node-pty unpacked from app.asar, no publishing
 tests/
   unit/                 vitest, no processes or sockets
