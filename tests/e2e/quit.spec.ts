@@ -175,6 +175,8 @@ test('Stop: no process is left, a job in the background included, and the sessio
   await expectTerminalText(launched!.window, shell, /^started *$/m, 20_000);
   const worker = await newSession('--name', 'worker', '--exec', 'node count.cjs b');
   const pids = [await pidOf('a'), await pidOf('b')];
+  // It writes its PID before it prints anything.
+  await expect.poll(async () => (await mindalJson<{ text: string }>(dataDir, ['session', 'read', worker.id])).text, { timeout: 20_000 }).toMatch(/^tick 1 *$/m);
   await stubMessageBox(app, STOP);
   await exits(launched!, () => quit(app));
   await expect.poll(() => pids.filter(isAlive)).toEqual([]);
