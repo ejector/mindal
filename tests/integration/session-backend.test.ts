@@ -199,6 +199,8 @@ describe.each(Object.entries(BACKENDS).filter(([name]) => !windows || name === '
     const from = log.events.length;
     print('before\x1b]133;A\x07\x1b]7;file://h/a%20b\x1b\\after\x1b[?2004h\x1b]0;жук\x07end');
     await log.printed(/end/, from);
+    // That a save is due may come after the output.
+    await session.sync();
     // The output may come in several pieces.
     const joined: Happened[] = [];
     for (const [name, content] of log.events.slice(from)) {
@@ -258,12 +260,14 @@ describe.each(Object.entries(BACKENDS).filter(([name]) => !windows || name === '
     print('one\r\n');
     print('two\r\n');
     await log.printed(/two/);
+    await session.sync();
     expect(dirty()).toBe(before + 1);
     expect(await session.history()).toMatch(/one\r\ntwo/);
     await session.sync();
     expect(dirty()).toBe(before + 1);
     session.print('three');
     await log.printed(/three/);
+    await session.sync();
     expect(dirty()).toBe(before + 2);
     await session.end();
   });
