@@ -1,12 +1,13 @@
 // SessionHost against real hosts with a clean bash (`--noprofile --norc`).
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { liveTreeGroups, parseProcessTable, readProcessTable, type TreeMember } from '../../src/core/process-tree';
-import { SessionHost, type HostedSession, type SessionSpec } from '../../src/core/session-host';
-import { hostBackend } from '../host-process';
+import { SessionHost, type HostedSession, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
+import { HostBackend } from '../../src/core/session-backend';
+import { HOST_PROGRAM, hostBackend, isAlive, until } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -26,7 +27,7 @@ function processState(pid: number): string {
 const events = { cwd: [] as string[], titles: [] as string[], exits: [] as Array<[string, number]> };
 let host: SessionHost;
 
-function makeHost(): SessionHost {
+function makeHost(options: Partial<SessionHostOptions> = {}): SessionHost {
   events.cwd = [];
   events.titles = [];
   events.exits = [];
@@ -44,6 +45,7 @@ function makeHost(): SessionHost {
       onTitle: (_id, title) => events.titles.push(title),
       onExit: (id, code) => events.exits.push([id, code]),
     },
+    ...options,
   });
   return host;
 }
@@ -208,6 +210,60 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     host.close(s.id);
     await s.whenExited();
     expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+  });
+});
+
+// On every system: the shell is a Node script that does what its lines say.
+describe('the process of a session', () => {
+  const program = { file: process.execPath, args: [join(import.meta.dirname, 'fixtures', 'host-program.mjs')] };
+  const nodeShell = () => ({ shell: program, notice: null });
+  const hosts = (): string[] => (existsSync(join(root, 'hosts')) ? readdirSync(join(root, 'hosts')) : []);
+
+  /** A session that got its first input before its program ran, with a child of the program. */
+  async function withChild(): Promise<{ s: HostedSession; pids: number[] }> {
+    const s = host.start(shell());
+    await s.write('child');
+    await s.press('enter');
+    const child = Number((await waitForLine(s, (line) => /^child=\d+$/.test(line))).slice(6));
+    const pids = [s.pid!, child];
+    expect(pids.every(isAlive)).toBe(true);
+    return { s, pids };
+  }
+
+  it('takes input written right after the start, and is gone after a close with everything it started', async () => {
+    makeHost({ shellFor: nodeShell });
+    const { s, pids } = await withChild();
+    expect(await host.close(s.id, { history: true })).toContain('child=');
+    await s.whenEnded();
+    expect(hosts()).toEqual([]);
+    await until('the programs are gone', () => !pids.some(isAlive));
+    expect(events.exits).toEqual([]);
+  });
+
+  it('is gone after a shutdown with everything it started', async () => {
+    makeHost({ shellFor: nodeShell });
+    const pids = (await Promise.all([withChild(), withChild(), withChild()])).flatMap((session) => session.pids);
+    await host.dispose();
+    expect(hosts()).toEqual([]);
+    await until('the programs are gone', () => !pids.some(isAlive));
+  });
+
+  it('that cannot be started leaves the saved history and the reason', async () => {
+    const file = join(root, 'a-file');
+    writeFileSync(file, '');
+    const backends = {
+      'the program is missing': new HostBackend({ dataDir: root, program: join(root, 'missing') }),
+      'the data folder cannot be written': new HostBackend({ dataDir: file, program: HOST_PROGRAM }),
+    };
+    for (const [what, backend] of Object.entries(backends)) {
+      const s = makeHost({ backend, shellFor: nodeShell }).start(shell(), { prelude: 'old \x1b[31moutput\x1b[0m\r\n' });
+      await s.whenExited();
+      const lines = (await s.readText()).split('\n');
+      expect(lines[0], what).toBe('old output');
+      expect(lines[1], what).toMatch(/^mindal: failed to start .+: .+/);
+      expect((await s.screen()).data, what).toContain('\x1b[31moutput');
+      expect(await s.history(), what).toBeNull();
+    }
   });
 });
 
