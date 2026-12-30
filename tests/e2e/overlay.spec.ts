@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { MindalClient } from '../../src/cli/client';
 import type { Overlay, Session } from '../../src/core/protocol';
+import { isAlive } from '../host-process';
 import {
   CLOSE_SESSION,
   expectTerminalText,
@@ -83,14 +84,6 @@ async function pidOf(window: Page, overlay: string): Promise<number> {
   await expectTerminalText(window, overlay, /^pid \d+ *$/m);
   return Number(/^pid (\d+)/m.exec(await terminalText(window, overlay))![1]);
 }
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const focused = (window: Page, session: string): Promise<boolean | undefined> => overlayState(window, session).then((overlay) => overlay?.focused);
 /** The last size that the program in a terminal said. */

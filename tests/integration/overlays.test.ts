@@ -143,6 +143,8 @@ describe('an overlay with a real program', () => {
     expect(await end(node(TELL, '0'))).toEqual({ exitCode: 0, closed: false });
     expect(await end(node(TELL, '5'))).toEqual({ exitCode: 5, closed: false });
     expect(await end(`cd .. && ${node(TELL, '6')}`)).toEqual({ exitCode: 6, closed: false });
+    // A command of the shell itself, of which there is no program.
+    expect(await end('exit 7')).toEqual({ exitCode: 7, closed: false });
     expect(await end('nosuchprogram --flag')).toEqual({ exitCode: 127, closed: false });
     expect(isOpen(core)).toBe(false);
   }, 90_000);

@@ -372,6 +372,16 @@ describe('execPlan', () => {
     expect(execPlan('if true; then echo; fi', 'linux').program).toBeNull();
   });
 
+  it('leaves exec out for a command of sh itself, and checks it all the same', () => {
+    for (const line of ['exit 7', `eval "exit 6"`, 'exec lazygit', 'export A=1', '. ./env.sh', ': x', 'command -v node']) {
+      const { args, program } = execPlan(line, 'linux');
+      expect(program, line).toBe(line.split(' ')[0]);
+      expect((args as string[])[1]!.split('\n').slice(1), line).toEqual([line]);
+    }
+    for (const line of ['echo x', 'exitcode 7', './exit 7']) expect((execPlan(line, 'linux').args as string[])[1]!.split('\n')[1], line).toBe(`exec ${line}`);
+    expect(execPlan('exit 7', 'win32').args).toBe('/d /s /c "exit 7"');
+  });
+
   it('ignores operators inside quotes', () => {
     const plan = execPlan(`echo 'a; b | c'`, 'linux');
     expect(plan.program).toBe('echo');

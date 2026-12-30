@@ -306,7 +306,7 @@ How it works:
 
 - Give `--cwd "$PWD"` for work in your own folder. Without `--cwd` the program runs in the
   session's current folder, which can be another one than yours. A relative `--cwd` is taken from
-  your folder.
+  your folder; one that is not an existing folder is an error (exit code 2).
 - The program is one argument, a command line that `/bin/sh` runs (`cmd.exe` on Windows): `&&`,
   pipes and variables work, the user's shell aliases do not.
 - Without `--wait` or `--block` the command returns at once and prints the overlay's ID (`ov_…`;
@@ -314,10 +314,11 @@ How it works:
   (null without one; its `state` is `running`, or `exited` while it waits for a key).
 - `--wait` keeps the last screen and the exit code until the user presses a key. Use it for a
   program that prints something and ends. A program that could not be started keeps its message in
-  the same way, also without `--wait`.
-- `--block` returns when the overlay has closed, and exits with the program's exit code (127: not
-  found). It cannot be used with `--wait`, and it prints nothing: the program's output is on the
-  user's screen, so let the program write what you need into a file.
+  the same way, also without `--wait`, but not with `--block`.
+- `--block` returns when the overlay has closed, and exits with the program's exit code. When the
+  program could not be started, the overlay closes at once and its message is gone: 127 means that
+  the program was not found. `--block` cannot be used with `--wait`, and it prints nothing: the
+  program's output is on the user's screen, so let the program write what you need into a file.
 - `--block` has no time limit. An overlay does not change which session the window shows: over a
   session that the user is not looking at, `--block` waits until they go there and finish. Tell the
   user what you opened and in which session, and run the command in the background if your tool

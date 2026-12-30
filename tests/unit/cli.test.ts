@@ -281,6 +281,7 @@ describe('overlay open and overlay close', () => {
     // Without --cwd the session's folder counts, not that of the CLI.
     expect(plain.calls).toEqual([{ method: 'overlay.open', params: { session: 's_ab12', command: 'npm test && ls' } }]);
     expect(plain.output).toEqual({ json: session, text: 'ov_cd34' });
+    mkdirSync(join(root, 'sub'), { recursive: true });
     const more = await overlayRun(['overlay', 'open', 'worker', 'top', '--workspace', 'demo', '--cwd', 'sub', '--wait'], session);
     expect(more.calls[0]!.params).toEqual({ session: 'worker', workspace: 'demo', command: 'top', cwd: join(root, 'sub'), wait: true });
   });
@@ -301,7 +302,10 @@ describe('overlay open and overlay close', () => {
     const open = ['overlay', 'open', 's_ab12', 'x'];
     const quits = new RemoteError({ code: 'internal', message: SHUTTING_DOWN });
     for (const gone of [quits, new ConnectionLostError()]) {
-      await expect(overlayRun([...open, '--block'], gone)).rejects.toBeInstanceOf(NotRunningError);
+      // It may have refused the request, or have ended while the program ran.
+      const error = await overlayRun([...open, '--block'], gone).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(NotRunningError);
+      expect((error as Error).message).toBe('Mindal is not running (it ended before there was an exit code to give)');
       await expect(overlayRun(open, gone)).rejects.toBe(gone);
     }
     const busy = new RemoteError({ code: 'busy', message: 'Session s_ab12 has an overlay already: top' });
@@ -717,6 +721,11 @@ describe('runCli without a server', () => {
     expect((await run(['status', 'set', 's_ab12', 'finished'])).code).toBe(2);
     expect(await run(['overlay', 'open', 's_ab12', 'x', '--wait', '--block'])).toMatchObject({ code: 2, stderr: expect.stringMatching(/^mindal: Give either --wait or --block, not both/) });
     expect((await run(['overlay', 'open', 's_ab12', ' '])).code).toBe(2);
+    const noFolder = await run(['overlay', 'open', 's_ab12', 'x', '--cwd', join(root, 'nosuchfolder'), '--block']);
+    expect(noFolder).toMatchObject({ code: 2, stdout: '' });
+    expect(noFolder.stderr).toContain(`mindal: Folder not found: ${join(root, 'nosuchfolder')}\n`);
+    writeFileSync(join(root, 'a-file'), '');
+    expect((await run(['overlay', 'open', 's_ab12', 'x', '--cwd', join(root, 'a-file')])).stderr).toContain('mindal: Not a folder: ');
     expect((await run(['overlay', 'open', 's_ab12', 'x', '--block'])).code).toBe(4);
     const badItems = await run(['bar', 'set', 's_ab12', '--items', '{"type": "text"}']);
     expect(badItems).toMatchObject({ code: 2, stdout: '' });

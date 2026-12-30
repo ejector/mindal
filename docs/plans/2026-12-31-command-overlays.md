@@ -185,3 +185,5 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - With `--json` `overlay close` prints `null`, as `view close` does. Why: the same kind of command.
 - The quit question says that open overlays are closed as its last sentence, also for one that only waits for a key. Why: it applies to Leave Running and Stop alike.
 - The description of the skill that `setup claude` installs names `mindal overlay open`. Why: Claude Code loads the skill by it, as for `view open`.
+- `overlay open --cwd` and `overlay.open` refuse a given folder that does not exist, unlike `session new --cwd`. Why: the command would run in the home folder, unseen with `--block`; a session's own folder that is gone keeps the fallback with its notice.
+- A line that begins with a command of sh itself (`exit`, `eval`, `exec`, `export`) runs without `exec` in front of it, for exec sessions too. Why: `exec` looks for a program of that name, and `exit 7` would end with 127.

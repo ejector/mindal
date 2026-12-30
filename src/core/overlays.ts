@@ -7,7 +7,7 @@
 import { newId } from './ids';
 import { optionalCwd, optionalString, requiredString, type Model, type Params } from './model';
 import { MindalError, SHUTTING_DOWN, type Overlay, type OverlayEnd, type OverlayId, type Session, type SessionId } from './protocol';
-import type { SessionHost, SessionHostEvents } from './session-host';
+import { isDirectory, type SessionHost, type SessionHostEvents } from './session-host';
 
 /** Who waits for the end of an overlay (`block`). */
 interface Waiter {
@@ -45,8 +45,8 @@ export class Overlays {
 
   /**
    * `{session, workspace?, command, cwd?, wait?, name?}`: runs a command line over a session, by
-   * default in the session's present folder. `busy` while another one runs there; one that waits for
-   * a key is replaced.
+   * default in the session's present folder; a `cwd` that is no existing folder is refused. `busy`
+   * while another one runs there; one that waits for a key is replaced.
    */
   open(params: Params): Session {
     // Only `true` gets to `openAndWait`: anything else that is no flag is refused here.
@@ -83,7 +83,10 @@ export class Overlays {
     const command = requiredString(params, 'command');
     const wait = optionalFlag(params, 'wait');
     const name = optionalString(params, 'name') ?? null;
-    const cwd = optionalCwd(params) ?? session.cwd;
+    const given = optionalCwd(params);
+    // The home folder instead, as for a session's folder that is gone, would be a place nobody meant.
+    if (given !== undefined && !isDirectory(given)) throw new MindalError('invalid_params', `cwd is not an existing folder: ${given}`);
+    const cwd = given ?? session.cwd;
     if (this.isStopping()) throw new MindalError('internal', SHUTTING_DOWN);
     const present = this.opened.get(session.id);
     if (present?.overlay.state === 'running') {

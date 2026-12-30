@@ -448,6 +448,15 @@ const RESERVED_WORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'whil
 /** Commands of sh and cmd.exe themselves with which a line may begin that runs a program later. */
 const BUILTINS = new Set(['.', ':', 'call', 'cd', 'chdir', 'command', 'echo', 'eval', 'exec', 'export', 'pushd', 'read', 'set', 'source', 'start', 'trap', 'ulimit', 'umask', 'unset', 'wait']);
 
+/**
+ * Commands that sh runs only itself: `exec` in front of one would look for a program of that name
+ * (`exec exit 7`), or run one that changes nothing here (macOS has a `/usr/bin/cd`).
+ */
+const SH_ONLY = new Set([
+  '.', ':', 'alias', 'cd', 'command', 'eval', 'exec', 'exit', 'export', 'getopts', 'hash', 'jobs', 'local', 'read', 'readonly', 'return', 'set', 'shift',
+  'source', 'times', 'trap', 'type', 'ulimit', 'umask', 'unalias', 'unset', 'wait',
+]);
+
 /** Whether an exec session's command line is one command whose first word is the program that runs. */
 export function namesItsProgram(command: string, platform: NodeJS.Platform = process.platform): boolean {
   const { program } = execPlan(command, platform);
@@ -519,8 +528,8 @@ export interface ExecPlan {
 /**
  * How an exec session runs its command. macOS/Linux: `/bin/sh -c` with a check that prints
  * `mindal: command not found: <program>` and exits 127 when the program is missing, then
- * `exec <command>` (plain `<command>` when it is a compound command or starts with variable
- * assignments). Windows: `cmd.exe /d /s /c "<command>"`.
+ * `exec <command>` (plain `<command>` when it is a compound command, starts with variable
+ * assignments or is a command of sh itself, `SH_ONLY`). Windows: `cmd.exe /d /s /c "<command>"`.
  */
 export function execPlan(command: string, platform: NodeJS.Platform = process.platform, env: Env = {}): ExecPlan {
   const words = splitShellWords(command, platform);
@@ -538,6 +547,7 @@ export function execPlan(command: string, platform: NodeJS.Platform = process.pl
     const message = shQuote(`mindal: command not found: ${program}`);
     lines.push(`command -v ${shQuote(program)} >/dev/null 2>&1 || { printf '%s\\n' ${message} >&2; exit 127; }`);
   }
-  lines.push(!compound && assignments === 0 ? `exec ${command}` : command);
+  const canExec = !compound && assignments === 0 && !SH_ONLY.has(first!);
+  lines.push(canExec ? `exec ${command}` : command);
   return { file: '/bin/sh', args: ['-c', lines.join('\n')], program };
 }

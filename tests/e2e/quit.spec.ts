@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
+import { isAlive } from '../host-process';
 import { checkHostsEnded, endHosts, leftovers } from '../leftovers';
 import {
   answerQuestion,
@@ -63,15 +64,6 @@ async function exits({ app }: LaunchedApp, action: () => Promise<unknown>): Prom
   launched = null;
   expect((await mindal(dataDir, ['workspace', 'list'])).code).toBe(4);
 }
-
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 /** Writes a program that counts, and leaves its PID in `<name>.pid`. */
 function writeCounter(): void {

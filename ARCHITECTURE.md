@@ -396,7 +396,8 @@ session" and the skill's "Showing a page to the user".
   name a different program per session folder.
 - **Exec:** `/bin/sh -c` runs a script that first checks the program (`command -v`; missing →
   `mindal: command not found: <program>` and exit 127), then `exec <command>` for a simple
-  command (plain `<command>` for compound commands or leading `VAR=value`). Windows:
+  command (plain `<command>` for compound commands, leading `VAR=value` and commands of sh itself
+  such as `exit`, `eval` and `exec`: `SH_ONLY`). Windows:
   `cmd.exe /d /s /c "<command>"`, exit 9009 reported as 127 with the same message, and so is any
   code but 0 of a line that names one program which is certainly not there (`isMissingOnWindows`: `/c`
   may report it with 1; a file that cannot be looked at, and a name with a `/`, count as there).
@@ -895,8 +896,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   name?}` → the session with its `overlay`, before the program runs. It runs in a `mindal-host` of its own
   under the overlay's ID, which is no session: it is in no list, no saved state, no history, neither in
   `runningPrograms` nor in `programsToLose`, and its title, folder and command marks go nowhere. Its folder is the
-  session's present one, its first size that of the session's terminal. Over one that runs: `busy`; one
-  that waits for a key is replaced. When the program ends, the overlay closes; with `wait`, and
+  session's present one, or `cwd` (`invalid_params` when that is no existing folder), its first size that of
+  the session's terminal. Over one that runs: `busy`; one that waits for a key is replaced. When the program ends, the overlay closes; with `wait`, and
   whenever the program never ran (`hasRun`), it stays in the state `exited` with the line `[Program exited (code N). Press any
   key to close]` until `overlay.close {session, workspace?, overlay?}` (with an ID only that one; none there: the session
   unchanged). A close ends the program with everything it started, as that of a session does, and so do
@@ -2001,7 +2002,7 @@ Mindal is not running.
 | `bar customize` | — (copies the default template to `<dataDir>/bar.txt` unless it exists) | `Bar template: <path> (created from the default)` or `(already there, unchanged)` |
 | `view open <s> <target> [--workspace W] [--js]` | `view.open` with `target` (a `<scheme>://…` target as given, else the path made absolute against the CLI's folder) and `js`; checked before connecting (`viewTarget`, with `viewer-target.ts`'s `viewerKind`): a kind other than markdown (`.md`, `.markdown`), HTML (`.html`, `.htm`) or an http(s) URL, a missing file or a folder, `--js` with anything but an HTML file exit 2; the core checks again (also a refused origin, exit 2); an unknown session exit 3 | `<kind> <target>` (a URL as the core normalized it); `--json` the viewer `{kind, target, js, revision}` (never its token; `js` is true only for an HTML file opened with `--js`; a URL page runs its scripts all the same) |
 | `view close <s> [--workspace W]` | `view.close` (succeeds without a viewer) | nothing; `--json` the viewer after the close: `null` |
-| `overlay open <s> <command> [--workspace W] [--cwd dir] [--wait \| --block]` | `overlay.open` with `command`, `cwd` (made absolute against the CLI's folder; left out without `--cwd`: the core takes the session's present folder), `wait`, `block`; an empty command and `--wait` with `--block` exit 2 before connecting; over a running one `busy`, exit 1 | the overlay's ID; `--json` the session with its `overlay`. With `--block` nothing, at the end; `--json` `{exitCode, closed}`; the CLI exits with `exitCode`, or with 1 and a message on stderr when `closed`. A Mindal that quits or is lost meanwhile is `not_running`, exit 4 (for this command alone) |
+| `overlay open <s> <command> [--workspace W] [--cwd dir] [--wait \| --block]` | `overlay.open` with `command`, `cwd` (made absolute against the CLI's folder; left out without `--cwd`: the core takes the session's present folder), `wait`, `block`; an empty command, a `--cwd` that is no existing folder and `--wait` with `--block` exit 2 before connecting; over a running one `busy`, exit 1 | the overlay's ID; `--json` the session with its `overlay`. With `--block` nothing, at the end; `--json` `{exitCode, closed}`; the CLI exits with `exitCode`, or with 1 and a message on stderr when `closed`. A Mindal that quits or is lost meanwhile is `not_running`, exit 4 (for this command alone) |
 | `overlay close <s> [--workspace W]` | `overlay.close` (succeeds without an overlay) | nothing; `--json` the overlay after the close: `null` |
 | `events [--workspace W]` | `events.subscribe` | one `{event, data}` JSON line per event until interrupted (`workspaces.reordered` reaches `--workspace` subscribers too; a workspace's session order is `sessions` of `workspace.updated`) |
 | `settings` | — (reads `<dataDir>/settings.yaml`; works without Mindal) | `Settings: <path>` (`(not there yet: the defaults)` without a file), each `key: value (default …, range)`, then `Problems:` and the file's errors |

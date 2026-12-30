@@ -1,7 +1,7 @@
 // Overlays (`overlays.ts`) over a core with a fake backend: what opens and closes them, what they
 // leave alone in the session they cover, and that no way to quit, or to be killed, leaves one
 // behind. With real programs: tests/integration/overlays.test.ts.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Overlays } from '../../src/core/overlays';
@@ -89,6 +89,12 @@ describe('overlay.open', () => {
     const open = (params: Record<string, unknown>) => machine.call('overlay.open', { session, command: 'x', ...params });
     await expect(open({ command: ' ' })).rejects.toMatchObject({ code: 'invalid_params', message: 'command is required' });
     await expect(open({ cwd: 'sub' })).rejects.toMatchObject({ code: 'invalid_params' });
+    const file = join(machine.root, 'a file');
+    writeFileSync(file, '');
+    for (const cwd of [join(machine.root, 'nosuchfolder'), file]) {
+      await expect(open({ cwd })).rejects.toMatchObject({ code: 'invalid_params', message: `cwd is not an existing folder: ${cwd}` });
+      await expect(open({ cwd, block: true })).rejects.toMatchObject({ code: 'invalid_params' });
+    }
     await expect(open({ wait: 'yes' })).rejects.toMatchObject({ code: 'invalid_params', message: 'wait must be true or false' });
     for (const block of ['true', 1]) {
       await expect(open({ block })).rejects.toMatchObject({ code: 'invalid_params', message: 'block must be true or false' });
@@ -98,6 +104,17 @@ describe('overlay.open', () => {
     await expect(open({ session: 's_zzzz', block: true })).rejects.toMatchObject({ code: 'not_found' });
     expect(machine.get(session).overlay).toBeNull();
     expect(left(machine)).toEqual([]);
+  });
+
+  it("starts in the home folder with a notice when the session's own folder is gone", async () => {
+    const machine = await started();
+    const gone = join(machine.root, 'gone');
+    mkdirSync(gone);
+    const { id } = await machine.open({ cwd: gone });
+    rmdirSync(gone);
+    const { overlay, program } = await cover(machine, { session: id });
+    expect(program.start.cwd).toBe(machine.home);
+    expect(await textOf(machine, overlay.id)).toContain('no longer exists');
   });
 
   it('is refused over one that runs, and replaces one that waits for a key', async () => {

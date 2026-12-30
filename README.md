@@ -275,14 +275,14 @@ mindal overlay close <s>
   pane of its session.
 - It closes when its program ends. With `--wait` it stays and shows
   `[Program exited (code N). Press any key to close]`. A program that could not be started, such as a
-  mistyped name, always stays like that, so that you can read why.
+  mistyped name, always stays like that, so that you can read why (except with `--block`, see below).
 - Close it earlier with Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and Linux) or
   `mindal overlay close <s>`. This ends the program and everything it started, without a question;
   the session stays. An overlay over a [page](#showing-pages-over-a-session) closes first, and the
   page is still there.
 - The command is one argument, a command line that `/bin/sh` runs (`cmd.exe` on Windows): `&&`,
   pipes and variables work, the aliases of your shell do not. It runs in the session's current
-  folder, or in the one given with `--cwd`.
+  folder, or in the one given with `--cwd`, which has to exist.
 - A session has one overlay. Opening another while its program runs is an error; one that waits for
   a key is replaced. Opening one never changes which session the window shows: over another session
   you see it when you go there.
@@ -291,13 +291,18 @@ mindal overlay close <s>
   the status and the session bar of the session under it.
 
 `--block` is for scripts and agents. It waits until the overlay has closed, without a time limit, and
-exits with the program's exit code (`127` when the program was not found). The output of the program
-stays on its own screen. When the overlay was closed before its program ended, the exit code is `1`;
-when Mindal quit, it is `4`. Codes `1` to `4` can also be the program's own: those of Mindal come with
-a message on stderr that starts with `mindal:`. With `--json` it prints
+exits with the program's exit code. An overlay whose program could not be started does not wait for a
+key then: it closes at once, with exit code `127` when the program was not found. The output of the
+program stays on its own screen. When the overlay was closed before its program ended, the exit code
+is `1`; when Mindal quit, it is `4`. Codes `1` to `4` can also be the program's own: those of Mindal
+come with a message on stderr that starts with `mindal:`. With `--json` it prints
 `{"exitCode": N, "closed": false}` for a program that ended, `{"exitCode": null, "closed": true}` for
 an overlay that was closed, and `{"error": …}` for an error of Mindal. Interrupting the command leaves
 the overlay open.
+
+After upgrading from a Mindal without overlays, run `mindal setup claude` again: the installed skill's
+description then names running a program over a session, so Claude Code loads the skill when you ask it
+to open one for you.
 
 ## Claude Code
 

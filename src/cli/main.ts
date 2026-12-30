@@ -193,6 +193,19 @@ export function viewTarget(given: string, js: boolean, cwd: string): { target: s
   return { target, js };
 }
 
+/** The absolute path of a folder given as an option, a relative one taken from `cwd`; a usage error when it is no existing folder. */
+function existingFolder(given: string, cwd: string, help: string): string {
+  const folder = resolve(cwd, given);
+  let isFolder: boolean;
+  try {
+    isFolder = statSync(folder).isDirectory();
+  } catch {
+    throw new UsageError(`Folder not found: ${folder}`, help);
+  }
+  if (!isFolder) throw new UsageError(`Not a folder: ${folder}`, help);
+  return folder;
+}
+
 function silent(json: unknown): Output {
   return { json, text: null };
 }
@@ -918,11 +931,11 @@ export const COMMANDS: Command[] = [
       'session goes on underneath. The overlay closes when its program ends, or earlier by Close',
       'Session (with its pane focused), `mindal overlay close`, the end of the session or of Mindal,',
       'which end the program too. A program that could not be started (e.g. a mistyped name) keeps',
-      'its message on the screen until a key is pressed.',
+      'its message on the screen until a key is pressed, except with --block.',
       '<command> is one argument, a command line as for `session new --exec`: /bin/sh runs it (cmd.exe',
       'on Windows), so &&, pipes and variables work and the aliases of your shell do not. It runs in',
       "the session's current folder, which may be another one than yours: give --cwd for a folder of",
-      'your own.',
+      'your own. A --cwd that is not an existing folder is an error (exit 2).',
       'A session has one overlay: opening another while its program runs is an error (exit 1); one that',
       'only waits for a key is replaced. The window selection does not change: over a session that is',
       'not shown, the overlay is seen when the user goes there. Prints the ID of the overlay (with',
@@ -930,7 +943,8 @@ export const COMMANDS: Command[] = [
       '',
       "With --block the command returns when the overlay is closed and exits with the program's exit",
       'code (127: not found). There is no time limit: a program that needs the user runs until they',
-      'come to that session. It prints nothing, as the output of the program is on its own screen;',
+      'come to that session. An overlay whose program could not be started closes at once too, without',
+      'its message. The command prints nothing, as the output of the program is on its own screen;',
       'with --json {"exitCode": N, "closed": false}. An overlay that was closed before its program',
       'ended gives exit code 1 and a message, with --json {"exitCode": null, "closed": true}. When',
       'Mindal quits meanwhile, the exit code is 4. Interrupting the command leaves the overlay open.',
@@ -954,7 +968,7 @@ export const COMMANDS: Command[] = [
       if (wait && block) throw new UsageError('Give either --wait or --block, not both', help);
       const params: Record<string, unknown> = { ...sessionRef(ctx), command };
       const cwd = stringOption(ctx, 'cwd');
-      if (cwd !== undefined) params.cwd = resolve(ctx.cwd, cwd);
+      if (cwd !== undefined) params.cwd = existingFolder(cwd, ctx.cwd, help);
       if (wait) params.wait = true;
       if (!block) {
         const session = (await ctx.call('overlay.open', params)) as Session;
@@ -965,7 +979,7 @@ export const COMMANDS: Command[] = [
         end = (await ctx.call('overlay.open', { ...params, block })) as OverlayEnd;
       } catch (error) {
         // 1 would read as an overlay that the user closed.
-        throw hasGone(error) && !(error instanceof NotRunningError) ? new NotRunningError("it ended before the overlay's program did") : error;
+        throw hasGone(error) && !(error instanceof NotRunningError) ? new NotRunningError('it ended before there was an exit code to give') : error;
       }
       if (end.closed) return { json: end, text: null, complaint: 'The overlay was closed before its program ended', exitCode: EXIT.error };
       return { json: end, text: null, exitCode: end.exitCode ?? EXIT.error };

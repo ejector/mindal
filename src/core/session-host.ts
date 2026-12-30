@@ -197,7 +197,7 @@ export interface Readiness {
 const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
 
-function isDirectory(path: string): boolean {
+export function isDirectory(path: string): boolean {
   try {
     return statSync(path).isDirectory();
   } catch {
