@@ -457,6 +457,7 @@ describe('a saved line that is not typed yet when Mindal goes', () => {
   });
 });
 
+// Also the answer Leave Running.
 describe('a signal', () => {
   it('leaves the running programs, and ends the processes of the sessions that have ended', async () => {
     const machine = new Machine();
@@ -471,6 +472,66 @@ describe('a signal', () => {
     await machine.start();
     expect(await machine.read(id)).toBe('before\nmeanwhile');
     expect(machine.get(over.id)).toMatchObject({ state: 'exited', exitCode: 0 });
+  });
+});
+
+describe('a quit that is told to stop the programs', () => {
+  it('does so after all when Mindal is killed before it got that far, and the sessions are restored', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id, program } = machine.first();
+    const lost = await machine.open();
+    await program.output('before\r\n');
+    await machine.core.saveSnapshots();
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(2));
+    // Its connection is being made again. The quit waits for the history of the other one.
+    let answer!: () => void;
+    machine.backend.slow.set(lost.id, new Promise((resolve) => (answer = resolve)));
+    await lost.program.loseConnection();
+    program.isSilent = true;
+    await program.output('unsaved');
+    void machine.core.shutdown('stop').catch(() => {});
+    answer();
+    // Neither a note that was about to be saved nor a later one takes it back.
+    await program.run('claude', '/w');
+    await turn();
+    expect([program.isRunning, program.note, lost.program.note]).toEqual([true, { closing: true }, { closing: true }]);
+    machine.kill();
+    program.isSilent = false;
+    await machine.start();
+    await vi.waitFor(() => expect([program.ended, lost.program.ended]).toEqual([true, true]));
+    await machine.core.host.get(id)!.whenSpawned();
+    expect(machine.core.model.listSessions().map((s) => [s.id, s.state])).toEqual([[id, 'running'], [lost.id, 'running']]);
+    expect(await machine.read(id)).toMatch(/before[^]*── restarted · /);
+  });
+
+  it('keeps a line that waits to be typed, also that of a reopened Claude session', async () => {
+    const machine = new Machine(RESTORE_NPM);
+    const claudeConfigDir = join(machine.root, 'claude');
+    mkdirSync(join(claudeConfigDir, 'projects', '-w'), { recursive: true });
+    writeFileSync(join(claudeConfigDir, 'projects', '-w', `${CLAUDE_ID}.jsonl`), '{}\n');
+    await machine.start({ claudeConfigDir });
+    const { id, program } = machine.first();
+    const other = await machine.open();
+    await other.program.run('npm run dev', '/w');
+    await program.run('claude "a task"', '/w');
+    await machine.call('session.setBar', { session: id, items: [], claudeSession: CLAUDE_ID });
+    await machine.call('session.close', { session: id });
+    await machine.quit();
+    await machine.start({ claudeConfigDir });
+    await machine.call('session.reopen', { session: id });
+    for (const session of [id, other.id]) await machine.core.host.get(session)!.whenSpawned();
+    await turn();
+    // Their shells have not shown a prompt: nothing runs, so nobody is asked.
+    expect(await machine.core.programsToLose()).toEqual(new Map());
+    await machine.quit();
+    await machine.start({ claudeConfigDir });
+    for (const session of [id, other.id]) {
+      await machine.core.host.get(session)!.whenSpawned();
+      await machine.backend.processOf(session)!.prompt();
+    }
+    expect(await machine.typed(id)).toBe(`claude --resume ${CLAUDE_ID}\r`);
+    expect(await machine.typed(other.id)).toBe('npm run dev\r');
   });
 });
 

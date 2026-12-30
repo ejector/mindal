@@ -17,6 +17,7 @@ import {
 import { CONNECT_TIMEOUT_MS, HostClient, HostError, type HostEvents, type HostScreen } from './host-client';
 import { encodeJson, hostTheme, parseHostFile, TO, type HostExit, type HostFacts, type HostFile, type HostRequest } from './host-protocol';
 import { clearForegroundCache, ProcessTree } from './process-tree';
+import { readJob, readWindowsJob } from './shell-jobs';
 import { sanitizeEnv } from './shell-env';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
@@ -94,6 +95,12 @@ export interface SessionProcess {
   kill(signal?: NodeJS.Signals): Promise<void>;
   /** The program in the terminal's foreground, as `ProcessTree.foreground` says; undefined on Windows, which cannot tell. */
   foreground(options?: { cached?: boolean }): Promise<string | null | undefined>;
+  /**
+   * The program that would be lost with this one, a shell: in the foreground, in the background or
+   * stopped (`shell-jobs.ts`); null: none, undefined when nobody can tell. The host is not asked, so
+   * it need not answer. `shell`: the shell's file, if it is known.
+   */
+  job(shell: string | null): Promise<string | null | undefined>;
   /**
    * Ends the process, with its program's terminal if that still runs (jobs that ignore a hangup
    * stay: `kill` them before). Resolves when it is gone; one that does not react is killed.
@@ -241,6 +248,8 @@ async function killHost(dataDir: string, id: string, file: HostFile, timeoutMs =
 class HostProcess extends HostClient implements SessionProcess {
   private tree: ProcessTree | null = null;
   private ending: Promise<void> | null = null;
+  /** The program has ended. */
+  private hasEnded = false;
 
   constructor(
     file: HostFile,
@@ -256,6 +265,7 @@ class HostProcess extends HostClient implements SessionProcess {
     const { pid, programPid, exit } = this.facts;
     // After its end the PID may belong to another process; the end may also not be told yet, or
     // never, when the host dies. The host is the program's parent.
+    this.hasEnded = exit !== null;
     if (!windows && programPid !== null && exit === null) this.tree = new ProcessTree(programPid, pid);
   }
 
@@ -265,6 +275,7 @@ class HostProcess extends HostClient implements SessionProcess {
   }
 
   protected override programEnded(exit: HostExit): void {
+    this.hasEnded = true;
     this.tree?.markExited();
     super.programEnded(exit);
   }
@@ -277,6 +288,14 @@ class HostProcess extends HostClient implements SessionProcess {
   async foreground(options: { cached?: boolean } = {}): Promise<string | null | undefined> {
     if (windows) return undefined;
     return this.tree ? this.tree.foreground(options) : null;
+  }
+
+  async job(shell: string | null): Promise<string | null | undefined> {
+    const { programPid } = this.facts;
+    if (programPid === null || this.hasEnded) return null;
+    const name = await (windows ? readWindowsJob(await this.backend.program(), programPid, shell) : readJob(programPid));
+    // Ended while the table was read: its PID may belong to another process now.
+    return this.hasEnded ? null : name;
   }
 
   end(hurried?: Promise<unknown>): Promise<void> {
@@ -334,7 +353,7 @@ export class HostBackend implements SessionBackend {
   constructor(readonly options: HostBackendOptions) {}
 
   /** The copy of `mindal-host` that runs. It is made once: the original may be replaced meanwhile. */
-  private async program(): Promise<string> {
+  async program(): Promise<string> {
     const { program, dataDir } = this.options;
     if (this.copy && !(await this.copy.then(exists, () => false))) this.copy = null;
     return (this.copy ??= copyHostProgram(program, dataDir));

@@ -300,3 +300,18 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - Taking on a session asks for no screen; only output that was dropped with nobody showing the session does. Why: every session paid for a full screen at each start, and nobody looked at it.
 - A terminal in the window keeps the size of a screen it was given until that is parsed. Why: the screen's rows and the cursor's place fit only that size; a window that got smaller meanwhile showed empty rows and a second prompt.
 - Not done: reading a file in `~/Documents` from a session that was left running, on macOS; it is a check by hand in the final report. Why: macOS asks the person at the computer for that permission, so no test can answer it.
+- The quit question always stands on the window, which is shown for it. Why: on macOS a message box without a window stops the main process until it is answered (checked with a small Electron program), and with it the sessions, the `mindal` CLI and a shutdown of the system.
+- A second quit while the question stands shows the window with it again. Why: the user may have lost it from sight, and a second question would say the same.
+- For the quit question a job of a shell counts as running, in the background or stopped; for closing one session only the foreground counts, as before. Why: the plan asks for it, and a quit ends everything at once, out of sight.
+- Helpers of a prompt (`gitstatusd`, `starship`, `oh-my-posh`) and an idle zsh on a terminal of its own (`zpty`) do not count. Why: with them every quit would ask, although nobody started a program.
+- A command line that runs by its marks counts also when no process is found for it. Why: a loop of the shell itself is work that would be lost.
+- On Windows `mindal-host --programs` tells what runs beside a shell: the processes of its console, and what they started in a hidden console of its own. Why: ConPTY knows no foreground, a list of all processes through PowerShell takes seconds, and a job of PowerShell is in another console. A program with a window, or without a console, goes on by itself and does not count.
+- At a hangup on Windows the host now ends the jobs in hidden consoles too. Why: Stop must leave nothing of what the question counted.
+- What runs in WSL cannot be told and always counts. Why: its processes are not in Windows' process list, and to ask once too often is better than to lose a program.
+- Finding out what runs takes at most 3 seconds; a session without an answer counts as running, and the question then says "may". Why: one process that does not answer must not hold up a quit, nor be ended unasked.
+- The question names three sessions and then "and N more", all four when there are four. Why: it stays readable with twenty, and "and 1 more" is no shorter than the name.
+- After Stop every process gets the note `closing` before anything is saved. Why: when Mindal is killed in between, the next start would take the programs on, the opposite of the answer.
+- Not done: a process that is still being looked for when Stop is answered (in the first 5 seconds after a start) gets that note only when it is found. Why: there is no connection to it before.
+- The Claude line of a reopened session that was not typed yet is saved as the session's restore line at a quit that ends its process, when restore is on. Why: it was lost, and the session came back as an empty shell.
+- Not done: a program whose parent has ended (`(command &)`) is neither counted nor ended. Why: nothing ties it to its session any more; it was so before.
+- The test of the old quit question (`N sessions are running. Quit?`) is replaced by `quit.spec.ts`. Why: that question is gone.

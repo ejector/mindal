@@ -150,6 +150,8 @@ src/
                         installs them into a folder
     process-tree.ts     a program and everything it started (macOS, Linux): signals to its process
                         groups, the program in the terminal's foreground, read from `ps`
+    shell-jobs.ts       what would be lost with a shell at a quit: its jobs in the background and
+                        stopped ones, from `ps`, on Windows from `mindal-host --programs`
     session-backend.ts  how a session's program runs apart from Mindal: the interface
                         (`SessionBackend`, `SessionProcess`) and `HostBackend` over `mindal-host`
                         (start, find, connect, end, kill)
@@ -542,9 +544,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   no `ZDOTDIR`) and runs with `skip_global_compinit=1`; skipped on Windows and without zsh. Its
   Windows cases (`terminal.shell: cmd`, a `--shell git-bash` session, skipped when Mindal's own
   `gitBashPath` finds no Git Bash) run only in CI: they were written without a Windows machine.
-- Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): native dialogs are replaced in main through
-  `app.evaluate` (e.g. `dialog.showMessageBox`) to test the quit question without
-  `MINDAL_TEST_AUTO_CONFIRM`; after `forcefullyCrashRenderer()` Playwright's page stays
+- Quit E2E (`tests/e2e/quit.spec.ts`): launched with `MINDAL_TEST_AUTO_CONFIRM: ''` on a data folder of
+  the test's own. `stubMessageBox(app, response)` replaces `dialog.showMessageBox` in main and records
+  the questions (`askedQuestions(app)`); with null the question stands until `answerQuestion(app,
+  button)`: 0 Leave Running, 1 Stop, 2 Cancel. A test that quits while a program runs and does not
+  replace the message box waits for ever. What stays or goes is checked by PID; `endHosts()` ends
+  what a test left running. What counts as running, with real shells on every OS:
+  `tests/integration/quit.test.ts`.
+- Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): after `forcefullyCrashRenderer()` Playwright's page stays
   "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
   `sendInputEvent`, `capturePage`).
 - Title bar E2E (`tests/e2e/title-bar.spec.ts`): `MINDAL_TEST_PAGE_MENU=1` makes the page draw

@@ -2,10 +2,10 @@
 // CLI shim, the window, the settings window, the tray, the app menu, the IPC bridge and quitting.
 //
 // Closing the window keeps Mindal running (see `window.ts`); it quits only through the tray, the
-// app menu or the dock, after a confirmation when sessions are running. A termination signal
-// and the end of the user's OS session (logout, restart or shutdown) quit without asking.
-// Quitting saves the history and the state and stops every session; after a signal the sessions'
-// programs go on, and the next start takes them on, as after a crash.
+// app menu or the dock. While programs run it asks whether to leave them running, for the next start
+// to take on, or to stop them; with only idle shells it stops these without asking. A termination
+// signal and the end of the user's OS session (logout, restart or shutdown) quit without asking:
+// after a signal the programs go on, as after a crash, at the end of the session they stop.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -22,7 +22,7 @@ import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notic
 import { fileGate, type AppNotice } from './bridge';
 import { writeElectronCliShim } from './cli-shim';
 import { setupIpc } from './ipc';
-import { corruptStateNotice, leftoversNotice, quitConfirmMessage, type CloseQuestion } from './lifecycle';
+import { corruptStateNotice, leftoversNotice, quitAnswer, quitQuestion, type CloseQuestion } from './lifecycle';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction } from './menu';
 import { hostProgram, resourcePath } from './resources';
 import { createSettingsWindow } from './settings-window';
@@ -67,8 +67,10 @@ let stopIpc: (() => void) | null = null;
 let tray: Tray | null = null;
 /** Set once the core has shut down: the next quit goes through. */
 let shutDown = false;
-/** A quit was asked for and is waiting for the confirmation. */
+/** A quit was asked for: what runs is being found out, or the question stands. */
 let confirmingQuit = false;
+/** The quit question stands. */
+let askingToQuit = false;
 /** Shutting down (a confirmed quit, a signal, the end of the OS session): the window may close. */
 let quitting = false;
 /** The shutdown that ends with the exit, once started. */
@@ -320,14 +322,11 @@ function runMenuItem(id: string, contents: WebContents, window: BrowserWindow | 
 }
 
 /**
- * Asks before closing a session or workspace and resolves with the chosen button's index: the
- * first button is the default (Close or Close All, as VS Code's question before killing a
- * terminal's process), the last is Cancel (Esc). A sheet on macOS, on the window shown first when
- * it is hidden or minimized. `signal` takes the question away (an agent closed the target).
- * `MINDAL_TEST_AUTO_CONFIRM=1` answers the default button (tests).
+ * Shows a question and resolves with the chosen button's index: the first button is the default,
+ * the last is Cancel (Esc). A sheet on macOS, on the window shown first when it is hidden or
+ * minimized. `signal` takes the question away.
  */
-async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<number> {
-  if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return 0;
+async function ask(question: CloseQuestion, window: BrowserWindow | null, signal?: AbortSignal): Promise<number> {
   const options: Electron.MessageBoxOptions = {
     type: 'question',
     buttons: question.buttons,
@@ -345,6 +344,15 @@ async function confirmClose(question: CloseQuestion, signal: AbortSignal, window
   if (parent && (!parent.isVisible() || parent.isMinimized())) reveal(parent);
   const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
   return response;
+}
+
+/**
+ * Asks before closing a session or workspace (`ask`): the default button closes, as VS Code's
+ * question before killing a terminal's process. An agent that closes the target takes the question
+ * away. `MINDAL_TEST_AUTO_CONFIRM=1` answers the default button (tests).
+ */
+async function confirmClose(question: CloseQuestion, signal: AbortSignal, window: BrowserWindow | null): Promise<number> {
+  return process.env.MINDAL_TEST_AUTO_CONFIRM === '1' ? 0 : ask(question, window, signal);
 }
 
 /** A failed start: says why, stops what already started (not the programs that it found running) and exits 1. */
@@ -496,29 +504,33 @@ async function start(): Promise<void> {
   app.on('activate', () => showWindow());
 }
 
+/** Brings Mindal and its main window to the front, wherever the user asked for the quit (the tray, the dock). */
+function bringForward(): void {
+  if (process.platform === 'darwin') app.focus({ steal: true });
+  if (mainWindow && !mainWindow.isDestroyed()) reveal(mainWindow);
+}
+
 /**
- * Asks before quitting while sessions are running (their programs are stopped). Skipped with
- * `MINDAL_TEST_AUTO_CONFIRM=1` (tests).
+ * What a quit does with the sessions' programs: asked while any runs, `stop` without a question when
+ * only idle shells are there. Null: Mindal does not quit. The question always stands on the main
+ * window: on macOS one without a window holds up everything in main until it is answered, the
+ * agents' requests and a termination signal too. `MINDAL_TEST_AUTO_CONFIRM=1`: `stop` (tests).
  */
-async function confirmQuit(): Promise<boolean> {
-  const running = core?.model.listSessions().filter((s) => s.state === 'running').length ?? 0;
-  const message = quitConfirmMessage(running);
-  if (message === null || process.env.MINDAL_TEST_AUTO_CONFIRM === '1') return true;
-  const options: Electron.MessageBoxOptions = {
-    type: 'question',
-    buttons: ['Quit', 'Cancel'],
-    defaultId: 0,
-    cancelId: 1,
-    message,
-    detail: 'Their programs will be stopped. The sessions come back with their output and a new shell when Mindal starts again.',
-  };
-  // A minimized window counts as visible, but a dialog owned by it would stay hidden with it.
-  const parent =
-    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null;
-  // Quitting from the tray or the dock: bring the app forward so the question is seen.
-  if (!parent && process.platform === 'darwin') app.focus({ steal: true });
-  const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
-  return response === 0;
+async function confirmQuit(): Promise<ProgramsAtShutdown | null> {
+  if (process.env.MINDAL_TEST_AUTO_CONFIRM === '1' || !core) return 'stop';
+  const { model } = core;
+  const programs = await core.programsToLose();
+  const question = quitQuestion([...programs].map(([id, program]) => ({ session: model.getSession(id)?.name ?? id, program })));
+  if (!question) return 'stop';
+  // A signal or the end of the OS session came meanwhile.
+  if (quitting) return null;
+  bringForward();
+  askingToQuit = true;
+  try {
+    return quitAnswer(await ask(question, mainWindow));
+  } finally {
+    askingToQuit = false;
+  }
 }
 
 // One Mindal per data folder: a second launch focuses the first one's window and exits.
@@ -555,21 +567,24 @@ function shutdownAndExit(programs: ProgramsAtShutdown): Promise<void> {
   return exiting;
 }
 
-// Quitting (tray, app menu, dock, `app.quit()`): confirm, then shut down and exit.
+// Quitting (tray, app menu, dock, `app.quit()`): ask if programs run, then shut down and exit. What is
+// answered holds for everything that runs by then. A second quit only shows the question again.
 app.on('before-quit', (event) => {
   if (shutDown) return;
   event.preventDefault();
-  if (quitting || confirmingQuit) return;
+  if (quitting) return;
+  if (askingToQuit) bringForward();
+  if (confirmingQuit) return;
   confirmingQuit = true;
   void coreStarted
     .then(() => confirmQuit())
     .catch((error: unknown) => {
       console.error('Mindal: the quit confirmation failed:', error);
-      return false;
+      return null;
     })
-    .then((confirmed) => {
+    .then((programs) => {
       confirmingQuit = false;
-      if (confirmed) void shutdownAndExit('stop');
+      if (programs !== null) void shutdownAndExit(programs);
     });
 });
 

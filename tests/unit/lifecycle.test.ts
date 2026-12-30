@@ -9,7 +9,8 @@ import {
   corruptStateNotice,
   leftoversNotice,
   CrashReloads,
-  quitConfirmMessage,
+  quitAnswer,
+  quitQuestion,
   trayIconFile,
   trayMenuTemplate,
 } from '../../src/main/lifecycle';
@@ -40,10 +41,61 @@ describe('lifecycle', () => {
     expect(quit).toHaveBeenCalledTimes(1);
   });
 
-  it('asks before quitting only while sessions are running', () => {
-    expect(quitConfirmMessage(0)).toBeNull();
-    expect(quitConfirmMessage(1)).toBe('1 session is running. Quit?');
-    expect(quitConfirmMessage(3)).toBe('3 sessions are running. Quit?');
+  describe('the quit question', () => {
+    const TWO = [{ session: 'api', program: 'claude' }, { session: 'build', program: 'npm' }];
+    /** The sentence that names the programs. */
+    const programs = (running: Parameters<typeof quitQuestion>[0]): string => quitQuestion(running)!.detail.split('\n')[0]!;
+
+    it('is asked only while programs run, and says what each answer does', () => {
+      expect(quitQuestion([])).toBeNull();
+      expect(quitQuestion(TWO.slice(0, 1))).toEqual({
+        message: 'Quit Mindal?',
+        detail:
+          '"claude" is still running in session "api".\n\n' +
+          'Leave Running: it goes on in the background, and you see it again when you open Mindal.\n\n' +
+          'Stop: it ends now. Your sessions come back with their output when you open Mindal.',
+        buttons: ['Leave Running', 'Stop', 'Cancel'],
+      });
+      expect(quitQuestion(TWO)).toEqual({
+        message: 'Quit Mindal?',
+        detail:
+          'Programs are still running in 2 sessions: "api" (claude) and "build" (npm).\n\n' +
+          'Leave Running: they go on in the background, and you see them again when you open Mindal.\n\n' +
+          'Stop: they end now. Your sessions come back with their output when you open Mindal.',
+        buttons: ['Leave Running', 'Stop', 'Cancel'],
+      });
+    });
+
+    it('names a few of many programs, and cuts long names', () => {
+      const many = (count: number) => Array.from({ length: count }, (_, i) => ({ session: `agent-${i + 1}`, program: 'claude' }));
+      expect(programs(many(4))).toBe(
+        'Programs are still running in 4 sessions: "agent-1" (claude), "agent-2" (claude), "agent-3" (claude) and "agent-4" (claude).',
+      );
+      expect(programs(many(20))).toBe(
+        'Programs are still running in 20 sessions: "agent-1" (claude), "agent-2" (claude), "agent-3" (claude) and 17 more.',
+      );
+      const long = { session: `${'x'.repeat(28)} 👩‍💻 and more`, program: 'p'.repeat(200) };
+      expect(programs([long])).toBe(`"${'p'.repeat(29)}…" is still running in session "${'x'.repeat(28)}…".`);
+      const longest = Array.from({ length: 200 }, () => long);
+      expect(programs(longest).length).toBeLessThan(300);
+    });
+
+    it('does not claim that something runs where nobody can tell', () => {
+      expect(programs([{ session: 'api', program: '' }])).toBe('A program is still running in session "api".');
+      expect(programs([{ session: 'api', program: null }])).toBe('A program may still be running in session "api".');
+      expect(programs([{ session: 'api', program: null }, { session: 'web', program: null }])).toBe(
+        'Programs may still be running in 2 sessions: "api" and "web".',
+      );
+      expect(programs([...TWO, { session: 'web', program: null }])).toBe(
+        'Programs are still running in 3 sessions: "api" (claude), "build" (npm) and "web".',
+      );
+    });
+
+    it('leaves the programs by the default button and does nothing when it is cancelled or closed', () => {
+      expect(quitQuestion(TWO)!.buttons.map((_, button) => quitAnswer(button))).toEqual(['leave', 'stop', null]);
+      // Each question gets its own list of buttons.
+      expect(quitQuestion(TWO)!.buttons).not.toBe(quitQuestion(TWO)!.buttons);
+    });
   });
 
   it('asks before closing a session, naming what runs in it', () => {

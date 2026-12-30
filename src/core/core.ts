@@ -82,6 +82,8 @@ export const ADOPT_WAIT_MS = 1_000;
 const WATCH_BEGIN_MS = 250;
 /** How often a file viewer's file is checked for a change (`fs.watchFile`'s interval). */
 export const VIEWER_WATCH_INTERVAL_MS = 500;
+/** How long the quit question waits to learn what runs in the sessions. */
+export const QUIT_CHECK_MS = 3_000;
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -180,6 +182,14 @@ export interface Core {
    * ones are left out. The sessions are checked in parallel.
    */
   runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
+  /**
+   * The programs of all sessions that would be lost if Mindal quit and ended them (the quit question
+   * names them; not part of the agent API): as `runningPrograms`, and also jobs of an idle shell, in
+   * the background or stopped, and commands that only the shell itself works on. Null where nobody
+   * can tell whether something runs, also when the answer takes longer than `timeoutMs` (default
+   * `QUIT_CHECK_MS`). In the order of `session list`. Never rejects.
+   */
+  programsToLose(timeoutMs?: number): Promise<Map<SessionId, string | null>>;
   /** The recent Claude Code sessions of a folder (newest first; none when there is no history). */
   claudeSessions(cwd: string): Promise<ClaudeSessionRow[]>;
   /**
@@ -1380,13 +1390,62 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     for (const [id, program] of await Promise.all(checks)) if (program !== null) running.set(id, program);
     return running;
   };
+  /** What `programsToLose` says of one session; undefined: nothing would be lost. */
+  const programToLose = async (id: SessionId): Promise<string | null | undefined> => {
+    const session = model.getSession(id);
+    const hosted = host.get(id);
+    if (session?.mode === 'exec' && session.exec !== null) return programName(session.exec);
+    const program = hosted && (await hosted.programToLose());
+    if (!hosted || program === null) return undefined;
+    // Windows tells the names of processes, and the shell the line: `claude` rather than `node`.
+    const { running, line } = hosted.commandState;
+    if (platform === 'win32' && running && line !== null) return programOf(line, syntaxOf(id)) ?? '';
+    return program ?? null;
+  };
+  const programsToLose = async (timeoutMs = QUIT_CHECK_MS): Promise<Map<SessionId, string | null>> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), timeoutMs)));
+    const isRunning = (id: SessionId): boolean => model.getSession(id)?.state === 'running';
+    const programs = new Map<SessionId, string | null | undefined>();
+    for (;;) {
+      // Again for those that were made during the check.
+      const ids = model.listSessions().map((s) => s.id).filter((id) => isRunning(id) && !programs.has(id));
+      if (ids.length === 0) break;
+      const found = await Promise.all(ids.map((id) => Promise.race([programToLose(id).catch(() => null), late])));
+      ids.forEach((id, i) => programs.set(id, found[i]));
+    }
+    clearTimeout(timer);
+    const lost = new Map<SessionId, string | null>();
+    for (const { id } of model.listSessions()) {
+      const program = programs.get(id);
+      if (program !== undefined && isRunning(id)) lost.set(id, program);
+    }
+    return lost;
+  };
   api?.serve({ model, dispatch });
+
+  /**
+   * A reopened session's Claude line that still waits to be typed becomes its saved line, where no
+   * process keeps it in its note: the next start types it, if restore is on.
+   */
+  const keepReopenLines = (hasNote: (session: HostedSession) => boolean): void => {
+    if (!model.getSettings().values.restore.enabled) return;
+    for (const [id, { line, claudeId }] of reopenLines) {
+      const hosted = host.get(id);
+      if (!hosted || hasNote(hosted) || !hosted.isUntouched || commandStarts.has(id)) continue;
+      model.setRestoreLine(id, line);
+      model.setClaudeSession(id, claudeId);
+    }
+  };
 
   let shutdownPromise: Promise<void> | null = null;
   const shutdown = (programs: ProgramsAtShutdown = 'stop'): Promise<void> => {
     shutdownPromise ??= (async () => {
       stopping = true;
       endingPrograms = programs === 'stop';
+      // Killed from here on, this Mindal leaves the next one what was asked for.
+      if (endingPrograms) for (const id of host.ids()) host.get(id)?.announceEnd();
+      keepReopenLines((session) => !endingPrograms && session.pid !== null);
       clearInterval(snapshotTimer);
       clearInterval(routedTimer);
       settingsWatcher.close();
@@ -1435,6 +1494,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     settings: () => model.getSettings(),
     dispatch,
     runningPrograms,
+    programsToLose,
     claudeSessions: async (cwd) => {
       const dir = await claudeProjectDir(await resolveClaudeConfigDir(), cwd);
       return listClaudeSessions(dir);

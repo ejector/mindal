@@ -61,6 +61,8 @@ export class FakeProcess {
   leftFile = false;
   /** What `foreground` answers, or how. */
   foreground: Foreground | (() => Promise<Foreground>) = null;
+  /** What `job` answers while `foreground` is null: a job in the background or a stopped one, or how. */
+  background: Foreground | (() => Promise<Foreground>) = null;
   /** The options of each question for it. */
   readonly foregroundAsked: Array<{ cached?: boolean }> = [];
   /** Printed when a signal comes, before the program ends. */
@@ -449,6 +451,13 @@ class Connection implements SessionProcess {
     const { foreground, isRunning } = this.process;
     if (!isRunning) return null;
     return typeof foreground === 'function' ? foreground() : foreground;
+  }
+
+  async job(): Promise<Foreground> {
+    const { process } = this;
+    const front = await this.foreground();
+    if (front !== null || !process.isRunning) return front;
+    return typeof process.background === 'function' ? process.background() : process.background;
   }
 
   async end(): Promise<void> {

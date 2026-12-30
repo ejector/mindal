@@ -11,7 +11,7 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--version"] => println!("mindal-host {VERSION} (libghostty-vt {})", screen::library_version()),
         #[cfg(windows)]
-        ["--console-processes", pid] => pid.parse().into_iter().for_each(mindal_host::pty::print_console_processes),
+        ["--programs", pid] => std::process::exit(if pid.parse().is_ok_and(mindal_host::pty::print_programs) { 0 } else { 1 }),
         [folder, session] if !folder.starts_with('-') => match start(Path::new(folder), session) {
             Ok(session) => system::serve(&session),
             Err(error) => {

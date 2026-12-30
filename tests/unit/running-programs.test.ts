@@ -85,6 +85,71 @@ describe('core.runningPrograms', () => {
   });
 });
 
+describe('core.programsToLose', () => {
+  it('names the program in the foreground, a job behind the prompt and an exec session, and leaves idle shells out', async () => {
+    const { core, backend, shell, shellProgram } = await setup();
+    const make = async (params: Record<string, unknown> = {}) => {
+      const { id } = (await core.dispatch('session.create', { workspace: shell.workspace, ...params })) as Session;
+      await core.host.get(id)!.whenSpawned();
+      return { id, program: backend.last() };
+    };
+    expect(await core.programsToLose()).toEqual(new Map());
+    const [front, behind, exec, over] = [await make(), await make(), await make({ exec: 'npm run dev' }), await make()];
+    front.program.foreground = 'claude';
+    behind.program.background = 'build.sh';
+    over.program.foreground = 'vim';
+    await over.program.exit(0);
+    expect([...(await core.programsToLose())]).toEqual([[front.id, 'claude'], [behind.id, 'build.sh'], [exec.id, 'npm']]);
+    // The close question does not ask for a job.
+    expect([...(await core.runningPrograms([shell.id, behind.id]))]).toEqual([]);
+    // A loop that only the shell works on.
+    await shellProgram.run('while :; do :; done', '/w');
+    expect((await core.programsToLose()).get(shell.id)).toBe('');
+    await shellProgram.endLine();
+    expect((await core.programsToLose()).has(shell.id)).toBe(false);
+  });
+
+  it('says so where nobody can tell: no process table, an error, no answer in time, a lost connection', async () => {
+    const { core, backend, shell, shellProgram } = await setup();
+    shellProgram.background = undefined;
+    expect([...(await core.programsToLose())]).toEqual([[shell.id, null]]);
+    shellProgram.background = () => Promise.reject(new Error('no table'));
+    expect([...(await core.programsToLose())]).toEqual([[shell.id, null]]);
+    shellProgram.background = () => new Promise(() => {});
+    const other = (await core.dispatch('session.create', { workspace: shell.workspace })) as Session;
+    backend.last().foreground = 'claude';
+    const started = performance.now();
+    expect([...(await core.programsToLose(50))]).toEqual([[shell.id, null], [other.id, 'claude']]);
+    expect(performance.now() - started).toBeLessThan(1000);
+    shellProgram.background = null;
+    let answer!: () => void;
+    backend.slow.set(shell.id, new Promise((resolve) => (answer = resolve)));
+    await shellProgram.loseConnection();
+    expect((await core.programsToLose()).get(shell.id)).toBeNull();
+    answer();
+  });
+
+  it('asks again for a session that was made meanwhile, and leaves out one that ended', async () => {
+    const { core, backend, shell, shellProgram } = await setup();
+    let other: Session | undefined;
+    shellProgram.background = async () => {
+      if (!other) {
+        other = (await core.dispatch('session.create', { workspace: shell.workspace, exec: 'claude' })) as Session;
+        await core.host.get(other.id)!.whenSpawned();
+        await shellProgram.exit(0);
+      }
+      return 'make';
+    };
+    expect([...(await core.programsToLose())]).toEqual([[other!.id, 'claude']]);
+    expect(backend.started).toHaveLength(2);
+  });
+
+  it('is not a protocol method', async () => {
+    const { core } = await setup();
+    await expect(core.dispatch('session.programsToLose')).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+});
+
 describe('MINDAL_RUN_ID', () => {
   it('is a random hex id of its own for every start of a program', async () => {
     const first = await setup();

@@ -34,15 +34,6 @@ export function trayMenuTemplate(actions: TrayActions): MenuItemConstructorOptio
   ];
 }
 
-/**
- * The quit confirmation's question, or null when nothing runs (quit without asking). Quitting
- * kills the sessions' programs; their output and the shells come back at the next start.
- */
-export function quitConfirmMessage(runningSessions: number): string | null {
-  if (runningSessions <= 0) return null;
-  return runningSessions === 1 ? '1 session is running. Quit?' : `${runningSessions} sessions are running. Quit?`;
-}
-
 /** At most this many reloads of a crashed window within `CRASH_WINDOW_MS`. */
 export const MAX_CRASH_RELOADS = 3;
 export const CRASH_WINDOW_MS = 60_000;
@@ -80,8 +71,8 @@ export function leftoversNotice(reason: string): string {
 }
 
 /**
- * A close confirmation: the message box's message, its detail line and its buttons. The first
- * button is the default (Enter), the last one is Cancel (Esc).
+ * A question before closing or quitting: the message box's message, its detail line and its
+ * buttons. The first button is the default (Enter), the last one is Cancel (Esc).
  */
 export interface CloseQuestion {
   message: string;
@@ -164,4 +155,53 @@ function runningLine(running: RunningProgram[]): string {
   }
   const list = running.map((r) => (r.program === '' ? `"${r.session}"` : `"${r.session}" (${r.program})`)).join(', ');
   return `Programs are still running in ${running.length} sessions: ${list}.`;
+}
+
+/** The buttons of the quit question. */
+export const QUIT_BUTTONS = ['Leave Running', 'Stop', 'Cancel'];
+
+/** What a quit does with the programs, by the button of the quit question; null: Mindal does not quit. */
+export function quitAnswer(button: number): 'leave' | 'stop' | null {
+  return button === 0 ? 'leave' : button === 1 ? 'stop' : null;
+}
+
+/** A session in the quit question: `program` is `''` when its name is unknown, null when nobody can tell whether one runs. */
+export interface QuitProgram {
+  session: string;
+  program: string | null;
+}
+
+/** The quit question names this many sessions, and one more rather than "and 1 more". */
+const NAMED_AT_QUIT = 3;
+/** Longer names are cut in the quit question. */
+const MAX_NAME_AT_QUIT = 30;
+
+/** A name cut to `MAX_NAME_AT_QUIT` characters. */
+function shortName(name: string): string {
+  const characters = [...name];
+  return characters.length <= MAX_NAME_AT_QUIT ? name : `${characters.slice(0, MAX_NAME_AT_QUIT - 1).join('').trimEnd()}…`;
+}
+
+/**
+ * The question before quitting while programs run, or null when none does (quit without asking).
+ * It names a few of them and says what Leave Running and Stop do.
+ */
+export function quitQuestion(running: QuitProgram[]): CloseQuestion | null {
+  const [only] = running;
+  if (!only) return null;
+  const isOne = running.length === 1;
+  const isCertain = running.some(({ program }) => program !== null);
+  const label = ({ session, program }: QuitProgram): string => `"${shortName(session)}"${program ? ` (${shortName(program)})` : ''}`;
+  let programs: string;
+  if (isOne && only.program) programs = `"${shortName(only.program)}" is still running in session "${shortName(only.session)}".`;
+  else if (isOne) programs = `A program ${isCertain ? 'is still' : 'may still be'} running in session ${label(only)}.`;
+  else {
+    const named = running.length === NAMED_AT_QUIT + 1 ? running : running.slice(0, NAMED_AT_QUIT);
+    const list = named.map(label);
+    const last = running.length > named.length ? `${running.length - named.length} more` : list.pop()!;
+    programs = `Programs ${isCertain ? 'are still' : 'may still be'} running in ${running.length} sessions: ${list.join(', ')} and ${last}.`;
+  }
+  const leave = `Leave Running: ${isOne ? 'it goes on in the background, and you see it' : 'they go on in the background, and you see them'} again when you open Mindal.`;
+  const stop = `Stop: ${isOne ? 'it ends' : 'they end'} now. Your sessions come back with their output when you open Mindal.`;
+  return { message: 'Quit Mindal?', detail: `${programs}\n\n${leave}\n\n${stop}`, buttons: [...QUIT_BUTTONS] };
 }

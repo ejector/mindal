@@ -12,6 +12,7 @@ import { pageMenu, type MenuLike } from '../../src/main/menu';
 import { titleBarOptions } from '../../src/main/title-bar';
 import { TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_GAP, TRAFFIC_LIGHT_X } from '../../src/preload/messages';
 import {
+  askedQuestions,
   expectTerminalText,
   launchApp,
   mindal,
@@ -25,6 +26,7 @@ import {
   selectedSession,
   sessionRow,
   shownPanes,
+  stubMessageBox,
   tempDir,
   terminalText,
   typeCommand,
@@ -733,28 +735,14 @@ test('the native menu\'s accelerators run with the menu bar hidden: quit, full s
   const shell = await readySelectedSession(launched);
   expect(await menuBarVisible(app)).toBe(false);
 
-  // Ctrl+Shift+Q asks the quit question (the native dialog replaced in main); Cancel. Afterwards
-  // the question answers Quit, so the test's own close goes through.
-  type QuitStub = { asked?: string[]; cancel?: boolean };
-  await app.evaluate(({ dialog }) => {
-    const g = globalThis as QuitStub;
-    g.asked = [];
-    g.cancel = true;
-    dialog.showMessageBox = ((...args: unknown[]) => {
-      const options = args.at(-1) as Electron.MessageBoxOptions;
-      g.asked!.push(options.message);
-      return Promise.resolve({ response: g.cancel ? 1 : 0, checkboxChecked: false });
-    }) as typeof dialog.showMessageBox;
-  });
-  try {
-    await sendChord(app, 'Q', ['control', 'shift']);
-    await expect.poll(() => app.evaluate(() => (globalThis as QuitStub).asked)).toEqual(['1 session is running. Quit?']);
-    expect((await mindal(launched.dataDir, ['session', 'list'])).code).toBe(0);
-  } finally {
-    await app.evaluate(() => {
-      (globalThis as QuitStub).cancel = false;
-    });
-  }
+  // Ctrl+Shift+Q asks the quit question while a program runs (the native dialog replaced in main);
+  // Cancel. Afterwards the program is closed, so the test's own quit asks nothing.
+  const exec = windows ? 'ping -n 600 127.0.0.1' : 'sleep 600';
+  const { id } = await mindalJson<Session>(launched.dataDir, ['session', 'new', '--workspace', 'default', '--exec', exec]);
+  await stubMessageBox(app, 2);
+  await sendChord(app, 'Q', ['control', 'shift']);
+  await expect.poll(async () => (await askedQuestions(app)).map((question) => question.message)).toEqual(['Quit Mindal?']);
+  expect((await mindal(launched.dataDir, ['session', 'close', id])).code).toBe(0);
 
   // Ctrl+Shift+C copies the terminal's selection; Ctrl+Shift+V pastes it.
   const restore = await saveClipboard(app);

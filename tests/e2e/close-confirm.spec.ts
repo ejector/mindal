@@ -33,8 +33,8 @@ const PROGRAM_DETAIL = windows ? 'A program is still running.' : '"sleep" is sti
 let launched: LaunchedApp | null = null;
 
 test.afterEach(async () => {
-  // The quit question goes through the replaced message box too: answer it.
-  if (launched) await stubQuestion(launched.app, 0).catch(() => {});
+  // The quit question goes through the replaced message box too: Stop.
+  if (launched) await stubQuestion(launched.app, 1).catch(() => {});
   await launched?.close();
   launched = null;
 });

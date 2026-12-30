@@ -12,10 +12,13 @@ use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{
-    AttachConsole, ClosePseudoConsole, CreatePseudoConsole, FreeConsole, GetConsoleProcessList, ResizePseudoConsole,
+    AttachConsole, ClosePseudoConsole, CreatePseudoConsole, FreeConsole, GetConsoleProcessList, GetConsoleWindow, ResizePseudoConsole,
     SetConsoleCtrlHandler, COORD, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -27,7 +30,7 @@ use windows_sys::Win32::System::Threading::{
 
 const PIPE_BUFFER: u32 = 128 << 10;
 
-/// How long the console's processes may take to end by themselves when it is closed.
+/// How long the processes of a session may take to end by themselves when it is closed.
 const GRACE: Duration = Duration::from_secs(2);
 
 /// How long the output may take to end once the console is closed.
@@ -147,7 +150,7 @@ impl Pty {
             return;
         }
         // Held open, a process cannot give its number to another one.
-        let processes: Vec<OwnedHandle> = console_processes(self.pid)
+        let processes: Vec<OwnedHandle> = programs(self.pid)
             .into_iter()
             .filter_map(|pid| {
                 // SAFETY: a call without conditions; the handle is owned.
@@ -257,26 +260,51 @@ fn environment(variables: &BTreeMap<String, String>) -> Vec<u16> {
     block
 }
 
-/// The processes of the console that `pid` runs in; that one alone when they cannot be told.
-/// Only a process inside the console can ask for them, and one that is inside is ended with it.
-fn console_processes(pid: u32) -> Vec<u32> {
+/// The PIDs of the programs that end with the program `pid`, as `print_programs` tells them. Only a
+/// process inside a console can ask for them, and one that is inside is ended with it.
+fn programs(pid: u32) -> Vec<u32> {
     let ask = || {
         let this = std::env::current_exe().ok()?;
-        let answer = Command::new(this).args(["--console-processes", &pid.to_string()]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-        let pids: Vec<u32> = String::from_utf8(answer.stdout).ok()?.split_whitespace().filter_map(|pid| pid.parse().ok()).collect();
-        (!pids.is_empty()).then_some(pids)
+        let answer = Command::new(this).args(["--programs", &pid.to_string()]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+        let lines = String::from_utf8(answer.stdout).ok()?;
+        Some(lines.lines().filter_map(|line| line.split('\t').next()?.parse().ok()).collect())
     };
-    ask().unwrap_or_else(|| vec![pid])
+    ask().unwrap_or_default()
 }
 
-/// `mindal-host --console-processes <pid>`: see `console_processes`.
-pub fn print_console_processes(pid: u32) {
+/// `mindal-host --programs <pid>`: the programs that end with the program `pid` of a session, each
+/// on a line with its PID, its parent's and its name. They are the others in its console, and what
+/// these started in a console without a window (a job of PowerShell). A program with a window of
+/// its own or without any console goes on by itself. False when they cannot be told.
+pub fn print_programs(pid: u32) -> bool {
+    let mut found = attached(pid);
+    let Some(processes) = processes().filter(|_| found.contains(&pid)) else { return false };
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        next += 1;
+        for child in processes.iter().filter(|process| process.th32ParentProcessID == parent).map(|process| process.th32ProcessID) {
+            if !found.contains(&child) && is_hidden(child) {
+                found.push(child);
+            }
+        }
+    }
+    let mut lines = String::new();
+    for process in processes.iter().filter(|process| process.th32ProcessID != pid && found.contains(&process.th32ProcessID)) {
+        let length = process.szExeFile.iter().position(|unit| *unit == 0).unwrap_or(process.szExeFile.len());
+        let name = String::from_utf16_lossy(&process.szExeFile[..length]);
+        lines += &format!("{}\t{}\t{name}\n", process.th32ProcessID, process.th32ParentProcessID);
+    }
+    io::stdout().write_all(lines.as_bytes()).is_ok()
+}
+
+/// The processes of the console that `pid` runs in, without this one; none when they cannot be told.
+fn attached(pid: u32) -> Vec<u32> {
     let mut pids = vec![0; 1024];
     // SAFETY: the list is written up to its length.
     let count = unsafe {
         FreeConsole();
         if AttachConsole(pid) == 0 {
-            return;
+            return Vec::new();
         }
         let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) as usize;
         FreeConsole();
@@ -286,5 +314,37 @@ pub fn print_console_processes(pid: u32) {
     pids.truncate(if count > pids.len() { 0 } else { count });
     // SAFETY: the call has no conditions.
     pids.retain(|pid| *pid != unsafe { GetCurrentProcessId() });
-    let _ = writeln!(io::stdout(), "{}", pids.iter().map(u32::to_string).collect::<Vec<_>>().join(" "));
+    pids
+}
+
+/// Whether `pid` runs in a console that has no window.
+fn is_hidden(pid: u32) -> bool {
+    // SAFETY: the calls have no conditions.
+    unsafe {
+        FreeConsole();
+        let is_hidden = AttachConsole(pid) != 0 && GetConsoleWindow().is_null();
+        FreeConsole();
+        is_hidden
+    }
+}
+
+/// All processes of the system.
+fn processes() -> Option<Vec<PROCESSENTRY32W>> {
+    // SAFETY: the snapshot is checked and then owned; an entry is written up to the size it says.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = own(snapshot);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = Vec::new();
+        let mut is_there = Process32FirstW(raw(&snapshot), &mut entry);
+        while is_there != 0 {
+            found.push(entry);
+            is_there = Process32NextW(raw(&snapshot), &mut entry);
+        }
+        Some(found)
+    }
 }

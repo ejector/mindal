@@ -254,6 +254,8 @@ export class HostedSession {
   private mapExit: Launch['mapExit'];
   private killRequested = false;
   private _isClosed = false;
+  /** Its process knows that the program is to end (`announceEnd`). */
+  private isEnding = false;
   private ended: Promise<void> | null = null;
   /** Ends the grace period of a kill, and most of the patience with its process (`killNow`). */
   private hurry: () => void = () => {};
@@ -508,7 +510,7 @@ export class HostedSession {
 
   /** Leaves the note of now with the process, if it has another one. Returns whether it has that of now, or a short one. */
   saveNote(): boolean {
-    if (!this.process || this.killRequested) return false;
+    if (!this.process || this.killRequested || this.isEnding) return false;
     const note = this.host.noteOf(this.id);
     if (!note) return false;
     const json = JSON.stringify(note.whole);
@@ -898,6 +900,23 @@ export class HostedSession {
   }
 
   /**
+   * What would be lost if Mindal quit and ended the programs now: as `runningProgram`, and also a
+   * job of an idle shell, in the background or stopped, and a command line that runs by its marks
+   * although only the shell itself works on it (a loop). Undefined when nobody can tell: the
+   * process table cannot be read, or the session's process is still being looked for.
+   */
+  async programToLose(): Promise<string | null | undefined> {
+    if (this._state === 'exited') return null;
+    const { process } = this;
+    // One that is only being started has run nothing yet.
+    if (!process) return this.phase === 'lost' || this.host.isLookedFor(this.id) ? undefined : null;
+    const name = await process.job(this._shell?.file ?? null).catch(() => undefined);
+    // It may have exited meanwhile.
+    if ((this.state as string) === 'exited') return null;
+    return name ?? (this.commands.running ? '' : name);
+  }
+
+  /**
    * Whether a command runs in the session now: an exec session's program while it runs; in a shell,
    * a program in the terminal's foreground (read with the backend's short cache, `{ cached: true }`),
    * or where nobody can tell that, a command line between OSC 133 C and the next D or A. Shells that
@@ -1059,6 +1078,16 @@ export class HostedSession {
     // Of one whose process is being started: at least what it shows already.
     const shown = this.phase === 'starting' ? this.text : null;
     return this.ask<string | null>((process) => process.history(), () => shown);
+  }
+
+  /**
+   * Mindal has been told to end the programs, and will after it has saved everything. The process
+   * learns it now, so that the next Mindal does it if this one is killed before.
+   */
+  announceEnd(): void {
+    if (this.killRequested) return;
+    this.isEnding = true;
+    this.send((process) => process.setNote(endingNote(false)));
   }
 
   /**
@@ -1254,6 +1283,11 @@ export class SessionHost {
       if (found) await this.endFound(id, found, true);
     };
     return { id, process: null, reason, kill };
+  }
+
+  /** Whether the process of this session is still being looked for. */
+  isLookedFor(id: SessionId): boolean {
+    return this.lookUps.has(id);
   }
 
   /** Whether the process of any session is still being looked for. */

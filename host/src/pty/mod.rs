@@ -9,7 +9,7 @@ pub use unix::Pty;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{print_console_processes, Pty};
+pub use windows::{print_programs, Pty};
 
 use crate::protocol::Args;
 use std::collections::BTreeMap;

@@ -166,6 +166,46 @@ export async function killApp({ app }: LaunchedApp, signal: NodeJS.Signals = 'SI
   await exited;
 }
 
+/** A question that the replaced message box was asked, whether it was on a window, and whether that was to be seen. */
+export interface AskedQuestion {
+  message: string;
+  detail: string;
+  buttons: string[];
+  defaultId: number | undefined;
+  cancelId: number | undefined;
+  onWindow: boolean;
+  isShown: boolean;
+}
+
+/**
+ * Replaces the native message box in main: it records each question and answers with the button
+ * `response`, or, with null, waits for `answerQuestion`.
+ */
+export function stubMessageBox(app: ElectronApplication, response: number | null): Promise<void> {
+  return app.evaluate(({ dialog, BrowserWindow }, answer) => {
+    const g = globalThis as { asked?: AskedQuestion[]; answerPending?: (response: number) => void };
+    const asked = (g.asked ??= []);
+    dialog.showMessageBox = ((...args: unknown[]) => {
+      const { message, detail = '', buttons = [], defaultId, cancelId } = args.at(-1) as Electron.MessageBoxOptions;
+      const window = args.length > 1 ? (args[0] as Electron.BrowserWindow) : BrowserWindow.getAllWindows()[0]!;
+      asked.push({ message, detail, buttons, defaultId, cancelId, onWindow: args.length > 1, isShown: window.isVisible() && !window.isMinimized() });
+      if (answer !== null) return Promise.resolve({ response: answer, checkboxChecked: false });
+      return new Promise((resolve) => {
+        g.answerPending = (r) => resolve({ response: r, checkboxChecked: false });
+      });
+    }) as typeof dialog.showMessageBox;
+  }, response);
+}
+
+export function askedQuestions(app: ElectronApplication): Promise<AskedQuestion[]> {
+  return app.evaluate(() => (globalThis as { asked?: AskedQuestion[] }).asked ?? []);
+}
+
+/** Answers the question that waits (`stubMessageBox(app, null)`); the app may be gone before this has an answer. */
+export async function answerQuestion(app: ElectronApplication, response: number): Promise<void> {
+  await app.evaluate((_electron, r) => (globalThis as { answerPending?: (response: number) => void }).answerPending?.(r), response).catch(() => {});
+}
+
 export async function screenshot(window: Page, name: string): Promise<void> {
   mkdirSync(screenshotDir, { recursive: true });
   await window.screenshot({ path: join(screenshotDir, `${name}.png`) });

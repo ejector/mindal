@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
  * parsed once (shutdown kills every session at once; a close checks the foreground of several
  * sessions); undefined when `ps` fails.
  */
-function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
+export function sharedPsReader<T>(columns: string, parse: (psOutput: string) => T): () => Promise<T | undefined> {
   return shareNext(psReader(columns, parse));
 }
 
@@ -197,7 +197,7 @@ const cachedForegroundRows = cachedReader(psReader('pid=,pgid=,tpgid=,comm=', pa
  * whole `comm` when it is an existing path (`isPath`; a macOS app's path may hold spaces), else of
  * its first word (a process title such as `npm start` or `node ./server/index.js`).
  */
-function programOf(comm: string, isPath: (comm: string) => boolean): string {
+export function programName(comm: string, isPath: (comm: string) => boolean): string {
   const path = comm.startsWith('/') && isPath(comm) ? comm : (comm.split(/\s+/)[0] ?? '');
   return (path.split('/').pop() ?? '').replace(/^-/, '');
 }
@@ -207,13 +207,13 @@ function programOf(comm: string, isPath: (comm: string) => boolean): string {
  * the shell is not in the table, its terminal has no foreground group (`tpgid <= 0`), or its own
  * group is in the foreground; else the name of the foreground group's leader, or of any process
  * in that group when the leader is gone (`null` when none is left). `isPath` tells whether an
- * absolute `comm` is an existing path (see `programOf`); by default none is.
+ * absolute `comm` is an existing path (see `programName`); by default none is.
  */
 export function foregroundOf(rows: ForegroundRow[], shellPid: number, isPath: (comm: string) => boolean = () => false): string | null {
   const shell = rows.find((row) => row.pid === shellPid);
   if (!shell || shell.tpgid <= 0 || shell.tpgid === shell.pgid) return null;
   const front = rows.find((row) => row.pid === shell.tpgid) ?? rows.find((row) => row.pgid === shell.tpgid);
-  return front ? programOf(front.comm, isPath) : null;
+  return front ? programName(front.comm, isPath) : null;
 }
 
 /** Forgets the table that `foreground({ cached: true })` reuses. */
