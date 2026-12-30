@@ -154,6 +154,7 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - Not done: C and C++ files that are hundreds of KB of words of 100 characters and more with nothing but spaces between them still take seconds to highlight (1 MB: 14 s). Why: no such source file is known; ordinary words take 0.13 s for 256 KB.
 - "Paused at the limit" is a page whose held text ended at the file's end until the file outgrew the limits, also a page that never followed. Why: scrolling to that end started following before the file grew, and goes on doing so.
 - A held part that starts or ends inside the file starts and ends at a whole line, unless one line is all it holds. Why: a cut line looks like a line of the file.
+- When a file changed while the part around a line was read, the line is looked up again; when it starts elsewhere now, the part is dropped and read anew at the next poll. Why: the part's line numbers would come from the old text; a log that only grew keeps its lines' places and opens at once.
 - The start of a line that was the file's end is taken off the page when the rest of that line does not fit. Why: it is a cut line then.
 - The line a page is opened at stays, cut, when it alone is longer than the room left for it. Why: it is the line asked for.
 - A lone `\r` breaks no line, and a line break at the file's end starts no empty line. Why: line numbers match compilers and `wc -l`; an empty last line under a followed log says nothing.

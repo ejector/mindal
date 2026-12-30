@@ -147,6 +147,40 @@ describe('the held part', () => {
     expect(fake.asked.some((asked) => asked.startsWith('lineAt'))).toBe(false);
   });
 
+  it('is read again when the file is rewritten between finding the line and reading around it', async () => {
+    for (const rewritten of [`a\nb\nc\n${lines(1, 99)}`, lines(4, 99), lines(1, 99).replace('line 1\n', 'line\n1\n')]) {
+      const fake = new FakeFile(lines(1, 99));
+      const { offsetOf } = fake.requests;
+      fake.requests.offsetOf = async (line) => {
+        const found = await offsetOf(line);
+        fake.requests.offsetOf = offsetOf;
+        fake.write(rewritten);
+        return found;
+      };
+      const { file, shown } = await open(fake, { line: 50, maxBytes: 200 });
+      await file.poll();
+      const all = rewritten.split('\n');
+      expect(shown().length).toBeGreaterThan(10);
+      expect(shown()).toEqual(shown().map((row) => `${parseInt(row)}:${all[parseInt(row) - 1]}`));
+      expect(file.findLine(50)?.exact).toBe(true);
+    }
+  });
+
+  it('is the part around a line, also past the end, of a log that grows with every request', async () => {
+    for (const line of [50, 5000]) {
+      const fake = new FakeFile(lines(1, 99));
+      const { bytes, offsetOf } = fake.requests;
+      let next = 100;
+      const grow = (): void => fake.append(lines(next, next++));
+      fake.requests.bytes = (from, to) => (grow(), bytes(from, to));
+      fake.requests.offsetOf = (asked) => (grow(), offsetOf(asked));
+      const { shown } = await open(fake, { ...LOG, line, maxBytes: 200 });
+      const first = parseInt(shown()[0]!);
+      expect(shown().length).toBeGreaterThan(10);
+      expect(shown()).toEqual(numbered(first, first + shown().length - 1));
+    }
+  });
+
   it('is the part around a line of a small file with too many lines', async () => {
     const { file, shown } = await open(new FakeFile(lines(1, 99)), { line: 50, maxLines: 10 });
     expect(shown()).toEqual(numbered(45, 54));
@@ -208,7 +242,7 @@ describe('a change of the file', () => {
     await file.poll();
     expect(file.rows).toBe(rows);
     expect(rows.slice({ line: 1, column: 0 }, { line: 9, column: 0 })).toBe('abc\nd\n');
-    expect(changes).toEqual([{ kind: 'grown', line: 1, dropped: 0 }, { kind: 'state' }]);
+    expect(changes).toEqual([{ kind: 'grown', dropped: 0 }, { kind: 'state' }]);
   });
 
   it.each(sizes)('reads %s again when it is rewritten, longer, as long or shorter', async (_, first) => {
@@ -414,7 +448,7 @@ describe('following', () => {
       fake.append(`ne 4 ${'x'.repeat(50)}\n`);
       await file.poll();
       expect(shown()).toEqual(numbered(1, 3));
-      expect(changes.at(-2)).toEqual({ kind: 'grown', line: 3, dropped: 0 });
+      expect(changes.at(-2)).toEqual({ kind: 'grown', dropped: 0 });
       expect(file.pausedAtLimit).toBe(true);
       // What was taken back is forgotten: the file cut there and grown again goes on after line 3.
       fake.write(lines(1, 3));

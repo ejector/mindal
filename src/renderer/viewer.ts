@@ -4,8 +4,8 @@
 import type { Viewer } from '../core/types';
 
 /**
- * The strip's name: a file's base name (POSIX or Windows separators) with the clicked line
- * (`main.ts:42`), or the URL. Never the frame's own URL, whose host is the viewer's secret token.
+ * The strip's name: a file's base name (POSIX or Windows separators) with the line it was opened
+ * at (`main.ts:42`), or the URL. Never the frame's own URL, whose host is the viewer's secret token.
  */
 export function viewerLabel(viewer: Viewer): string {
   if (viewer.kind === 'url') return viewer.target;

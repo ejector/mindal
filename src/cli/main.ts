@@ -225,6 +225,9 @@ export interface ViewTarget {
   column?: number;
 }
 
+/** What `--line` takes: `<line>[:<column>]`, whole numbers from 1. */
+const POSITION = /^0*([1-9]\d{0,14})(?::0*([1-9]\d{0,14}))?$/;
+
 /**
  * The target, `js` and position of `view open`, checked before connecting (`UsageError` otherwise):
  * a URL (`<scheme>://…`) must be http(s); anything else is a path, made absolute against `cwd`, of a
@@ -240,7 +243,7 @@ export function viewTarget(given: string, js: boolean, cwd: string, line?: strin
   const kind = viewerKind(target);
   if (url && kind === null) throw new UsageError(viewerKindError(given), help);
   if (js && kind !== 'html') throw new UsageError('--js applies to HTML files only', help);
-  const position = line === undefined ? null : /^0*([1-9]\d{0,14})(?::0*([1-9]\d{0,14}))?$/.exec(line);
+  const position = line === undefined ? null : POSITION.exec(line);
   if (line !== undefined && !position) throw new UsageError(`--line must be <line> or <line>:<column>, whole numbers from 1: ${line}`, help);
   if (position && kind !== null) throw new UsageError('--line applies to text files only, not to markdown, HTML and URLs', help);
   if (!url) {
@@ -264,7 +267,7 @@ function isFileAt(path: string): boolean | null {
 function positionHint(given: string, cwd: string): string {
   const [, file, line] = /^(.+?):(\d+(?::\d+)?)$/.exec(given) ?? [];
   if (!file || !line || !isFileAt(resolve(cwd, file))) return '';
-  return viewerKind(file) === null ? ` (to open ${file} at that line: ${file} --line ${line})` : ` (open ${file} without the position)`;
+  return viewerKind(file) === null && POSITION.test(line) ? ` (to open ${file} at that line: ${file} --line ${line})` : ` (open ${file} without the position)`;
 }
 
 function silent(json: unknown): Output {

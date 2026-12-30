@@ -909,6 +909,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await refused([id, 'tool'], /^mindal: cannot show .*tool: it is not a text file; the viewer shows markdown files/);
     await refused([id, 'pic.png'], /a picture, sound or video opens only by a click on its path/);
     await refused([id, 'log.txt:42'], /to open log\.txt at that line: log\.txt --line 42/);
+    await refused([id, 'log.txt:0'], /\(open log\.txt without the position\)/);
     await refused([id, 'log.txt', '--line', '0'], /--line must be/);
     await refused([id, 'plan.md', '--line', '3'], /--line applies to text files only/);
     await refused([id, 'ftp://example.com/plan.md'], /cannot show ftp:\/\/example\.com\/plan\.md/);

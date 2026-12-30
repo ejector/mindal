@@ -47,10 +47,10 @@ export type TextChange =
    */
   | { kind: 'replaced'; shift: number | null }
   /**
-   * Text was appended: `line` is the first line that is new or goes on; `dropped` rows left the top.
-   * At a limit `line` may be gone instead: a last line that no longer fits as a whole.
+   * Text was appended, and `dropped` rows left the top. At a limit a last line that no longer fits
+   * as a whole may be gone instead.
    */
-  | { kind: 'grown'; line: number; dropped: number }
+  | { kind: 'grown'; dropped: number }
   /** Only what the page says about the file changed: numbers, following, missing, more. */
   | { kind: 'state' };
 
@@ -415,7 +415,7 @@ export class TextFile {
     const toEnd = this.follows && !this.holdsEnd;
     if (!toEnd) this.info = null;
     const size = info.size - (info.size % unitOf(info.encoding));
-    const part = await this.read(info.encoding, size);
+    const part = await this.read(info, size);
     if (!part || this.stopped || (toEnd && !this.follows)) return;
     part.rows.setWrap(this.rows.wrap);
     const shift = shiftBetween(this.part, part);
@@ -429,12 +429,13 @@ export class TextFile {
   }
 
   /** The part to hold of a file; null when it changed under the reading (the next poll reads it). */
-  private async read(encoding: TextEncodingName, size: number): Promise<Part | null> {
+  private async read(info: FileInfo, size: number): Promise<Part | null> {
+    const { encoding } = info;
     if (this.follows || this.hold === 'end') return this.readEnd(encoding, size);
     if (this.hold === 'around') {
       // A small file may still have too many lines to be held whole.
       const part = size <= this.limits.bytes ? await this.readStart(encoding, size) : null;
-      if (!part || (part.to < size && part.rows.nextLine < this.line)) return this.readAround(encoding, size);
+      if (!part || (part.to < size && part.rows.nextLine < this.line)) return this.readAround(info, size);
       return part;
     }
     return this.readStart(encoding, size);
@@ -456,7 +457,8 @@ export class TextFile {
   }
 
   /** The part with the asked line in its middle, or so near it as the file's end lets it. */
-  private async readAround(encoding: TextEncodingName, size: number): Promise<Part | null> {
+  private async readAround(info: FileInfo, size: number): Promise<Part | null> {
+    const { encoding } = info;
     const target = await this.requests.offsetOf(this.line);
     if (!target || target.offset > size) return null;
     const { bytes, lines } = this.limits;
@@ -468,8 +470,22 @@ export class TextFile {
     part.firstNumber = target.line - part.rows.nextLine;
     part.holdNextLine();
     if ((await this.fill(part, size, this.limits, () => false)) === 'short') return null;
+    if (!(await this.stillAt(target, info))) return null;
     this.dropCutLine(part);
     return part;
+  }
+
+  /**
+   * Whether a line still starts where it was found when the file was `was`. It is looked up again
+   * only when the file changed since: it may have been rewritten, or a log have grown.
+   */
+  private async stillAt(target: { line: number; offset: number }, was: FileInfo): Promise<boolean> {
+    const info = await this.look();
+    if (!info) return false;
+    if (info.ino === was.ino && info.size === was.size && info.mtimeMs === was.mtimeMs) return true;
+    // The line found, not the one asked for: past the end that is the last one, which moves in a log.
+    const now = await this.requests.offsetOf(target.line);
+    return now !== null && now.line === target.line && now.offset === target.offset;
   }
 
   /** A part that starts inside a line starts at the next one, unless that line is all it holds. */
@@ -492,7 +508,7 @@ export class TextFile {
       if (!toEnd) {
         const room = limits.bytes - rows.byteLength;
         if (room < unit || lines <= 0) {
-          if (part.dropOpenLine()) changed?.({ kind: 'grown', line: rows.nextLine, dropped: 0 });
+          if (part.dropOpenLine()) changed?.({ kind: 'grown', dropped: 0 });
           return 'full';
         }
         atLimit = room - (room % unit) <= want;
@@ -503,12 +519,11 @@ export class TextFile {
       if (this.stopped || !raw || raw.length < end - part.to) return 'short';
       const taken = toEnd ? raw.length : clip(raw, part.encoding, lines);
       const full = taken < raw.length || (atLimit && end < until);
-      const line = rows.lastLineOpen ? rows.nextLine - 1 : rows.nextLine;
       part.add(raw.subarray(0, taken));
       if (full) part.dropOpenLine();
       // Following may have paused while the bytes were on their way: then nothing leaves the top.
       const dropped = toEnd && keepEnd() ? rows.dropTo(limits.bytes, limits.lines) : 0;
-      changed?.({ kind: 'grown', line, dropped });
+      changed?.({ kind: 'grown', dropped });
       if (full) return 'full';
     }
     return 'done';

@@ -52,10 +52,6 @@ export class TextFinder {
     });
   }
 
-  get query(): string {
-    return this.text;
-  }
-
   /** The current match, null without one. */
   get current(): TextMatch | null {
     return this.match;
