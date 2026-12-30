@@ -34,14 +34,14 @@ interface Setup {
   dataDir: string;
   home: string;
   config: string;
-  /** The project folder (real path) the lines run in. */
+  /** The project folder (real path) the lines run in, written as a shell reports it (on Windows with `/`). */
   proj: string;
 }
 
 function dataFolder(): Setup {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-reopen-')));
   roots.push(root);
-  const s = { root, dataDir: join(root, 'data'), home: join(root, 'home'), config: join(root, 'claude'), proj: join(root, 'proj') };
+  const s = { root, dataDir: join(root, 'data'), home: join(root, 'home'), config: join(root, 'claude'), proj: join(root, 'proj').replaceAll('\\', '/') };
   for (const dir of [s.dataDir, s.home, s.config, s.proj]) mkdirSync(dir);
   return s;
 }
@@ -497,7 +497,10 @@ describe('closed sessions in the core', () => {
     await core.dispatch('session.close', { session: x.id });
     // The new shell shows no prompt of its own: the user runs a command at its first one.
     autoPrompt = false;
+    const before = programs.length;
     await core.dispatch('session.reopen', {});
+    // It starts once the closed session's process is gone.
+    await vi.waitFor(() => expect(programs).toHaveLength(before + 1));
     const program = programOf(x.id);
     expect(programs.at(-1)).toBe(program);
     program.run('ls', s.proj);
